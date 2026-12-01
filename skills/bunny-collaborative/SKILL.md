@@ -247,6 +247,11 @@ its existing campaign checkpoint behavior without this extra goal receipt.
 
 Admit one scoped surface with account/browser lease and aggregate rate headroom. Keep a hot chain with its steward while distinct recon maps another currently observed surface where useful. Route credible candidates to independent verification, verified reportable evidence to the reporter, and blockers to their resource owner. Before ending a checkpoint, ensure each active surface has an owner and either an Attempt-recorded result for its named discriminator this segment or a recorded reason it was not sent (a named boundary — scope/ownership/rate/harm/operator prerequisite — or a pause such as budget, rotation, or context), or an evidence-backed closure; an untried discriminator with no recorded reason is not closure. Never interrupt a strong chain just to satisfy a breadth quota.
 
+At campaign start, give each hunter packet the ranked class backlog (`bunny`
+`references/dispatch.md`); a lead surface is admitted by being re-observed and
+tested in its first segment, ahead of unprobed mapped gaps. Never pull a hot
+chain off its vector to do it.
+
 ## Related skills
 
 - If the next action would comment, follow, react, message, or post on a resource, load `account-testing-policy`.

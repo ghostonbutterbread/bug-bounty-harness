@@ -58,3 +58,8 @@ use `bunny-collaborative`'s fresh-worker rotation and confirmed-exit/ACK gate.
 A replacement packet carries the outgoing worker's verified references and
 remaining limits, not its entire conversation. This does not apply to offhand
 workers or require a harness-specific monitoring adapter.
+
+Every hunter packet names the program's ranked leads for the packet's class
+(`bbh agents/leads.py search --program <program> --rank --class <class>`), best
+first; the hunter works those that touch its surface before fresh mapping there,
+and leaves a backlog lead on another class or surface for a broad run.

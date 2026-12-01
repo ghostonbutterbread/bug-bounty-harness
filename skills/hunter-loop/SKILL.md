@@ -50,7 +50,8 @@ Read `general-security-testing-policy` first and follow its Cold-Start guidance 
    on known inputs and consumers without remapping them from scratch. Verify
    relevant edges against the current app, observe something current, and
    freely explore outside the map. Avoid broad MapStore, ledger, or prior-lead
-   reads; historical leads must not choose the target.
+   reads; historical leads must not choose the target. Goal and campaign starts
+   are the exception: they work the plan's ranked lead backlog first — tested, not read.
 3. **Fresh Observations** — Record what the current surface actually shows;
    a narrow flow need not produce a quota of observations.
 4. **Memory Overlay** — Now query prior state as needed:

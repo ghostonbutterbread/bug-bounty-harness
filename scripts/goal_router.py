@@ -130,7 +130,49 @@ def mode_skills(mode: str, vulnerability_class: str | None) -> list[str]:
     return unique(skills + ([class_skill] if class_skill else []))
 
 
-def build_plan(*, program: str, objective: str, url: str | None = None, vulnerability_class: str | None = None) -> dict[str, Any]:
+LEAD_BACKLOG_POLICY = {
+    "broad-program": "ranked-leads-worked-first",
+    "focused-surface": "ranked-leads-worked-first",
+    "continuation": "ranked-leads-worked-first",
+}
+LEAD_BACKLOG_STEP = (
+    "Work the plan's ranked lead backlog first: re-observe each lead's surface on the live app and send its "
+    "recorded next discriminator, then take the live-map handoff for the goal's class, then map fresh surface; "
+    "a lead is worked, never only read."
+)
+
+
+def collect_lead_backlog(*, program: str, vulnerability_class: str | None = None,
+                         root: Path | None = None, limit: int = 10) -> dict[str, Any]:
+    """Ranked public leads the run works first. Reads MapStore only; never contacts a target."""
+    from agents.leads import class_of, impact_of, open_leads
+    from agents.map_store import MapStore
+    try:
+        store = MapStore(program, family="web_bounty", lane="web", root=root, create=False)
+        leads = open_leads(store, normalized(vulnerability_class) or "")
+    except Exception as exc:  # the plan must still print when the lead store is unavailable
+        return {"applicable": True, "total_open": 0, "shown": [], "limit": limit,
+                "unavailable": f"{type(exc).__name__}: {exc}"[:200]}
+    return {
+        "applicable": True,
+        "total_open": len(leads),
+        "limit": limit,
+        "shown": [
+            {"status": entry.get("status"), "class": class_of(entry), "impact": impact_of(entry),
+             "surface": entry.get("surface", ""), "title": entry.get("title", ""), "lead_id": entry.get("path", "")}
+            for entry in leads[:limit]
+        ],
+        "order": "active before candidate; impact high, medium, untagged, low",
+        "how_to_work": (
+            "Re-observe the surface on the live app, send the lead's recorded next discriminator, and give the "
+            "lead a /leads disposition before the run ends; bbh agents/leads.py search --program <program> --rank "
+            "prints the full ranked list."
+        ),
+    }
+
+
+def build_plan(*, program: str, objective: str, url: str | None = None, vulnerability_class: str | None = None,
+               lead_root: Path | None = None) -> dict[str, Any]:
     if not program.strip():
         raise ValueError("program is required")
     if not objective.strip():
@@ -151,6 +193,11 @@ def build_plan(*, program: str, objective: str, url: str | None = None, vulnerab
         "capabilities": RETRIEVAL_CAPABILITIES,
         "run_artifact_kind": artifact_kind,
         "historical_material": "primary" if mode == "revalidation" else "targeted-after-fresh-observation",
+        "lead_backlog_policy": LEAD_BACKLOG_POLICY.get(mode, "not-applicable"),
+        "leads_backlog": (
+            collect_lead_backlog(program=program.strip(), vulnerability_class=vulnerability_class, root=lead_root)
+            if mode in LEAD_BACKLOG_POLICY else {"applicable": False, "total_open": 0, "shown": []}
+        ),
         "opening_contract": opening_contract(mode),
         "completion_contract": completion_contract(mode),
         "checkpoint_contract": (
@@ -167,6 +214,7 @@ def build_plan(*, program: str, objective: str, url: str | None = None, vulnerab
             "MapStore then answers target-specific facts, tested state, coverage, and durable constraints for that question.",
             "ResearchMap, Preview MCP, official source material, and independent web research provide cited mechanisms or technology understanding, not target facts.",
             "Before closing a plausible line with no next discriminator, use the research escalation appropriate to the observed technology or mechanism.",
+            "The ranked public lead backlog carried in this plan is the one exception to the query rule: it is read through /leads and worked by testing, never used in place of observation.",
         ],
     }
 
@@ -175,6 +223,7 @@ def opening_contract(mode: str) -> list[str]:
     contracts = {
         "broad-program": [
             "Verify scope and account context.",
+            LEAD_BACKLOG_STEP,
             "Perform enough cold recon/live mapping to name meaningful current surfaces and collect fresh observations.",
             "Select one surface plus lens before specialist depth.",
             "Use Hunter Loop as the parent hunt cadence and Hunt Orchestration as an optional coordination overlay.",
@@ -182,6 +231,7 @@ def opening_contract(mode: str) -> list[str]:
         ],
         "focused-surface": [
             "Verify scope and map the named surface's normal workflow.",
+            "Work the plan's ranked leads for this class on the named surface first (re-observe, send the recorded next discriminator), then continue the workflow map.",
             "Identify input, transformations, consumers, and impact boundary.",
             "Use class methodology only after the current context is understood.",
         ],
@@ -348,6 +398,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         command.add_argument("--objective", required=True)
         command.add_argument("--url")
         command.add_argument("--class", dest="vulnerability_class")
+        command.add_argument("--root", type=Path, help="Explicit shared root for the lead store, for isolated fixtures")
         if name == "init":
             command.add_argument("--run-dir", type=Path, required=True)
             command.add_argument("--family", help="Bind this run to the worker storage family")
@@ -383,6 +434,7 @@ def main(argv: list[str] | None = None) -> int:
         objective=args.objective,
         url=args.url,
         vulnerability_class=args.vulnerability_class,
+        lead_root=args.root,
     )
     if args.command == "init":
         path = initialize_run(plan, args.run_dir.expanduser().resolve(),

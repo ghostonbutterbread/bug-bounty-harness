@@ -9,4 +9,6 @@ description: Use when checking orchestrator status, active targets, current find
 /status
 ```
 
-Show current orchestrator status.
+Show current orchestrator status, including the lead backlog:
+`bbh agents/leads.py summary --program <program>` — open leads by class and
+status, and how many need you.

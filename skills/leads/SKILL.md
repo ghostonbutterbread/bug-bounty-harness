@@ -40,8 +40,9 @@ Use the BBH wrapper rather than hand-writing MapStore bodies:
 bbh agents/leads.py create --program <program> --class <vuln-class> --surface <surface> \\
   --title "<concise lead>" --observed-basis "<fact>" --candidate-chain "<chain>" \\
   --exact-unknown "<one question>" --next-discriminator "<safe check>" \\
-  --evidence-ref "<sanitized pointer>" --relative-id
-bbh agents/leads.py search --program <program> --class <vuln-class>
+  --evidence-ref "<sanitized pointer>" [--impact <high|medium|low>] --relative-id
+bbh agents/leads.py search --program <program> --rank [--class <vuln-class>]
+bbh agents/leads.py summary --program <program> [--class <vuln-class>]
 bbh agents/leads.py update-status --program <program> --path <MapStore-relative-or-legacy-absolute-path> \\
   --status needs_recheck --reason "<evidence-backed blocker>"
 ```
@@ -52,6 +53,9 @@ to print the portable MapStore-relative public Lead ID for
 form for compatibility. `search` reads only public lead projections, and
 `update-status` appends a lifecycle annotation without deleting evidence. Do not
 use this CLI to copy another live agent's private hypotheses into MapStore.
+`--impact` on `create` stores the `impact-<level>` tag that goal plans rank by;
+`search --rank` lists open leads in goal-opening order; `summary` counts them
+for `/status`.
 
 ## Retrieval
 
@@ -66,7 +70,10 @@ bbh agents/map_store.py query --program <program> --family web_bounty --lane web
 `--class` is optional: a lead is class-neutral and may concern XSS, IDOR, SSRF,
 authz, CSRF, race, upload, AI, or another scoped class. Use only concrete
 surface, class, URL, role, feature, or blocker filters; do not preload a broad
-historical queue at the start of a new live hunt.
+historical queue at the start of a new live hunt. Goal and campaign starts are
+the exception: `goal_router.py plan` carries the ranked backlog (ten at most)
+and the run works it first — each lead by being re-observed live and having its
+next discriminator sent, never by being read.
 
 ## Lead card
 
@@ -82,6 +89,7 @@ Blocker: <none | account | role | fixture | browser | artifact | challenge | sco
 Next discriminator: <next permitted discriminator>
 Wake condition: <specific event or resource that reopens work>
 Evidence: <MapStore, Attempts, report, and permitted hypothesis pointers>
+Impact: <high | medium | low> — distance to a meaningful trust boundary (the `--impact` tag)
 Why ranked: <information gain and impact distance>
 ```
 
@@ -93,6 +101,8 @@ consumer failed.
 
 `--push` prioritizes proven control, proximity to a meaningful trust boundary,
 a known transform/consumer, one bounded unknown, and a permitted next action.
+Mechanically, `--rank` and the goal plan order `active` before `candidate`, then
+impact high, medium, untagged, low; the card's reasoning decides within a tier.
 `--blocked` shows lead cards with an explicit blocker. `--needs-you` shows only
 blockers requiring an operator action or decision, ordered by the appropriate
 operator unblock: account/role, owned fixture, normal browser recovery, missing artifact,

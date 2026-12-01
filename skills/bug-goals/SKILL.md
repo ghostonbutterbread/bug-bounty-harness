@@ -34,6 +34,15 @@ bbh scripts/goal_router.py plan --program <program> --objective "<goal>" \
   [--url "<url>"] [--class <vulnerability-class>]
 ```
 
+The plan carries `leads_backlog`: the program's ranked public leads, filtered to
+`--class` when given — `active` before `candidate`, then the `impact-<level>` tag
+high, medium, untagged, low, ten at most (`bbh agents/leads.py search --program
+<program> --rank` prints the full list). The run works them first, each by being
+re-observed on the live app and having its recorded next discriminator sent, then
+takes the `live-map` handoff for the goal's class, then maps fresh surface. A lead
+is worked, never only read; each one taken from the backlog gets a `/leads`
+disposition before the run ends.
+
 Use `init` only after choosing the approved run-artifact directory. It writes
 routing state only; durable target truth belongs in MapStore.
 For a coordinated run, resolve the worker storage first and bind the goal run
@@ -150,11 +159,15 @@ Trigger: generic objectives such as “find a vulnerability.”
 Load Hunter Loop as the parent cadence and `hunt-orchestration-policy` to
 consider whether a bounded mapper, knowledge, or verifier sidecar offers a
 concrete coordination advantage. It is optional and never requires delegation.
-Begin with scope, enough cold recon/live mapping to name meaningful current
-surfaces, fresh observations, and a chosen surface plus lens. Do not start from
-broad historical lead retrieval or assume a vulnerability class before current
-evidence justifies one. MapStore is available for a later targeted overlay, but
-do not query it until a concrete current surface and decision question exist.
+Begin with scope, then the plan's ranked lead backlog: re-observe each lead's
+surface on the live app and send its recorded next discriminator, take the
+`live-map` handoff for the goal's class, and only then do fresh mapping for
+current surfaces and a chosen surface plus lens. The ranked backlog is the one
+historical input that may open the run, and only by being tested; beyond it, do
+not start from broad historical lead retrieval or assume a vulnerability class
+before current evidence justifies one. MapStore is available for a later
+targeted overlay, but do not query it until a concrete current surface and
+decision question exist.
 
 Mapping is orientation, not a prerequisite for exhaustive coverage. A strong
 current signal may be pursued immediately and as deeply as justified; incomplete
@@ -280,6 +293,7 @@ next discriminator.
 - Keep hunt chronology, decisions, and handoffs in bounty notes/Hunter Memory.
 - Keep portable cited mechanisms in ResearchMap.
 - Keep exact attempts/evidence in the appropriate program artifact lane.
+- Give each lead taken from the plan's backlog a `/leads` disposition before the run ends.
 
 Do not create a competing permanent knowledge store from the goal state.
 

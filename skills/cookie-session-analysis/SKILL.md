@@ -17,7 +17,7 @@ Use CookieMonster for offline inspection of **non-authentic synthetic** stateles
 
 ## When to Use
 
-- An owned, synthetic non-authentic cookie fixture may be a signed stateless session; a live target cookie is a deferred candidate, not input to this runnable workflow.
+- An owned, synthetic non-authentic cookie fixture may be a signed stateless session; a live target cookie is a deferred candidate, not input to this runnable workflow. A live owned session cookie routes to `/jwt-auth` in this run for the owned allowed/denied replay, under its secret handling.
 - You need to identify a supported format, decode it, or test it against a controlled/base64-encoded signing-key wordlist.
 - Do not use for opaque server-side session IDs, unclear ownership, or unsanctioned live URL fetching.
 
@@ -32,7 +32,7 @@ Use CookieMonster for offline inspection of **non-authentic synthetic** stateles
 1. Confirm the cookie is a stateless-session candidate and its source is authorized. Completion: supported framework/JWT hypothesis and ownership are recorded without sensitive values.
 2. Perform an offline decode/unsign attempt using the verified CLI and a **synthetic, non-authentic** cookie fixture only; do not put live bearer material in a `terminal` command. Completion: output identifies support/decoding or a negative result for that fixture, not the target's cookie.
 3. If a custom wordlist is justified, ensure every line is base64-encoded and keep the file private; use `-concurrency 1` against that same offline fixture. Completion: record only a sanitized lead or negative evidence, not the raw key.
-4. Treat a recovered signing key as a lead, not a finding. Validate impact only in an owned/approved fixture and follow the applicable technique, attempt-recording, and live-testing policies before any resigning or target-facing request.
+4. Treat a recovered signing key as a lead, not a finding. Validate impact only in an owned/approved fixture and follow the applicable technique, attempt-recording, and live-testing policies before any resigning or target-facing request. That validation is not deferred, but it is not this workflow: a key recovered from the agent's own live session is validated by resigning that session and reading it back under `/jwt-auth` and its secret handling; a key recovered on a synthetic fixture validates the tool only.
 
 ## Quick Reference
 

@@ -73,16 +73,17 @@ Load `/coverage` when mapping or assessing, not for every payload. Use the retur
 
 At a checkpoint return a compact receipt: program/family/lane, worker and Attempt stream ID, leased surface/class, mapped surface ID if any, returned Attempt and MapStore pointers, Coverage status and returned `event_id` if assessed (or explicit no-assessment reason), observed result versus interpretation, unresolved edges/open siblings, next discriminator and blocker/wake condition. Keep detailed payloads in Attempts. The **parent** reads back those exact IDs/paths, reconciles the class/lane Coverage `brief` and open sibling questions at pivots, and steers the leased owner; **do not transcribe** worker evidence into a duplicate store entry. If a worker could not write, the parent records the gap and reassigns a bounded writer handoff or writes only evidence it directly observed—never silently attributes a parent write to a worker. For explicit `/goal`, the parent alone records the continuation checkpoint after this reconciliation; worker assessments are not the goal decision.
 
-At an observation, candidate, blocker, or proposed negative conclusion, send the coordinator a bounded checkpoint: run/surface ID, event type (`observation`, `candidate`, `need_account`, `need_surface`, `blocked`, `coverage_exhausted`, or `complete`), non-secret account alias if relevant, evidence pointer, observed result **versus** interpretation, next question, and blocker/stop condition. Do not include credentials, tokens, broad proxy exports, or unrelated private hypotheses. A warm hunter must not unilaterally close its surface on a bare “no vuln”; supply the tested chain link, direct disproof if any, and a remaining discriminator. A worker receiving a steer acts within its original scope and rate/ownership boundaries, then sends another checkpoint. If the steer changes those boundaries, return to the coordinator for re-admission first.
+At an observation, candidate, blocker, or proposed negative conclusion, send the coordinator a bounded checkpoint: run/surface ID, event type (`observation`, `candidate`, `need_account`, `need_surface`, `blocked`, `coverage_exhausted`, or `complete`), non-secret account alias if relevant, evidence pointer, observed result **versus** interpretation, next question, and blocker/stop condition. Do not include credentials, tokens, broad proxy exports, or unrelated private hypotheses. A warm hunter must not unilaterally close its surface on a bare “no vuln”; supply the tested chain link, direct disproof if any, and a remaining discriminator. A `candidate` checkpoint is not a return point: the hunter keeps working the chain inside its lease until the candidate is reproducible (then `verify`), a boundary stops it, or the segment ends. A worker receiving a steer acts within its original scope and rate/ownership boundaries, then sends another checkpoint. If the steer changes those boundaries, return to the coordinator for re-admission first.
 
 The coordinator reads each checkpoint before choosing `continue`, `verify`, `broaden`, `pivot`, or `blocked`, updates the existing campaign record's surface owner and next decision, then steers the same worker when the harness supports an interactable run. If native workers only return at the end, use **successive bounded segments** with the prior evidence and decision passed forward; do not pretend a completed worker was steered in place. Native background/status/steer capabilities are conditional on the actual harness. A quiet or `idle` terminal is not evidence of completion. If a checkpoint is missed, inspect status and bounded evidence before intervening. A periodic stall check is a backstop; no unattended timer exists merely because this skill says to check.
 
 When recon returns a catalog of unverified signals (such as inert-canary
 reflections), the coordinator treats it as a **handoff queue**, not a negative
-verdict or completed coverage. Before moving on, either assign a hunter a
-bounded follow-up packet with the catalog pointer, selected source-to-consumer
-contexts and next discriminator, or retain the untested frontier in the
-existing campaign record with a named owner and wake condition. The hunter
+verdict or completed coverage. Before moving on, assign a hunter a bounded
+follow-up packet with the catalog pointer, selected source-to-consumer
+contexts and next discriminator; retain the remaining untested groups in the
+existing campaign record with a named owner, recording for each either the
+prerequisite that blocks its probes (its wake condition), the stronger lead tested instead, or a recorded pause. The hunter
 chooses context-matched probes under the selected specialist and safety rules;
 a catalog does not mandate payload-testing every row. “Reflection ≠ execution”
 means proof is still needed, not that the reflected path is closed. Reconcile
@@ -217,7 +218,7 @@ a mounted consumer, or an XSS claim.
 At each checkpoint the coordinator selects a connected card for the same
 steward to characterize its first actual blocker, or assigns a bounded writer/
 consumer-reach experiment for a mapped card. Preserve unselected cards with
-an owner or wake condition rather than calling them tested. Once a card has
+an owner, not as tested: a card whose next experiment is permitted runs its smallest in-scope probe this segment, and only a card a boundary or recorded pause leaves untried waits on its wake condition. Once a card has
 an observed reusable fact and unresolved security question, use `/leads` for
 its public evidence-backed projection; the card is a campaign decision view,
 not another canonical store. A timed-out worker returns the same card and its
@@ -234,7 +235,7 @@ pushback if useful. Do not append a motivational disclaimer or reassurance
 paragraph to each steer. The distinction below is an internal evidence rule,
 not wording to repeat to the hunter on every turn.
 
-The assertion is a **motivational search stance, never a factual finding** or invented observation. Stop the challenge early on direct disproof of the required chain link, a real blocker, or a candidate ready for independent verification. After 3–5 turns decide from evidence whether to continue the warm chain, defer an unresolved hypothesis, or close it; do not manufacture a finding or closure to satisfy the count.
+The assertion is a **motivational search stance, never a factual finding** or invented observation. Stop the challenge early on direct disproof of the required chain link, a real blocker, or a candidate ready for independent verification. After 3–5 turns decide from evidence whether to continue the warm chain or close it; defer only when every remaining discriminator is blocked by a named prerequisite or the campaign itself pauses, recording that as the wake condition; do not manufacture a finding or closure to satisfy the count.
 
 ## Campaign loop
 
@@ -244,7 +245,7 @@ combining worker evidence and mapped-but-unassessed paths. Workers report their
 leased slice; they never declare the goal fulfilled. Bunny without `/goal` keeps
 its existing campaign checkpoint behavior without this extra goal receipt.
 
-Admit one scoped surface with account/browser lease and aggregate rate headroom. Keep a hot chain with its steward while distinct recon maps another currently observed surface where useful. Route credible candidates to independent verification, verified reportable evidence to the reporter, and blockers to their resource owner. Before ending a checkpoint, ensure each active surface has an owner and next discriminator or evidence-backed closure. Never interrupt a strong chain just to satisfy a breadth quota.
+Admit one scoped surface with account/browser lease and aggregate rate headroom. Keep a hot chain with its steward while distinct recon maps another currently observed surface where useful. Route credible candidates to independent verification, verified reportable evidence to the reporter, and blockers to their resource owner. Before ending a checkpoint, ensure each active surface has an owner and either an Attempt-recorded result for its named discriminator this segment or a recorded reason it was not sent (a named boundary — scope/ownership/rate/harm/operator prerequisite — or a pause such as budget, rotation, or context), or an evidence-backed closure; an untried discriminator with no recorded reason is not closure. Never interrupt a strong chain just to satisfy a breadth quota.
 
 ## Related skills
 

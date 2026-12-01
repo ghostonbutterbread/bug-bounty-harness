@@ -164,4 +164,6 @@ novelty from absence alone.
 Do not let offline agents validate against the live app directly. In
 `/js-hunt`'s default mode the parent runs the live-validation stage in
 `skills/js-hunt/references/live-validation.md` after this pass, with separate
-live validators; offline mode stops at the hypothesis queue.
+live validators; offline mode stops at the hypothesis queue and says so: the
+parent lists each selected lead as live-validation pending with the reason
+(explicit offline request, no scope, no account).

@@ -62,7 +62,7 @@ CLIs should actually be spawned.
    - auth/OAuth/session: `/access-control`, `/jwt-auth`, `/error-triage`
    - object/design/template boundaries: `/access-control`, `/idor`
 4. Execute workers only when explicitly requested.
-5. Monitor artifacts and replan from worker outputs.
+5. Monitor artifacts and replan from worker outputs; each classified signal a worker returns carries a discriminating Attempt or the gate that blocked it, and `replan` cannot close a packet whose signal has neither.
 
 ## Output
 

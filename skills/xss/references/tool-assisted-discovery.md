@@ -224,12 +224,15 @@ bbh agents/xss_hunter.py --target 'https://target.example/search?q=test' --progr
 ```
 
 A harness result from an HTTP response is a reflection/candidate signal, not
-browser execution; `confirmed` is set only after optional `--browser-verify`
-observes a dialog. Entity-escaped payloads are not intact markup reflections.
-Discovered parameters retain their route, so review each candidate URL and
-scope before any follow-up. A harness lead still needs the selected lane's
-source-to-consumer and browser proof. Do not run a broad harness merely to
-delay an already warm vector.
+browser execution; `confirmed` is set only after `--browser-verify` observes a
+dialog. Entity-escaped payloads are not intact markup reflections. Discovered
+parameters retain their route, so review each candidate URL and scope before
+any follow-up. Run `xss_framework.py --browser-verify` (or the lane's browser
+check for `xss_hunter.py` output) on every in-scope candidate the harness emits
+before the run pivots; when the browser slot is unavailable, record each
+as `Likely` with the rendered check owed. A harness lead still needs the
+selected lane's source-to-consumer and browser proof. Do not run a broad
+harness merely to delay an already warm vector.
 
 ## Agent Rules
 

@@ -84,7 +84,7 @@ step `injection-testing-policy` requires, applied here.
 ## Testing Loop
 
 1. Send a marker with a unique token.
-2. Compare raw HTTP and browser-rendered behavior when possible.
+2. Compare raw HTTP and browser-rendered behavior for every selected source; if the rendered view is unavailable, mark `Likely` or `Potential` and record the blocked proof step — raw-response encoding is not a stop.
 3. Select a payload family matching the exact context.
 4. If blocked or encoded, mutate within the same family first.
 5. Move across families only when the response shows a parser or sanitizer
@@ -109,8 +109,8 @@ Required behavior:
 - choose a representative context-matched payload family and record it through
   `append_attempt(...)` in the resolved canonical stream:
   `<lane>/attempts/_runs/<run-id>/attempts.jsonl`
-- stop or hand off when the context is proven inert; do not inflate coverage
-  with unrelated polyglots
+- stop or hand off when a browser-rendered observation in the tested context
+  proves the value inert; do not inflate coverage with unrelated polyglots
 
 Use `resolve_attempts_path(...)` rather than deriving folders from class,
 payload family, target, parameter, or input location; those are redacted event

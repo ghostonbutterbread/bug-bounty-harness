@@ -58,7 +58,8 @@ Read `general-security-testing-policy` first and follow its Cold-Start guidance 
      explicitly selected stale recovery; never preload another agent's live work.
    - `/leads` for a bounded URL, surface, or tag query of shared,
      evidence-backed lead projections; it is not a replacement for current
-     observations or another worker's private hypotheses.
+     observations or another worker's private hypotheses. A lead found there
+     with a permitted discriminator on the current surface is validated in this run (`/leads` lifecycle).
    - `/hunter-memory` summaries for the program or surface
    - `/live-map` application-map summary and handoff packets
    - `/url-ingest` stats/history for route and parameter review depth
@@ -238,12 +239,14 @@ speculative, duplicated, or raw run state into MapStore.
 
 1. Scope/account gate -> cold-surface mapping -> structurally plausible or
    evidence-backed specialist cards.
-2. Each specialist preserves every distinct untested viable angle immediately in
-   `/hypothesis-ledger` as a private candidate owned by its agent/run. When a
-   candidate has a durable observed fact and one bounded unresolved security
-   question, create or update its sanitized shared `/leads` projection; it may
-   request the best bounded follow-up card, but it does not silently broaden its
-   live mission or discard viable deferred angles.
+2. Each specialist runs the smallest in-scope discriminator for a viable angle
+   on its leased surface before recording it, then preserves every distinct
+   still-untested angle immediately in `/hypothesis-ledger` as a private
+   candidate owned by its agent/run. When a candidate has a durable observed
+   fact and one bounded unresolved security question, create or update its
+   sanitized shared `/leads` projection; it may request the best bounded
+   follow-up card for angles outside its live mission, but it does not silently
+   broaden its live mission or discard viable deferred angles.
 3. A verifier card is required before candidate promotion. For stochastic AI
    behavior, the verifier must preserve the candidate's semantic trigger and
    acceptance predicate (for example, indirect content -> model retrieval ->
@@ -360,8 +363,9 @@ Use this pressure-state vocabulary when merging specialist results:
 - `exhausted`: representative families failed and the block is understood.
 
 The parent may pivot automatically from `cold` or `exhausted`. For `warm` or
-`hot`, prefer another discriminating probe on the same vector unless policy,
-ownership, rate, or safety gates block it.
+`hot`, send the next discriminating probe on the same vector before pivoting
+unless policy, ownership, rate, or safety gates block it; record the gate as
+the wake condition.
 
 ## Specialist Trigger Examples
 

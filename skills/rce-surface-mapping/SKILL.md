@@ -77,14 +77,16 @@ next precursor, mapping observation, or research question
    prerequisite facts separate.
 4. Preserve unproven but structurally plausible leads in the Hypothesis Ledger;
    promote observed application facts through MapStore.
-5. Route a lead with a named, plausible source-to-executor question to
-   `rce-validation` for a permitted precursor; otherwise clarify the primitive
-   with `rce-exploration` first. Use
-   `rce-lifecycle` for delayed consumers, or `rce-technology-research` when
-   stack/advisory facts decide feasibility.
+5. Load `rce-validation` in this run for a named, plausible source-to-executor
+   question and send its permitted precursor; write the packet only when that
+   prerequisite is blocked. Otherwise clarify the primitive with
+   `rce-exploration` first. Use `rce-lifecycle` for delayed consumers, or
+   `rce-technology-research` when stack/advisory facts decide feasibility.
 
 ## Completion
 
 Complete when every material application consumer family has either produced an
-RCE lead packet, been explicitly considered inapplicable with a reopening
-condition, or is recorded as an evidence gap.
+RCE lead packet with its permitted precursor sent or its blocking prerequisite
+recorded, been explicitly considered inapplicable with a reopening condition, or
+is recorded as an evidence gap. A consumer on an in-scope route with attacker
+control does not complete on a packet alone.

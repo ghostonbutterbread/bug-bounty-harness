@@ -365,8 +365,8 @@ A full or delta pass ends with one compact, evidence-backed brief containing:
 Do not call recon complete when broad collection is still running, archive
 comparison was skipped without a policy/availability reason, raw provenance was
 not preserved, no bounded next-lane packets were produced, or a live-observed
-lead was parked without either its resolving request or a named operator-only
-prerequisite.
+lead was parked without its resolving request, a named operator-only
+prerequisite, or a recorded pause.
 
 ## Stop Conditions and Boundaries
 

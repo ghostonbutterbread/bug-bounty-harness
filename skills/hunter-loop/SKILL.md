@@ -59,7 +59,7 @@ Read `general-security-testing-policy` first and follow its Cold-Start guidance 
    - `/leads` for a bounded URL, surface, or tag query of shared,
      evidence-backed lead projections; it is not a replacement for current
      observations or another worker's private hypotheses. A lead found there
-     with a permitted discriminator is validated in this run (`/leads` lifecycle).
+     with a permitted discriminator on the current surface is validated in this run (`/leads` lifecycle).
    - `/hunter-memory` summaries for the program or surface
    - `/live-map` application-map summary and handoff packets
    - `/url-ingest` stats/history for route and parameter review depth

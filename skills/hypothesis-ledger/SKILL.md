@@ -6,11 +6,11 @@ description: "Capture agent-generated hypotheses privately, preserve their branc
 # Hypothesis Ledger
 
 Use during a hunt whenever an agent identifies a plausible, evidence-grounded
-idea that it cannot test now because a boundary or a stronger selected branch
-keeps its discriminator from being sent. This is BBH's private-first continuation
-ledger; it is not MapStore and it is not a findings ledger. MapStore keeps
-observed facts; Bounty Notes keeps human decisions and handoffs; raw attempts
-stay in their scoped attempts artifact.
+idea that it cannot test now because a boundary, a stronger selected branch, or
+a recorded pause keeps its discriminator from being sent. This is BBH's
+private-first continuation ledger; it is not MapStore and it is not a findings
+ledger. MapStore keeps observed facts; Bounty Notes keeps human decisions and
+handoffs; raw attempts stay in their scoped attempts artifact.
 
 ## Capture discipline
 
@@ -24,8 +24,8 @@ send it first and capture the result; capture is the fallback.
 
 ## Core behavior
 
-- Capture each distinct idea immediately as a private `candidate` owned by the
-  current `agent_id` + `run_id`.
+- Capture each distinct idea that cannot be tested now immediately as a private `candidate` owned by the
+  current `agent_id` + `run_id`; capture the result of one that was sent.
 - Renew the owner lease through the Hypothesis Store lifecycle hook. It uses
   Bounty Core's namespaced heartbeat primitive, so future modules can adopt the
   same atomic liveness semantics without depending on BaseTeam. The default

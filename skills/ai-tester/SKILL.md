@@ -94,7 +94,7 @@ narrative and handoff.
    arguments, or lab solved state.
 8. Classify the block or signal, then mutate, keep pressure, pivot, or kill the
    hypothesis based on that reason.
-9. When a concrete vulnerability class emerges, load the narrow skill in this run and run its first discriminator; write a handoff only when that skill's live gate is blocked.
+9. When a concrete vulnerability class emerges, load the narrow skill in this run and run its first discriminator; write a handoff only when that skill's live gate is blocked or the run pauses, recording which.
 
 ### Feed-Path Discovery
 

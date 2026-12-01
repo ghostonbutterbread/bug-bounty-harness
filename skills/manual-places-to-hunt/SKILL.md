@@ -117,7 +117,7 @@ Use inert markers and DOM/network inspection when execution is not yet justified
 If an item needs a live action, the hunting run performs it under the normal
 live/account/payment/social/device policies before this queue is produced. This
 skill performs nothing: it presents actions for operator-only items and for
-agent-permitted actions that a named boundary paused. Do not expose cookies,
+agent-permitted actions that a named boundary or a recorded pause left untried. Do not expose cookies,
 tokens, OAuth state, private object IDs, or sensitive response bodies in cards
 or handoffs.
 

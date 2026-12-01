@@ -99,7 +99,7 @@ Every durable candidate should keep enough context for later agents:
 - `confidence` - observed, inferred, generated, or tool-suggested
 
 An `observed` candidate on an in-scope route gets one omission/null/valid-value
-probe in this run before the handoff is written; `inferred` and
+probe in this run before the handoff is written; `inferred`, `generated`, and
 `tool-suggested` candidates may be queued.
 
 ## JavaScript Lens

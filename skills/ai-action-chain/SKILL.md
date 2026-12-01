@@ -68,7 +68,7 @@ state, and next mutation in the attempts artifact.
 5. Execute the safest observable probe first: dry-run, preview, owned object, fake canary, callback, or PortSwigger lab objective.
 6. Verify with evidence. Model claims are weak; prefer proxy requests, callback hits, backend logs, UI/state deltas, rendered output, tool arguments, or lab solved state.
 7. Classify the block or signal, then mutate, pivot, or kill the hypothesis based on that reason.
-8. When a concrete vulnerability class emerges, load the narrow skill in this run and run its first discriminator; write a handoff only when that skill's live gate is blocked.
+8. When a concrete vulnerability class emerges, load the narrow skill in this run and run its first discriminator; write a handoff only when that skill's live gate is blocked or the run pauses, recording which.
 
 ## Stop Conditions
 

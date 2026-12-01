@@ -300,9 +300,9 @@ is a separate boundary decision, not a prerequisite for this loop.
 ## Completion Check
 
 Before closing an orchestration checkpoint, verify that the primary has sent
-its next discriminator this segment (Attempt pointer) or holds a concrete
-boundary or evidence-backed closure; each sidecar had a specific advantage and
-bounded result; durable knowledge is promoted with pointers and anything
-deferred names the boundary that keeps its discriminator unsent; and no
-duplicate work, secret transfer, scope drift, or shared rate-budget conflict
-occurred.
+its next discriminator this segment (Attempt pointer) or holds a recorded
+reason it was not sent (a concrete boundary or a pause) or an evidence-backed
+closure; each sidecar had a specific advantage and bounded result; durable
+knowledge is promoted with pointers and anything deferred names the boundary or
+pause reason that keeps its discriminator unsent; and no duplicate work, secret
+transfer, scope drift, or shared rate-budget conflict occurred.

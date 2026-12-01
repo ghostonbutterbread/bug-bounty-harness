@@ -55,7 +55,7 @@ hypothesis with that evidence.
    concrete source, transform, consumer, and browser/raw evidence.
 
 Completion: every discovered consumer has a browser observation in this run, or
-a recorded scope/ownership/rate boundary with a wake condition; an unobserved
+a recorded scope/ownership/rate/harm boundary with a wake condition; an unobserved
 consumer is routed with its own packet as open work, not as completion.
 
 ## Optional Sidecars

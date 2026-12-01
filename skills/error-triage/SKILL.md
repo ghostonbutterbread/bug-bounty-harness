@@ -42,7 +42,7 @@ smallest safe next step under the current goal.
 1. Capture the error response with full URL, method, auth state, account/resource ownership, status, headers, body length, and visible message.
 2. Ask: under the current task, is this error expected evidence or a blocker?
 3. Load one matching reference pack.
-4. For an in-scope owned error with a possible differential, run the baseline-vs-variation pair first; otherwise route to the next bounded skill, record a note with the exact reason no pair was run, retry once with a minimal baseline, ask for a live capture, or stop.
+4. For an in-scope owned error with a possible differential, run the baseline-vs-variation pair first; a route, note, or stop without it records the exact reason. Then route to the next bounded skill, record a note, retry once with a minimal baseline, ask for a live capture, or stop.
 5. Write a triage card before handing off.
 
 ## Proof Standard

@@ -81,8 +81,9 @@ When recon returns a catalog of unverified signals (such as inert-canary
 reflections), the coordinator treats it as a **handoff queue**, not a negative
 verdict or completed coverage. Before moving on, assign a hunter a bounded
 follow-up packet with the catalog pointer, selected source-to-consumer
-contexts and next discriminator; retain in the existing campaign record only
-the groups whose probes a named prerequisite blocks, with that as the wake condition. The hunter
+contexts and next discriminator; retain the remaining untested groups in the
+existing campaign record with a named owner, recording for each either the
+prerequisite that blocks its probes (its wake condition) or the stronger lead tested instead. The hunter
 chooses context-matched probes under the selected specialist and safety rules;
 a catalog does not mandate payload-testing every row. “Reflection ≠ execution”
 means proof is still needed, not that the reflected path is closed. Reconcile
@@ -217,7 +218,7 @@ a mounted consumer, or an XSS claim.
 At each checkpoint the coordinator selects a connected card for the same
 steward to characterize its first actual blocker, or assigns a bounded writer/
 consumer-reach experiment for a mapped card. Preserve unselected cards with
-an owner, not as tested: a card whose next experiment is permitted runs its smallest in-scope probe this segment, and only a prerequisite-blocked card waits on its wake condition. Once a card has
+an owner, not as tested: a card whose next experiment is permitted runs its smallest in-scope probe this segment, and only a card a boundary or recorded pause leaves untried waits on its wake condition. Once a card has
 an observed reusable fact and unresolved security question, use `/leads` for
 its public evidence-backed projection; the card is a campaign decision view,
 not another canonical store. A timed-out worker returns the same card and its
@@ -234,7 +235,7 @@ pushback if useful. Do not append a motivational disclaimer or reassurance
 paragraph to each steer. The distinction below is an internal evidence rule,
 not wording to repeat to the hunter on every turn.
 
-The assertion is a **motivational search stance, never a factual finding** or invented observation. Stop the challenge early on direct disproof of the required chain link, a real blocker, or a candidate ready for independent verification. After 3–5 turns decide from evidence whether to continue the warm chain or close it; defer only when every remaining discriminator is blocked by a named prerequisite, recorded as the wake condition; do not manufacture a finding or closure to satisfy the count.
+The assertion is a **motivational search stance, never a factual finding** or invented observation. Stop the challenge early on direct disproof of the required chain link, a real blocker, or a candidate ready for independent verification. After 3–5 turns decide from evidence whether to continue the warm chain or close it; defer only when every remaining discriminator is blocked by a named prerequisite or the campaign itself pauses, recording that as the wake condition; do not manufacture a finding or closure to satisfy the count.
 
 ## Campaign loop
 
@@ -244,7 +245,7 @@ combining worker evidence and mapped-but-unassessed paths. Workers report their
 leased slice; they never declare the goal fulfilled. Bunny without `/goal` keeps
 its existing campaign checkpoint behavior without this extra goal receipt.
 
-Admit one scoped surface with account/browser lease and aggregate rate headroom. Keep a hot chain with its steward while distinct recon maps another currently observed surface where useful. Route credible candidates to independent verification, verified reportable evidence to the reporter, and blockers to their resource owner. Before ending a checkpoint, ensure each active surface has an owner and either an Attempt-recorded result for its named discriminator this segment or a named boundary (scope/ownership/rate/harm/operator prerequisite) that blocks sending it, or an evidence-backed closure; an untried discriminator is not closure. Never interrupt a strong chain just to satisfy a breadth quota.
+Admit one scoped surface with account/browser lease and aggregate rate headroom. Keep a hot chain with its steward while distinct recon maps another currently observed surface where useful. Route credible candidates to independent verification, verified reportable evidence to the reporter, and blockers to their resource owner. Before ending a checkpoint, ensure each active surface has an owner and either an Attempt-recorded result for its named discriminator this segment or a recorded reason it was not sent (a named boundary — scope/ownership/rate/harm/operator prerequisite — or a pause such as budget, rotation, or context), or an evidence-backed closure; an untried discriminator with no recorded reason is not closure. Never interrupt a strong chain just to satisfy a breadth quota.
 
 ## Related skills
 

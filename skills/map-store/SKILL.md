@@ -318,7 +318,7 @@ Lifecycle statuses:
 with a supported `--status` such as `active`, not `--status confirmed`.
 
 - `active`: default; still useful as a current observation or gadget.
-- `candidate`: promising, not yet proven reusable. A source/static signal is recorded as a
+- `candidate`: promising, not yet proven reusable. A source/static vulnerability signal is recorded as a
   `/leads` card or Hypothesis Ledger item, not promoted as a MapStore gadget or fact.
 - `defended`: a control was exercised and correctly enforced. This is a durable
   fact about the application, not an attempt failure. Record the enforcing

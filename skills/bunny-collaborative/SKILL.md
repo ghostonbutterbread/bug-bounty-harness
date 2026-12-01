@@ -83,7 +83,7 @@ verdict or completed coverage. Before moving on, assign a hunter a bounded
 follow-up packet with the catalog pointer, selected source-to-consumer
 contexts and next discriminator; retain the remaining untested groups in the
 existing campaign record with a named owner, recording for each either the
-prerequisite that blocks its probes (its wake condition) or the stronger lead tested instead. The hunter
+prerequisite that blocks its probes (its wake condition), the stronger lead tested instead, or a recorded pause. The hunter
 chooses context-matched probes under the selected specialist and safety rules;
 a catalog does not mandate payload-testing every row. “Reflection ≠ execution”
 means proof is still needed, not that the reflected path is closed. Reconcile

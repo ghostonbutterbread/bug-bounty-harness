@@ -69,7 +69,9 @@ Read `general-security-testing-policy` first and follow its Cold-Start guidance 
    - `/map-store` for the URL, host, surface, and relevant vuln class
    Do not use prior confirmed findings, old report drafts, manual findings,
    high/medium vulnerability lists, MapStore `old-leads`, or `#do-not-retest`
-   entries as target-selection input for new-finding goals. Use prior findings
+   entries as target-selection input for new-finding goals; the plan's ranked
+   lead backlog at a goal or campaign start is the exception, tested not read.
+   Use prior findings
    only for bounded dedupe, coverage, or safety after selecting a current
    surface; retest/extension requires an explicit user request. For a selected
    file/class pair, use `/ledger`'s compact `prior-work` check. A positive

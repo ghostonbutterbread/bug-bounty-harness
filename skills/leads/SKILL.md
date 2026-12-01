@@ -101,8 +101,9 @@ consumer failed.
 
 `--push` prioritizes proven control, proximity to a meaningful trust boundary,
 a known transform/consumer, one bounded unknown, and a permitted next action.
-Mechanically, `--rank` and the goal plan order `active` before `candidate`, then
-impact high, medium, untagged, low; the card's reasoning decides within a tier.
+Mechanically, `--rank` and the goal plan order `active` before `candidate` before
+`needs_recheck` (operator-blocked, last), then impact high, medium, untagged,
+low; the card's reasoning decides within a tier.
 `--blocked` shows lead cards with an explicit blocker. `--needs-you` shows only
 blockers requiring an operator action or decision, ordered by the appropriate
 operator unblock: account/role, owned fixture, normal browser recovery, missing artifact,

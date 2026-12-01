@@ -137,19 +137,26 @@ LEAD_BACKLOG_POLICY = {
 }
 LEAD_BACKLOG_STEP = (
     "Work the plan's ranked lead backlog first: re-observe each lead's surface on the live app and send its "
-    "recorded next discriminator, then take the live-map handoff for the goal's class, then map fresh surface; "
-    "a lead is worked, never only read."
+    "recorded next discriminator (or record why it was not sent), then take the live-map handoff for each worked "
+    "lead's class, then map fresh surface; a lead is worked, never only read."
 )
 
 
-def collect_lead_backlog(*, program: str, vulnerability_class: str | None = None,
-                         root: Path | None = None, limit: int = 10) -> dict[str, Any]:
+def collect_lead_backlog(*, program: str, vulnerability_class: str | None = None, url: str | None = None,
+                         root: Path | None = None, family: str = "web_bounty", lane: str = "web",
+                         limit: int = 10) -> dict[str, Any]:
     """Ranked public leads the run works first. Reads MapStore only; never contacts a target."""
+    from urllib.parse import urlsplit
+
     from agents.leads import class_of, impact_of, open_leads
     from agents.map_store import MapStore
+    vuln_class = normalized(vulnerability_class) or ""
+    host = urlsplit(url).netloc.lower() if url else ""
     try:
-        store = MapStore(program, family="web_bounty", lane="web", root=root, create=False)
-        leads = open_leads(store, normalized(vulnerability_class) or "")
+        store = MapStore(program, family=family, lane=lane, root=root, create=False)
+        leads = open_leads(store, vuln_class)
+        if host:  # a focused goal works only the backlog that touches its named surface's host
+            leads = [entry for entry in leads if urlsplit(str(entry.get("url", ""))).netloc.lower() == host]
     except Exception as exc:  # the plan must still print when the lead store is unavailable
         return {"applicable": True, "total_open": 0, "shown": [], "limit": limit,
                 "unavailable": f"{type(exc).__name__}: {exc}"[:200]}
@@ -157,22 +164,26 @@ def collect_lead_backlog(*, program: str, vulnerability_class: str | None = None
         "applicable": True,
         "total_open": len(leads),
         "limit": limit,
+        "scope": {"class": vuln_class or "all", "host": host or "all", "family": family, "lane": lane},
         "shown": [
-            {"status": entry.get("status"), "class": class_of(entry), "impact": impact_of(entry),
-             "surface": entry.get("surface", ""), "title": entry.get("title", ""), "lead_id": entry.get("path", "")}
+            {"status": entry.get("status"), "class": class_of(entry, vuln_class), "impact": impact_of(entry),
+             "surface": entry.get("surface", ""), "url": entry.get("url", ""), "title": entry.get("title", ""),
+             "lead_id": entry.get("path", "")}
             for entry in leads[:limit]
         ],
-        "order": "active before candidate; impact high, medium, untagged, low",
+        "order": "active before candidate before needs_recheck; impact high, medium, untagged, low",
         "how_to_work": (
-            "Re-observe the surface on the live app, send the lead's recorded next discriminator, and give the "
-            "lead a /leads disposition before the run ends; bbh agents/leads.py search --program <program> --rank "
-            "prints the full ranked list."
+            "Re-observe the surface on the live app, send the lead's recorded next discriminator or record why it "
+            "was not sent, and give the lead a /leads disposition before the run ends; a needs_recheck lead is "
+            "operator-blocked: check its wake condition and reopen it only if the prerequisite is now met. "
+            "bbh agents/leads.py search --program <program> --rank prints the full ranked list."
         ),
     }
 
 
 def build_plan(*, program: str, objective: str, url: str | None = None, vulnerability_class: str | None = None,
-               lead_root: Path | None = None) -> dict[str, Any]:
+               lead_root: Path | None = None, lead_family: str = "web_bounty",
+               lead_lane: str = "web") -> dict[str, Any]:
     if not program.strip():
         raise ValueError("program is required")
     if not objective.strip():
@@ -195,7 +206,8 @@ def build_plan(*, program: str, objective: str, url: str | None = None, vulnerab
         "historical_material": "primary" if mode == "revalidation" else "targeted-after-fresh-observation",
         "lead_backlog_policy": LEAD_BACKLOG_POLICY.get(mode, "not-applicable"),
         "leads_backlog": (
-            collect_lead_backlog(program=program.strip(), vulnerability_class=vulnerability_class, root=lead_root)
+            collect_lead_backlog(program=program.strip(), vulnerability_class=vulnerability_class, url=url,
+                                 root=lead_root, family=lead_family, lane=lead_lane)
             if mode in LEAD_BACKLOG_POLICY else {"applicable": False, "total_open": 0, "shown": []}
         ),
         "opening_contract": opening_contract(mode),
@@ -214,7 +226,7 @@ def build_plan(*, program: str, objective: str, url: str | None = None, vulnerab
             "MapStore then answers target-specific facts, tested state, coverage, and durable constraints for that question.",
             "ResearchMap, Preview MCP, official source material, and independent web research provide cited mechanisms or technology understanding, not target facts.",
             "Before closing a plausible line with no next discriminator, use the research escalation appropriate to the observed technology or mechanism.",
-            "The ranked public lead backlog carried in this plan is the one exception to the query rule: it is read through /leads and worked by testing, never used in place of observation.",
+            *(["The ranked public lead backlog carried in this plan is the one exception to the query rule: it is worked through /leads by testing, never used in place of observation."] if mode in LEAD_BACKLOG_POLICY else []),
         ],
     }
 
@@ -231,7 +243,7 @@ def opening_contract(mode: str) -> list[str]:
         ],
         "focused-surface": [
             "Verify scope and map the named surface's normal workflow.",
-            "Work the plan's ranked leads for this class on the named surface first (re-observe, send the recorded next discriminator), then continue the workflow map.",
+            "Work the plan's ranked leads that touch the named surface first (re-observe, send the recorded next discriminator), then continue the workflow map; a backlog lead on another class or surface waits for a broad run.",
             "Identify input, transformations, consumers, and impact boundary.",
             "Use class methodology only after the current context is understood.",
         ],
@@ -243,6 +255,7 @@ def opening_contract(mode: str) -> list[str]:
         "continuation": [
             "Read the active Hunter Memory/attempt context and restate the missing chain edge.",
             "Preserve warm/hot continuity and choose a distinct next discriminator.",
+            "Once that chain closes or pauses, work the plan's ranked lead backlog (re-observe, send the recorded next discriminator) before fresh mapping.",
         ],
         "revalidation": [
             "Read prior evidence and current scope/policy before replaying.",
@@ -399,10 +412,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         command.add_argument("--url")
         command.add_argument("--class", dest="vulnerability_class")
         command.add_argument("--root", type=Path, help="Explicit shared root for the lead store, for isolated fixtures")
+        command.add_argument("--family", help="Worker storage family for the lead store (default web_bounty)")
+        command.add_argument("--lane", help="Worker storage lane for the lead store (default web)")
         if name == "init":
             command.add_argument("--run-dir", type=Path, required=True)
-            command.add_argument("--family", help="Bind this run to the worker storage family")
-            command.add_argument("--lane", help="Bind this run to the worker storage lane")
     checkpoint = subcommands.add_parser("checkpoint", help="Record a goal-parent Coverage continuation decision")
     checkpoint.add_argument("--run-dir", type=Path, required=True)
     checkpoint.add_argument("--family", required=True)
@@ -435,6 +448,8 @@ def main(argv: list[str] | None = None) -> int:
         url=args.url,
         vulnerability_class=args.vulnerability_class,
         lead_root=args.root,
+        lead_family=args.family or "web_bounty",
+        lead_lane=args.lane or "web",
     )
     if args.command == "init":
         path = initialize_run(plan, args.run_dir.expanduser().resolve(),

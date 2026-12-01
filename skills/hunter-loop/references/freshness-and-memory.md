@@ -22,8 +22,9 @@ meaningful lead, attach it to the handoff rather than substituting an old
 finding for current evidence.
 
 Goal and campaign starts are the one exception. The plan's ranked public lead
-backlog (`/leads`, `active` before `candidate`, impact tag high, medium, untagged,
-low) may open the run, and each lead earns its place by being tested: re-observe
-its surface on the live app, send its recorded next discriminator, disposition it.
-Reading leads instead of observing or testing is the drift this reference exists
-to stop; a tested lead is the opposite of that drift.
+backlog (`/leads`, `active` before `candidate` before `needs_recheck`, impact
+tag high, medium, untagged, low) may open the run, and each lead earns its place
+by being tested: re-observe its surface on the live app, send its recorded next
+discriminator or record why it was not sent, disposition it. Reading leads
+instead of observing or testing is the drift this reference exists to stop; a
+tested lead is the opposite of that drift.

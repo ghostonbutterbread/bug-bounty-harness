@@ -36,6 +36,7 @@ def test_hunter_loop_keeps_freshness_except_for_a_tested_backlog():
 
 
 def test_bunny_packets_carry_the_class_backlog_and_status_shows_it():
-    assert "put the class backlog in each hunter packet" in skill("bunny-collaborative")
+    assert "give each hunter packet the ranked class backlog" in skill("bunny-collaborative")
     assert "ranked leads for the packet's class" in reference("bunny/references/dispatch.md")
+    assert "leaves a backlog lead on another class or surface for a broad run" in reference("bunny/references/dispatch.md")
     assert "leads.py summary --program" in skill("status")

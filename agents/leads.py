@@ -29,37 +29,46 @@ def impact_of(entry: dict) -> str | None:
     return None
 
 
-def class_of(entry: dict) -> str:
-    """The vulnerability-class tag: the first tag that is neither `lead` nor an impact tag."""
-    for tag in entry.get("tags", []):
-        text = str(tag)
-        if text.lower() != "lead" and not text.lower().startswith("impact-"):
-            return text
-    return ""
+KNOWN_CLASSES = frozenset({
+    "access-control", "ai", "ai-security", "auth", "csrf", "dom-xss", "idor", "lfi", "race", "ssrf", "ssti",
+    "sqli", "xss", "ato", "account-takeover", "upload", "open-redirect", "redirect", "xxe", "cors", "rce",
+    "business-logic", "information-disclosure",
+})
+
+
+def class_of(entry: dict, vuln_class: str = "") -> str:
+    """The lead's class label. MapStore stores tags sorted, so the class filter wins when it
+    names a tag, then a known class tag, else every non-`lead`, non-impact tag is listed."""
+    tags = [str(tag) for tag in entry.get("tags", [])
+            if str(tag).lower() != "lead" and not str(tag).lower().startswith("impact-")]
+    if vuln_class and vuln_class in tags:
+        return vuln_class
+    known = [tag for tag in tags if tag in KNOWN_CLASSES]
+    return known[0] if known else ",".join(tags)
 
 
 def rank_key(entry: dict) -> tuple[int, int]:
     return (STATUS_RANK.get(entry.get("status", ""), 9), IMPACT_RANK[impact_of(entry)])
 
 
-def open_leads(store: MapStore, vuln_class: str = "") -> list[dict]:
-    """Open leads (active, candidate, needs_recheck) in goal-opening order."""
+def open_leads(store: MapStore, vuln_class: str = "", statuses: tuple[str, ...] | list[str] = OPEN_LEAD_STATUSES) -> list[dict]:
+    """Leads with the given statuses (open ones by default) in goal-opening order."""
     tags = ["lead"] + ([vuln_class] if vuln_class else [])
-    return sorted(store.query(tags=tags, statuses=list(OPEN_LEAD_STATUSES)), key=rank_key)
+    return sorted(store.query(tags=tags, statuses=list(statuses)), key=rank_key)
 
 
-def summary_lines(leads: list[dict]) -> list[str]:
+def summary_lines(leads: list[dict], vuln_class: str = "") -> list[str]:
     by_status: dict[str, int] = {}
     by_class: dict[str, int] = {}
     for lead in leads:
         by_status[lead.get("status", "")] = by_status.get(lead.get("status", ""), 0) + 1
-        label = class_of(lead) or "untagged"
+        label = class_of(lead, vuln_class) or "untagged"
         by_class[label] = by_class.get(label, 0) + 1
     parts = ", ".join(f"{name} {by_status.get(name, 0)}" for name in OPEN_LEAD_STATUSES)
     classes = ", ".join(f"{name} {count}" for name, count in sorted(by_class.items(), key=lambda item: (-item[1], item[0])))
     return [
         f"open leads: {len(leads)} ({parts})",
-        f"needs you: {by_status.get('needs_recheck', 0)}",
+        f"needs you (needs_recheck): {by_status.get('needs_recheck', 0)}",
         f"by class: {classes or 'none'}",
     ]
 
@@ -99,7 +108,7 @@ def parser() -> argparse.ArgumentParser:
     search = subs.add_parser("search", help="Search public leads")
     common(search); search.add_argument("--class", dest="vuln_class", default=""); search.add_argument("--status", default="active,candidate,needs_recheck")
     search.add_argument("--rank", action="store_true",
-                       help="List open leads in goal-opening order (active before candidate, impact high, medium, untagged, low) with an impact column")
+                       help="List leads in goal-opening order (active before candidate before needs_recheck; impact high, medium, untagged, low) with an impact column; --status still filters")
     summary = subs.add_parser("summary", help="Count open leads by status and class for /status")
     common(summary); summary.add_argument("--class", dest="vuln_class", default="")
     status = subs.add_parser("update-status", help="Update a lead lifecycle status")
@@ -122,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
             scope=args.scope, tags=tags, agent=args.agent, run_id=args.run_id, title=args.title, status=args.status)
         print(path.relative_to(store.maps_root).as_posix() if args.relative_id else path); return 0
     if args.command == "search":
-        leads = open_leads(store, args.vuln_class) if args.rank else \
+        leads = open_leads(store, args.vuln_class, args.status.split(",")) if args.rank else \
             store.query(tags=["lead"] + ([args.vuln_class] if args.vuln_class else []),
                         statuses=args.status.split(","))
         for lead in leads:
@@ -130,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{lead['status']}\t{lead.get('surface','')}\t{lead.get('title','')}\t{lead.get('path','')}{impact}")
         return 0
     if args.command == "summary":
-        for line in summary_lines(open_leads(store, args.vuln_class)):
+        for line in summary_lines(open_leads(store, args.vuln_class), args.vuln_class):
             print(line)
         return 0
     if args.status not in VALID_LEAD_STATUSES:

@@ -75,6 +75,9 @@ When pausing, hand off the IDs of material open leads and their remaining
 questions, next discriminators or prerequisites, and wake conditions. A packet
 budget, rotation, or time limit explains the pause, not a negative verdict; keep
 evidence in its owning store and do not imply all consumer paths were reviewed.
+Before the pause, the open leads' permitted discriminators are sent before any
+new mapping starts; the handoff carries only what the pause or a named
+prerequisite left untried.
 
 Record the parent decision in the explicit run artifact, after `init`:
 

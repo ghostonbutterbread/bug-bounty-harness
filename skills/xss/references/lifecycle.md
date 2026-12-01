@@ -54,8 +54,9 @@ hypothesis with that evidence.
 4. Return each branch to `reflected-xss`, `stored-xss`, or `dom-xss` with the
    concrete source, transform, consumer, and browser/raw evidence.
 
-Completion: every discovered consumer is either routed with its own packet,
-recorded as unreachable/unsafe to view, or given an exact next observation.
+Completion: every discovered consumer has a browser observation in this run, or
+a recorded scope/ownership/rate boundary with a wake condition; an unobserved
+consumer is routed with its own packet as open work, not as completion.
 
 ## Optional Sidecars
 

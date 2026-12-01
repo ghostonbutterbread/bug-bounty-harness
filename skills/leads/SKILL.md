@@ -113,15 +113,20 @@ the exact lead ID, remaining question, next discriminator or prerequisite, and
 wake condition in the handoff; keep its existing evidence linked. Scope a negative
 conclusion to the chain link, actor, action, consumer, and version actually
 observed as applicable. Unchecked siblings remain open questions, not proven
-safe. For the chain-closure decision, load `general-security-testing-policy`
+safe. For the chain-closure and live-first decisions, load `general-security-testing-policy`
 and its `references/testing-posture.md`.
 
 Every lead touched during a run receives a disposition:
 
 - **strengthened** — record new evidence and retain `active` or `candidate` as the MapStore lifecycle status;
-- **active/candidate** — still has a safe next action;
+- **active/candidate** — a safe next action remains. Leads do not choose the target,
+  but once a current observation selects a surface, its `active` leads with a
+  permitted discriminator are validated in this run before it is left; at run end
+  the card records why any was not sent (pause, a stronger lead tested instead, or
+  a named boundary), which puts it first in line when the surface is next opened;
 - **needs_recheck** — an explicit account, role, fixture, browser, artifact, or
-  environment prerequisite remains;
+  environment prerequisite remains after the remediation-first pass and is
+  operator-only (`blocker-first-analysis`, `account-testing-policy`);
 - **control-specific enforcement established** — record the demonstrated control in the fact body; do not apply a blanket lifecycle state to adjacent paths;
 - **stale** — the app, route, account state, or consumer changed;
 - **finding linked** — proof became a linked finding; retain the appropriate lifecycle status and evidence pointer;

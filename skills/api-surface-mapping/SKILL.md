@@ -236,11 +236,13 @@ Preserve source evidence and task-MITM replay evidence as separate records even
 when they describe the same operation. When the run discovers reusable scoped
 URLs, parameters, JavaScript URLs, hosts, or content paths, load
 `recon-corpus-write-policy` and promote through Recon Bus rather than appending
-them to this run. When a plausible distinct security angle appears, load
-`hypothesis-expansion-policy` and use `hypothesis-ledger`; create or update the
-sanitized `leads` projection when the observed fact leaves one bounded unresolved
-security question. Store only the resulting non-secret reference IDs/paths in
-the API-surface handoff.
+them to this run. When a plausible distinct security angle appears, run the one
+request that resolves the unresolved field (same fresh owned context, one
+variation) before the ledger entry unless it needs a class skill's technique,
+then load `hypothesis-expansion-policy` and use `hypothesis-ledger`; create or
+update the sanitized `leads` projection when the observed fact leaves one
+bounded unresolved security question, recording that result as its basis. Store
+only the resulting non-secret reference IDs/paths in the API-surface handoff.
 
 ## Bounded sub-agent work
 

@@ -262,7 +262,7 @@ Prefer these statuses:
 - `archived` for a clear dead end that should stay out of default lead queries.
 - `needs_recheck` for a low-impact surface with unresolved account, role,
   environment, or program-policy dependency.
-- `candidate` only when there is positive evidence that the surface can cross a
+- `candidate` only when live-observed evidence shows the surface can cross a
   meaningful boundary.
 
 ## Storage Layout

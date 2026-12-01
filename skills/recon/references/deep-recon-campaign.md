@@ -141,8 +141,10 @@ The parent/synthesizer, after all selected returns arrive:
 
 A campaign is complete when all selected workstreams have return records, every
 promoted artifact has provenance, rejected/duplicate/out-of-scope results are
-accounted for, and the parent has written `SUMMARY.md`. It is not complete just
-because every available provider was queried.
+accounted for, the parent has run the discriminating request for each surviving
+candidate that has a permitted one or recorded the operator-only prerequisite,
+and the parent has written `SUMMARY.md`. It is not complete just because every
+available provider was queried.
 
 ## Default First Campaign
 

@@ -132,7 +132,11 @@ A baseline/full plan contains these focused lanes:
 During collection, preserve concrete observed facts in MapStore and retain
 plausible questions in the Hypothesis Ledger with `recon` plus a specific
 surface tag and source/run evidence pointer. Neither is a finding and neither
-starts automatic testing. Scheduled fuzzing, parameter mining, and permitted
+starts automatic testing. A concrete lead found during live collection whose
+resolving request is low-rate, owned, in scope, and non-destructive is sent in
+this run (AI Policies `general-security-testing-policy`,
+`references/testing-posture.md`, *Live-first validation*); record the outcome,
+not the question. Scheduled fuzzing, parameter mining, and permitted
 service discovery remain a separate maintenance lane; full browser/docs
 collection is user-invoked. Documentation is retrieved later only for a
 concrete evidence-backed comparison question.
@@ -351,7 +355,8 @@ A full or delta pass ends with one compact, evidence-backed brief containing:
 - historical changes that remain current candidates versus retired/disappeared
   routes;
 - ranked surface clusters and target packets, each with source evidence,
-  rationale, already-covered work, and **one next owning skill**;
+  rationale, already-covered work, **one next owning skill**, and the result of
+  any resolving request already sent;
 - promoted MapStore facts, URL-ingest coverage state, and any quarantined
   evidence; and
 - explicit blockers, stop conditions, and the exact event that should trigger a
@@ -359,7 +364,9 @@ A full or delta pass ends with one compact, evidence-backed brief containing:
 
 Do not call recon complete when broad collection is still running, archive
 comparison was skipped without a policy/availability reason, raw provenance was
-not preserved, or no bounded next-lane packets were produced.
+not preserved, no bounded next-lane packets were produced, or a live-observed
+lead was parked without either its resolving request or a named operator-only
+prerequisite.
 
 ## Stop Conditions and Boundaries
 
@@ -367,7 +374,9 @@ Stop/ask before high-volume fuzzing, broad port scans not allowed by program
 rules, CAPTCHA/lockout escalation, testing third-party/archive-discovered hosts
 outside saved scope, non-owned data access, destructive actions, or use of new
 credentials. Recon output is surface evidence, not a confirmed finding and not
-a license to launch vulnerability testing.
+a license to launch vulnerability testing; that restriction covers high-volume,
+destructive, credential, and scope-expanding actions, not the single permitted
+resolving request described above.
 
 ## Program initializer handoff
 

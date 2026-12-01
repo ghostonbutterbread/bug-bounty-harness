@@ -87,4 +87,6 @@ next precursor, mapping observation, or research question
 
 Complete when every material application consumer family has either produced an
 RCE lead packet, been explicitly considered inapplicable with a reopening
-condition, or is recorded as an evidence gap.
+condition, or is recorded as an evidence gap. A consumer on an in-scope route
+with attacker control completes only with a sent permitted precursor or a named
+blocked prerequisite.

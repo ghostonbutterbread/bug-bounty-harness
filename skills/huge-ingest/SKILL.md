@@ -82,6 +82,9 @@ Specialists receive only one packet, one objective, and one stop condition.
    - Resolution checks controllability, request shape, auth/resource boundary,
      mutability, effect, replayability, and cleanup needs.
    - Promote only verified or clearly test-ready items into findings/handoffs.
+   - `test-ready` is not a terminal state: the parent dispatches the resolution
+     lane in the same run when manifest caps and scope permit, or records the
+     blocking prerequisite.
 
 6. **Merge**
    - Merge results into canonical ledgers, lead summaries, tested-state logs,

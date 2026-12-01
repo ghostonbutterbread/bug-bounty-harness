@@ -224,5 +224,6 @@ response-delta tools may report false positives or miss meaningful names.
 
 Confirm every discovered name with a controlled canary before building payloads
 on it: a tool's parameter claim is a lead, not evidence of an accepted input.
-Route candidate names into `parameter-mining` and the fuzzing lanes rather than
-keeping them in one run's notes.
+Send the canary on each discovered name in this run; route into
+`parameter-mining` and the fuzzing lanes only the names whose canary a named
+boundary blocks, rather than keeping them in one run's notes.

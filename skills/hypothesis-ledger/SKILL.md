@@ -6,7 +6,8 @@ description: "Capture agent-generated hypotheses privately, preserve their branc
 # Hypothesis Ledger
 
 Use during a hunt whenever an agent identifies a plausible, evidence-grounded
-idea that it will not immediately test. This is BBH's private-first continuation
+idea that it cannot test now because a boundary or a stronger selected branch
+keeps its discriminator from being sent. This is BBH's private-first continuation
 ledger; it is not MapStore and it is not a findings ledger. MapStore keeps
 observed facts; Bounty Notes keeps human decisions and handoffs; raw attempts
 stay in their scoped attempts artifact.
@@ -17,7 +18,9 @@ Before deepening one lead, preserve every distinct plausible angle as a private
 candidate. Each record should name the observed basis (via non-secret evidence
 pointer), proposed chain, surface/normalized URL when known, tags, next
 safe discriminator or concrete blocker, and wake condition. Do not discard an
-idea merely because it is not the current highest-information test.
+idea merely because it is not the current highest-information test. When the
+idea's next discriminator is a permitted live action on the current surface,
+send it first and capture the result; capture is the fallback.
 
 ## Core behavior
 
@@ -133,4 +136,6 @@ expected chains.
 
 A surface can be marked exhausted only after the owner receives the optional
 continuation count and consciously decides whether to review remaining private
-ideas. An agent is never required to clear every candidate before moving on.
+ideas. An agent is never required to clear every candidate before moving on, but
+a candidate with a permitted discriminator is tested at the next checkpoint
+before new mapping; capture does not retire it.

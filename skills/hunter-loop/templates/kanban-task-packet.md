@@ -76,7 +76,7 @@
 
 ## Required result
 
-- Verdict: `confirmed` | `interesting_signal` | `tested_no_signal` | `blocked` | `needs_followup`
+- Verdict: `confirmed` | `interesting_signal` | `tested_no_signal` | `blocked` | `needs_followup` — `interesting_signal` and `needs_followup` require the Attempt ID of the card's discriminating test or the named gate that stopped it
 - Fresh observations made:
 - What was tested and what changed:
 - Active hypothesis outcome; deferred/combined/disproved hypothesis updates:
@@ -85,4 +85,4 @@
 - Learned constraints / representative failed families:
 - MapStore proposal or stable fact written:
 - Bounty Notes/handoff needed:
-- One recommended next action or explicit reason to stop:
+- One recommended next action or explicit reason to stop (required for every verdict other than `confirmed`/`tested_no_signal`):

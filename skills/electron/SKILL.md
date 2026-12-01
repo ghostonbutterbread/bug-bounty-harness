@@ -73,6 +73,6 @@ bbh agents/electron_team.py --list-profiles
 ## Guardrails
 
 - Beta-only path; do not make it the default `zero_day_team` flow.
-- Static review by default. Do not run the app, attach debuggers, probe vendors, or mutate accounts unless separately authorized.
+- Static review is the entry step, not the end state. Do not run the app, attach debuggers, probe vendors, or mutate accounts unless separately authorized; end each source-backed lead with a live observation under `electron-live-testing-policy` or an approval ask naming the exact command.
 - Generic Electron hardening gaps are not findings without a reachable target-specific path and evidence.
 - Use normal BaseTeam ledgers/reports for concrete findings; use prepared prompts and notes for hypotheses.

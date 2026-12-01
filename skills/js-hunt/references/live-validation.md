@@ -78,9 +78,10 @@ Before the hunt ends, give every selected lead a disposition and update its
 - **needs_recheck**: set the card to `needs_recheck` and name the exact
   account, role, fixture, browser, or scope prerequisite (operator-only items
   surface through `/leads --needs-you`);
-- **active**: a safe next action remains but time or budget ran out; leave the
-  card `active` and record the next discriminator and wake condition. That is a
-  pause, not a negative.
+- **active**: the run paused after the open leads' permitted discriminators were
+  spent in rank order and a safe next action remains; leave the card `active`
+  and record which were sent, the next discriminator and wake condition. That is
+  a pause, not a negative.
 
 Report the count for each disposition. A lead left `active` or `needs_recheck`
 needs its specific reason. Unselected leads stay in the coverage section as not

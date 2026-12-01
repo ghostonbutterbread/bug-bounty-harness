@@ -151,7 +151,7 @@ def collect_lead_backlog(*, program: str, vulnerability_class: str | None = None
     from agents.leads import class_of, impact_of, open_leads
     from agents.map_store import MapStore
     vuln_class = normalized(vulnerability_class) or ""
-    host = urlsplit(url).netloc.lower() if url else ""
+    host = urlsplit(url if "://" in url else "//" + url).netloc.lower() if url else ""
     try:
         store = MapStore(program, family=family, lane=lane, root=root, create=False)
         leads = open_leads(store, vuln_class)
@@ -412,8 +412,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         command.add_argument("--url")
         command.add_argument("--class", dest="vulnerability_class")
         command.add_argument("--root", type=Path, help="Explicit shared root for the lead store, for isolated fixtures")
-        command.add_argument("--family", help="Worker storage family for the lead store (default web_bounty)")
-        command.add_argument("--lane", help="Worker storage lane for the lead store (default web)")
+        command.add_argument("--family", help="Lead-store family for the backlog (default web_bounty); on init, also binds the run to that family")
+        command.add_argument("--lane", help="Lead-store lane for the backlog (default web); on init, also binds the run to that lane")
         if name == "init":
             command.add_argument("--run-dir", type=Path, required=True)
     checkpoint = subcommands.add_parser("checkpoint", help="Record a goal-parent Coverage continuation decision")

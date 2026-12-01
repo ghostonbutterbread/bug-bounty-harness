@@ -75,6 +75,11 @@ def test_focused_goal_filters_backlog_to_its_class_and_host(tmp_path: Path) -> N
     assert [row["title"] for row in classless["leads_backlog"]["shown"]] == ["ssrf here"]
     assert any("another class or surface waits for a broad run" in step for step in classless["opening_contract"])
 
+    schemeless = goal.build_plan(program="example", objective="Look at preview",
+                                 url="app.example/preview", lead_root=tmp_path)
+    assert [row["title"] for row in schemeless["leads_backlog"]["shown"]] == ["ssrf here"]
+    assert schemeless["leads_backlog"]["scope"]["host"] == "app.example"
+
 
 def test_continuation_works_the_backlog_only_after_the_chain_closes(tmp_path: Path) -> None:
     _create_lead(tmp_path, "warm", "ssrf")

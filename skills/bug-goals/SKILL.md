@@ -163,7 +163,7 @@ consider whether a bounded mapper, knowledge, or verifier sidecar offers a
 concrete coordination advantage. It is optional and never requires delegation.
 Begin with scope, then the plan's ranked lead backlog: re-observe each lead's
 surface on the live app and send its recorded next discriminator, take the
-`live-map` handoff for the goal's class, and only then do fresh mapping for
+`live-map` handoff for each worked lead's class, and only then do fresh mapping for
 current surfaces and a chosen surface plus lens. The ranked backlog is the one
 historical input that may open the run, and only by being tested; beyond it, do
 not start from broad historical lead retrieval or assume a vulnerability class

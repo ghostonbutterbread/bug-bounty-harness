@@ -98,14 +98,15 @@ checkout-local interpreter.
 ## `goal_router.py`
 
 - **Purpose:** Classify an explicit `/goal` objective and create a small,
-  policy-neutral routing brief.
+  policy-neutral routing brief, including the close-to-bug gadgets and ranked
+  leads the run works first.
 - **Inputs:** Program, objective, and optional URL, class, mode, or run directory.
 - **Outputs:** JSON planning output or explicit run-state files.
 - **Mutates:** `init` writes only the declared run directory; no target traffic.
 - **Example:** `scripts/bbh scripts/goal_router.py plan --program example --objective "Find a new vulnerability"`
-- **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest tests/test_goal_router.py -q`
+- **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest tests/test_goal_router.py tests/test_close_gadget_opening.py -q`
 - **Owner/scope:** Bug Bounty Harness / goal routing mechanics.
-- **Last verified:** 2026-09-10.
+- **Last verified:** 2026-12-02.
 
 ## `preview_mcp.py`
 

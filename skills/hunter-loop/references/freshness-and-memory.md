@@ -27,4 +27,6 @@ tag high, medium, untagged, low) may open the run, and each lead earns its place
 by being tested: re-observe its surface on the live app, send its recorded next
 discriminator or record why it was not sent, disposition it. Reading leads
 instead of observing or testing is the drift this reference exists to stop; a
-tested lead is the opposite of that drift.
+tested lead is the opposite of that drift. The plan's `close_gadgets` come
+before the leads and earn their place the same way: re-observe the gadget, run
+its remaining link, and close it out.

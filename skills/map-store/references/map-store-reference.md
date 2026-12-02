@@ -115,6 +115,11 @@ the identity. If a correction changes the title or tags, archive the old entry
 with `update-status`, naming the new path in the reason. Marker tags
 (`close-to-bug`) change in place with `map_store.py tag --path <path>
 --add|--remove close-to-bug --reason "<why>"`; any other tag defines the fact.
+MapStore refuses `close-to-bug` on an entry without `gadget`, since the board
+and goal plans only list `gadget,close-to-bug`. Gadget-intent query lines end the
+title with `[close-to-bug]`. A goal plan's `close_gadgets` shows each tagged
+gadget's remaining link (the tag reason, else its `untried:` line) and
+`days_tagged`, and reports tagged non-gadgets as `not_gadget` drift.
 
 Use `archived` plus `impact-waiver`/`dead-end` tags when a surface is still
 searchable but should not be selected as an active hunt target without a named

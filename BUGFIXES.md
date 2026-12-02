@@ -595,3 +595,13 @@ without its successor. Behavior records keep the archived path in
 In a separate task, decide whether these consumers should resolve or surface
 `superseded_by` (for example a warning naming the current path), without
 rewriting stored IDs implicitly.
+
+## Proxy incident-capture test needs `TMPDIR` set
+
+**Location:** `tests/test_task_proxy_incident_capture.py` line 18
+(`tempfile.TemporaryDirectory(dir=os.environ['TMPDIR'])`).
+**Evidence:** `CapturePreflight::test_managed_capture_must_be_private_and_held_for_write`
+raises `KeyError: 'TMPDIR'` when the variable is unset; reproduced on beta e6de1b81
+during feat/close-to-bug-plan.
+**Impact:** the full suite reports a false failure on hosts without `TMPDIR`. Fix:
+use `tempfile.gettempdir()` or `os.environ.get('TMPDIR')`.

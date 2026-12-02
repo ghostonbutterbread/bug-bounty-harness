@@ -45,6 +45,12 @@ then takes the `live-map` handoff for each worked lead's class, then maps fresh
 surface. A lead is worked, never only read; each one taken from the backlog gets
 a `/leads` disposition before the run ends.
 
+Ahead of the leads the plan carries `close_gadgets`: gadgets tagged
+`close-to-bug` (one testable link from a finding), oldest tag first, filtered by
+class and host like the leads. Re-observe each, run its remaining link, and close
+it out before the run ends as its `how_to_work` says. `not_gadget` lists entries
+carrying the tag without `gadget`; rewrite them as gadgets or remove the tag.
+
 Use `init` only after choosing the approved run-artifact directory. It writes
 routing state only; durable target truth belongs in MapStore.
 For a coordinated run, resolve the worker storage first and bind the goal run
@@ -199,11 +205,12 @@ Trigger: generic objectives such as “find a vulnerability.”
 Load Hunter Loop as the parent cadence and `hunt-orchestration-policy` to
 consider whether a bounded mapper, knowledge, or verifier sidecar offers a
 concrete coordination advantage. It is optional and never requires delegation.
-Begin with scope, then the plan's ranked lead backlog: re-observe each lead's
-surface on the live app and send its recorded next discriminator, take the
-`live-map` handoff for each worked lead's class, and only then do fresh mapping for
-current surfaces and a chosen surface plus lens. The ranked backlog is the one
-historical input that may open the run, and only by being tested; beyond it, do
+Begin with scope and the plan's `close_gadgets`, then the plan's ranked lead
+backlog: re-observe each lead's surface on the live app and send its recorded
+next discriminator, take the `live-map` handoff for each worked lead's class,
+and only then do fresh mapping for current surfaces and a chosen surface plus
+lens. Those gadgets and the ranked backlog are the only historical input that
+may open the run, and only by being tested; beyond them, do
 not start from broad historical lead retrieval or assume a vulnerability class
 before current evidence justifies one. MapStore is available for a later
 targeted overlay, but do not query it until a concrete current surface and
@@ -229,8 +236,8 @@ done** rather than treating the family as exhaustion.
 Trigger: a named URL, feature, workflow, or vulnerability class.
 
 Map the normal workflow and exact input → transformation → consumer path. Work
-the plan's ranked leads on that host; a backlog lead on another class or host
-waits for a broad run. Use targeted MapStore facts only after a concrete
+the plan's `close_gadgets` and ranked leads on that host; one on another class
+or host waits for a broad run. Use targeted MapStore facts only after a concrete
 current surface/question exists, then load a relevant specialist skill. Do not
 launch broad recon or a multi-surface campaign unless the evidence requires it.
 

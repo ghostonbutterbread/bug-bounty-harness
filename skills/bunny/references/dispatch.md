@@ -62,7 +62,12 @@ workers or require a harness-specific monitoring adapter.
 Every hunter packet names the program's ranked leads for the packet's class
 (`bbh agents/leads.py search --program <program> --rank --class <class>`), best
 first; the hunter works those that touch its surface before fresh mapping there,
-and leaves a backlog lead on another class or surface for a broad run.
+and leaves a backlog lead on another class or surface for a broad run. The packet
+also names the program's `close-to-bug` gadgets (`bbh agents/map_store.py query
+--program <program> --family <family> --lane <lane> --tags gadget,close-to-bug
+--intent gadget`); the hunter works those on its class or surface before its
+leads, running each one's remaining link and clearing or keeping the tag as
+`map-store` says.
 
 A census or fingerprint stop rule (for example "edge 403 = unreachable, no
 retry") governs that census traffic only. A hunter packet that covers such a

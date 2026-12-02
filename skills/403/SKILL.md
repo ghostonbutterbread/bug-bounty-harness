@@ -53,9 +53,9 @@ Scope, rate, and the harm boundaries bound the work, not a request count.
 
 Promote only a reproducible change in authorization, route reachability, or
 protected behavior. A `200` alone is not a bypass: confirm the body is the
-protected resource, not a login page, shell, or error. Inside a privileged
-panel, capture the landing page or one read-only view, then ask before
-escalating (`live-testing-policy` boundary 6). State changes on verified owned
+protected resource, not a login page, shell, or error. Prove it with read-only
+views, then ask before escalating; where views would show other users' records,
+stop at the landing page or one view (`live-testing-policy` boundary 6). State changes on verified owned
 resources are allowed; load `skills/access-control/references/idor-postconditions.md` first.
 
 ## 4. Close or stop

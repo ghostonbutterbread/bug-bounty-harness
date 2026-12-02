@@ -28,4 +28,4 @@ Load `/headers` for deeper lane-specific guidance:
 
 ## Stop
 
-After a bypass into a privileged panel, capture the landing page or one read-only view, then ask Ryushe before escalating (`live-testing-policy` boundary 6); state changes on approved test-account resources are allowed.
+After a bypass, prove it with read-only views, then ask Ryushe before escalating; where views would show other users' records, stop at the landing page or one view (`live-testing-policy` boundary 6). State changes on approved test-account resources are allowed.

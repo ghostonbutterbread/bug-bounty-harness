@@ -86,7 +86,7 @@ narrative and handoff.
    callbacks, IDs, changed output sinks, auth context, state changes, blocked
    validations, or scanner summaries.
 4. Build a 2-4 item hypothesis queue from the signals.
-5. Choose the smallest next proof for the strongest hypothesis.
+5. Choose the next proof for the strongest hypothesis.
 6. Execute the safest observable probe first: dry-run, preview, owned object,
    fake canary, callback, or PortSwigger lab objective.
 7. Verify with evidence. Model claims are weak; prefer proxy requests,

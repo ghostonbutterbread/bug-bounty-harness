@@ -1,6 +1,6 @@
 ---
 name: error-mapper
-description: "Use when gently mapping parser, validation, SQL-like, template-like, path, and encoding error behavior for one URL or small route cluster with low-rate comparison probes."
+description: "Use when mapping parser, validation, SQL-like, template-like, path, and encoding error behavior for one URL or small route cluster with comparison probes at the program rate."
 ---
 
 # Error Mapper
@@ -47,7 +47,7 @@ Default character families:
 - path-ish: `../`, `%2e%2e%2f`
 - encoded/control-ish: `%00`, `%27`, `%22`
 
-Use the playbook to choose the smallest relevant subset. Do not spray every
+Use the playbook to choose the families relevant to each field. Do not spray every
 family into every field.
 
 ## Output

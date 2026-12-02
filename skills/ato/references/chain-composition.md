@@ -16,7 +16,7 @@ A chain can start from any observed piece and need not contain all of these. Do 
 
 1. State the **proved** piece and the exact missing edge in one sentence. Keep assumptions separate from observations. For example: “An owned bearer can change the primary recovery address; no victim-origin delivery or final login is shown.”
 2. Ask what must be true for the missing edge: required method and headers, origin and preflight, actual browser credential source, account/recipient/transaction binding, or the usable lifetime of a handed-off credential. Inspect the observed app path before selecting a technique. An authenticated command-line replay is not proof a foreign-origin browser can make that request.
-3. Select one plausible bridge with a smallest safe discriminator using owned identities. If it fails, record **which edge** failed and return to the remaining pieces; do not call the entire ATO surface exhausted or assert an alternative bridge exists. If no observed bridge remains, retain the primitive as a bounded lead and stop rather than inventing delivery.
+3. Select a plausible bridge and test it with owned identities. If it fails, record **which edge** failed and return to the remaining pieces; do not call the entire ATO surface exhausted or assert an alternative bridge exists. If no observed bridge remains, retain the primitive as a bounded lead and stop rather than inventing delivery.
 4. Follow the resulting authority through the final change or login only as far as needed for minimum safe proof. Revisit independent observed flows without repeatedly escalating a proven path.
 
 ## Conditional bridge questions and owners

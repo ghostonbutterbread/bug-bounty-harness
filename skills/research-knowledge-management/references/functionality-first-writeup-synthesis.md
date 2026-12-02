@@ -51,7 +51,7 @@ create a program-specific MapStore fact.
 
 For each selected feature cluster, give: evidenced recognition signal, actor
 and object boundary, one server-side invariant, plausible non-vulnerable
-explanation, next smallest authorized observation, and the existing specialist
+explanation, next authorized observation, and the existing specialist
 skill that owns testing. Do not assert a vendor-specific behavior on an
 unobserved target, prescribe a generic payload list, or use a research case as
 proof of present-day impact. For staff/public-visible forms or artifacts,

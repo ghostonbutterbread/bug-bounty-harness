@@ -218,7 +218,7 @@ a mounted consumer, or an XSS claim.
 At each checkpoint the coordinator selects a connected card for the same
 steward to characterize its first actual blocker, or assigns a bounded writer/
 consumer-reach experiment for a mapped card. Preserve unselected cards with
-an owner, not as tested: a card whose next experiment is permitted runs its smallest in-scope probe this segment, and only a card a boundary or recorded pause leaves untried waits on its wake condition. Once a card has
+an owner, not as tested: a card whose next experiment is permitted runs that in-scope experiment this segment, and only a card a boundary or recorded pause leaves untried waits on its wake condition. Once a card has
 an observed reusable fact and unresolved security question, use `/leads` for
 its public evidence-backed projection; the card is a campaign decision view,
 not another canonical store. A timed-out worker returns the same card and its
@@ -228,7 +228,7 @@ again before a new worker segment; no card automatically authorizes traffic.
 
 ## Negative-result challenge
 
-When a hunter proposes `coverage_exhausted` or “no vuln” on a warm surface without direct disproof of the relevant chain, retain that steward for **3–5 coordinator feedback turns** (or continue the remaining turns with its context-rotated successor, preserving the count). In **each** turn say: **“Hey, there’s a vulnerability here. Find it.”** Then ground the next direction in the latest evidence and ask for a *different* discriminator: actor, object, trust boundary, state transition, consumer, or other mechanism-distinct lens. Research the observed technology, documentation, patch history, or analogous mechanisms when that can yield a new test idea; try creative in-scope tricks rather than repeating a payload. Read the next checkpoint and adapt the next turn. Count feedback turns, not tests or requests; there is no payload cap or required positive result.
+When a hunter proposes `coverage_exhausted` or “no vuln” on a warm surface without direct disproof of the relevant chain (a high-value surface left at a 403, auth redirect, or edge refusal counts as warm until `/403`'s closure record exists), retain that steward for **3–5 coordinator feedback turns** (or continue the remaining turns with its context-rotated successor, preserving the count). In **each** turn say: **“Hey, there’s a vulnerability here. Find it.”** Then ground the next direction in the latest evidence and ask for a *different* discriminator: actor, object, trust boundary, state transition, consumer, or other mechanism-distinct lens. Research the observed technology, documentation, patch history, or analogous mechanisms when that can yield a new test idea; try creative in-scope tricks rather than repeating a payload. Read the next checkpoint and adapt the next turn. Count feedback turns, not tests or requests; there is no payload cap or required positive result.
 
 Keep the challenge terse: that sentence, then a short evidence-grounded
 pushback if useful. Do not append a motivational disclaimer or reassurance

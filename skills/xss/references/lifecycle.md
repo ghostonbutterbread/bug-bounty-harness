@@ -73,7 +73,8 @@ payload selection, and closure.
 
 ## Boundaries
 
-- Do not create staff-visible, public, non-owned, or hard-to-clean artifacts.
+- Do not create non-owned or hard-to-clean artifacts. Staff-facing and public
+  artifacts follow `live-testing-policy` harm boundaries.
 - Do not infer an executable sink from persistence alone.
 - Do not close the original vector merely because its first consumer is inert.
 - Preserve producer, consumer, transform, ownership, cleanup, and next-question

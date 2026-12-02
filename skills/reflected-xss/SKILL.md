@@ -8,8 +8,8 @@ description: Use when attacker-controlled input appears in the immediate HTTP re
 Use this lane when a marker reflects immediately in the response or rendered
 page.
 
-The goal is to identify the exact output context, break that context with the
-smallest useful payload, then mutate as needed until execution is proven or a
+The goal is to identify the exact output context, break that context with a
+context-breaking payload, then mutate as needed until execution is proven or a
 real boundary appears.
 
 ## Load First
@@ -148,8 +148,8 @@ the blocked proof step.
 - input is fully encoded in the tested browser context
 - no signal after representative context-specific mutations
 - WAF/rate pressure requires cooldown
-- next step would involve non-owned data, real users, staff-visible workflows,
-  or out-of-scope redirects
+- next step would involve non-owned data, real users, a repeat staff-facing
+  submission (`live-testing-policy`), or out-of-scope redirects
 
 ## Report
 

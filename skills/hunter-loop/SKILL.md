@@ -242,7 +242,7 @@ speculative, duplicated, or raw run state into MapStore.
 
 1. Scope/account gate -> cold-surface mapping -> structurally plausible or
    evidence-backed specialist cards.
-2. Each specialist runs the smallest in-scope discriminator for a viable angle
+2. Each specialist runs an in-scope discriminator for a viable angle
    on its leased surface before recording it, then preserves every distinct
    still-untested angle immediately in `/hypothesis-ledger` as a private
    candidate owned by its agent/run. When a candidate has a durable observed

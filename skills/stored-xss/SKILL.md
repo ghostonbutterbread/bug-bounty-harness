@@ -36,17 +36,17 @@ possible; do not drive real users to it, collect their data, or use a payload
 with disruptive non-owned viewer effects. Restore the payload after the final
 test and track the owned post under `public-artifacts` when applicable.
 
-Ask before staff/moderation/support/marketplace review, direct broadcasts or
-email/SMS/push to non-owned recipients, non-owned resources, or hard-to-clean
-state. Public visibility alone is not an approval gate.
+Staff/moderation/marketplace review follows `live-testing-policy` (one best
+test, at most twice; ask if it opens a real support ticket or sales lead). Ask
+before direct broadcasts or email/SMS/push to non-owned recipients, non-owned
+resources, or hard-to-clean state. Public visibility alone is not a gate.
 
-**Carve-out - inert blind canaries.** This approval gate is about payloads
-with visible or disruptive effects. An inert, attributed, correlated blind
-canary (silent beacon, disclosure prose in the body, correlation token in
-the record, no cookie/storage/DOM capture) in a staff-read intake is normal
-in-scope testing, not an approval-gated action: load `blind-xss` and follow
-its blast-radius rules. The gate still fully applies to anything visible,
-disruptive, or on a program that prohibits staff-facing testing.
+**Staff-read intakes take inert blind canaries.** The best test there is an
+inert, attributed, correlated blind canary (silent beacon, disclosure prose in
+the body, correlation token in the record, no cookie/storage/DOM capture):
+load `blind-xss` and follow its blast-radius rules. Visible or disruptive
+payloads stay on owned profiles and posts, and a program that prohibits
+staff-facing testing wins.
 
 ## Discovery Targets
 

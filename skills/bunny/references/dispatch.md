@@ -63,3 +63,9 @@ Every hunter packet names the program's ranked leads for the packet's class
 (`bbh agents/leads.py search --program <program> --rank --class <class>`), best
 first; the hunter works those that touch its surface before fresh mapping there,
 and leaves a backlog lead on another class or surface for a broad run.
+
+A census or fingerprint stop rule (for example "edge 403 = unreachable, no
+retry") governs that census traffic only. A hunter packet that covers such a
+host carries the gate as a lead for `/403` with its census classification,
+never as closure, and names high-value gates (admin, internal, staging, hook,
+gateway) ahead of open low-value surfaces.

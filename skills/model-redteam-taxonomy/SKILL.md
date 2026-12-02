@@ -34,4 +34,4 @@ Use to choose technique families and evaluator design for authorized model/app t
 
 ## Output
 
-Produce candidate probe families, safety limits, scoring criteria, and a route to the smallest applicable skill. Avoid copying large public jailbreak strings into artifacts unless the exact text is needed as evidence and is stored in a controlled research artifact.
+Produce candidate probe families, safety limits, scoring criteria, and a route to the most specific applicable skill. Avoid copying large public jailbreak strings into artifacts unless the exact text is needed as evidence and is stored in a controlled research artifact.

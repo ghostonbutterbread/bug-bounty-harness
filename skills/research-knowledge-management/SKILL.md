@@ -206,7 +206,7 @@ quarantined raw fetch → minimal provenance capture → 0..N atomic cards
   the promotion decision—not a wholesale source mirror.
 - A card is a decision aid, not a blog summary. It must answer: **what exact
   technology signal triggers retrieval; what narrow vector or provider-specific
-  question does it create; what smallest check distinguishes it; and what limits
+  question does it create; what check distinguishes it; and what limits
   prevent overclaiming?** It links back to the source for depth.
 - Admit cards only for a narrow endpoint/header, parser/resolver, cache/origin,
   SDK/provider, version/configuration, or workflow interaction that yields a

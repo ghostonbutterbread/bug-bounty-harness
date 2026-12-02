@@ -10,7 +10,7 @@ Use when an agent sees an error response and needs to decide whether to investig
 This is a RAG-style decision skill. It does not authorize broader testing by itself.
 Its route list is a set of likely next moves, not an exhaustive policy table. If no
 listed route fits, classify the ambiguity, preserve the evidence, and choose the
-smallest safe next step under the current goal.
+next step that answers the open question under the current goal.
 
 ## Load Order
 

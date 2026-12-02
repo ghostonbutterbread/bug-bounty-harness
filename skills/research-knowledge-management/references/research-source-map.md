@@ -139,8 +139,8 @@ validated and later consumed, where assumptions might differ, and whether
 timing, roles, ownership, or lifecycle add a distinct branch. There is no fixed idea cap;
 prioritize distinct, evidence-grounded mechanisms over cosmetic variations.
 Separate target facts and source-reported claims from the proposed chain. For a
-selected hypothesis, name prerequisites, an alternative explanation, and a
-smallest authorized discriminator. A new combination is a hypothesis—not a
+selected hypothesis, name prerequisites, an alternative explanation, and an
+authorized discriminator. A new combination is a hypothesis—not a
 finding, proof of target behavior, or a claim of global novelty. Test through
 the existing specialist and live-policy owners; retain ideas and observations in
 their established private and target-specific stores.
@@ -149,7 +149,7 @@ Example: an observed PDF export suggests a source-to-renderer question.
 MapStore may show known consumers; ResearchMap may provide a portable rendering
 mechanism; HexBrain or Preview can find analogous public cases; upstream
 renderer documentation and source identify applicable prerequisites; the
-specialist skill designs the smallest permitted discriminator. Any of these
+specialist skill designs the permitted discriminator. Any of these
 can be consulted when it actually answers the question—do not force every
 source into every hunt. Existing policy still owns research and closure gates.
 

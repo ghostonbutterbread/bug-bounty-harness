@@ -20,9 +20,9 @@ owned-render-point loop in `stored-xss` applies here.
 - `account-testing-policy` when the submission needs an owned account
 - `public-forums` when the artifact is publicly visible
 
-`program-testing-policy` remains authoritative on scope, rate, and per-program
-staff-testing prohibitions. Several programs prohibit staff-facing testing
-outright; nothing in this lane overrides that check.
+`program-testing-policy` decides scope, rate, and per-program staff-testing
+prohibitions; nothing here overrides one. Otherwise `live-testing-policy` allows
+staff-facing tests; ask first if one opens a real support ticket or sales lead.
 
 ## Trigger
 
@@ -182,8 +182,8 @@ Name the risk and bound the action; do not gate on importance.
   the ticket/case ID and the withdrawal or closure path at submission time.
   If the program provides no withdrawal mechanism, that is a fact to record,
   not a reason to skip - but it raises the bar on keeping the payload silent.
-- **Volume.** One submission per distinct surface. Iterating payload families
-  through a live support queue is a denial-of-service on human attention.
+- **Volume.** One best payload per surface, sent once or at most twice (the
+  acceptance probe counts); iterating families through a staff queue is spam.
 
 ## Deferred Lifecycle
 

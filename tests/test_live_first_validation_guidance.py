@@ -24,7 +24,7 @@ def test_leads_are_validated_before_a_selected_surface_is_left():
 
 def test_specialists_test_before_recording_and_warm_chains_probe_before_pivoting():
     text = skill("hunter-loop")
-    assert "runs the smallest in-scope discriminator for a viable angle" in text
+    assert "runs an in-scope discriminator for a viable angle" in text
     assert "send the next discriminating probe on the same vector before pivoting" in text
     assert "permitted discriminator on the current surface is validated in this run" in text
 

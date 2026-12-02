@@ -122,7 +122,7 @@ ffuf -u 'https://target.com/api/search?FUZZ=test' \
 1. Complete the required preflight reads in shared state order.
 2. Read `prompts/fuzz-playbook.md`.
 3. For tailored or multi-list campaigns, load `/use-wordlists`.
-4. Run `ffuf` with the smallest wordlist set that answers the current question.
+4. Run `ffuf` with the wordlist set that answers the current question, at the program rate.
 5. Record the URL pattern, date, wordlists, output path, and outcome in fuzz history.
 6. Promote only interesting hits into the findings workflow.
 7. Write findings to `agent_shared/findings/fuzz/findings.md`.

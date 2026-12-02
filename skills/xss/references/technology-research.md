@@ -41,7 +41,7 @@ Return only a compact packet to the parent XSS agent:
 observed fingerprint
 source/citation and narrow portable mechanism
 preconditions and reasons it may not apply
-smallest discriminating check
+discriminating check
 what it changed in the candidate queue
 ```
 
@@ -53,7 +53,7 @@ facts.
 
 During active research, promote a reusable, source-cited mechanism as one
 focused `source-reported` ResearchMap card after the admission review. The card
-must identify its recognition signal, mechanism, smallest check, and caveats.
+must identify its recognition signal, mechanism, discriminating check, and caveats.
 Do not create a card merely because a source is interesting; preserve target
 facts in MapStore and current-run ideas in the Hypothesis Ledger instead.
 

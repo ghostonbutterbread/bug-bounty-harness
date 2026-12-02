@@ -319,6 +319,19 @@ def _entry_tags(entry: dict) -> set[str]:
 MARKER_TAGS = frozenset({"close-to-bug"})
 
 
+def _require_gadget_for_markers(tags: set[str]) -> None:
+    """close-to-bug says how near a gadget is to a finding, so it needs the gadget tag.
+
+    The board and goal plans list ``gadget,close-to-bug``; a marker on any other
+    entry is invisible to both.
+    """
+    if "close-to-bug" in tags and "gadget" not in tags:
+        raise ValueError(
+            "close-to-bug marks a gadget: write the entry with the gadget tag, its Capability "
+            "block and promotion record, or leave close-to-bug off"
+        )
+
+
 def _title_key(title: str) -> str:
     """Compare titles by case and whitespace only (Unicode-aware).
 
@@ -980,6 +993,7 @@ class MapStore:
             raise ValueError(f"Invalid scope: {scope!r}. Use: {VALID_SCOPES}")
 
         tags = tags or []
+        _require_gadget_for_markers({slugify(tag) for tag in tags if tag})
         crossfamily = crossfamily or []
         behaviors = self._behavior_ids(behaviors or [])
         status = normalize_status(status)
@@ -1313,6 +1327,8 @@ class MapStore:
             added, removed = sorted(after - before), sorted(before - after)
             if not added and not removed:
                 return match
+            if added:
+                _require_gadget_for_markers(after)
             timestamp = iso_now()
             match["tags"] = sorted(after)
             history = match.get("tag_history")
@@ -2048,9 +2064,10 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
             for obs in summary["observations"][:display_limit]:
                 labels = ", ".join(obs.get("tested_for", [])) or "unclassified"
                 successor = f" | superseded by {obs['superseded_by']}" if obs.get("superseded_by") else ""
+                close = " [close-to-bug]" if "close-to-bug" in {slugify(t) for t in obs.get("tags", [])} else ""
                 print(
                     f"- {obs.get('status')} | {labels} | "
-                    f"{obs.get('title')} | {obs.get('path')}{successor}"
+                    f"{obs.get('title')}{close} | {obs.get('path')}{successor}"
                 )
             if intent == GADGET_INTENT and (has_more or len(summary["observations"]) > display_limit):
                 print("(more matches; narrow filters or raise --limit)")

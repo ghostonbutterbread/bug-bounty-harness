@@ -385,12 +385,14 @@ so the operator can see what would make it submittable:
 ```
 
 Tag a confirmed gadget `close-to-bug` when that record leaves exactly one link
-to a submittable finding, and its live test needs only access we can get
-ourselves (owned accounts, public signup) or a gadget already in MapStore.
-Ryushe filters on it to choose what to push on. It is a marker: set or clear
-it in place, with the remaining link as the reason, and remove it when that
-test comes back negative or the finding is recorded. A titled re-write keeps
-it only if `--tags` includes it again.
+to a submittable finding, its live test needs only access we can get ourselves
+(owned accounts, public signup) or a gadget already in MapStore, and that test
+has not run yet (`impact-escalation` runs it when it can). Goal plans and Bunny
+packets list these gadgets first; the board filters on them. MapStore refuses
+the tag on an entry without `gadget`. It is a marker: set or clear it in place,
+with the remaining link as the reason, and remove it when that test comes back
+negative or the finding is recorded. A titled re-write keeps it only if
+`--tags` includes it again, so updating the promotion record clears it.
 
 ```bash
 bbh agents/map_store.py tag --program <program> --family web_bounty --lane web --path <path> --add close-to-bug --reason "<remaining link and its test>"

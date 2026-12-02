@@ -53,7 +53,7 @@ def test_plan_carries_ranked_open_leads_and_works_them_first(tmp_path: Path) -> 
     assert backlog["shown"][-1]["impact"] == "high" and backlog["shown"][-1]["status"] == "needs_recheck"
     assert backlog["order"] == "active before candidate before needs_recheck; impact high, medium, untagged, low"
     assert "needs_recheck lead is operator-blocked" in backlog["how_to_work"]
-    assert plan["opening_contract"][1] == goal.LEAD_BACKLOG_STEP
+    assert plan["opening_contract"][2] == goal.LEAD_BACKLOG_STEP  # after the close-to-bug gadget step
     assert plan["opening_contract"][-1].endswith("incomplete mapping is not a reason to interrupt it.")
     assert any("worked through /leads by testing" in line for line in plan["research_contract"])
 
@@ -87,7 +87,8 @@ def test_continuation_works_the_backlog_only_after_the_chain_closes(tmp_path: Pa
     assert plan["lead_backlog_policy"] == "ranked-leads-worked-first"
     steps = plan["opening_contract"]
     assert steps[1].startswith("Preserve warm/hot continuity")
-    assert steps[2].startswith("Once that chain closes or pauses, work the plan's ranked lead backlog")
+    assert steps[2].startswith("Once that chain closes or pauses, work the plan's close-to-bug gadgets")
+    assert "and then its ranked lead backlog" in steps[2]
 
 
 def test_plan_without_a_lead_store_still_prints_and_other_modes_carry_no_exception(tmp_path: Path) -> None:

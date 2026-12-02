@@ -181,6 +181,98 @@ def collect_lead_backlog(*, program: str, vulnerability_class: str | None = None
     }
 
 
+CLOSE_TAG = "close-to-bug"
+CLOSE_GADGET_STEP = (
+    "Work the plan's close-to-bug gadgets first, before the lead backlog: re-observe each on the live app, run "
+    "its remaining link's test, and close it out as close_gadgets.how_to_work says before the run ends."
+)
+UNTRIED_LINE = re.compile(r"^\s*-\s*untried:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+
+
+def _close_tag_event(entry: dict[str, Any]) -> dict[str, Any]:
+    """The latest in-place change that added close-to-bug; empty when it was set by a write."""
+    for event in reversed(entry.get("tag_history") or []):
+        if isinstance(event, dict) and CLOSE_TAG in (event.get("added") or []):
+            return event
+    return {}
+
+
+def _days_since(stamp: str) -> int | None:
+    try:
+        then = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+    return max(0, (datetime.now(timezone.utc) - then).days)
+
+
+def collect_close_gadgets(*, program: str, vulnerability_class: str | None = None, url: str | None = None,
+                          root: Path | None = None, family: str = "web_bounty", lane: str = "web",
+                          limit: int = 10) -> dict[str, Any]:
+    """Gadgets tagged close-to-bug, oldest tag first. Reads MapStore only; never contacts a target.
+
+    A focused goal keeps those filed under its class (MapStore surface or a tag) or on its host,
+    like the lead backlog. Entries carrying the tag without ``gadget`` are listed as drift.
+    """
+    from urllib.parse import urlsplit
+
+    from agents.map_store import MapStore
+    vuln_class = normalized(vulnerability_class) or ""
+    host = urlsplit(url if "://" in url else "//" + url).netloc.lower() if url else ""
+    try:
+        store = MapStore(program, family=family, lane=lane, root=root, create=False)
+        tagged = store.query(tags=[CLOSE_TAG])
+    except Exception as exc:  # the plan must still print when MapStore is unavailable
+        return {"applicable": True, "total": 0, "shown": [], "not_gadget": [], "limit": limit,
+                "unavailable": f"{type(exc).__name__}: {exc}"[:200]}
+
+    def tags_of(entry: dict[str, Any]) -> set[str]:
+        return {normalized(str(tag)) for tag in entry.get("tags", [])}
+
+    if vuln_class:
+        tagged = [e for e in tagged if vuln_class == normalized(e.get("surface")) or vuln_class in tags_of(e)]
+    if host:
+        tagged = [e for e in tagged if urlsplit(str(e.get("url", ""))).netloc.lower() == host]
+
+    rows = []
+    for entry in tagged:
+        if "gadget" not in tags_of(entry):
+            continue
+        event = _close_tag_event(entry)
+        tagged_at = str(event.get("timestamp") or entry.get("timestamp") or "")
+        remaining = str(event.get("reason") or "")
+        if not remaining:
+            match = UNTRIED_LINE.search(store.read_obs(str(entry.get("path", ""))) or "")
+            remaining = match.group(1).strip() if match else ""
+        rows.append({
+            "class": entry.get("surface", ""), "status": entry.get("status", ""), "url": entry.get("url", ""),
+            "title": entry.get("title", ""), "gadget_path": entry.get("path", ""), "tagged_at": tagged_at,
+            "days_tagged": _days_since(tagged_at), "remaining_link": remaining[:400],
+        })
+    rows.sort(key=lambda row: row["tagged_at"])
+    return {
+        "applicable": True,
+        "total": len(rows),
+        "limit": limit,
+        "scope": {"class": vuln_class or "all", "host": host or "all", "family": family, "lane": lane},
+        "shown": rows[:limit],
+        "order": "oldest tag first",
+        "not_gadget": [
+            {"path": e.get("path", ""), "title": e.get("title", "")}
+            for e in tagged if "gadget" not in tags_of(e)
+        ],
+        "how_to_work": (
+            "Work these before the lead backlog. Re-observe the gadget on the live app first; if it no longer "
+            "reproduces, mark it needs_recheck (map_store.py update-status) with what changed and remove the tag. "
+            "Then run the remaining link's test. Negative: rewrite the gadget's promotion record with the result; "
+            "the rewrite drops the tag unless you pass it again. Positive: get it verified and record the finding, "
+            "then remove the tag (map_store.py tag --remove close-to-bug). Not runnable this run: leave the tag and "
+            "say why in the handoff. No remaining link recorded: read the gadget and write its promotion record first. "
+            "A not_gadget entry carries the tag without the gadget tag, so the board skips it: rewrite it as a gadget "
+            "or remove the tag."
+        ),
+    }
+
+
 def build_plan(*, program: str, objective: str, url: str | None = None, vulnerability_class: str | None = None,
                lead_root: Path | None = None, lead_family: str = "web_bounty",
                lead_lane: str = "web") -> dict[str, Any]:
@@ -205,6 +297,11 @@ def build_plan(*, program: str, objective: str, url: str | None = None, vulnerab
         "run_artifact_kind": artifact_kind,
         "historical_material": "primary" if mode == "revalidation" else "targeted-after-fresh-observation",
         "lead_backlog_policy": LEAD_BACKLOG_POLICY.get(mode, "not-applicable"),
+        "close_gadgets": (
+            collect_close_gadgets(program=program.strip(), vulnerability_class=vulnerability_class, url=url,
+                                  root=lead_root, family=lead_family, lane=lead_lane)
+            if mode in LEAD_BACKLOG_POLICY else {"applicable": False, "total": 0, "shown": [], "not_gadget": []}
+        ),
         "leads_backlog": (
             collect_lead_backlog(program=program.strip(), vulnerability_class=vulnerability_class, url=url,
                                  root=lead_root, family=lead_family, lane=lead_lane)
@@ -226,7 +323,7 @@ def build_plan(*, program: str, objective: str, url: str | None = None, vulnerab
             "MapStore then answers target-specific facts, tested state, coverage, and durable constraints for that question.",
             "ResearchMap, Preview MCP, official source material, and independent web research provide cited mechanisms or technology understanding, not target facts.",
             "Before closing a plausible line with no next discriminator, use the research escalation appropriate to the observed technology or mechanism.",
-            *(["The ranked public lead backlog carried in this plan is the one exception to the query rule: it is worked through /leads by testing, never used in place of observation."] if mode in LEAD_BACKLOG_POLICY else []),
+            *(["The close-to-bug gadgets and ranked public lead backlog carried in this plan are the one exception to the query rule: a gadget is worked by testing its remaining link, a lead is worked through /leads by testing, and neither is used in place of observation."] if mode in LEAD_BACKLOG_POLICY else []),
         ],
     }
 
@@ -235,6 +332,7 @@ def opening_contract(mode: str) -> list[str]:
     contracts = {
         "broad-program": [
             "Verify scope and account context.",
+            CLOSE_GADGET_STEP,
             LEAD_BACKLOG_STEP,
             "Perform enough cold recon/live mapping to name meaningful current surfaces and collect fresh observations.",
             "Select one surface plus lens before specialist depth.",
@@ -243,7 +341,7 @@ def opening_contract(mode: str) -> list[str]:
         ],
         "focused-surface": [
             "Verify scope and map the named surface's normal workflow.",
-            "Work the plan's ranked leads that touch the named surface first (re-observe, send the recorded next discriminator), then continue the workflow map; a backlog lead on another class or surface waits for a broad run.",
+            "Work the plan's close-to-bug gadgets and ranked leads that touch the named surface first, gadgets before leads (re-observe, run the gadget's remaining link or send the lead's recorded next discriminator), then continue the workflow map; a gadget or lead on another class or surface waits for a broad run.",
             "Identify input, transformations, consumers, and impact boundary.",
             "Use class methodology only after the current context is understood.",
         ],
@@ -255,7 +353,7 @@ def opening_contract(mode: str) -> list[str]:
         "continuation": [
             "Read the active Hunter Memory/attempt context and restate the missing chain edge.",
             "Preserve warm/hot continuity and choose a distinct next discriminator.",
-            "Once that chain closes or pauses, work the plan's ranked lead backlog (re-observe, send the recorded next discriminator) before fresh mapping.",
+            "Once that chain closes or pauses, work the plan's close-to-bug gadgets (re-observe, run the remaining link) and then its ranked lead backlog (re-observe, send the recorded next discriminator) before fresh mapping.",
         ],
         "revalidation": [
             "Read prior evidence and current scope/policy before replaying.",

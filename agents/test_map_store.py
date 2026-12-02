@@ -1265,6 +1265,31 @@ class TestMapStore:
                                  cwd=Path(__file__).resolve().parents[1], text=True, capture_output=True)
         assert refused.returncode != 0 and "titled re-write" in refused.stderr
 
+    def test_close_to_bug_requires_the_gadget_tag(self, store: MapStore):
+        store.init()
+        with pytest.raises(ValueError, match="close-to-bug marks a gadget"):
+            store.write(url="https://app.com/a", surface="ato", title="note", tags=["2fa", "close-to-bug"], body="x\n")
+        rel = self._rel(store, store.write(url="https://app.com/a", surface="ato", title="note", tags=["2fa"], body="x\n"))
+        with pytest.raises(ValueError, match="close-to-bug marks a gadget"):
+            store.update_marker_tags(path=rel, add=["close-to-bug"], reason="one link left")
+        # An entry tagged before this rule can still have the marker removed.
+        entries = store._read_index()
+        entries[0]["tags"] = ["2fa", "close-to-bug"]
+        store._write_index(entries)
+        entry = store.update_marker_tags(path=rel, remove=["close-to-bug"], reason="not a gadget")
+        assert entry["tags"] == ["2fa"]
+
+    def test_gadget_query_marks_close_to_bug(self, store: MapStore):
+        store.init()
+        rel = self._rel(store, self._gadget(store, tags=["gadget", "cors", "close-to-bug"]))
+        done = subprocess.run(
+            [sys.executable, "agents/map_store.py", "query", "--program", "testprog",
+             "--root", str(store._layout.base_root), "--tags", "gadget", "--intent", "gadget"],
+            cwd=Path(__file__).resolve().parents[1], text=True, capture_output=True,
+        )
+        assert done.returncode == 0, done.stderr
+        assert f"token read from sibling origin [close-to-bug] | {rel}" in done.stdout
+
     def test_identity_ignores_case_whitespace_and_tag_order(self, store: MapStore):
         store.init()
         first = store.write(

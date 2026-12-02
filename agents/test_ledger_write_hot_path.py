@@ -66,7 +66,7 @@ class _LaneCase(unittest.TestCase):
         note = self.tmp / f"note-{line}.md"
         note.write_text(
             f"Title: {title}\nClass: idor\nFile: smali/C1.smali:{line}\n"
-            "Description: Owned synthetic fixture.\n",
+            "Description: Owned synthetic fixture.\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n",
             encoding="utf-8",
         )
         rc, out, err = self.run_main("--source-root", str(self.source), "--from-file", str(note))

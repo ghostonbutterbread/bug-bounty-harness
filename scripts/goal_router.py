@@ -27,7 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from agents.surface_coverage import SurfaceCoverageStore, _plain
+from agents.surface_coverage import SurfaceCoverageStore, _plain, _prose
 
 
 MODES = {
@@ -353,9 +353,9 @@ def record_checkpoint(
         raise ValueError("bounded-stop must not hide other hosts behind a host filter")
     if decision == "bounded-stop" and not goal_class and class_name:
         raise ValueError("broad goal bounded-stop must not hide other classes behind a class filter")
-    reason = _plain(reason, "reason", required=True)
-    next_step = _plain(next_step, "next_step", required=True)
-    remaining = [_plain(item, "remaining", required=True) for item in (remaining or [])]
+    reason = _prose(reason, "reason", required=True)
+    next_step = _prose(next_step, "next_step", required=True)
+    remaining = [_prose(item, "remaining", required=True) for item in (remaining or [])]
     inventory_refs = [_plain(item, "inventory_ref", required=True) for item in (inventory_refs or [])]
     if decision == "bounded-stop" and not (remaining or inventory_refs):
         raise ValueError("bounded-stop requires remaining unknowns or a checked inventory reference")

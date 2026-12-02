@@ -23,7 +23,7 @@ class AtomicManualWatch(unittest.TestCase):
         self.hunter = ManualHunter('synthetic_watch', lane='apk', storage_root=self.root / 'storage',
                                    source_root=self.root)
         self.note = self.hunter.drop_dir / 'finding.md'
-        self.note.write_text('Title: Watch fixture\nClass: xss\nFile: src/app.js\nDescription: Synthetic.\n')
+        self.note.write_text('Title: Watch fixture\nClass: xss\nFile: src/app.js\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nDescription: Synthetic.\n')
         self.ledger = self.hunter.storage.ledgers_root / 'ledger.json'
 
     def rows(self):

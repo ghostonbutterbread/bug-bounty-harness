@@ -8,25 +8,30 @@ Add your own manual security findings to the Ghost pipeline.
 
 ## Evidence gate before ingest
 
-Before any ingest, the finding must pass the claim-time classification gate:
-name the protected resource or capability obtained and the observation that
-demonstrates it; a status code or error string alone is a signal, not a
-finding — label it Informational and keep testing. For ambiguous logic,
-compare the observed behavior with the normal flow and a plausible benign
-explanation before asserting the claimed boundary. If unresolved, keep testing
-it as a hypothesis or lead; ingest any independently demonstrated exploit
-promptly. When the finding passes, apply `impact-fit-policy` to state the demonstrated capability and observation and ingest it promptly. Then load `impact-escalation` and its available matching class overlay for material application-specific chains; this follow-up does not delay capture. Reconcile independently verified impact with the same FID and populate its create-only `EVIDENCE.md` scaffold with actual proof and references.
+Ingest only an exploit, not a prerequisite. A CONFIRMED note must carry three
+fields, and ingest refuses it without them:
+
+- `Attacker gets:` the protected resource or capability obtained.
+- `Attacker needs:` what they must already have or make the victim do.
+- `Proof:` the observation that shows they got it.
+
+If the attacker cannot reach that outcome on their own yet (a needed secret,
+ID, or victim action is not obtainable), it is a primitive: write it as a
+`/map-store` gadget with its Capability block, and hunt for the missing piece.
+A status code or error string alone is a signal, not a finding. For ambiguous
+logic, compare the observed behavior with the normal flow and a plausible
+benign explanation before asserting the claimed boundary. When the finding
+passes, apply `impact-fit-policy` to state the demonstrated capability and ingest it promptly. Then load `impact-escalation` and its available matching class overlay for material application-specific chains; this follow-up does not delay capture. Reconcile independently verified impact with the same FID and populate its create-only `EVIDENCE.md` scaffold with actual proof and references.
 
 When that evidence is populated, load `bunny-report-and-triage` directly. It is the submission writer and produces the one FID-named report; load it again before any later edit to that report. Any PoC, including an inline `curl`, also loads `triager-first-poc-authoring` and `poc-tooling-policy` in the same package; finish the report and PoC together, and keep inline proof in the report. A scaffold alone is not proof. If only the ledger entry can be produced now, note `evidence: pending` and reconcile the evidence before calling a report ready. Do not substitute `REPORT.md` or `SUBMISSION.md`; do not delete or replace those files in older packets. Register the reviewed Bunny report path through `agents/finding_report.py` only after the final file exists; registration never marks it submitted.
 
-The named capability and observation feed the note's `Impact` and
-`Severity Rationale` fields; a rationale without a demonstrated capability
-behind it does not pass the gate.
+`Attacker gets` and `Proof` also feed the `Severity Rationale`; a rationale
+without a demonstrated capability behind it does not pass the gate.
 
 If the item fails the gate, it does not go in the ledger. Before routing an
-untested continuation, attempt its smallest in-scope discriminator in this run.
-Route it to its proper store instead: reusable app/endpoint/auth/defense facts and
-vulnerability leads to `/map-store`; untested continuations and private
+untested continuation, send its next in-scope discriminator in this run.
+Route it to its proper store instead: primitives (gadgets), reusable
+app/endpoint/auth/defense facts and vulnerability leads to `/map-store`; untested continuations and private
 hypotheses to `/hypothesis-ledger`; a reusable fact plus one bounded
 unresolved question to `/leads`, each with that Attempt pointer or the named
 prerequisite that blocked the attempt. Nothing fails silently — say which store
@@ -47,14 +52,17 @@ Use `--lane api` for an API surface, or `--lane apk|exe|mac` for binary work. `-
 
 ## `--from-file` note format
 
-Write a markdown/text note with an explicit `File:` and `Description:`. `File:` identifies the affected file or route; `Description:` states the observed behavior. Replace this **synthetic example** with verified, sanitized evidence from an authorized test before ingesting:
+Write a markdown/text note with an explicit `File:`, `Description:`, and the three gate fields. `File:` identifies the affected file or route; `Description:` states the observed behavior. Replace this **synthetic example** with verified, sanitized evidence from an authorized test before ingesting:
 
 ```text
 File: src/example.py
 Description: An owned test fixture returned a private marker from another owned record.
+Attacker gets: another account's private records.
+Attacker needs: one free account; no victim action.
+Proof: account A's session read account B's private marker.
 ```
 
-`Class:` is optional but recommended when the vulnerability class is known. For example, add `Class: idor` as a separate line. Without it, a short `Vulnerability:` or `Vuln class:` value (for example `Reflected XSS`) is used as the class; a sentence there is refused, and `N/A`/`TBD`/`Unknown` count as absent. With neither, web/api notes store `unknown` and binary lanes infer a class from keywords (possibly wrong); both print a warning. Bold (`**Severity:** High`, `**Severity**: High`) and `- ` list-prefixed labels are accepted. Severity uses the leading level, so `High (CVSS 3.1: 7.1)` is `HIGH`; a value naming two levels stays `UNKNOWN`. On web/api lanes the identity comes from `URL:`, `Endpoint:`, or `File:`. An `Asset:` URL with a path is used only when none of those is present. A hostname or site origin (`Asset: example.com`, `Asset: https://example.com`) is never a route, so add `URL:` or `File:`. The parser can sometimes infer an unlabelled file or use narrative text as the description, but do not rely on those fallbacks. Do not put credentials, tokens, or unrelated private data in notes. This format only establishes parser acceptance; the evidence gate above still determines whether to ingest.
+`Class:` is optional but recommended when the vulnerability class is known. For example, add `Class: idor` as a separate line. Without it, a short `Vulnerability:` or `Vuln class:` value (for example `Reflected XSS`) is used as the class; a sentence there is refused, and `N/A`/`TBD`/`Unknown` count as absent. With neither, web/api notes store `unknown` and binary lanes infer a class from keywords (possibly wrong); both print a warning. Bold (`**Severity:** High`, `**Severity**: High`) and `- ` list-prefixed labels are accepted. Severity uses the leading level, so `High (CVSS 3.1: 7.1)` is `HIGH`; a value naming two levels stays `UNKNOWN`. On web/api lanes the identity comes from `URL:`, `Endpoint:`, or `File:`. An `Asset:` URL with a path is used only when none of those is present. A hostname or site origin (`Asset: example.com`, `Asset: https://example.com`) is never a route, so add `URL:` or `File:`. The parser can sometimes infer an unlabelled file or use narrative text as the description, but do not rely on those fallbacks. Do not put credentials, tokens, or unrelated private data in notes. This format only establishes parser acceptance; the evidence gate above still determines whether to ingest. `Attacker gets`/`Attacker needs`/`Proof` are stored as `Impact`/`Exploitability`/`PoC`, so those labels also work.
 
 ## Report handoff meaning
 
@@ -63,28 +71,29 @@ report threshold: write or finalize the canonical report for that FID. It does
 **not** mean the report was sent.
 
 Only record `submission.state=submitted` after Ryushe explicitly says it was
-submitted. Record `submission.result=valid|duplicate` only after Ryushe relays
-the platform outcome. Agents must not infer either from a confirmed finding or
+submitted. Record `submission.result` only after Ryushe relays the platform
+outcome. Agents must not infer either from a confirmed finding or
 from a report draft.
 
 ## Submission updates (one sentence)
 
-When an operator says a finding was submitted or marked duplicate, update it immediately instead of opening a separate workflow:
+When an operator says a finding was submitted or closed, update it immediately instead of opening a separate workflow:
 
 ```bash
 bbh agents/manual_hunter.py <program> --lane <lane> \\
   --set-submission D02 --submission-state submitted --submission-report "HackerOne #123"
-# later, if the platform decides it is a valid report or duplicate:
+# later, record the platform outcome (and the payout when it paid):
 bbh agents/manual_hunter.py <program> --lane <lane> \\
-  --set-submission D02 --submission-result valid
-# or: --submission-result duplicate
+  --set-submission D02 --submission-result valid --submission-bounty "750 USD"
+# or: --submission-result duplicate|informative|not_applicable|out_of_scope
 # if the report was abandoned instead:
 bbh agents/manual_hunter.py <program> --lane <lane> \\
   --set-submission D02 --submission-state dropped
 ```
 
 The compact `submission` record is only `state` (`submitted` or `dropped`),
-optional `report`, and optional `result` (`valid` or `duplicate`). A confirmed,
+optional `report`, optional `result` (`valid`, `duplicate`, `informative`,
+`not_applicable`, `out_of_scope`), and optional `bounty`. A confirmed,
 submitted, or dropped finding is closed to the
 default next-work queue; it remains available for dedupe, exact-FID lookup, an
 explicit `--include-closed`/retest request, or an explicit request to use past

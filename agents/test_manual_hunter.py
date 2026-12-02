@@ -18,6 +18,7 @@ from agents.coverage_store import CoverageStore
 from agents.snapshot_identity import get_snapshot_identity
 from agents.manual_hunter import (
     ManualHunter,
+    NotYetExploitableError,
     _explicit_class,
     parse_finding_text,
     _build_hunt_context,
@@ -32,7 +33,7 @@ from bounty_core.ledger import patch_finding_by_fid
 
 class ManualHunterTests(unittest.TestCase):
     def test_list_prefixed_explicit_unknown_overrides_keyword_inference(self) -> None:
-        base = "File: src/a.py\nReview Tier: CONFIRMED\nDescription: DOM XSS was not observed.\n"
+        base = "File: src/a.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nReview Tier: CONFIRMED\nDescription: DOM XSS was not observed.\n"
         for marker in ("+", "1.", "2)"):
             with self.subTest(marker=marker), patch("sys.stderr", new_callable=io.StringIO) as warning:
                 finding = parse_finding_text(base + f"{marker} Class: unknown\n", source_label="fixture", family="binaries", lane="apk").finding
@@ -41,7 +42,7 @@ class ManualHunterTests(unittest.TestCase):
                 self.assertEqual(warning.getvalue(), "")
 
     def test_list_class_alias_markup_nesting_and_fences(self) -> None:
-        base = "File: src/a.py\nReview Tier: CONFIRMED\nDescription: DOM XSS was not observed.\n"
+        base = "File: src/a.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nReview Tier: CONFIRMED\nDescription: DOM XSS was not observed.\n"
         for marker in ("+", "1.", "2)"):
             for field in ("**Class:** Broken_Access Control", "**Class: Broken_Access Control**", "**Class**: Broken_Access Control"):
                 with self.subTest(marker=marker, field=field):
@@ -56,14 +57,14 @@ class ManualHunterTests(unittest.TestCase):
         for marker in ("+", "1.", "2)"):
             with self.subTest(marker=marker):
                 note = self.tmp / "conflicting-list-class.md"
-                note.write_text("File: src/a.py\nDescription: Owned fixture.\nClass: idor\n" + marker + " Class: ssrf\n")
+                note.write_text("File: src/a.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nDescription: Owned fixture.\nClass: idor\n" + marker + " Class: ssrf\n")
                 with self.assertRaisesRegex(ValueError, "Conflicting Class"):
                     main([self.program, "--lane", "apk", "--from-file", str(note)])
                 self.assertFalse(self._ledger_path().exists())
                 self.assertFalse(list(self.home.rglob("EVIDENCE.md")))
 
     def test_existing_nonclass_field_prefixes_keep_working(self) -> None:
-        note = ("- File: src/a.py\n* **Severity:** HIGH\n- Source: owned source\n"
+        note = ("- File: src/a.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n* **Severity:** HIGH\n- Source: owned source\n"
                 "* Sink: owned sink\n- Review Tier: CONFIRMED\n"
                 "- Description: Owned fixture.\n+ Class: unknown\n")
         finding = parse_finding_text(note, source_label="fixture", family="binaries", lane="apk").finding
@@ -71,12 +72,12 @@ class ManualHunterTests(unittest.TestCase):
                          ("src/a.py", "HIGH", "owned source", "owned sink", "CONFIRMED", "Owned fixture."))
 
     def test_fence_opening_on_list_item_does_not_conflict_with_class(self) -> None:
-        note = "File: src/a.py\nReview Tier: CONFIRMED\nDescription: Fixture.\n- ```\n  Class: ssrf\n  ```\nClass: idor\n"
+        note = "File: src/a.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nReview Tier: CONFIRMED\nDescription: Fixture.\n- ```\n  Class: ssrf\n  ```\nClass: idor\n"
         finding = parse_finding_text(note, source_label="fixture", family="binaries", lane="apk").finding
         self.assertEqual(finding["class_name"], "idor")
 
     def test_list_continuation_prose_is_not_indented_code(self) -> None:
-        base = "File: src/a.py\nReview Tier: CONFIRMED\nDescription: Fixture.\n"
+        base = "File: src/a.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nReview Tier: CONFIRMED\nDescription: Fixture.\n"
         with patch("sys.stderr", new_callable=io.StringIO):
             finding = parse_finding_text(base + "- Example:\n    SSRF is in this prose.\n", source_label="fixture", family="binaries", lane="apk").finding
         self.assertEqual(finding["class_name"], "ssrf")
@@ -105,7 +106,7 @@ class ManualHunterTests(unittest.TestCase):
                 self.assertEqual(_explicit_class(example)[0], "idor")
 
     def test_blockquote_fenced_code_does_not_affect_class(self) -> None:
-        base = "Title: Fixture\nFile: src/a.py\nReview Tier: CONFIRMED\nDescription: Safe fixture.\n"
+        base = "Title: Fixture\nFile: src/a.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nReview Tier: CONFIRMED\nDescription: Safe fixture.\n"
         for code in (
             "> ```\n> SSRF example\n> ```\n",
             "> > ~~~\n> > Class: ssrf\n> > ~~~\n",
@@ -118,7 +119,7 @@ class ManualHunterTests(unittest.TestCase):
                 self.assertEqual(finding["class_name"], "idor")
 
     def test_unclosed_and_mismatched_quote_fences_end_at_container_boundary(self) -> None:
-        base = "File: src/a.py\nReview Tier: CONFIRMED\nDescription: Safe fixture.\n"
+        base = "File: src/a.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nReview Tier: CONFIRMED\nDescription: Safe fixture.\n"
         examples = (
             "> ````\n> Class: ssrf\n> ```\n> ssrf\n",
             "> > ~~~\n> > Class: ssrf\n> > ```\n> > ssrf\n",
@@ -132,7 +133,7 @@ class ManualHunterTests(unittest.TestCase):
                 self.assertEqual(finding["class_name"], "idor")
 
     def test_blockquoted_prose_remains_available_for_class_inference(self) -> None:
-        note = "File: src/a.py\nReview Tier: CONFIRMED\nDescription: Safe fixture.\n> SSRF example in prose.\n"
+        note = "File: src/a.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nReview Tier: CONFIRMED\nDescription: Safe fixture.\n> SSRF example in prose.\n"
         with patch("sys.stderr", new_callable=io.StringIO):
             finding = parse_finding_text(note, source_label="fixture", family="binaries", lane="apk").finding
         self.assertEqual(finding["class_name"], "ssrf")
@@ -147,12 +148,12 @@ class ManualHunterTests(unittest.TestCase):
         self.assertEqual(_explicit_class("- Example:\n    ```\n    Class: ssrf\nClass: idor\n")[0], "idor")
 
     def test_leading_indented_code_not_class_in_direct_note(self) -> None:
-        note = "    Class: ssrf\nTitle: Fixture\nFile: src/a.py\nClass: idor\nDescription: Fixture.\nReview Tier: CONFIRMED\n"
+        note = "    Class: ssrf\nTitle: Fixture\nFile: src/a.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nClass: idor\nDescription: Fixture.\nReview Tier: CONFIRMED\n"
         parsed = parse_finding_text(note, source_label="fixture", family="binaries", lane="apk")
         self.assertEqual(parsed.finding["class_name"], "idor")
 
     def test_ordinary_note_fields_survive_fenced_metadata(self) -> None:
-        note = ("Title: Fixture\nFile: src/a.py\nClass: unknown\nSeverity: LOW\n"
+        note = ("Title: Fixture\nFile: src/a.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nClass: unknown\nSeverity: LOW\n"
                 "Source: origin\nSink: destination\nReview Tier: CONFIRMED\n"
                 "Description: Plain finding.\n```\nClass: ssrf\nReview Tier: DORMANT_ACTIVE\n```\n")
         finding = parse_finding_text(note, source_label="fixture", family="binaries", lane="apk").finding
@@ -275,7 +276,7 @@ class ManualHunterTests(unittest.TestCase):
         note = self.tmp / "synthetic-duplicate.md"
         common = (
             "Title: Synthetic record access\nType: Synthetic record access\n"
-            "File: src/access.py\nReview Tier: CONFIRMED\n"
+            "File: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nReview Tier: CONFIRMED\n"
             "Description: Owned fixture returned a record. DOM XSS was not observed.\n"
         )
         note.write_text(common + "Class: broken-access-control\n", encoding="utf-8")
@@ -296,7 +297,7 @@ class ManualHunterTests(unittest.TestCase):
 
     def test_conflicting_explicit_class_values_fail_before_storage(self) -> None:
         note = self.tmp / "conflicting-class.md"
-        common = "Title: Synthetic access\nFile: src/access.py\nDescription: Owned fixture.\n"
+        common = "Title: Synthetic access\nFile: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nDescription: Owned fixture.\n"
         for fields in (
             "Class: idor\nClass: dom-xss\n",
             "Class: idor\n## Class\ndom-xss\n",
@@ -312,7 +313,7 @@ class ManualHunterTests(unittest.TestCase):
     def test_cli_duplicate_class_heading_uses_real_disposable_ledger(self) -> None:
         note = self.tmp / "cli-note.md"
         root = self.tmp / "cli-root"
-        common = "Title: Synthetic access\nType: Synthetic access\nFile: src/a.py\nReview Tier: CONFIRMED\nDescription: Owned fixture DOM XSS not observed.\n"
+        common = "Title: Synthetic access\nType: Synthetic access\nFile: src/a.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nReview Tier: CONFIRMED\nDescription: Owned fixture DOM XSS not observed.\n"
         command = [sys.executable, "-m", "agents.manual_hunter", self.program, "--lane", "apk", "--root", str(root), "--from-file", str(note)]
         note.write_text(common + "Class: custom/v1\n")
         first = subprocess.run(command, text=True, capture_output=True, check=False)
@@ -326,7 +327,7 @@ class ManualHunterTests(unittest.TestCase):
 
     def test_direct_cli_class_conflict_is_actionable_without_traceback(self) -> None:
         note = self.tmp / "conflict.md"
-        note.write_text("File: src/a.py\nDescription: Owned fixture.\nClass: idor\nClass: ssrf\n")
+        note.write_text("File: src/a.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nDescription: Owned fixture.\nClass: idor\nClass: ssrf\n")
         result = subprocess.run(
             [sys.executable, "-m", "agents.manual_hunter", self.program, "--lane", "apk", "--root", str(self.tmp / "cli-root"), "--from-file", str(note)],
             text=True, capture_output=True, env=os.environ.copy(), check=False,
@@ -338,7 +339,7 @@ class ManualHunterTests(unittest.TestCase):
 
     def test_empty_heading_infers_and_class_alias_conflicts_are_detected(self) -> None:
         from agents.manual_hunter import parse_finding_text
-        common = "Title: Synthetic\nFile: src/a.py\nDescription: Owned DOM XSS fixture.\n"
+        common = "Title: Synthetic\nFile: src/a.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nDescription: Owned DOM XSS fixture.\n"
         with patch("sys.stderr", new_callable=io.StringIO) as errors:
             finding = parse_finding_text(common + "## Class\n## Other\n", source_label="fixture", family="binaries", lane="apk").finding
         self.assertEqual(finding["class_name"], "dom-xss")
@@ -349,7 +350,7 @@ class ManualHunterTests(unittest.TestCase):
 
     def test_class_markup_fences_and_ambiguous_prose(self) -> None:
         from agents.manual_hunter import parse_finding_text
-        common = "Title: Synthetic\nFile: src/a.py\nDescription: Owned DOM XSS fixture.\n"
+        common = "Title: Synthetic\nFile: src/a.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nDescription: Owned DOM XSS fixture.\n"
         for payload in ("## Class: idor\n", "## **Class**\n**idor**\n", "## Class\n- idor\n", "**Class: idor**\n", "```md\nClass: ssrf\n```\nClass: idor\n"):
             with self.subTest(payload=payload):
                 finding = parse_finding_text(common + payload, source_label="fixture", family="binaries", lane="apk").finding
@@ -363,7 +364,7 @@ class ManualHunterTests(unittest.TestCase):
     def test_class_heading_and_field_variants_follow_existing_normalization(self) -> None:
         from agents.manual_hunter import parse_finding_text
 
-        common = "Title: Synthetic access\nFile: src/access.py\nDescription: Owned fixture.\n"
+        common = "Title: Synthetic access\nFile: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nDescription: Owned fixture.\n"
         for field in (
             "Class: Broken_Access Control\n", "**Class:** Broken_Access Control\n",
             "**Class**: Broken_Access Control\n", "- Class: Broken_Access Control\n",
@@ -381,7 +382,7 @@ class ManualHunterTests(unittest.TestCase):
         from agents.manual_hunter import parse_finding_text
 
         note = (
-            "Title: Synthetic access\nFile: src/access.py\n"
+            "Title: Synthetic access\nFile: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "Description: First line.\nSecond line.\n## Class\nunknown-custom\n"
             "Follow-up prose is not part of the class.\nImpact: Owned fixture impact.\n"
         )
@@ -395,9 +396,9 @@ class ManualHunterTests(unittest.TestCase):
     def test_empty_or_malformed_class_heading_preserves_inference_warning(self) -> None:
         from agents.manual_hunter import parse_finding_text
 
-        for field in ("Class:\n", "## Class\n", "## Class\nFile: src/access.py\n", "## Class\n## Other\n"):
+        for field in ("Class:\n", "## Class\n", "## Class\nFile: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n", "## Class\n## Other\n"):
             with self.subTest(field=field), patch("sys.stderr", new_callable=io.StringIO) as warning:
-                note = "Title: Synthetic access\nFile: src/access.py\nDescription: DOM XSS was not observed.\n" + field
+                note = "Title: Synthetic access\nFile: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nDescription: DOM XSS was not observed.\n" + field
                 finding = parse_finding_text(note, source_label="synthetic", family="binaries", lane="apk").finding
                 self.assertEqual(finding["class_name"], "dom-xss")
                 self.assertTrue(finding["class_inferred"])
@@ -408,7 +409,7 @@ class ManualHunterTests(unittest.TestCase):
 
         for value in ("unknown", "custom/v1", "!? malformed"):
             with self.subTest(value=value), patch("sys.stderr", new_callable=io.StringIO) as warning:
-                note = "File: src/access.py\nDescription: DOM XSS was not observed.\nClass: " + value
+                note = "File: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nDescription: DOM XSS was not observed.\nClass: " + value
                 finding = parse_finding_text(note, source_label="synthetic", family="binaries", lane="apk").finding
                 self.assertEqual(finding["class_name"], value.replace(" ", "-"))
                 self.assertFalse(finding["class_inferred"])
@@ -418,7 +419,7 @@ class ManualHunterTests(unittest.TestCase):
         note = self.tmp / "markdown-class.md"
         note.write_text(
             "Title: Synthetic record access\n**Class:** idor\n"
-            "File: src/access.py\nDescription: Owned fixture returned an owned record.\n",
+            "File: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nDescription: Owned fixture returned an owned record.\n",
             encoding="utf-8",
         )
         with redirect_stdout(io.StringIO()):
@@ -431,7 +432,7 @@ class ManualHunterTests(unittest.TestCase):
         note = self.tmp / "markdown-severity.md"
         note.write_text(
             "Title: Synthetic record access\nClass: idor\n**Severity:** HIGH\n"
-            "File: src/access.py\nDescription: Owned fixture returned an owned record.\n",
+            "File: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nDescription: Owned fixture returned an owned record.\n",
             encoding="utf-8",
         )
         with redirect_stdout(io.StringIO()):
@@ -443,7 +444,7 @@ class ManualHunterTests(unittest.TestCase):
     def test_from_file_heading_supplies_title_with_explicit_description(self) -> None:
         note = self.tmp / "markdown-heading.md"
         note.write_text(
-            "# Synthetic record access\nClass: idor\nFile: src/access.py\n"
+            "# Synthetic record access\nClass: idor\nFile: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "Description: Owned fixture returned an owned record.\n",
             encoding="utf-8",
         )
@@ -461,7 +462,10 @@ class ManualHunterTests(unittest.TestCase):
             "**Class:** idor\n**Severity:** P2\n**File:** src/access.py\n"
             "**URL:** https://app.example.test/records/owned?key=one\n"
             "**Description:** Owned fixture returned an owned record.\n"
-            "**Scoring Authority:** Test rubric\n",
+            "**Scoring Authority:** Test rubric\n"
+            "**Attacker gets:** a record owned by the second test account\n"
+            "**Attacker needs:** one owned test account\n"
+            "**Proof:** the response returned the second account record\n",
             encoding="utf-8",
         )
         with redirect_stdout(io.StringIO()):
@@ -482,7 +486,7 @@ class ManualHunterTests(unittest.TestCase):
 
         parsed = parse_finding_text(
             "# Synthetic heading\n**Type**: Explicit type\nClass: idor\n"
-            "Severity: HIGH\nFile: src/access.py\n"
+            "Severity: HIGH\nFile: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "Description: **Important** owned fixture detail.\n",
             source_label="synthetic", family="binaries", lane="apk",
         ).finding
@@ -497,7 +501,7 @@ class ManualHunterTests(unittest.TestCase):
         note_path.write_text(
             "Title: SQLite injection via exposed IPC port\n"
             "Class: native-module-abuse\n"
-            "File: .webpack/renderer/preload.js:4\n"
+            "File: .webpack/renderer/preload.js:4\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "Description: Renderer-controlled input reaches SQLite execution.\n",
             encoding="utf-8",
         )
@@ -540,6 +544,102 @@ class ManualHunterTests(unittest.TestCase):
             {"state": "dropped", "report": "H1-123", "result": "duplicate"},
         )
 
+    def test_confirmed_note_without_attacker_fields_is_refused_as_a_primitive(self) -> None:
+        base = "Title: Origin reflected\nClass: cors\nFile: src/api.py\nDescription: The API reflects any Origin.\n"
+        fields = {
+            "Attacker gets": "another user's saved addresses",
+            "Attacker needs": "the victim to visit an attacker page while signed in",
+            "Proof": "a cross-origin fetch from an owned page read the second account's addresses",
+        }
+        for missing in fields:
+            note = base + "".join(f"{label}: {value}\n" for label, value in fields.items() if label != missing)
+            for tier in ("", "Review Tier: CONFIRMED\n"):
+                with self.subTest(missing=missing, explicit=bool(tier)):
+                    with self.assertRaisesRegex(NotYetExploitableError, f"'{missing}:'.*MapStore gadget"):
+                        parse_finding_text(tier + note, source_label="gate", family="binaries", lane="apk", manual_note=True)
+
+        finding = parse_finding_text(
+            base + "".join(f"{label}: {value}\n" for label, value in fields.items()),
+            source_label="gate", family="binaries", lane="apk", manual_note=True,
+        ).finding
+        self.assertEqual(finding["review_tier"], "CONFIRMED")
+        self.assertEqual(finding["impact"], fields["Attacker gets"])
+        self.assertEqual(finding["exploitability"], fields["Attacker needs"])
+        self.assertEqual(finding["poc"], fields["Proof"])
+
+    def test_ordinary_attacker_needs_wording_keeps_a_proven_finding_confirmed(self) -> None:
+        base = ("Title: Cross-account read\nClass: idor\nFile: src/api.py\nDescription: Owned fixture.\n"
+                "Attacker gets: another tenant's invoices\nProof: account A read account B's invoice\n")
+        for needs in ("authenticated access to any free account",
+                      "the victim to click a link (user interaction)",
+                      "an admin role in their own workspace; the victim may be anyone"):
+            with self.subTest(needs=needs):
+                finding = parse_finding_text(base + f"Attacker needs: {needs}\n", source_label="gate",
+                                             family="binaries", lane="apk", manual_note=True).finding
+                self.assertEqual((finding["review_tier"], finding["chain_requirements"]), ("CONFIRMED", ""))
+        chained = parse_finding_text(base + "Attacker needs: needs XSS on the dashboard first\n", source_label="gate",
+                                     family="binaries", lane="apk", manual_note=True).finding
+        self.assertEqual(chained["review_tier"], "DORMANT_ACTIVE")
+        self.assertIn("needs XSS", chained["chain_requirements"])
+
+    def test_edit_cannot_promote_or_blank_past_the_gate(self) -> None:
+        note_path = self.tmp / "primitive.md"
+        note_path.write_text(
+            "Title: Origin reflected\nClass: cors\nFile: src/api.py\nReview Tier: DORMANT_ACTIVE\n"
+            "Chain Requirements: a credentialed cross-origin read\nDescription: The API reflects any Origin.\n",
+            encoding="utf-8",
+        )
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main([self.program, "--lane", "apk", "--from-file", str(note_path)]), 0)
+        patch_path = self.tmp / "patch.json"
+        patch_path.write_text(json.dumps({"review_tier": "CONFIRMED"}), encoding="utf-8")
+        with self.assertRaises(NotYetExploitableError):
+            main([self.program, "--lane", "apk", "--edit-finding", "D01", "--patch-file", str(patch_path)])
+        patch_path.write_text(json.dumps({
+            "review_tier": "CONFIRMED", "impact": "another user's saved addresses",
+            "exploitability": "the victim visits an attacker page", "poc": "owned page read account B's addresses",
+        }), encoding="utf-8")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main([self.program, "--lane", "apk", "--edit-finding", "D01", "--patch-file", str(patch_path)]), 0)
+        patch_path.write_text(json.dumps({"poc": ""}), encoding="utf-8")
+        with self.assertRaises(NotYetExploitableError):
+            main([self.program, "--lane", "apk", "--edit-finding", "D01", "--patch-file", str(patch_path)])
+
+    def test_gate_leaves_dormant_tiers_and_report_resync_alone(self) -> None:
+        primitive = (
+            "Title: Origin reflected\nClass: cors\nFile: src/api.py\nReview Tier: DORMANT_ACTIVE\n"
+            "Chain Requirements: a way to make the victim's browser send credentials cross-origin\n"
+            "Description: The API reflects any Origin.\n"
+        )
+        finding = parse_finding_text(primitive, source_label="gate", family="binaries", lane="apk", manual_note=True).finding
+        self.assertEqual(finding["review_tier"], "DORMANT_ACTIVE")
+        resync = "Title: Origin reflected\nClass: cors\nFile: src/api.py\nDescription: The API reflects any Origin.\n"
+        finding = parse_finding_text(resync, source_label="sync", family="binaries", lane="apk").finding
+        self.assertEqual(finding["review_tier"], "CONFIRMED")
+
+    def test_set_submission_records_non_paying_outcomes_and_bounty(self) -> None:
+        note_path = self.tmp / "finding.md"
+        note_path.write_text(
+            "Title: Cross-account record read\nClass: idor\nFile: src/access.py\n"
+            "Attacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\n"
+            "Proof: the response returned the second account record.\nDescription: Owned fixture.\n",
+            encoding="utf-8",
+        )
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main([self.program, "--lane", "apk", "--from-file", str(note_path)]), 0)
+        for result in ("out_of_scope", "informative", "not_applicable"):
+            with self.subTest(result=result), redirect_stdout(io.StringIO()):
+                self.assertEqual(main([self.program, "--lane", "apk", "--set-submission", "D01",
+                                       "--submission-result", result]), 0)
+                finding = json.loads(self._ledger_path().read_text(encoding="utf-8"))["findings"][0]
+                self.assertEqual(finding["submission"], {"state": "submitted", "outcome": result})
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main([self.program, "--lane", "apk", "--set-submission", "D01",
+                                   "--submission-result", "valid", "--submission-bounty", "750 USD"]), 0)
+            self.assertEqual(main([self.program, "--lane", "apk", "--set-submission", "D01"]), 0)
+        finding = json.loads(self._ledger_path().read_text(encoding="utf-8"))["findings"][0]
+        self.assertEqual(finding["submission"], {"state": "submitted", "result": "valid", "bounty": "750 USD"})
+
     def test_set_submission_replaces_a_stored_state_it_does_not_recognise(self) -> None:
         # Only the new value is validated: legacy or agent-written stored states
         # ("raw", "unsubmitted") must not block recording a new one.
@@ -547,7 +647,7 @@ class ManualHunterTests(unittest.TestCase):
         note_path.write_text(
             "Title: SQLite injection via exposed IPC port\n"
             "Class: native-module-abuse\n"
-            "File: .webpack/renderer/preload.js:4\n"
+            "File: .webpack/renderer/preload.js:4\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "Description: Renderer-controlled input reaches SQLite execution.\n",
             encoding="utf-8",
         )
@@ -579,7 +679,7 @@ class ManualHunterTests(unittest.TestCase):
             "Title: SQLite injection via exposed IPC port\n"
             "Class: native-module-abuse\n"
             "Severity: HIGH\n"
-            "File: .webpack/renderer/preload.js:4\n"
+            "File: .webpack/renderer/preload.js:4\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "Description: Owned fixture reached SQLite execution.\n",
             encoding="utf-8",
         )
@@ -620,7 +720,7 @@ class ManualHunterTests(unittest.TestCase):
         note.write_text(
             "Title: SQLite injection via exposed IPC port\n"
             "Class: native-module-abuse\nSeverity: HIGH\n"
-            "File: .webpack/renderer/preload.js:4\n"
+            "File: .webpack/renderer/preload.js:4\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "Description: Controlled fixture reaches SQLite.\n",
             encoding="utf-8",
         )
@@ -668,7 +768,7 @@ class ManualHunterTests(unittest.TestCase):
         note = self.tmp / "finding.md"
         note.write_text(
             "Title: Incorrect SQL claim\nClass: native-module-abuse\n"
-            "File: .webpack/renderer/preload.js:4\n"
+            "File: .webpack/renderer/preload.js:4\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "Description: An unverified initial claim.\n",
             encoding="utf-8",
         )
@@ -712,7 +812,7 @@ class ManualHunterTests(unittest.TestCase):
         note = self.tmp / "finding.md"
         note.write_text(
             "Title: Initial claim\nClass: native-module-abuse\n"
-            "File: .webpack/renderer/preload.js:4\nDescription: Initial details.\n",
+            "File: .webpack/renderer/preload.js:4\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nDescription: Initial details.\n",
             encoding="utf-8",
         )
         with redirect_stdout(io.StringIO()):
@@ -736,7 +836,7 @@ class ManualHunterTests(unittest.TestCase):
         note = self.tmp / "finding.md"
         note.write_text(
             "Title: Initial claim\nClass: native-module-abuse\n"
-            "File: .webpack/renderer/preload.js:4\nDescription: Initial details.\n",
+            "File: .webpack/renderer/preload.js:4\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nDescription: Initial details.\n",
             encoding="utf-8",
         )
         with redirect_stdout(io.StringIO()):
@@ -765,7 +865,7 @@ class ManualHunterTests(unittest.TestCase):
         note = self.tmp / "finding.md"
         note.write_text(
             "Title: Incorrect type claim\nType: obsolete-unique-type\n"
-            "Class: obsolete-unique-class\nFile: .webpack/renderer/preload.js:4\n"
+            "Class: obsolete-unique-class\nFile: .webpack/renderer/preload.js:4\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "Description: Initial details.\n",
             encoding="utf-8",
         )
@@ -823,7 +923,7 @@ class ManualHunterTests(unittest.TestCase):
         note_path = self.tmp / "valid.md"
         note_path.write_text(
             "Title: Owned fixture finding\nClass: native-module-abuse\n"
-            "File: .webpack/renderer/preload.js:4\n"
+            "File: .webpack/renderer/preload.js:4\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "Description: Owned fixture reached SQLite.\n", encoding="utf-8",
         )
         with patch.object(ManualHunter, "ingest", return_value=27) as gate:
@@ -837,7 +937,8 @@ class ManualHunterTests(unittest.TestCase):
         note_path = self.tmp / "fallback.md"
         note_path.write_text(
             "Title: Owned fixture finding\nClass: native-module-abuse\n"
-            "Description: Observed in src/bridge.py:8 with the owned fixture.\n",
+            "Description: Observed in src/bridge.py:8 with the owned fixture.\n"
+            "Attacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n",
             encoding="utf-8",
         )
         with patch.object(ManualHunter, "ingest", return_value=0) as gate:
@@ -847,7 +948,8 @@ class ManualHunterTests(unittest.TestCase):
 
         note_path.write_text(
             "Title: Owned route finding\nClass: idor\n"
-            "Description: Observed at https://app.example.test/records/owned?key=one.\n",
+            "Description: Observed at https://app.example.test/records/owned?key=one.\n"
+            "Attacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n",
             encoding="utf-8",
         )
         with patch.object(ManualHunter, "ingest", return_value=0) as gate:
@@ -876,7 +978,7 @@ class ManualHunterTests(unittest.TestCase):
         note = (
             "Title: Cross-account record read\n"
             "Class: idor\n"
-            "File: src/access.py\n"
+            "File: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "Description: Reproduced reading another owned test account's record; "
             "impact may extend to sibling records.\n"
         )
@@ -895,7 +997,7 @@ class ManualHunterTests(unittest.TestCase):
         note = (
             "Title: Cross-account record read\n"
             "Class: idor\n"
-            "File: src/access.py\n"
+            "File: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "Description: The response includes the other owned account's record; "
             "impact may extend to sibling records.\n"
             "Review Notes: The response body contained the other account ID and private field.\n"
@@ -911,7 +1013,7 @@ class ManualHunterTests(unittest.TestCase):
         note = (
             "Title: Cross-account record read\n"
             "Class: idor\n"
-            "File: src/access.py\n"
+            "File: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "Description: The response includes another owned account's record; "
             "this appears to expose sibling records.\n"
         )
@@ -923,7 +1025,7 @@ class ManualHunterTests(unittest.TestCase):
         base = (
             "Title: Cross-account record read\n"
             "Class: idor\n"
-            "File: src/access.py\n"
+            "File: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "Description: The response contains another owned account's private record.\n"
         )
         for field in ("Blocked Reason: none", "Chain Requirements: none"):
@@ -956,7 +1058,7 @@ class ManualHunterTests(unittest.TestCase):
     def test_conflicting_duplicate_review_tiers_are_rejected(self) -> None:
         hunter = ManualHunter(self.program)
         note = (
-            "Title: Cross-account record read\nClass: idor\nFile: src/access.py\n"
+            "Title: Cross-account record read\nClass: idor\nFile: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "Review Tier: CONFIRMED\nStatus: DORMANT_HYPOTHETICAL\n"
             "Description: Reproduced reading another owned account's record.\n"
         )
@@ -966,7 +1068,7 @@ class ManualHunterTests(unittest.TestCase):
     def test_bold_markdown_tier_is_accepted(self) -> None:
         hunter = ManualHunter(self.program)
         note = (
-            "Title: Cross-account record read\nClass: idor\nFile: src/access.py\n"
+            "Title: Cross-account record read\nClass: idor\nFile: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "**Tier:** CONFIRMED\n"
             "Description: Reproduced reading another owned account's record; "
             "impact may extend.\n"
@@ -979,7 +1081,7 @@ class ManualHunterTests(unittest.TestCase):
         note = (
             "Title: Cross-account record read\n"
             "Class: idor\n"
-            "File: src/access.py\n"
+            "File: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "Review Tier: CONFRIMED\n"
             "Description: Reproduced reading another owned account's record; "
             "impact may extend to sibling records.\n"
@@ -1104,7 +1206,7 @@ class ManualHunterTests(unittest.TestCase):
         self.assertNotIn("url", parsed.finding)
         source_only = hunter.parse_text(note.replace("URL: https://auth.example.test/one?code=x\n", ""), source_label="unit-test")
         self.assertEqual(source_only.finding["file"], "src/render.js")
-        route_only = hunter.parse_text(note.replace("File: src/render.js\n", ""), source_label="unit-test")
+        route_only = hunter.parse_text(note.replace("File: src/render.js\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n", ""), source_label="unit-test")
         self.assertEqual(route_only.finding["file"], "https://auth.example.test/one")
 
     def test_markdown_note_without_file_field_is_rejected_not_corrupted(self) -> None:
@@ -1147,6 +1249,9 @@ class ManualHunterTests(unittest.TestCase):
         "**URL:** https://examplecloud.com/search?q=marker\n"
         "**Severity:** High (CVSS 3.1: 7.1)\n"
         "**Review Tier:** CONFIRMED\n"
+        "**Attacker gets:** script execution in a victim session on examplecloud.com\n"
+        "**Attacker needs:** the victim to open one crafted search link\n"
+        "**Proof:** the marker executed in the rendered page\n"
         "\n## Summary\n"
         "The search page reflects the q parameter into the HTML body without encoding.\n"
     )
@@ -1226,7 +1331,7 @@ class ManualHunterTests(unittest.TestCase):
             "Medium/High": "UNKNOWN", "Medium-High": "UNKNOWN", "bogus": "UNKNOWN",
         }
         for raw, expected in cases.items():
-            note = f"Class: idor\nSeverity: {raw}\nFile: src/access.py\nDescription: Owned fixture.\n"
+            note = f"Class: idor\nSeverity: {raw}\nFile: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nDescription: Owned fixture.\n"
             with self.subTest(raw=raw), patch("sys.stderr", new_callable=io.StringIO) as warning:
                 finding = parse_finding_text(note, source_label="severity", family="binaries", lane="apk", manual_note=True).finding
                 self.assertEqual(finding["severity"], expected)
@@ -1234,7 +1339,7 @@ class ManualHunterTests(unittest.TestCase):
 
     def test_identity_values_drop_inline_markup(self) -> None:
         finding = parse_finding_text(
-            "**Class:** `idor`\n**File:** `src/app.js:12`\n**Description:** Owned fixture.\n",
+            "**Class:** `idor`\n**File:** `src/app.js:12`\n**Description:** Owned fixture.\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n",
             source_label="markup", family="binaries", lane="apk", manual_note=True,
         ).finding
         self.assertEqual((finding["class_name"], finding["file"], finding["line"]), ("idor", "src/app.js", 12))
@@ -1262,7 +1367,7 @@ class ManualHunterTests(unittest.TestCase):
 
     def _web_ingest(self, name: str, text: str) -> int:
         note = self.tmp / name
-        note.write_text("Class: idor\nReview Tier: CONFIRMED\n" + text + "Description: Owned fixture record returned.\n", encoding="utf-8")
+        note.write_text("Class: idor\nReview Tier: CONFIRMED\n" + text + "Description: Owned fixture record returned.\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n", encoding="utf-8")
         with redirect_stdout(io.StringIO()) as out, patch("sys.stderr", new_callable=io.StringIO):
             rc = main([self.program, "--lane", "web", "--from-file", str(note)])
         self.assertNotIn("Duplicate", out.getvalue())
@@ -1308,7 +1413,7 @@ class ManualHunterTests(unittest.TestCase):
 
     def test_two_named_severity_levels_stay_unknown(self) -> None:
         for raw in ("High | Medium", "High - Medium", "Critical (maybe high)"):
-            note = f"Class: idor\nSeverity: {raw}\nFile: src/access.py\nDescription: Owned fixture.\n"
+            note = f"Class: idor\nSeverity: {raw}\nFile: src/access.py\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nDescription: Owned fixture.\n"
             with self.subTest(raw=raw), patch("sys.stderr", new_callable=io.StringIO):
                 finding = parse_finding_text(note, source_label="severity", family="binaries", lane="apk", manual_note=True).finding
                 self.assertEqual(finding["severity"], "UNKNOWN")
@@ -1351,7 +1456,7 @@ class ManualHunterTests(unittest.TestCase):
         parsed = hunter.parse_text(
             "Title: SQLite injection via exposed IPC port\n"
             "Type: arbitrary SQL execution\nClass: native-module-abuse\nSeverity: HIGH\n"
-            "File: .webpack/renderer/preload.js:4\n"
+            "File: .webpack/renderer/preload.js:4\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n"
             "Description: The preload bridge exposes SQLite execution to renderer-controlled messages.\n",
             source_label="unit-test",
         )

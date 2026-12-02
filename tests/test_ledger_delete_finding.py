@@ -62,7 +62,7 @@ class LedgerDeleteFindingTests(unittest.TestCase):
     def _ingest(self, title: str, file_ref: str) -> int:
         note = self.tmp / f"{title.replace(' ', '_')}.md"
         note.write_text(f"Title: {title}\nClass: native-module-abuse\nFile: {file_ref}\n"
-                        "Description: Synthetic observation.\n", encoding="utf-8")
+                        "Description: Synthetic observation.\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n", encoding="utf-8")
         return self._run("--from-file", str(note))[0]
 
     @property
@@ -446,7 +446,7 @@ class LedgerDeleteFindingTests(unittest.TestCase):
     def test_delete_scrubs_finding_rows_from_lane_sidecars(self) -> None:
         dup = self.tmp / "dup.md"
         dup.write_text("Title: Placeholder alpha\nClass: native-module-abuse\nFile: src/file1.js:1\n"
-                       "Description: ZQXSECRET duplicate note.\n", encoding="utf-8")
+                       "Description: ZQXSECRET duplicate note.\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\n", encoding="utf-8")
         self.assertEqual(self._run("--from-file", str(dup), "--link-duplicate-comment")[0], 1)
         comments = self.layout.ledgers_root / "manual_comments.jsonl"
         with comments.open("a", encoding="utf-8") as handle:

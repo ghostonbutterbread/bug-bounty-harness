@@ -163,9 +163,9 @@ not a reason to load the findings `/ledger` skill.
    that disappear later can be flagged. Legacy opaque references remain accepted
    for compatibility but are `unverified`, not proof of a completed review.
 
-Use sanitized IDs and short explanations; never put payloads, tokens, raw
-requests, or sensitive responses in coverage fields. The writer rejects common
-secret patterns but cannot prove arbitrary prose safe. Verify the command's
+Never put payloads, tokens, raw requests, or sensitive responses in coverage
+fields. Free text (`--reason`, `--boundary`, `--pressure`, `--axis`, `--reopen-when`)
+keeps security words, queries and `#`, masking secret values as `[REDACTED]`. Verify the command's
 lane-resolved `coverage_path`, `brief` counts, and scoped `history` read-back.
 
 ## Static source-file review

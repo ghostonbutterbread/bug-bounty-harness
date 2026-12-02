@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record one deliberate Attempt through BBH's canonical writer.
+"""Record deliberate Attempts through BBH's canonical writer.
 
 Run it through the selected checkout so the runtime interpreter and Bounty Core
 are the ones that checkout pins::
@@ -9,9 +9,12 @@ are the ones that checkout pins::
     {"tool": "...", "target": "...", "outcome": "...", "stop_reason": "..."}
     JSON
 
+A JSON array of such objects records every attempt from one turn in a single
+call; all of them are checked before any is written.
+
 Redaction, attempt-ID assignment, and locked appends stay in
 ``agents.attempts.append_attempt``. This adapter selects the stream, reads one
-JSON object, and rejects shell-input mistakes (non-string required fields, a
+JSON object or an array of them, and rejects shell-input mistakes (non-string required fields, a
 conflicting ``run_id``, path-like names) before anything is written.
 """
 
@@ -36,6 +39,7 @@ try:
         utc_timestamp,
     )
     from agents.storage_resolver import DEFAULT_LANES, infer_family_from_lane, resolve_storage
+    from bounty_core.evidence import validate_event
 except ImportError as exc:  # agents.attempts carries the actionable guidance.
     raise SystemExit(f"append_attempt: {exc}") from None
 
@@ -54,7 +58,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROG,
         description=(
-            "Append one Attempt (a JSON object) through agents.attempts.append_attempt. "
+            "Append one Attempt (a JSON object), or every Attempt from one turn (a JSON array of "
+            "objects, all checked before any is written), through agents.attempts.append_attempt. "
             "The object must carry nonempty string timestamp, tool, target, outcome and "
             "stop_reason; add Core fields such as vuln_class, payload, payload_family, "
             "input_location, variable_changed and comparison_to when known."
@@ -63,7 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
             "Destination: --program/--lane/--run-id resolve the run-owned stream "
             "<lane>/attempts/_runs/<run-id>/attempts.jsonl in an existing program lane; "
             "--path appends to an exact stream handed over by a packet. Prints the stored "
-            "attempt_id, run_id and absolute path as JSON."
+            "attempt_id, run_id and absolute path as JSON; an array prints one entry per attempt."
         ),
     )
     destination = parser.add_argument_group("destination")
@@ -76,11 +81,14 @@ def build_parser() -> argparse.ArgumentParser:
     destination.add_argument("--root", help="explicit shared base (defaults to the resolver's ~/Shared)")
     destination.add_argument("--path", help="exact attempts.jsonl stream instead of program/lane/run")
     attempt = parser.add_argument_group("attempt")
-    attempt.add_argument("--json", dest="attempt_json", help="attempt JSON object; read from stdin when omitted")
+    attempt.add_argument(
+        "--json", dest="attempt_json",
+        help="attempt JSON object, or an array of them; read from stdin when omitted",
+    )
     attempt.add_argument(
         "--timestamp-now",
         action="store_true",
-        help="set timestamp to the current UTC time; rejected if the JSON already has one",
+        help="set timestamp to the current UTC time on each attempt; rejected if one already has one",
     )
     attempt.add_argument("--agent-id", help="optional ai_reviewed_by agent attribution")
     attempt.add_argument("--model-id", help="optional ai_reviewed_by model attribution")
@@ -133,7 +141,8 @@ def check_destination(args: argparse.Namespace) -> str | None:
     return _check_run_id(args.run_id, "--run-id")
 
 
-def read_attempt(args: argparse.Namespace) -> dict:
+def read_attempts(args: argparse.Namespace) -> tuple[list[dict], bool]:
+    """Return the attempts to record and whether the input was an array."""
     if args.attempt_json is not None:
         text = args.attempt_json
     elif sys.stdin is None or sys.stdin.isatty():
@@ -146,9 +155,11 @@ def read_attempt(args: argparse.Namespace) -> dict:
         attempt = json.loads(text)
     except json.JSONDecodeError as exc:
         raise UsageError(f"attempt is not valid JSON: {exc}") from None
-    if not isinstance(attempt, dict):
-        raise UsageError("attempt must be one JSON object, not a list or scalar")
-    return attempt
+    if isinstance(attempt, dict):
+        return [attempt], False
+    if isinstance(attempt, list) and attempt and all(isinstance(item, dict) for item in attempt):
+        return attempt, True
+    raise UsageError("attempt must be a JSON object or a nonempty array of objects")
 
 
 def check_attempt(attempt: dict, args: argparse.Namespace, stream_run_id: str | None) -> None:
@@ -162,6 +173,10 @@ def check_attempt(attempt: dict, args: argparse.Namespace, stream_run_id: str | 
     ]
     if invalid:
         raise UsageError(f"attempt missing required fields: {', '.join(invalid)}")
+    try:
+        validate_event(attempt)  # the writer's own envelope check, so a batch fails before any write
+    except ValueError as exc:
+        raise UsageError(str(exc)) from None
     if _absent(attempt.get("run_id")):
         attempt.pop("run_id", None)  # the writer fills it from the run stream
     elif stream_run_id is not None and attempt["run_id"] != stream_run_id:
@@ -200,27 +215,50 @@ def resolve_destination(args: argparse.Namespace) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    stored: list[dict] = []
     try:
         stream_run_id = check_destination(args)
-        attempt = read_attempt(args)
-        check_attempt(attempt, args, stream_run_id)
+        attempts, batch = read_attempts(args)
+        for number, attempt in enumerate(attempts, 1):
+            try:
+                check_attempt(attempt, args, stream_run_id)
+            except UsageError as exc:
+                if not batch:
+                    raise
+                raise UsageError(f"attempt {number} of {len(attempts)}: {exc}; nothing was written") from None
         path = resolve_destination(args)
-        stored = append_attempt(path, attempt, agent_id=args.agent_id, model_id=args.model_id)
-    except (UsageError, ValueError) as exc:
+        for attempt in attempts:
+            stored.append(append_attempt(path, attempt, agent_id=args.agent_id, model_id=args.model_id))
+    except (UsageError, ValueError, OSError) as exc:
+        if stored:
+            # Part of a batch is on disk: say so and keep its receipts, so a retry
+            # resends only the rest and Coverage can still point at what landed.
+            print(f"append_attempt: attempt {len(stored) + 1} of {len(attempts)} failed after "
+                  f"{len(stored)} were written: {exc}; resend only the unwritten attempts", file=sys.stderr)
+            print(json.dumps({"attempts": _receipts(stored), "path": str(path), "incomplete": True}))
+            return 1
+        if isinstance(exc, OSError):
+            print(f"append_attempt: could not write the attempt: {exc}", file=sys.stderr)
+            return 1
         message = str(exc)
         print(f"append_attempt: {message}", file=sys.stderr)
-        if message.startswith("attempt missing required fields"):
+        if "attempt missing required fields" in message:
             print(
                 f"append_attempt: required nonempty string fields: {', '.join(REQUIRED_ATTEMPT_FIELDS)}; "
                 "use --timestamp-now for the current UTC timestamp",
                 file=sys.stderr,
             )
         return 2
-    except OSError as exc:
-        print(f"append_attempt: could not write the attempt: {exc}", file=sys.stderr)
-        return 1
-    print(json.dumps({"attempt_id": stored["attempt_id"], "run_id": stored.get("run_id"), "path": str(path)}))
+    receipts = _receipts(stored)
+    if batch:
+        print(json.dumps({"attempts": receipts, "path": str(path)}))
+    else:
+        print(json.dumps({**receipts[0], "path": str(path)}))
     return 0
+
+
+def _receipts(stored: list[dict]) -> list[dict]:
+    return [{"attempt_id": row["attempt_id"], "run_id": row.get("run_id")} for row in stored]
 
 
 if __name__ == "__main__":

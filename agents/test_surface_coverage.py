@@ -273,24 +273,59 @@ class SurfaceCoverageTests(unittest.TestCase):
                               evidence_refs=["https://shop.example/?token=secret"], reason="test")
         self.assertEqual(self.store.brief(class_name="xss")["counts"], {"no_assessment": 1})
 
-    def test_refuses_bearer_material_in_reference_or_reason(self) -> None:
-        surface_id = self.discover()
-        for field in ("reference", "reason"):
-            with self.subTest(field=field), self.assertRaises(ValueError):
-                self.assess(surface_id, class_name="xss", status="in_progress",
-                                  evidence_refs=["Bearer sensitive-value"] if field == "reference" else ["A-123"],
-                                  reason="Bearer sensitive-value" if field == "reason" else "review in progress")
-        self.assertEqual(self.store.brief(class_name="xss")["counts"], {"no_assessment": 1})
+    def stored_reason(self, surface_id: str) -> str:
+        with sqlite3.connect(self.store.path) as db:
+            return db.execute("SELECT reason FROM assessments WHERE surface_id=?", (surface_id,)).fetchone()[0]
 
-    def test_refuses_named_secret_values_in_assessment_text(self) -> None:
+    def test_refuses_bearer_material_in_reference_but_masks_it_in_reason(self) -> None:
         surface_id = self.discover()
-        for secret_text in ("token=sensitive-value", "password: sensitive-value", "api_key=sensitive-value",
-                            "Bearer\tsensitive-value", "access_token=sensitive-value",
-                            "refresh_token=sensitive-value", "client_secret=sensitive-value"):
-            with self.subTest(secret_text=secret_text), self.assertRaises(ValueError):
+        for reference in ("Bearer sensitive-value", "Authorization Basic dXNlcjpwYXNz", "cookie=SESSION123"):
+            with self.subTest(reference=reference), self.assertRaisesRegex(ValueError, "opaque evidence ID"):
                 self.assess(surface_id, class_name="xss", status="in_progress",
-                                  evidence_refs=["A-123"], reason=secret_text)
+                            evidence_refs=[reference], reason="review in progress")
         self.assertEqual(self.store.brief(class_name="xss")["counts"], {"no_assessment": 1})
+        self.assess(surface_id, class_name="xss", status="in_progress",
+                    evidence_refs=["A-123"], reason="replayed with Bearer sensitive-value")
+        self.assertEqual(self.stored_reason(surface_id), "replayed with Bearer [REDACTED]")
+
+    def test_masks_named_secret_values_in_assessment_text(self) -> None:
+        surface_id = self.discover()
+        for secret_text, masked in (
+            ("token=sensitive-value", "token=[REDACTED]"),
+            ("password: sensitive-value", "password: [REDACTED]"),
+            ("api_key=sensitive-value", "api_key=[REDACTED]"),
+            ("Bearer\tsensitive-value", "Bearer\t[REDACTED]"),
+            ("access_token=sensitive-value", "access_token=[REDACTED]"),
+            ("refresh_token=sensitive-value", "refresh_token=[REDACTED]"),
+            ("client_secret=sensitive-value", "client_secret=[REDACTED]"),
+            ("Cookie: sid=abc123; theme=dark", "Cookie: [REDACTED]"),
+            ("Authorization: Basic dXNlcjpwYXNz", "Authorization: Basic [REDACTED]"),
+            ("sent eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.sig", "sent [REDACTED]"),
+            ("callback ?code=abc123&state=xyz789", "callback ?code=[REDACTED]&state=[REDACTED]"),
+            ("?auth_token=Z9&session_id=Q1", "?auth_token=[REDACTED]&session_id=[REDACTED]"),
+            ("X-Amz-Credential=AKIA1&X-Amz-Signature=beef", "X-Amz-Credential=[REDACTED]&X-Amz-Signature=[REDACTED]"),
+            ('"password":"hunter2"', '"password":"[REDACTED]"'),
+            ("aws_secret_access_key=ghi789", "aws_secret_access_key=[REDACTED]"),
+            ("https://user:pass@host.example/x", "https://[REDACTED]@host.example/x"),
+        ):
+            with self.subTest(secret_text=secret_text):
+                self.assess(surface_id, class_name="xss", status="in_progress",
+                            evidence_refs=["A-123"], reason=secret_text)
+                self.assertEqual(self.stored_reason(surface_id), masked)
+
+    def test_security_vocabulary_queries_and_fragments_stay_in_prose(self) -> None:
+        surface_id = self.discover()
+        reason = ("the authorization code is invalid; cookie banner granted consent; "
+                  "auth redirect kept ?next=/account#section and bearer authentication is required")
+        self.assess(surface_id, class_name="xss", status="bounded_review", evidence_refs=["A-123"],
+                    reason=reason, boundary="validation regex ^[a-z?#]+$ on state", axes=["quote?", "hash#"],
+                    reopen_when="a new ?redirect consumer appears")
+        self.assertEqual(self.stored_reason(surface_id), reason)
+
+    def test_identifier_with_query_points_to_reason(self) -> None:
+        with self.assertRaisesRegex(ValueError, "keep that detail in a free-text field"):
+            self.store.discover(kind="route", host="shop.example", surface_key="/search?q=1",
+                                class_name="xss", source_ref="map/routes.jsonl", run_id="map-1")
 
     def test_bulk_import_rejects_invalid_second_row_without_partial_discovery(self) -> None:
         # A later validation error must not make the earlier mapped row visible.

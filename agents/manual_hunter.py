@@ -25,7 +25,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from agents.chain_matrix import build_chain_graph, get_chainable_findings
 from agents.coverage_store import CoverageStore
-from agents.finding_visibility import SUBMISSION_RESULTS, normalize_submission
+from agents.finding_visibility import SUBMISSION_OUTCOMES, SUBMISSION_RESULTS, normalize_submission
 from agents.ledger import (
     create_team_ledger_from_storage,
     ledger_get,
@@ -106,7 +106,9 @@ FIELD_ALIASES = {
     "flow_path": "flow_path",
     "description": "description",
     "impact": "impact",
+    "attacker gets": "impact",
     "exploitability": "exploitability",
+    "attacker needs": "exploitability",
     "blocked reason": "blocked_reason",
     "blocked_reason": "blocked_reason",
     "chain requirements": "chain_requirements",
@@ -115,6 +117,8 @@ FIELD_ALIASES = {
     "review notes": "review_notes",
     "review_notes": "review_notes",
     "poc": "poc",
+    "proof": "poc",
+    "proof of concept": "poc",
     "scoring authority": "scoring_authority",
     "scoring_authority": "scoring_authority",
     "severity rationale": "severity_rationale",
@@ -870,7 +874,20 @@ def _precondition_text(value: Any) -> str:
     return "" if text.lower().rstrip(".") in NEUTRAL_PRECONDITIONS else text
 
 
-def _infer_review_tier(parsed: dict[str, Any]) -> str:
+# Wording that means the attacker first needs another vulnerability.
+CHAIN_PREREQUISITES = (
+    "needs prior", "requires prior", "needs xss", "requires xss", "renderer compromise", "local foothold",
+)
+
+
+def _infer_review_tier(parsed: dict[str, Any], *, read_exploitability: bool = True) -> str:
+    """Return the note's tier, explicit or inferred from hedging and blocker wording.
+
+    A manual note's ``exploitability`` is its ``Attacker needs`` answer, which
+    names ordinary preconditions ("authenticated access", "user interaction",
+    "the victim may be anyone"); those are what the gate asks for, not blockers
+    or hedges. Manual ingest reads it only for needing another vulnerability.
+    """
     explicit = _normalize_text(parsed.get("review_tier")).upper()
     if explicit:
         if explicit not in {"CONFIRMED", "DORMANT_ACTIVE", "DORMANT_HYPOTHETICAL"}:
@@ -884,6 +901,7 @@ def _infer_review_tier(parsed: dict[str, Any]) -> str:
         if key in {"blocked_reason", "chain_requirements", "exploitability"}
         else _normalize_text(parsed.get(key))
         for key in ("blocked_reason", "chain_requirements", "exploitability", "description", "review_notes")
+        if read_exploitability or key != "exploitability"
     ).lower()
     vague = (
         "inconclusive",
@@ -910,9 +928,11 @@ def _infer_review_tier(parsed: dict[str, Any]) -> str:
         "authenticated access",
         "local foothold",
     )
+    needs = "" if read_exploitability else _precondition_text(parsed.get("exploitability")).lower()
     if any(marker in blob for marker in vague):
         return "DORMANT_HYPOTHETICAL"
-    if any(marker in blob for marker in blocked) or _precondition_text(parsed.get("chain_requirements")):
+    if (any(marker in blob for marker in blocked) or any(marker in needs for marker in CHAIN_PREREQUISITES)
+            or _precondition_text(parsed.get("chain_requirements"))):
         return "DORMANT_ACTIVE"
     if _precondition_text(parsed.get("blocked_reason")):
         return "DORMANT_HYPOTHETICAL"
@@ -1028,6 +1048,33 @@ class DuplicateCommentStore:
 
 class MissingNoteFieldError(ValueError):
     """A note lacks a field required to identify or describe the finding."""
+
+
+class NotYetExploitableError(MissingNoteFieldError):
+    """A CONFIRMED note does not show what an attacker obtains, needs, and how."""
+
+
+# A CONFIRMED manual finding must name the attacker's outcome, what the attacker
+# must already have or do, and the observation proving it. Without them the
+# ledger fills with primitives that cannot be exploited on their own.
+CONFIRMED_GATE_FIELDS = (
+    ("impact", "Attacker gets"),
+    ("exploitability", "Attacker needs"),
+    ("poc", "Proof"),
+)
+
+
+def _require_exploit_fields(parsed: dict[str, Any]) -> None:
+    missing = [label for key, label in CONFIRMED_GATE_FIELDS if not _normalize_text(parsed.get(key))]
+    if missing:
+        raise NotYetExploitableError(
+            "a CONFIRMED finding needs " + ", ".join(f"'{label}:'" for label in missing)
+            + " (what the attacker obtains, what they must already have or make the victim do, and the"
+            " observation that shows it). If the attacker cannot reach that outcome on their own yet, it is"
+            " a primitive, not a finding: record it as a MapStore gadget"
+            " (bbh agents/map_store.py write ... --tags gadget, with the Capability block from /map-store)"
+            " and hunt for the missing piece."
+        )
 
 
 def parse_finding_text(
@@ -1187,7 +1234,9 @@ def parse_finding_text(
     exploitability = _normalize_text(parsed.get("exploitability"))
     blocked_reason = _precondition_text(parsed.get("blocked_reason"))
     chain_requirements = _precondition_text(parsed.get("chain_requirements"))
-    review_tier = _infer_review_tier(parsed)
+    review_tier = _infer_review_tier(parsed, read_exploitability=not manual_note)
+    if manual_note and review_tier == "CONFIRMED":
+        _require_exploit_fields(parsed)
     evidence_supplied = bool(
         _normalize_text(parsed.get("poc"))
         or _normalize_text(parsed.get("review_notes"))
@@ -1437,6 +1486,7 @@ class ManualHunter:
         state: str,
         report: str | None = None,
         result: str | None = None,
+        bounty: str | None = None,
     ) -> int:
         """Record one operator-reported submission outcome without a new workflow."""
         target_fid = _normalize_text(fid)
@@ -1457,10 +1507,22 @@ class ManualHunter:
         stored = current.get("submission")
         if not isinstance(stored, dict):
             stored = {}
-        carried = {key: stored[key] for key in ("report", "result") if stored.get(key) is not None}
+        carried = {key: stored[key] for key in ("report", "result", "outcome", "bounty") if stored.get(key) is not None}
         if str(carried.get("result") or "").strip().lower() not in SUBMISSION_RESULTS:
             carried.pop("result", None)
-        submission = normalize_submission({**carried, "state": state}, report=report, result=result)
+        if str(carried.get("outcome") or "").strip().lower() not in SUBMISSION_OUTCOMES:
+            carried.pop("outcome", None)
+        outcome = None
+        if result is not None:
+            # One platform decision per submission: a new one replaces the other kind.
+            chosen = result.strip().lower()
+            if chosen in SUBMISSION_OUTCOMES:
+                outcome, result = chosen, ""
+            else:
+                outcome = ""
+        submission = normalize_submission(
+            {**carried, "state": state}, report=report, result=result, outcome=outcome, bounty=bounty,
+        )
         updated = update_team_finding(
             self.program,
             {"fid": current["fid"], "submission": submission},
@@ -1497,6 +1559,11 @@ class ManualHunter:
         )
         if current is None:
             raise ValueError(f"no finding found for fid {target_fid}")
+        merged = {**current, **patch}
+        promotes = _normalize_text(patch.get("review_tier")).upper() == "CONFIRMED"
+        blanks = any(key in patch and not _normalize_text(patch[key]) for key, _ in CONFIRMED_GATE_FIELDS)
+        if promotes or (blanks and _normalize_text(merged.get("review_tier") or merged.get("tier")).upper() == "CONFIRMED"):
+            _require_exploit_fields(merged)
         if "title" in patch:
             patch["vulnerability_name"] = patch["title"]
         if "severity" in patch:
@@ -1580,7 +1647,9 @@ class ManualHunter:
         sink = input("Sink: ").strip()
         trust_boundary = input("Trust Boundary: ").strip()
         flow = input("Flow: ").strip()
-        exploitability = input("Exploitability: ").strip()
+        attacker_gets = input("Attacker gets: ").strip()
+        exploitability = input("Attacker needs: ").strip()
+        proof = input("Proof: ").strip()
         description = _read_multiline_input("Description (finish with a blank line):")
 
         lines = [
@@ -1593,7 +1662,9 @@ class ManualHunter:
             f"Sink: {sink}",
             f"Trust Boundary: {trust_boundary}",
             f"Flow: {flow}",
-            f"Exploitability: {exploitability}",
+            f"Attacker gets: {attacker_gets}",
+            f"Attacker needs: {exploitability}",
+            f"Proof: {proof}",
             f"Description: {description}",
         ]
         parsed = self.parse_text("\n".join(lines), source_label="interactive", manual_note=True)
@@ -1791,7 +1862,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--patch-file", help="JSON object of explicit content fields to replace with --edit-finding.")
     parser.add_argument("--submission-state", choices=("not_submitted", "submitted", "dropped"), default="submitted")
     parser.add_argument("--submission-report", help="Short report reference or URL, when submitted.")
-    parser.add_argument("--submission-result", choices=("valid", "duplicate"), help="Platform outcome, when known.")
+    parser.add_argument("--submission-result", choices=sorted(SUBMISSION_RESULTS | SUBMISSION_OUTCOMES),
+                        help="Platform outcome, when known.")
+    parser.add_argument("--submission-bounty", help="Amount paid, as the platform states it (for example '750 USD'), when known.")
     repair_mode = parser.add_mutually_exclusive_group()
     repair_mode.add_argument("--dry-run", action="store_true",
                              help="With --repair-report-dirs/--compact-review-errors: only report (the default).")
@@ -1959,6 +2032,7 @@ def main(argv: list[str] | None = None) -> int:
             state=args.submission_state,
             report=args.submission_report,
             result=args.submission_result,
+            bounty=args.submission_bounty,
         )
     if args.edit_finding:
         return hunter.edit_finding(args.edit_finding, Path(args.patch_file).expanduser())

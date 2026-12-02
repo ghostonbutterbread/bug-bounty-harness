@@ -7,8 +7,8 @@
 - **Intended integration target:** `beta`
 - **Last updated:** 2026-12-02
 - **Owning feature branch/ref:** feat/close-to-bug-plan
-- **Latest immutable recovery checkpoint:** the feature commit on this branch
-- **Feature implementation commit(s):** the feature commit on this branch
+- **Latest immutable recovery checkpoint:** 929b99ec
+- **Feature implementation commit(s):** 929b99ec
 - **Inspiration / canonical references:** Ryushe asked how agents find close-to-bug gadgets, whether they remove the tag, and whether pushing the ideas beats tagging; e6de1b81 added the tag.
 
 ## Intent
@@ -26,7 +26,7 @@ Make a close-to-bug gadget get tested by the next run instead of waiting on the 
 
 - Tests: `tests/test_close_gadget_opening.py`, `tests/test_close_gadget_guidance.py`, two new MapStore tests; lead-opening tests updated for the new step order.
 - Live read-only smoke: plans for zooplus (2), canva --class idor (1), pinterest (1, no remaining link), sumsub-mbb-og (3 `not_gadget`).
-- Pre-existing failure, also on unmodified beta: `tests/test_task_proxy_incident_capture.py::CapturePreflight::test_managed_capture_must_be_private_and_held_for_write` (KeyError from os.environ).
+- Affected-test run: 50 files (every test naming a changed module or skill), 579 passed, 3 skipped. Two pre-existing failures also fail on unmodified beta and are logged in BUGFIXES.md: the TMPDIR proxy test and `agents/test_manual_places_to_hunt_skill.py`. The unscoped full suite runs past 15 minutes and was not completed.
 
 ## Blockers and deferred work
 

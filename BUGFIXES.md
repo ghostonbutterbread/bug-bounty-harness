@@ -605,3 +605,13 @@ raises `KeyError: 'TMPDIR'` when the variable is unset; reproduced on beta e6de1
 during feat/close-to-bug-plan.
 **Impact:** the full suite reports a false failure on hosts without `TMPDIR`. Fix:
 use `tempfile.gettempdir()` or `os.environ.get('TMPDIR')`.
+
+## manual-places-to-hunt skill test expects removed wording
+
+**Location:** `agents/test_manual_places_to_hunt_skill.py` line 30 and
+`skills/manual-places-to-hunt/SKILL.md`.
+**Evidence:** `test_skill_preserves_canonical_owners_and_live_action_gate` looks
+for "perform it only after\nthe user requests it", which the skill no longer
+contains; fails on beta e6de1b81.
+**Impact:** a red skill test hides real regressions in that skill. Decide whether
+the live-action gate wording moved on purpose, then update the test or the skill.

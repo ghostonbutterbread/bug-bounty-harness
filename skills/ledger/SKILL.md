@@ -104,6 +104,14 @@ Use the resolved root rather than constructing a legacy path. Web/API lanes use
 
 ## Record Findings and Coverage
 
+**Verify before recording** (explicit requirement: the hunter is the worst
+judge of its own find). Record an agent-found candidate only after a fresh
+verifier returns *reproduced, boundary crossed* under the `impact-fit-policy`
+intent-disproof reference. `me_ledger.py add` refuses without `--verification
+<verdict pointer>`; `manual_hunter.py --from-file` imports need the same verdict.
+*Reproduced, not a vulnerability* goes to MapStore as an intended-behavior
+trail. Ryushe's own manual findings are exempt.
+
 Score before recording: load the `program-severity-scoring` skill when a
 finding is confirmed and before writing its severity. Derive the rating from
 the target program's controlling authority (brief, VRT/rubric overrides, or
@@ -142,6 +150,7 @@ bbh agents/me_ledger.py add \
   --program {program} --family <web_bounty|binaries> \
   --lane <web|api|apk|exe|mac> --file <relative/path> \
   --class-name <vuln-class> --type "<type>" --severity <SEVERITY> \
+  --verification "<verifier verdict pointer>" \
   --scoring-authority "<authority>" --severity-rationale "<demonstrated impact>" \
   [--program-constraint "<cap or rule>"]
 

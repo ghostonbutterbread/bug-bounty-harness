@@ -363,7 +363,18 @@ def cmd_get(args: argparse.Namespace) -> int:
     return 0
 
 
+VERIFICATION_REQUIRED_MESSAGE = (
+    "[me_ledger] add refused: pass --verification with a pointer to an independent "
+    "verifier's 'reproduced, boundary crossed' verdict (e.g. attempt:<run-id>:<attempt-id>). "
+    "Get one from a fresh verifier first; the hunter's own conclusion does not count."
+)
+
+
 def cmd_add(args: argparse.Namespace) -> int:
+    verification = str(getattr(args, "verification", "") or "").strip()
+    if not verification:
+        print(VERIFICATION_REQUIRED_MESSAGE, file=sys.stderr)
+        return 2
     root_override = _root_override(args)
     snapshot = _resolve_snapshot(
         args.program,
@@ -381,6 +392,7 @@ def cmd_add(args: argparse.Namespace) -> int:
         "status": "active",
         "agent": args.agent,
         "fid_prefix": args.fid_prefix,
+        "verification": verification,
     }
     for extra_attr, extra_key in (
         ("scoring_authority", "scoring_authority"),
@@ -679,6 +691,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--program-constraint",
         default="",
         help="Scope rule or cap that changed or capped the rating, if any.",
+    )
+    add_parser.add_argument(
+        "--verification",
+        default="",
+        help="Required: pointer to the independent verifier's 'reproduced, boundary crossed' verdict.",
     )
     add_parser.add_argument("--agent", default=DEFAULT_AGENT)
     add_parser.add_argument("--fid-prefix", default="D")

@@ -340,7 +340,8 @@ class LedgerDeleteFindingTests(unittest.TestCase):
         args = Namespace(program=PROGRAM, family=FAMILY, lane=LANE, root_override=str(self.root),
                          version_label=None, type="synthetic-type", class_name="ssrf", file="src/me.js",
                          severity="LOW", agent="me", fid_prefix="D", scoring_authority="",
-                         severity_rationale="", program_constraint="")
+                         severity_rationale="", program_constraint="",
+                         verification="attempt:verify-run:1")
         with redirect_stdout(io.StringIO()):
             self.assertEqual(me_ledger.cmd_add(args), 0)
         self.assertEqual(self._ingest("Newest epsilon", "src/newest.js:1"), 0)  # D05 keeps D04 deletable

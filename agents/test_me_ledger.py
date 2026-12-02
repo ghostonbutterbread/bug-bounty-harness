@@ -7,7 +7,7 @@ import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -112,6 +112,7 @@ class MeLedgerCliAdapterTests(unittest.TestCase):
             scoring_authority="Bugcrowd VRT",
             severity_rationale="Confirmed session cookie theft via stored XSS on /settings.",
             program_constraint="",
+            verification="attempt:verify-run:3",
             agent="unit-agent",
             fid_prefix="B",
             version_label="v2.2.0",
@@ -136,6 +137,7 @@ class MeLedgerCliAdapterTests(unittest.TestCase):
                 "status": "active",
                 "agent": "unit-agent",
                 "fid_prefix": "B",
+                "verification": "attempt:verify-run:3",
                 "scoring_authority": "Bugcrowd VRT",
                 "severity_rationale": "Confirmed session cookie theft via stored XSS on /settings.",
             },
@@ -647,12 +649,42 @@ class MeLedgerCliAdapterTests(unittest.TestCase):
                 "Demonstrated admin session theft.",
                 "--program-constraint",
                 "Program caps XSS at High without account takeover proof.",
+                "--verification",
+                "attempt:verify-run:3",
             ]
         )
 
         self.assertEqual(args.scoring_authority, "Bugcrowd VRT")
         self.assertEqual(args.severity_rationale, "Demonstrated admin session theft.")
         self.assertEqual(args.program_constraint, "Program caps XSS at High without account takeover proof.")
+        self.assertEqual(args.verification, "attempt:verify-run:3")
+
+    @patch("agents.me_ledger.ledger_add")
+    def test_cmd_add_refuses_without_verifier_verdict(self, mock_add) -> None:
+        for verification in ("", "   "):
+            with self.subTest(verification=verification):
+                args = argparse.Namespace(
+                    program="notion",
+                    type="XSS",
+                    class_name="dom-xss",
+                    file="src/x.js",
+                    severity="HIGH",
+                    scoring_authority="",
+                    severity_rationale="",
+                    program_constraint="",
+                    verification=verification,
+                    agent="unit-agent",
+                    fid_prefix="D",
+                    version_label=None,
+                    lane="web",
+                    family="web_bounty",
+                    root_override="/tmp/me-root",
+                )
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    self.assertEqual(me_ledger.cmd_add(args), 2)
+                self.assertIn("--verification", stderr.getvalue())
+        mock_add.assert_not_called()
 
     def test_cmd_add_normalizes_severity_aliases(self) -> None:
         """Severity enters the ledger through bounty_core normalization so agents can
@@ -690,6 +722,7 @@ class MeLedgerCliAdapterTests(unittest.TestCase):
                         scoring_authority="",
                         severity_rationale="",
                         program_constraint="",
+                        verification="attempt:verify-run:9",
                         agent="unit-agent",
                         fid_prefix="D",
                         version_label=None,

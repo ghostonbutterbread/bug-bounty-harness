@@ -346,7 +346,10 @@ generic reasons such as "old" or "did not work".
 
 ## Gadget Entries
 
-`gadget` entries have two evidence tiers. Both use the capability block below.
+Ryushe calls these **primitives**: say "primitive" to him and in summaries. The
+stored tag stays `gadget`, and older ledger `DORMANT_ACTIVE` entries are
+primitives too. `gadget` entries have two evidence tiers. Both use the
+capability block below.
 
 - **Confirmed gadget:** a reproducible conditional primitive, even without
   victim delivery or another prerequisite. Use `chain_status: ready` or `deferred`.

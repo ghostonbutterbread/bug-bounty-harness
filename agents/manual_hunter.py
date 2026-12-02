@@ -1071,9 +1071,10 @@ def _require_exploit_fields(parsed: dict[str, Any]) -> None:
             "a CONFIRMED finding needs " + ", ".join(f"'{label}:'" for label in missing)
             + " (what the attacker obtains, what they must already have or make the victim do, and the"
             " observation that shows it). If the attacker cannot reach that outcome on their own yet, it is"
-            " a primitive, not a finding: record it as a MapStore gadget"
-            " (bbh agents/map_store.py write ... --tags gadget, with the Capability block from /map-store)"
-            " and hunt for the missing piece."
+            " a primitive, not a finding: load impact-escalation and its class overlay and work the missing"
+            " links now; if it stays a primitive, record it as a MapStore gadget"
+            " (bbh agents/map_store.py write ... --tags gadget, with the Capability block and promotion record"
+            " from /map-store)."
         )
 
 
@@ -1255,8 +1256,15 @@ def parse_finding_text(
     ):
         raise ReviewTierDecisionRequired(
             "Review Tier is ambiguous from narrative wording; add "
-            "'Review Tier: CONFIRMED' for observed proof or "
-            "'Review Tier: DORMANT_HYPOTHETICAL' for an unproven finding."
+            "'Review Tier: CONFIRMED' for observed proof (with Attacker gets, Attacker needs and Proof); "
+            "an unproven idea goes to /hypothesis-ledger, not the ledger."
+        )
+    if manual_note and review_tier.startswith("DORMANT"):
+        raise NotYetExploitableError(
+            f"this note resolves to {review_tier}, and the ledger holds submittable findings only. "
+            "A demonstrated primitive: load impact-escalation and its class overlay and work the missing links; "
+            "if it stays a primitive, record a MapStore gadget with its promotion record. "
+            "An unproven idea: /hypothesis-ledger or /leads."
         )
     vulnerability_name = title
 

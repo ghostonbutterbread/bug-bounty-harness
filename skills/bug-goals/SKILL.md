@@ -352,3 +352,4 @@ Do not create a competing permanent knowledge store from the goal state.
   or parser does, load `injection-testing-policy`.
 - If a versioned open-source component is in the path, load
   `vulnerability-patch-research`.
+- If a primitive is demonstrated, load `impact-escalation` before parking it.

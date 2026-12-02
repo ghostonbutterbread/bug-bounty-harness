@@ -16,8 +16,11 @@ fields, and ingest refuses it without them:
 - `Proof:` the observation that shows they got it.
 
 If the attacker cannot reach that outcome on their own yet (a needed secret,
-ID, or victim action is not obtainable), it is a primitive: write it as a
-`/map-store` gadget with its Capability block, and hunt for the missing piece.
+ID, or victim action is not obtainable), it is a primitive. Load
+`impact-escalation` and its class overlay now and work the missing links. If
+one lands, ingest the finding; otherwise write a `/map-store` gadget with its
+Capability block and promotion record (`tried`/`untried`/`blocked`). The
+ledger holds only submittable findings, so manual ingest refuses dormant tiers.
 A status code or error string alone is a signal, not a finding. For ambiguous
 logic, compare the observed behavior with the normal flow and a plausible
 benign explanation before asserting the claimed boundary. When the finding

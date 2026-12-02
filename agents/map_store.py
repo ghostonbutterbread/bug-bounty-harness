@@ -43,6 +43,11 @@ CLI Usage::
         --status archived \\
         --reason "Retested current login flow twice; sink no longer renders."
 
+    # Mark a gadget one testable link from a submittable finding (marker tag, in place)
+    bbh agents/map_store.py tag --program canva \\
+        --path "xss/app.com_s_login/old-gadget/index.md" \\
+        --add close-to-bug --reason "Only cross-account delivery remains; test invite render."
+
     # Rebuild cross-reference views
     bbh agents/map_store.py rebuild-crossref --program canva
 """
@@ -307,6 +312,13 @@ def _entry_tags(entry: dict) -> set[str]:
     return {slugify(tag) for tag in entry.get("tags", []) if tag}
 
 
+# Marker tags say where a gadget stands, not what it is. They are set and
+# cleared in place with ``tag`` as tests come back, so the supersede identity
+# ignores them: a re-write with or without a marker still replaces the current
+# entry instead of sitting beside it.
+MARKER_TAGS = frozenset({"close-to-bug"})
+
+
 def _title_key(title: str) -> str:
     """Compare titles by case and whitespace only (Unicode-aware).
 
@@ -317,7 +329,7 @@ def _title_key(title: str) -> str:
 
 
 def _observation_identity(entry: dict) -> tuple:
-    """Identify one current titled fact: scope, surface, location, title and exact tags.
+    """Identify one current titled fact: scope, surface, location, title and exact tags (markers aside).
 
     Run, agent and body are deliberately excluded so a corrected re-write of the
     same fact from a later run supersedes the earlier entry instead of sitting
@@ -329,7 +341,7 @@ def _observation_identity(entry: dict) -> tuple:
         slugify(str(entry.get("surface") or ""), fallback=""),
         url.rstrip("/") if url != "/" else url,
         _title_key(str(entry.get("title") or "")),
-        tuple(sorted(_entry_tags(entry))),
+        tuple(sorted(_entry_tags(entry) - MARKER_TAGS)),
     )
 
 
@@ -513,6 +525,15 @@ def evaluate_tunnel_vision_guard(
             if triggered else ""
         ),
     }
+
+
+def _format_tag_note(*, timestamp: str, added: list[str], removed: list[str], agent: str, reason: str) -> str:
+    change = " ".join([*(f"+{tag}" for tag in added), *(f"-{tag}" for tag in removed)])
+    return (
+        "\n\n## Lifecycle Update\n\n"
+        f"- {timestamp}: tags {change} by `{agent}`\n"
+        f"  Reason: {reason.strip()}\n"
+    )
 
 
 def _format_status_note(*, timestamp: str, status: str, agent: str, reason: str) -> str:
@@ -1175,6 +1196,16 @@ class MapStore:
                 and _observation_identity(old) == identity
                 and (self._maps_root / str(old["path"])).is_file()
             ]
+        dropped_markers = sorted({
+            tag for old in self._read_index() if str(old.get("path") or "") in superseded
+            for tag in _entry_tags(old) & MARKER_TAGS
+        } - set(entry["tags"]))
+        if dropped_markers:
+            print(
+                f"MapStore: the superseded entry carried {', '.join(dropped_markers)}; the new entry "
+                "does not. Pass it in --tags again if it still holds.",
+                file=sys.stderr,
+            )
         self._upsert_entry(entry)
         self._refresh_pointer_index(
             obs_dir.parent,
@@ -1237,6 +1268,76 @@ class MapStore:
             return self._update_status_unlocked(
                 path=path, status=status, reason=reason, agent=agent, model_id=model_id
             )
+
+    def update_marker_tags(
+        self,
+        *,
+        path: str,
+        add: list[str] | tuple[str, ...] = (),
+        remove: list[str] | tuple[str, ...] = (),
+        reason: str,
+        agent: str = "ghost",
+    ) -> dict:
+        """Add or remove marker tags (``MARKER_TAGS``) on an existing observation in place.
+
+        Other tags define the fact; change them with a titled re-write instead.
+        The body's ``Tags:`` line and a lifecycle note are rewritten before the
+        index, as ``update_status`` does.
+        """
+        add_set = {slugify(tag) for tag in add if str(tag).strip()}
+        remove_set = {slugify(tag) for tag in remove if str(tag).strip()}
+        unknown = sorted((add_set | remove_set) - MARKER_TAGS)
+        if unknown:
+            raise ValueError(
+                f"only marker tags ({', '.join(sorted(MARKER_TAGS))}) change in place; "
+                f"{', '.join(unknown)} defines the fact, so change it with a titled re-write"
+            )
+        if not add_set and not remove_set:
+            raise ValueError("name a marker tag with --add or --remove")
+        if add_set & remove_set:
+            raise ValueError("a tag cannot be added and removed in one change")
+        reason = reason.strip()
+        if not reason:
+            raise ValueError("tag change reason is required")
+
+        with self._locked():
+            entries = self._read_index()
+            match = next((entry for entry in entries if entry.get("path") == path), None)
+            if match is None:
+                raise ValueError(f"No MapStore entry found for path: {path}")
+            obs_path = self._maps_root / path
+            if not obs_path.is_file():
+                raise ValueError(f"Observation file is missing: {path}")
+            before = _entry_tags(match)
+            after = (before - remove_set) | add_set
+            added, removed = sorted(after - before), sorted(before - after)
+            if not added and not removed:
+                return match
+            timestamp = iso_now()
+            match["tags"] = sorted(after)
+            history = match.get("tag_history")
+            history = list(history) if isinstance(history, list) else []
+            history.append({"timestamp": timestamp, "added": added, "removed": removed,
+                            "agent": agent, "reason": reason})
+            match["tag_history"] = history
+
+            lines = obs_path.read_text(encoding="utf-8").splitlines()
+            tag_line = f"Tags: {' '.join('#' + tag for tag in match['tags'])}" if match["tags"] else ""
+            index = next((i for i, line in enumerate(lines) if line.startswith("Tags: ")), None)
+            if index is not None:
+                if tag_line:
+                    lines[index] = tag_line
+                else:
+                    del lines[index]
+            elif tag_line:
+                anchor = next((i for i, line in enumerate(lines) if line.startswith(("URL: ", "Status: "))), None)
+                lines.insert(anchor + 1 if anchor is not None else min(4, len(lines)), tag_line)
+            content = "\n".join(lines).rstrip() + _format_tag_note(
+                timestamp=timestamp, added=added, removed=removed, agent=agent, reason=reason,
+            )
+            _atomic_write_text(obs_path, content.rstrip() + "\n")
+            self._write_index(entries)
+            return match
 
     def _update_status_unlocked(
         self,
@@ -1742,6 +1843,16 @@ def _build_parser() -> argparse.ArgumentParser:
     status_p.add_argument("--model-id", help="Optional model identifier for AI-review attribution")
     status_p.add_argument("--json", action="store_true", help="Output updated index entry as JSON")
 
+    # tag (marker tags only)
+    tag_p = sub.add_parser("tag", help="Add or remove a marker tag such as close-to-bug on an existing observation")
+    _add_common(tag_p)
+    tag_p.add_argument("--path", required=True, help="MapStore-relative observation path from query output")
+    tag_p.add_argument("--add", action="append", default=[], help="Marker tag to add; repeat for several")
+    tag_p.add_argument("--remove", action="append", default=[], help="Marker tag to remove; repeat for several")
+    tag_p.add_argument("--reason", required=True, help="Evidence-backed reason for the change")
+    tag_p.add_argument("--agent", default="ghost")
+    tag_p.add_argument("--json", action="store_true", help="Output updated index entry as JSON")
+
     # rebuild-crossref
     xref_p = sub.add_parser("rebuild-crossref", help="Regenerate _crossref/ views")
     _add_common(xref_p)
@@ -1987,6 +2098,17 @@ def _run_update_status(store: MapStore, args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_tag(store: MapStore, args: argparse.Namespace) -> int:
+    entry = store.update_marker_tags(
+        path=args.path, add=args.add, remove=args.remove, reason=args.reason, agent=args.agent,
+    )
+    if args.json:
+        print(json.dumps(entry, indent=2, sort_keys=True))
+    else:
+        print(f"{entry.get('path')} tags: {', '.join(entry.get('tags') or []) or '(none)'}")
+    return 0
+
+
 def _run_rebuild_crossref(store: MapStore, args: argparse.Namespace) -> int:
     cross_entries = store.find_crossfamily_entries()
     count = store.rebuild_crossref(cross_family_entries=cross_entries)
@@ -2214,6 +2336,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_query(store, args)
     elif args.command == "update-status":
         return _run_update_status(store, args)
+    elif args.command == "tag":
+        return _run_tag(store, args)
     elif args.command == "rebuild-crossref":
         return _run_rebuild_crossref(store, args)
     elif args.command == "sync-url-ingest":

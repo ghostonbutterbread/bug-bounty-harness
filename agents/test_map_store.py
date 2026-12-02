@@ -1194,6 +1194,77 @@ class TestMapStore:
         pointer = (stale.parent.parent / "index.md").read_text(encoding="utf-8")
         assert current.parent.name in pointer and stale.parent.name not in pointer
 
+    def _gadget(self, store: MapStore, *, tags: list[str], body: str = "Capability:\n- grants: x\n") -> Path:
+        return store.write(
+            url="https://app.com/api/token", surface="cors", scope=URL_SCOPE,
+            title="token read from sibling origin", tags=tags, body=body, agent="audit",
+        )
+
+    def test_marker_tag_is_added_and_removed_in_place(self, store: MapStore):
+        store.init()
+        obs = self._gadget(store, tags=["gadget", "cors"])
+        rel = self._rel(store, obs)
+
+        entry = store.update_marker_tags(path=rel, add=["close-to-bug"], reason="one link left: owned subdomain upload", agent="audit")
+        assert entry["tags"] == ["close-to-bug", "cors", "gadget"]
+        assert [e["path"] for e in store.query(tags=["close-to-bug"])] == [rel]
+        text = obs.read_text(encoding="utf-8")
+        assert "Tags: #close-to-bug #cors #gadget" in text
+        assert "tags +close-to-bug by `audit`" in text and "one link left" in text
+        assert entry["tag_history"][-1]["added"] == ["close-to-bug"]
+
+        # Unchanged request is a no-op; removal clears query visibility, same path, one entry.
+        store.update_marker_tags(path=rel, add=["close-to-bug"], reason="again", agent="audit")
+        assert obs.read_text(encoding="utf-8").count("tags +close-to-bug") == 1
+        entry = store.update_marker_tags(path=rel, remove=["close-to-bug"], reason="link tested negative", agent="audit")
+        assert entry["tags"] == ["cors", "gadget"]
+        assert store.query(tags=["close-to-bug"]) == []
+        assert [e["path"] for e in store.query(include_archived=True)] == [rel]
+        assert "Tags: #cors #gadget" in obs.read_text(encoding="utf-8")
+
+    def test_marker_tags_stay_out_of_supersede_identity(self, store: MapStore, capsys):
+        store.init()
+        first = self._gadget(store, tags=["gadget", "cors"])
+        store.update_marker_tags(path=self._rel(store, first), add=["close-to-bug"], reason="one link left", agent="audit")
+        # A later re-write without the marker still supersedes, and says the marker was dropped.
+        second = self._gadget(store, tags=["gadget", "cors"], body="Capability:\n- grants: x\n- tried: link negative\n")
+        visible = store.query(url="https://app.com/api/token")
+        assert [e["path"] for e in visible] == [self._rel(store, second)]
+        assert "carried close-to-bug" in capsys.readouterr().err
+        # A re-write that adds the marker supersedes the untagged entry too.
+        third = self._gadget(store, tags=["gadget", "cors", "close-to-bug"])
+        visible = store.query(url="https://app.com/api/token")
+        assert [e["path"] for e in visible] == [self._rel(store, third)]
+        assert visible[0]["tags"] == ["close-to-bug", "cors", "gadget"]
+
+    def test_tag_change_refuses_fact_tags_and_bad_input(self, store: MapStore):
+        store.init()
+        rel = self._rel(store, self._gadget(store, tags=["gadget"]))
+        with pytest.raises(ValueError, match="titled re-write"):
+            store.update_marker_tags(path=rel, add=["xss"], reason="r")
+        with pytest.raises(ValueError, match="--add or --remove"):
+            store.update_marker_tags(path=rel, reason="r")
+        with pytest.raises(ValueError, match="added and removed"):
+            store.update_marker_tags(path=rel, add=["close-to-bug"], remove=["close-to-bug"], reason="r")
+        with pytest.raises(ValueError, match="reason is required"):
+            store.update_marker_tags(path=rel, add=["close-to-bug"], reason="  ")
+        with pytest.raises(ValueError, match="No MapStore entry"):
+            store.update_marker_tags(path="cors/nope/index.md", add=["close-to-bug"], reason="r")
+        assert store.query()[0]["tags"] == ["gadget"]
+
+    def test_cli_tag_adds_marker(self, store: MapStore):
+        store.init()
+        rel = self._rel(store, self._gadget(store, tags=["gadget"]))
+        cli = [sys.executable, "agents/map_store.py", "tag", "--program", "testprog",
+               "--root", str(store._layout.base_root), "--path", rel]
+        done = subprocess.run([*cli, "--add", "close-to-bug", "--reason", "one link left"],
+                              cwd=Path(__file__).resolve().parents[1], text=True, capture_output=True)
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.strip() == f"{rel} tags: close-to-bug, gadget"
+        refused = subprocess.run([*cli, "--add", "xss", "--reason", "r"],
+                                 cwd=Path(__file__).resolve().parents[1], text=True, capture_output=True)
+        assert refused.returncode != 0 and "titled re-write" in refused.stderr
+
     def test_identity_ignores_case_whitespace_and_tag_order(self, store: MapStore):
         store.init()
         first = store.write(

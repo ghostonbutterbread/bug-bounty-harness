@@ -346,10 +346,9 @@ generic reasons such as "old" or "did not work".
 
 ## Gadget Entries
 
-Ryushe calls these **primitives**: say "primitive" to him and in summaries. The
-stored tag stays `gadget`, and older ledger `DORMANT_ACTIVE` entries are
-primitives too. `gadget` entries have two evidence tiers. Both use the
-capability block below.
+Call these **gadgets** with Ryushe and in summaries; he prefers that word to
+"primitive". Older ledger `DORMANT_ACTIVE` entries are gadgets too. `gadget`
+entries have two evidence tiers. Both use the capability block below.
 
 - **Confirmed gadget:** a reproducible conditional primitive, even without
   victim delivery or another prerequisite. Use `chain_status: ready` or `deferred`.
@@ -383,6 +382,18 @@ so the operator can see what would make it submittable:
 - tried: <escalation links proven or tested-negative, with Attempt pointers>
 - untried: <each remaining link, with its next discriminator or why it waits>
 - blocked: <each link a boundary stops, naming the boundary>
+```
+
+Tag a confirmed gadget `close-to-bug` when that record leaves exactly one link
+to a submittable finding, and its live test needs only access we can get
+ourselves (owned accounts, public signup) or a gadget already in MapStore.
+Ryushe filters on it to choose what to push on. It is a marker: set or clear
+it in place, with the remaining link as the reason, and remove it when that
+test comes back negative or the finding is recorded. A titled re-write keeps
+it only if `--tags` includes it again.
+
+```bash
+bbh agents/map_store.py tag --program <program> --family web_bounty --lane web --path <path> --add close-to-bug --reason "<remaining link and its test>"
 ```
 
 For a `residual`, also include:

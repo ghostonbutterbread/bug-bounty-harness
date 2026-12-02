@@ -33,7 +33,7 @@ without a demonstrated capability behind it does not pass the gate.
 
 If the item fails the gate, it does not go in the ledger. Before routing an
 untested continuation, send its next in-scope discriminator in this run.
-Route it to its proper store instead: primitives (gadgets), reusable
+Route it to its proper store instead: gadgets, reusable
 app/endpoint/auth/defense facts and vulnerability leads to `/map-store`; untested continuations and private
 hypotheses to `/hypothesis-ledger`; a reusable fact plus one bounded
 unresolved question to `/leads`, each with that Attempt pointer or the named

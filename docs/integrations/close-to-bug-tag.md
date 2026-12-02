@@ -1,6 +1,6 @@
 # close-to-bug marker tag integration dossier
 
-- **Status:** review-ready on the feature branch; merge after the 2026-12-01 primitive escalation audit agents finish (they write through `agents/map_store.py`).
+- **Status:** accepted 2026-12-01; merged into `beta` after the escalation audit agents stopped writing. Dossier retired from the target in the merge commit.
 - **Branch / base / target:** `feat/close-to-bug-tag` from `origin/beta` `7f218c6f`, target `beta`.
 - **Intent:** Ryushe asked for gadgets that are close to being a bug to carry a specific tag so they are easy to spot, and prefers the word "gadget" over "primitive".
 
@@ -17,3 +17,7 @@
 ## Activation and next step
 
 - Merge `--no-ff` into `beta`, push, `aiskillsync sync all --apply`. Then apply `close-to-bug` from the audit results (`~/Shared/web_bounty/_runs/2026-12-01-primitive-escalation-audit/results-g*.json`, `close_to_bug: true`).
+
+## Decision record
+
+- 2026-12-01: accepted and merged. Deferred: none for the code. Tagging the audit's `close_to_bug` gadgets follows activation (group 3 results; groups 1 and 2 ended before writing results).

@@ -102,7 +102,7 @@ Input: <field, parameter, stored value, hash, or API field>
 Signal: <observed behavior>
 Proven chain: <source -> transforms -> consumer/sink>
 Unknown: <one exact unresolved question>
-Manual action: <smallest bounded discriminator>
+Manual action: <next discriminator>
 Expected observation: <what success and failure look like>
 Stop/cleanup: <scope, challenge, state, residue, or interaction boundary>
 Evidence: <Attempt IDs and artifact/report/MapStore pointers>

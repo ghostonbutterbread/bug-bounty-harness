@@ -1,11 +1,12 @@
 ---
 name: mullvad
-description: "Check VPN egress and preserve the active manager safely."
+description: "Check VPN egress, rotate exits for edge challenges or IP blocks, and preserve the active manager safely."
 ---
 
 # Mullvad egress
 
-Use for VPN setup, West Coast exit rotation, or network-path recovery. Preserve
+Use for VPN setup, West Coast exit rotation (edge challenges and IP blocks per
+`captcha-policy`), or network-path recovery. Preserve
 the working manager; prefer Tailscale for a new directed setup, not as a reason
 to displace standalone Mullvad.
 
@@ -88,9 +89,10 @@ Briefly investigate applicable likely causes such as browser/session state
 If the IP is a plausible cause, the agent may use `refresh KEY` with the same
 key as needed after the workload, recovery and scope gates below. No explicit
 program permission to rotate is needed where its rules are silent; follow explicit
-prohibitions, rate limits, bans and other program rules. Follow `captcha-policy`:
-never rotate to get past a CAPTCHA or active `operator_review`. Do not change
-another user's state or evade an enforced restriction.
+prohibitions, rate limits, account bans and other program rules. Follow
+`captcha-policy`: a Cloudflare/edge challenge or IP-reputation block may be
+cleared with `refresh`; never rotate to beat a 429/rate-limit cooldown or an
+active `operator_review`. Do not change another user's state.
 
 Optionally run `check KEY` first with the same key. **Refresh can change the VPN
 exit**: under a shared lock it reports
@@ -145,5 +147,6 @@ without raw IPs. Ask Ryushe if an exit must be cleared, a manager switch is
 needed, VPN use is prohibited, an account/application ban is involved, or known
 sensitive work cannot be safely coordinated. If repeated changes do not resolve
 the issue, reassess the evidence rather than cycling blindly. Changing exits never
-authorizes evading target rules, rate limits, bans, WAF enforcement or explicit
-VPN blocks. Fallback is an explicit verified transition, not automatic failover.
+authorizes evading target rules, rate limits, account bans, or explicit VPN
+blocks; clearing an edge challenge or IP-reputation block under `captcha-policy`
+is the permitted use. Fallback is an explicit verified transition, not automatic failover.

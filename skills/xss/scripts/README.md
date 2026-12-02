@@ -28,7 +28,7 @@ Rules:
   Arjun, proxy-store, JS analyzer, URL-ingest, and live-map outputs.
 - Never write live cookies, bearer tokens, API keys, CSRF tokens, private
   configs, or other secrets into mapper artifacts.
-- Keep live use scope-aware, low-rate, and tied to owned accounts/resources.
+- Keep live use scope-aware, within the program rate, and tied to owned accounts/resources.
 
 ## `agents/xss_source_sites.py` (JS inventory pass)
 

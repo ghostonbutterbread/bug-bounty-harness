@@ -4,10 +4,11 @@ Use when reverse-proxy or framework headers may alter the route, method, host, o
 
 ## Checks
 
-- Route rewrite headers such as `X-Original-URL` and `X-Rewrite-URL`.
-- Proxy/client context headers such as `X-Forwarded-For`, `X-Real-IP`, and `Forwarded`.
-- Method override headers such as `X-HTTP-Method-Override`.
-- Host routing headers such as `X-Forwarded-Host`.
+- Route rewrite headers such as `X-Original-URL` and `X-Rewrite-URL` (request `/` with the header naming the protected path).
+- Proxy/client context headers such as `X-Forwarded-For`, `X-Real-IP`, `X-Client-IP`, `True-Client-IP`, `X-Custom-IP-Authorization`, and `Forwarded`, with loopback and internal addresses.
+- Method override headers such as `X-HTTP-Method-Override`, `X-HTTP-Method`, and `X-Method-Override`.
+- Host routing headers such as `X-Forwarded-Host`, `X-Host`, and `X-Forwarded-Server`.
+- Framework-internal headers for the observed stack, such as Next.js `x-middleware-subrequest`.
 
 ## Route
 
@@ -27,4 +28,4 @@ Load `/headers` for deeper lane-specific guidance:
 
 ## Stop
 
-Stop before state-changing subroutes unless Ryushe approved the test and the target resource is an approved test-account resource.
+After a bypass, prove it with read-only views. Admin actions that would change other users' data or production configuration need Ryushe's approval; state changes on approved test-account resources are allowed.

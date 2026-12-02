@@ -87,7 +87,7 @@ A reviewed promotion may create one atomic ResearchMap card only when it names:
 
 1. an exact technology, configuration, parser, or workflow signal;
 2. one portable mechanism that is distinct from generic XSS methodology;
-3. a smallest safe discriminating check;
+3. a discriminating check;
 4. source citation(s), lifecycle status, and limits/caveats.
 
 Use the ResearchMap lifecycle states (`draft`, `source-reported`,

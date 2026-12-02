@@ -1,16 +1,16 @@
 # Public 403 Resources
 
-Use this index only after the `403` skill's ownership, scope, baseline, and
-lane-selection gates. These are research and candidate-generation sources, not
-authorization to send every variation or execute third-party code.
+Use this index after the `403` skill's scope, baseline, and classification
+steps. These are research and candidate-generation sources; never execute
+third-party code against a target without inspecting it.
 
 ## Selection Rule
 
-1. Start with the local lane pack: path normalization, trusted headers, or auth
-   state.
-2. Choose one source that adds an untested family; do not use several tools that
-   duplicate the same permutations.
-3. Transcribe or review the minimum relevant candidates into the approved
+1. Start with the local lane packs: path normalization, trusted headers, and
+   auth state.
+2. Add sources that bring untested families; skip tools that only duplicate
+   permutations already sent.
+3. Transcribe or review the relevant candidates into the approved
    request path or local harness. Never run a downloaded tool against a live
    target without inspecting its request behavior, honoring program rate rules,
    and recording the attempt.
@@ -53,8 +53,8 @@ authorization to send every variation or execute third-party code.
 ## Supporting Corpora
 
 - **SecLists** — <https://github.com/danielmiessler/SecLists>. General security
-  testing lists; use only a relevant, bounded subset after program rules permit
-  content discovery or request variation.
+  testing lists; use the relevant subsets at the program rate where program
+  rules permit content discovery or request variation.
 - **Assetnote Commonspeak2 wordlists** —
   <https://github.com/assetnote/commonspeak2-wordlists>. Generated wordlists;
   use only where discovery is in scope and a focused list is justified.

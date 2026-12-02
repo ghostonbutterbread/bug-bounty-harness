@@ -1,55 +1,77 @@
 ---
 name: "403"
-description: "Use when an in-scope endpoint returns 403 Forbidden and the agent owns the endpoint or it is a server endpoint safe to probe with bounded access-bypass checks."
+description: "Use when an in-scope route or host returns 403 Forbidden: classify it, then walk every applicable bypass family, including edge-enforced, admin, internal, staging, and hook surfaces."
 ---
 
 # 403 Forbidden Bypass
 
-Use only after a concrete `403 Forbidden` response is observed on an in-scope endpoint.
+- **What/when:** any in-scope route or host returning `403`, including admin,
+  internal, staging, hook, and gateway surfaces. `http-status-live-policy`
+  routes here automatically.
+- **How:** classify with one comparison, then walk every applicable family at
+  the program rate. A closure lists what was walked and what was not.
+- **Limits:** the harm boundaries in `live-testing-policy`; never aim this at a
+  specific other user's object (use an owned equivalent).
 
-This is a RAG-style child skill. Classify why the 403 exists, load one focused reference pack, then test the applicable rate-limited bypass families.
+For dispatcher diagnosis run `bbh --root`. Branch map:
+`prompts/403-context-pack.md`; harness and report fields: `prompts/403-playbook.md`.
 
-## Load Order
+## 1. Classify
 
-1. Read program scope, owned-account context, active live-testing policy, and the current agent's assigned surface.
-2. If dispatcher diagnosis is needed, run `bbh --root`; do not select a checkout manually.
-3. Confirm the endpoint returned `403` in the current owned context and is agent-owned, assigned server/API surface, or tied to Ryushe's approved test account set.
-4. Read `prompts/403-context-pack.md`.
-5. Classify the lane:
-   - path or route normalization -> `skills/403/references/technique-packs/path-normalization.md`
-   - trusted route/client headers -> `skills/403/references/technique-packs/trusted-headers.md`
-   - auth-state or owned-account comparison -> `skills/403/references/technique-packs/auth-state.md`
-   - JWT/Bearer/cookie token controls authorization -> load `/jwt-auth`
-6. If the lane pack does not explain the behavior or a vetted additional candidate family is needed, read `skills/403/references/public-resources.md`. It is a source index, not an automation instruction; retain the current scope, ownership, rate, and evidence gates.
-7. Read `prompts/403-playbook.md` for deep review, stuck analysis, or report writing.
-8. Route instead of duplicating:
-   - JWT algorithm, signature, claim, key-source, or token format behavior -> `/jwt-auth`
-   - broader header behavior -> `/headers`
-   - WAF or bot enforcement -> `/waf`
-   - object ownership or role boundary -> `/access-control` or `/idor`
-   - broader mutation families -> `/bypass`
+Capture method, full URL, auth state, redirects, body length, headers, and the
+denial page. Then ask: does the same edge or host answer other paths, methods,
+or hosts for us?
 
-## Workflow
+| Shape | Meaning | Next |
+|---|---|---|
+| Everything on that edge refused, bare `GET /` included | egress / IP block | `captcha-policy` egress refresh; not a bypass target |
+| Inert baseline passes, payload refused | payload filter | `waf-live-policy` |
+| This route or host refused while neighbors answer | access boundary | the full ladder below |
 
-1. Capture the baseline `403` with method, full URL, auth state, redirects, body length, response headers, and visible denial reason.
-2. Record why the endpoint/resource is safe to probe.
-3. Load one lane reference pack.
-4. Run the applicable rate-limited bypass families; breadth is bounded by program rules, service safety, and ownership—not an arbitrary request count.
-5. For verified owned normal application actions, state-changing methods are allowed when needed for proof; load `skills/access-control/references/idor-postconditions.md` before interpreting the response.
-6. Record the result as a note unless there is a security-relevant delta.
+An edge-branded denial on one host or path (Akamai "Access Denied", CloudFront
+"Request blocked", a Cloudflare 403) is an access rule at the edge, not WAF
+enforcement; edge-versus-origin parsing differences are a primary bypass class.
 
-## Proof Standard
+## 2. Walk every applicable family
 
-Promote only when a mutation changes authorization, route reachability, protected behavior, or approved-account boundary in a reproducible way.
+Rank by what the gate guards (`impact-fit-policy`, *Surface value*): admin,
+internal, staging, hook, gateway, debug, and management gates get every family
+plus technology research before the surface is left. Load every pack that fits;
+do not stop at one.
 
-Do not promote cosmetic error changes, soft redirects, cache artifacts, public data, generic 403 pages, or caller-owned access.
+- path normalization → `references/technique-packs/path-normalization.md`
+- trusted and route headers → `references/technique-packs/trusted-headers.md`
+- method: each plausible verb, override headers, `_method`-style parameters
+- auth state → `references/technique-packs/auth-state.md`
+- host routing: the same path on sibling hostnames for the same backend
+- stack-specific guards → `references/technique-packs/technology-specific.md`
 
-## Stop Conditions
+When these leave the behavior unexplained, read `references/public-resources.md`.
+Scope, rate, and the harm boundaries bound the work, not a request count.
 
-Stop if the resource belongs to a real user or organization outside approved accounts, the endpoint is out of scope, the block is rate-limit/WAF enforcement, or the next step would affect billing, abuse controls, privacy controls, staff/customer workflows, prominent public artifacts, or explicit program policy. Ordinary destructive actions on verified owned resources are governed by `/idor-live-policy` and `/account-testing-policy`.
+## 3. Proof
 
-## Evidence
+Promote only a reproducible change in authorization, route reachability, or
+protected behavior. A `200` alone is not a bypass: confirm the body is the
+protected resource, not a login page, shell, or error. Prove with read-only
+views; admin actions that would change other users' data or production config
+need Ryushe's approval. State changes on verified owned resources are allowed;
+load `skills/access-control/references/idor-postconditions.md` first.
 
-Write artifacts under `$HARNESS_SHARED_BASE/{program}/agent_shared/findings/bypass/` or the owning finding lane.
+## 4. Close or stop
 
-Record full URLs, exact modified headers/path/method, auth state, account/resource ownership, response delta, loaded reference pack, and why the tested resource was safe to probe.
+Close only with the classification, families walked (Attempt pointers), and
+applicable families not walked with the reason; unwalked families leave a
+paused lead, not `unreachable`. Stop the affected action on another user's
+resource, an out-of-scope path, a 429 or lockout (back off), or exposed private
+third-party data (keep restricted proof, stop expanding). Write artifacts under
+`$HARNESS_SHARED_BASE/{program}/agent_shared/findings/bypass/` with full URLs,
+the exact mutation, auth state, response delta, and families walked.
+
+## Related skills
+
+- If a JWT, cookie, or bearer token decides access, load `/jwt-auth`.
+- If broader header behavior is in play, load `/headers`.
+- If the refusal is payload-dependent, load `/waf`.
+- If object ownership or a role boundary decides access, load `/access-control` or `/idor`.
+- If broader mutation families are needed, load `/bypass`.

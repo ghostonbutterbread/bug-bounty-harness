@@ -41,7 +41,7 @@ Use a task-owned `mitmproxy`/`mitmdump` listener unless the agent itself is exec
 - Do not mutate before a successful agent-MITM baseline exists.
 - Do not leave task MITM listeners, rules, browsers, or profiles running after the recorded task ends.
 - Do not log raw cookies, tokens, auth/CSRF headers, payment data, credentials, or private bodies.
-- Stop for non-owned impact, public/staff-visible workflows, money, human review, unclear ownership, or target instability.
+- Stop for non-owned impact, real money, unclear ownership, or target instability; public posts and staff-facing workflows follow `live-testing-policy` harm boundaries.
 
 ## Evidence
 

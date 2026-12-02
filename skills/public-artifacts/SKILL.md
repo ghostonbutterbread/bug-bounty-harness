@@ -22,9 +22,9 @@ specialist boundaries.
 
 ## Defaults
 
-1. **Choose the relevant render context.** A private/owned-only surface is useful
-   for initial execution checks, but public rendering of an owned social post or
-   profile may be the behavior under test; do not defer it for visibility alone.
+1. **Choose the relevant render context.** Start private, draft, or unlisted
+   where the surface offers it; go public when the test needs the public render
+   context, which it often does for an owned social post or profile.
 2. **Use owned communities.** If publication is necessary, prefer the agent's
    own approved community, workspace, or audience rather than a third-party
    community.

@@ -62,7 +62,7 @@ feature-specific knowledge and ideas; no WAF block is needed to consult it.
    probes via the class lane's Attempts contract and durable app facts in
    MapStore, with sanitized evidence pointers. Promote one portable, source-cited
    mechanism to ResearchMap only after its recognition signal, preconditions,
-   smallest check, caveats, and review meet the existing card-admission rules.
+   discriminating check, caveats, and review meet the existing card-admission rules.
 
 A card is a hypothesis accelerator, not a prerequisite or an exhaustive bypass
 bank. The on-demand shared reference is not a payload list or deployed-rule

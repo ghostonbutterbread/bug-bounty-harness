@@ -7,7 +7,7 @@ description: "Route security testing for HTTP header trust, origin validation, p
 
 Use when the security question depends on how the server interprets request headers.
 
-This is a RAG-style mechanism skill. Classify the header lane first, load one focused reference pack, then test only the smallest safe mutation set.
+This is a RAG-style mechanism skill. Classify the header lane first, load every reference pack that fits the observed behavior, then test the applicable mutation families.
 
 ## Load Order
 
@@ -33,10 +33,10 @@ This is a RAG-style mechanism skill. Classify the header lane first, load one fo
 ## Workflow
 
 1. Capture a baseline request and response with full URL, method, auth state, cookies, and relevant headers.
-2. Load one lane reference pack based on observed behavior.
+2. Load every lane reference pack that fits the observed behavior.
 3. Mutate one header family at a time.
 4. Compare response status, redirects, body length, cache headers, downstream route, account boundary, and side effects.
-5. Stop after a material delta or after the bounded lane fails.
+5. Follow a material delta to what it grants; close a lane only after its applicable families are walked.
 
 ## Proof Standard
 

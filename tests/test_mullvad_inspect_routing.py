@@ -56,7 +56,7 @@ def test_incident_triage_and_rotation_use_practical_judgment():
         "IP is a plausible cause", "may use `refresh KEY` with the same key as needed",
         "No explicit program permission to rotate is needed where its rules are silent",
         "explicit prohibitions", "rate limits", "Follow `captcha-policy`",
-        "never rotate to get past a CAPTCHA or active `operator_review`",
+        "a Cloudflare/edge challenge or IP-reputation block may be cleared with `refresh`", "never rotate to beat a 429/rate-limit cooldown or an active `operator_review`",
         "do not substitute another public-IP probe",
         "bypass an unavailable baseline with manual rotation", "same UID and shared filesystem view",
     ):

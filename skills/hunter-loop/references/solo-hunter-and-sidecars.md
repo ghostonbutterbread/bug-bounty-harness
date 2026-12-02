@@ -31,7 +31,7 @@ views; then read the most recent focused technical handoff if one exists.
 
 Synthesize those sources into a short ranked queue of stack-grounded primitives.
 For each, name the observed stack/consumer fact, the narrow security question,
-the smallest safe discriminator, and its stop condition. Separate a genuine
+the next discriminator, and its stop condition. Separate a genuine
 mapping gap from a testing bottleneck: a very large URL or host corpus is not by
 itself a reason to collect more breadth. Carry forward any rate, owned-account,
 sensitive-surface, public-interaction, and cross-brand dedup rules that alter
@@ -240,7 +240,7 @@ abandon a high-information chain.
 When the operator says that agent results leave them unsure what to do next,
 turn the current map into a **one-hot-chain queue**, not another broad hunt.
 Rank only a few evidenced lanes. Each queue card must state: impact hypothesis,
-observed basis, one exact unknown, smallest permitted discriminator, prerequisite
+observed basis, one exact unknown, next permitted discriminator, prerequisite
 or stop condition, and the return decision.
 
 Use this control loop:

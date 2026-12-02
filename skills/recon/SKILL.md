@@ -133,7 +133,7 @@ During collection, preserve concrete observed facts in MapStore and retain
 plausible questions in the Hypothesis Ledger with `recon` plus a specific
 surface tag and source/run evidence pointer. Neither is a finding and neither
 starts automatic testing. A concrete lead found during live collection whose
-resolving request is low-rate, owned, in scope, and non-destructive is sent in
+resolving request is within the program rate, owned, in scope, and non-destructive is sent in
 this run (AI Policies `general-security-testing-policy`,
 `references/testing-posture.md`, *Live-first validation*); record the outcome,
 not the question. Scheduled fuzzing, parameter mining, and permitted

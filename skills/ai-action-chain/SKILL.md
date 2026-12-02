@@ -47,7 +47,7 @@ When a signal appears, keep a short hypothesis queue:
 
 - signal: what changed or looked interesting
 - likely boundary: XSS, SSRF, IDOR, tool args, output sink, memory, auth, parser, workflow
-- smallest next proof
+- next proof
 - evidence needed to keep going
 - pivot/kill condition
 - pressure state: cold, warm, hot, or exhausted
@@ -64,7 +64,7 @@ state, and next mutation in the attempts artifact.
 1. Map the AI feature, execution identity, model-visible inputs, tools/actions, object IDs, memory, output sinks, and evidence sources.
 2. Watch for signals: reflection, errors, internal hostnames, tool calls, callbacks, IDs, changed output sinks, auth context, state changes, blocked validations, or scanner summaries.
 3. Build a 2-4 item hypothesis queue from the signals.
-4. Choose the smallest next proof for the strongest hypothesis.
+4. Choose the next proof for the strongest hypothesis.
 5. Execute the safest observable probe first: dry-run, preview, owned object, fake canary, callback, or PortSwigger lab objective.
 6. Verify with evidence. Model claims are weak; prefer proxy requests, callback hits, backend logs, UI/state deltas, rendered output, tool arguments, or lab solved state.
 7. Classify the block or signal, then mutate, pivot, or kill the hypothesis based on that reason.

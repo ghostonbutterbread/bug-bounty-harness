@@ -4,10 +4,11 @@ Use this as the compact branch map for `/403`.
 
 ## Rules
 
-- Only use this after a concrete `403` is observed in the current owned context.
-- The resource must be agent-owned, assigned server/API surface, or tied to Ryushe's approved test account set.
-- Do not use 403 bypasses against real-user accounts, tenants, files, orders, profiles, workspaces, or other non-owned resources.
-- Stop when the observed block is rate limiting, bot protection, CAPTCHA, WAF enforcement, or explicit target policy.
+- Use after a concrete `403` on any in-scope route or host, including admin, internal, staging, hook, and gateway surfaces.
+- Do not aim 403 bypasses at a specific other user's account, tenant, file, order, profile, workspace, or other non-owned object; use an owned equivalent.
+- Classify first (`/403` step 1): an egress/IP block goes to `captcha-policy`, a payload filter to `waf-live-policy`; an edge rule refusing one route or host is an access boundary and stays here.
+- Back off on rate limiting; follow explicit target policy.
+- Walk every branch below that fits the observed behavior, not just one.
 
 ## Branch Map
 

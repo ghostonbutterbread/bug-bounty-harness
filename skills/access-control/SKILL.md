@@ -7,7 +7,7 @@ description: "Route broken access control, IDOR, BOLA, role, tenant, workflow, m
 
 Use for broken access control, IDOR/BOLA, role confusion, tenant isolation, workflow authorization, unauthenticated access to authenticated-only resources, and object/function-level authorization bugs.
 
-This is a router skill. Keep the first pass small: classify the boundary, load one focused reference pack, then spawn or hand off when the category changes.
+This is a router skill. Classify the boundary, load every reference pack that fits the observed behavior, then spawn or hand off when the category changes.
 
 ## Load Order
 
@@ -115,4 +115,4 @@ Stop on non-owned private data after minimum proof. Normal create/update/delete
 actions on owned objects are allowed when they are ordinary application behavior
 for that object, such as deleting an owned note to test whether arbitrary note
 deletion is possible. Stop and ask before account deletion, permanent important
-data loss, paid/staff-visible actions, or changes where ownership is unclear.
+data loss, real money, a real support/sales lead, or unclear ownership.

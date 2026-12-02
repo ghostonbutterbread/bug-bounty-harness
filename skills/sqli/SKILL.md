@@ -61,7 +61,7 @@ it proves parsing without leaving a broken query in the application's logs.
 1. Identify the entry point, request shape, and likely query role.
 2. Establish a benign baseline and one paired control before escalating payload complexity.
 3. Classify the lane: error, boolean, time, union/result-shaping, OAST, second-order, or structured-format SQLi.
-4. Run the smallest bounded probe that can prove query influence.
+4. Run the probes that can prove query influence, walking the lane's quoting, operator, comment, and encoding variants at the program rate.
 5. Prefer proof of query control or authorization impact over data extraction.
 6. Stop after proving the boundary reached.
 

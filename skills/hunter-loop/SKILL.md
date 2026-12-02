@@ -133,8 +133,8 @@ task database.
   adjacent questions across a bounded sequence of cards. Preserve the same
   worker's Hunter Memory and attempts context while a flow is warm/hot; do not
   respawn a generic "find a vulnerability" agent for every adjacent task.
-- **Verifier:** independently reproduces a candidate; it does not inherit the
-  originating worker's conclusion as proof.
+- **Verifier:** independently reproduces a candidate and argues the vendor's
+  case; it does not inherit the originating worker's conclusion as proof.
 - **Synthesizer / memory promoter:** merges results, evaluates chain ideas, and
   promotes stable app facts or gadgets to MapStore.
 

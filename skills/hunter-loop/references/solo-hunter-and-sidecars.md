@@ -146,9 +146,12 @@ Use only for a credible candidate. Give the verifier a minimal owned fixture,
 source type, triggering workflow, role/context, expected consumer, and exact
 semantic acceptance predicate. It must use a clean profile/operator and an
 independently constructed safe proof, not the originating hunter's narrative.
-A materially changed predicate is inconclusive—not a refutation. Return
-reproduced, not reproduced, inconclusive, or blocked with an artifact pointer
-and next proof/closure recommendation.
+A materially changed predicate is inconclusive—not a refutation. After
+reproducing, it argues the vendor's case with the `impact-fit-policy`
+intent-disproof reference. Return reproduced (boundary crossed),
+reproduced but not a vulnerability, not reproduced, inconclusive, or blocked
+with an artifact pointer and next proof/closure recommendation. Only a
+boundary-crossed verdict goes to the ledger.
 
 ### Synthesis
 
@@ -269,7 +272,7 @@ For durable, multi-surface work, use a portfolio only when evidence warrants it:
 primary hunter: strongest live signal and continuity
 mapper: fresh coverage and alternate surfaces
 knowledge sidecar: SDK/API/source decision bottleneck
-verifier: independent candidate reproduction
+verifier: independent reproduction and intent disproof
 synthesizer: confirmed-primitive chain checkpoint
 ```
 

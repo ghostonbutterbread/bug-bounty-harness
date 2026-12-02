@@ -147,8 +147,8 @@ Every lead touched during a run receives a disposition:
 A rate limit pauses only its affected lead until the recorded cooldown/stability
 wake condition. A persistent CAPTCHA or bot challenge may be classified with a
 normal owned-browser baseline, but is not permission for an evasion campaign;
-record the appropriate operator handoff if it remains blocking. Continue
-independent leads while blocked cards wait.
+an edge challenge or IP block may get an egress refresh under `captcha-policy`,
+then record the operator handoff if it still blocks. Continue independent leads.
 
 ## Completion check
 

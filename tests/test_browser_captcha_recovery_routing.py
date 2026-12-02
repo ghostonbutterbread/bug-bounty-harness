@@ -25,12 +25,13 @@ class BrowserCaptchaRecoveryRoutingTests(unittest.TestCase):
             self.assertTrue(phrase in text, f"missing handoff boundary: {phrase}")
         self.assertNotIn("CAPTCHA-solving services, IP rotation, or challenge-bypass loops", text)
 
-    def test_nebula_keeps_human_and_privacy_gates_and_defers_manager_detection(self):
+    def test_nebula_keeps_human_and_privacy_gates_and_rotates_via_manager_aware_helper(self):
         text = skill("nebula-browser-lane")
         for phrase in ("Ryushe is at Nebula's screen", "Never drop Mullvad",
                        "mullvad_exit_ip: true", "Firefox is off-limits",
                        "Never open or copy", "Single-owner lock",
-                       "Manager detection", "stop and report"):
+                       "checks which manager is active", "Do not hand-issue relay",
+                       "stop and report"):
             self.assertTrue(phrase in text, f"missing device boundary: {phrase}")
         self.assertNotIn("mullvad relay set location", text)
         self.assertNotIn("standalone daemon, e.g.", text)

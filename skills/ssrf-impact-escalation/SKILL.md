@@ -1,11 +1,11 @@
 ---
 name: ssrf-impact-escalation
-description: "Use after a confirmed SSRF finding is captured to turn app- and stack-specific internal reach, reads, and actions into verified impact before reporting."
+description: "Use after SSRF is confirmed, as a finding or a primitive, to turn internal reach, reads, and actions into verified impact."
 ---
 
 # SSRF Impact Escalation
 
-**Boundary:** `ssrf` owns finding the fetch sink, characterizing its request/filter/response behavior, and pursuing enough internal reach or consequence to justify the *initial* finding. A public callback alone remains a fetch signal, not a demonstrated internal security boundary. Capture that first defensible finding with an FID without waiting for a dramatic chain. Then load this overlay through `impact-escalation` to ask what the **already-demonstrated primitive** means for this particular application. This is a non-exhaustive set of impact ideas, not a second discovery playbook, a destination checklist, payload recipes, or authority to probe. Extend it with observed app features, roles, trust relationships, and targeted MapStore gadgets; do not stop merely because none of the examples fit.
+**Boundary:** `ssrf` owns finding the fetch sink, characterizing its request/filter/response behavior, and pursuing enough internal reach or consequence to justify the *initial* finding. A public callback alone remains a fetch signal, not a demonstrated internal security boundary. Capture that first defensible finding with an FID without waiting for a dramatic chain. When reach is proven but nothing is read back or changed yet, it is a primitive: this overlay applies at once, and its result goes into the gadget's promotion record. Then load this overlay through `impact-escalation` to ask what the **already-demonstrated primitive** means for this particular application. This is a non-exhaustive set of impact ideas, not a second discovery playbook, a destination checklist, payload recipes, or authority to probe. Extend it with observed app features, roles, trust relationships, and targeted MapStore gadgets; do not stop merely because none of the examples fit.
 
 ## Application clue → potential advantage → proof
 

@@ -373,6 +373,15 @@ Capability:
 - chain_watch: <what future primitive or condition should wake this gadget>
 ```
 
+A confirmed gadget also carries its promotion record from `impact-escalation`,
+so the operator can see what would make it submittable:
+
+```text
+- tried: <escalation links proven or tested-negative, with Attempt pointers>
+- untried: <each remaining link, with its next discriminator or why it waits>
+- blocked: <each link a boundary stops, naming the boundary>
+```
+
 For a `residual`, also include:
 
 ```text

@@ -226,7 +226,9 @@ class ManualHunterTests(unittest.TestCase):
                     "Sink: execSqliteStatement()",
                     "Trust Boundary: renderer -> main process (IPC)",
                     "Flow: postMessage with SQL -> port.send -> execSqliteStatement",
-                    "Exploitability: Needs XSS or renderer compromise to send postMessage",
+                    "Attacker gets: arbitrary SQL against the app's local database",
+                    "Attacker needs: the user to open one attacker-supplied document",
+                    "Proof: an owned document's postMessage ran a SELECT through the bridge",
                     "Description: The preload bridge exposes a SQLite connection that accepts arbitrary SQL.",
                 ]
             )
@@ -577,21 +579,24 @@ class ManualHunterTests(unittest.TestCase):
                 finding = parse_finding_text(base + f"Attacker needs: {needs}\n", source_label="gate",
                                              family="binaries", lane="apk", manual_note=True).finding
                 self.assertEqual((finding["review_tier"], finding["chain_requirements"]), ("CONFIRMED", ""))
-        chained = parse_finding_text(base + "Attacker needs: needs XSS on the dashboard first\n", source_label="gate",
-                                     family="binaries", lane="apk", manual_note=True).finding
-        self.assertEqual(chained["review_tier"], "DORMANT_ACTIVE")
-        self.assertIn("needs XSS", chained["chain_requirements"])
+        with self.assertRaisesRegex(NotYetExploitableError, "DORMANT_ACTIVE.*impact-escalation"):
+            parse_finding_text(base + "Attacker needs: needs XSS on the dashboard first\n", source_label="gate",
+                               family="binaries", lane="apk", manual_note=True)
 
     def test_edit_cannot_promote_or_blank_past_the_gate(self) -> None:
-        note_path = self.tmp / "primitive.md"
+        note_path = self.tmp / "finding.md"
         note_path.write_text(
-            "Title: Origin reflected\nClass: cors\nFile: src/api.py\nReview Tier: DORMANT_ACTIVE\n"
-            "Chain Requirements: a credentialed cross-origin read\nDescription: The API reflects any Origin.\n",
+            "Title: Origin reflected\nClass: cors\nFile: src/api.py\nDescription: The API reflects any Origin.\n"
+            "Attacker gets: another user's saved addresses\nAttacker needs: the victim visits an attacker page\n"
+            "Proof: owned page read account B's addresses\n",
             encoding="utf-8",
         )
         with redirect_stdout(io.StringIO()):
             self.assertEqual(main([self.program, "--lane", "apk", "--from-file", str(note_path)]), 0)
         patch_path = self.tmp / "patch.json"
+        patch_path.write_text(json.dumps({"review_tier": "DORMANT_ACTIVE", "poc": ""}), encoding="utf-8")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main([self.program, "--lane", "apk", "--edit-finding", "D01", "--patch-file", str(patch_path)]), 0)
         patch_path.write_text(json.dumps({"review_tier": "CONFIRMED"}), encoding="utf-8")
         with self.assertRaises(NotYetExploitableError):
             main([self.program, "--lane", "apk", "--edit-finding", "D01", "--patch-file", str(patch_path)])
@@ -605,13 +610,17 @@ class ManualHunterTests(unittest.TestCase):
         with self.assertRaises(NotYetExploitableError):
             main([self.program, "--lane", "apk", "--edit-finding", "D01", "--patch-file", str(patch_path)])
 
-    def test_gate_leaves_dormant_tiers_and_report_resync_alone(self) -> None:
+    def test_manual_dormant_notes_are_refused_but_report_resync_is_not(self) -> None:
         primitive = (
             "Title: Origin reflected\nClass: cors\nFile: src/api.py\nReview Tier: DORMANT_ACTIVE\n"
             "Chain Requirements: a way to make the victim's browser send credentials cross-origin\n"
             "Description: The API reflects any Origin.\n"
         )
-        finding = parse_finding_text(primitive, source_label="gate", family="binaries", lane="apk", manual_note=True).finding
+        for tier in ("DORMANT_ACTIVE", "DORMANT_HYPOTHETICAL"):
+            with self.subTest(tier=tier), self.assertRaisesRegex(NotYetExploitableError, "submittable findings only"):
+                parse_finding_text(primitive.replace("DORMANT_ACTIVE", tier), source_label="gate",
+                                   family="binaries", lane="apk", manual_note=True)
+        finding = parse_finding_text(primitive, source_label="sync", family="binaries", lane="apk").finding
         self.assertEqual(finding["review_tier"], "DORMANT_ACTIVE")
         resync = "Title: Origin reflected\nClass: cors\nFile: src/api.py\nDescription: The API reflects any Origin.\n"
         finding = parse_finding_text(resync, source_label="sync", family="binaries", lane="apk").finding

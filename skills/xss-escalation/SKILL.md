@@ -1,11 +1,11 @@
 ---
 name: xss-escalation
-description: "Use after confirmed XSS is logged to explore application-specific victim actions, account control, credentials, and other defensible impact chains before reporting."
+description: "Use after XSS is confirmed, as a finding or a primitive, to explore victim actions, account control, credentials, and other impact chains."
 ---
 
 # XSS Impact Escalation
 
-Load through `impact-escalation` after the initial finding is captured. `xss` and its selected lane own the source/sink, execution, delivery, and consumer proof; this overlay supplies **impact ideas**, not payload recipes, a mandatory checklist, or testing authority. Start with the observed executing origin, victim principal/role, how the victim reaches the content, frame/sandbox restrictions, and what that browser context can actually do. A self-only proof does not become cross-user impact without a delivery path. Revisit the app's normal UI, API operations, auth flows, and targeted MapStore gadgets as evidence appears. Generate novel paths from this application beyond the prompts below.
+Load through `impact-escalation` after the initial finding is captured, or when an XSS primitive (self-only, sandboxed, or lacking delivery) needs a link to become exploitable. `xss` and its selected lane own the source/sink, execution, delivery, and consumer proof; this overlay supplies **impact ideas**, not payload recipes, a mandatory checklist, or testing authority. Start with the observed executing origin, victim principal/role, how the victim reaches the content, frame/sandbox restrictions, and what that browser context can actually do. A self-only proof does not become cross-user impact without a delivery path. Revisit the app's normal UI, API operations, auth flows, and targeted MapStore gadgets as evidence appears. Generate novel paths from this application beyond the prompts below.
 
 ## Ideas: capability → application question
 

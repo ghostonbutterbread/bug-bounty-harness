@@ -6,6 +6,10 @@ from typing import Any
 
 SUBMISSION_STATES = frozenset({"not_submitted", "submitted", "dropped"})
 SUBMISSION_RESULTS = frozenset({"valid", "duplicate"})
+# Non-paying closes other than duplicate. They live under "outcome", not
+# "result": every runtime reading the shared ledger validates "result" against
+# the two values above, while older readers ignore an unknown key.
+SUBMISSION_OUTCOMES = frozenset({"informative", "not_applicable", "out_of_scope"})
 
 
 def normalize_submission(
@@ -13,6 +17,8 @@ def normalize_submission(
     *,
     report: str | None = None,
     result: str | None = None,
+    outcome: str | None = None,
+    bounty: str | None = None,
 ) -> dict[str, str]:
     """Return the small, operator-owned submission record for one finding."""
     incoming = value if isinstance(value, dict) else {}
@@ -28,6 +34,14 @@ def normalize_submission(
         if result_value not in SUBMISSION_RESULTS:
             raise ValueError(f"invalid submission result: {result_value}; use one of {sorted(SUBMISSION_RESULTS)}")
         normalized["result"] = result_value
+    outcome_value = str((incoming.get("outcome") if outcome is None else outcome) or "").strip().lower()
+    if outcome_value:
+        if outcome_value not in SUBMISSION_OUTCOMES:
+            raise ValueError(f"invalid submission outcome: {outcome_value}; use one of {sorted(SUBMISSION_OUTCOMES)}")
+        normalized["outcome"] = outcome_value
+    bounty_value = str((incoming.get("bounty") if bounty is None else bounty) or "").strip()
+    if bounty_value:
+        normalized["bounty"] = bounty_value
     return normalized
 
 

@@ -108,7 +108,9 @@ def test_missing_required_fields_are_rejected_without_writing(tmp_path: Path) ->
     [
         (["--timestamp-now"], json.dumps({**ATTEMPT, "timestamp": "2026-11-24T00:00:00Z"}), "conflicts"),
         ([], "{not json", "not valid JSON"),
-        ([], json.dumps([ATTEMPT]), "one JSON object"),
+        ([], json.dumps([]), "nonempty array of objects"),
+        ([], json.dumps([ATTEMPT, "inert"]), "nonempty array of objects"),
+        ([], json.dumps(3), "JSON object or a nonempty array"),
     ],
 )
 def test_malformed_input_is_rejected_without_writing(tmp_path: Path, args, stdin, message) -> None:
@@ -117,6 +119,40 @@ def test_malformed_input_is_rejected_without_writing(tmp_path: Path, args, stdin
 
     assert result.returncode == 2
     assert message in result.stderr
+    assert not (shared / "web_bounty/example/web/attempts").exists()
+
+
+def test_turn_batch_records_every_attempt_in_one_call(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    second = {**ATTEMPT, "payload_family": "attribute-break", "outcome": "reflected unencoded"}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps([ATTEMPT, second]))
+
+    assert result.returncode == 0, result.stderr
+    receipt = json.loads(result.stdout)
+    rows = [json.loads(line) for line in Path(receipt["path"]).read_text(encoding="utf-8").splitlines()]
+    assert [row["attempt_id"] for row in rows] == [entry["attempt_id"] for entry in receipt["attempts"]]
+    assert [row["payload_family"] for row in rows] == ["html-break", "attribute-break"]
+    assert len({row["attempt_id"] for row in rows}) == 2
+    assert all(row["timestamp"] and row["run_id"] == "xss-search-20261124" for row in rows)
+
+
+def test_turn_batch_with_one_bad_attempt_writes_nothing(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    incomplete = {key: value for key, value in ATTEMPT.items() if key != "outcome"}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps([ATTEMPT, incomplete]))
+
+    assert result.returncode == 2
+    assert "attempt 2 of 2: attempt missing required fields: outcome; nothing was written" in result.stderr
+    assert not (shared / "web_bounty/example/web/attempts").exists()
+
+
+def test_turn_batch_checks_the_writer_envelope_before_any_write(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path,
+                  stdin=json.dumps([ATTEMPT, {**ATTEMPT, "subject": ""}]))
+
+    assert result.returncode == 2
+    assert "attempt 2 of 2: event missing required fields: subject; nothing was written" in result.stderr
     assert not (shared / "web_bounty/example/web/attempts").exists()
 
 

@@ -55,6 +55,36 @@ artifacts remain readable but should not be used for new worker dispatch.
 `init` will not replace an existing run; resume it instead of erasing its
 checkpoint history or rebinding its lane.
 
+## Depth loop
+
+A goal run is won by depth: understand the app, then try every trick that fits
+what you see. Run this loop on each surface you take and keep going while any
+step names another test:
+
+1. **Know the stack.** Name each observed component and version (framework,
+   sanitizer, router, template engine, CDN/WAF, auth provider). Load
+   `technology-research`, and `vulnerability-patch-research` for a versioned
+   open-source component: known CVEs, common misuse, its sinks and gadgets.
+2. **Trace what feeds what.** Follow each input to every consumer: render,
+   template, URL fetch, query, file, message, export, another user's view.
+3. **Work the blocker.** When a sanitizer, parser, CSP, WAF, or access check
+   stops you, name what it enforces, then try each route:
+   - mutate the payload until it satisfies the check (encoding, context,
+     parser differentials): `injection-testing-policy`, `bypass`, `waf`;
+   - supply the missing piece from another gadget: MapStore `gadget` query;
+   - research the defense: list what it allows, every known bypass for that
+     configuration, and ones you derive. For CSP, take each allowed source
+     and ask whether it, or any host under an allowed wildcard, lets you host
+     a script, a JSONP callback, an upload, or a redirect: `csp-bypass`.
+4. **Record and repeat.** Record the turn's attempts before it ends, keep facts
+   and gadgets in MapStore, then go back to step 1 or 3 with what you learned.
+
+A surface is exhausted only when no step names another test. Running out of
+time or budget is a pause that hands off the queued tests, not exhaustion.
+When every remaining direction needs Ryushe (a credential, CAPTCHA, or
+approval), name that blocker and the queued tests once and stop; never route
+around a policy gate to satisfy the goal.
+
 ## Goal-only Coverage checkpoint
 
 The **goal parent** owns a continuation decision after mapping a current path,
@@ -283,10 +313,8 @@ External material is hypothesis input, never proof of target behavior. Preserve
 each materially distinct, grounded hypothesis; prioritize a scoped,
 safety-compliant discriminator while retaining other plausible branches.
 
-Before declaring a structurally plausible goal-run line exhausted, ensure the
-relevant input treatment and consumers are understood, representative distinct
-discriminators were tried, no named wake condition remains, and appropriate
-ResearchMap/Preview/web research occurred when there was no next grounded test.
+Before declaring a line exhausted, apply the **Depth loop** exhaustion rule,
+including research when there was no next grounded test.
 
 ## Run state and promotion
 
@@ -312,3 +340,7 @@ Do not create a competing permanent knowledge store from the goal state.
   obstacle is a WAF or payload filter, load `waf`.
 - If an auth or role state is untested, load `access-control`. If a client claim's
   server enforcement is unproven, load `assumption-testing`.
+- If a CSP stops an otherwise working payload, load `csp-bypass`; if a sanitizer
+  or parser does, load `injection-testing-policy`.
+- If a versioned open-source component is in the path, load
+  `vulnerability-patch-research`.

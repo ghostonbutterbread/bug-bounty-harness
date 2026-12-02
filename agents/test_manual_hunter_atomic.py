@@ -24,7 +24,7 @@ class AtomicManualImportCLI(unittest.TestCase):
                     'XDG_CACHE_HOME': str(self.root / 'cache'), 'XDG_DATA_HOME': str(self.root / 'data'),
                     'TMPDIR': str(self.root)}
         self.note = self.root / 'note.md'
-        self.note.write_text('Title: Fixture finding\nClass: xss\nFile: src/app.js\nDescription: Synthetic observation.\n')
+        self.note.write_text('Title: Fixture finding\nClass: xss\nFile: src/app.js\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nDescription: Synthetic observation.\n')
         self.command = [sys.executable, '-m', 'agents.manual_hunter', 'synthetic_manual', '--lane', 'apk',
                         '--root', str(self.storage), '--source-root', str(self.root), '--from-file', str(self.note)]
 

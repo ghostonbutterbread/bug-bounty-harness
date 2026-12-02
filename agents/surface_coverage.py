@@ -30,16 +30,50 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+# Secret-shaped values: a header or key followed by its value, or a token shape.
+# Security vocabulary on its own ("authorization code", "cookie banner") is not
+# a secret and stays recordable in free text.
+_SECRET_VALUE_PATTERNS = (
+    re.compile(r"(?P<keep>\b(?:set-cookie|cookie)\s*[:=]\s*)(?P<secret>[^\s;]+(?:;\s*[^\s;]+=[^\s;]+)*)", re.I),
+    re.compile(r"(?P<keep>\bauthorization(?:\s+header)?\s*[:=]?\s*(?:bearer|basic|token|digest)\s+)(?P<secret>\S+)", re.I),
+    re.compile(r"(?P<keep>\bauthorization\s*[:=]\s*)(?P<secret>(?!(?:bearer|basic|token|digest)\b)\S+)", re.I),
+    re.compile(r"(?P<keep>\bbearer\s+)(?P<secret>(?=\S*[\d._~+/=-])[A-Za-z0-9._~+/=-]{8,})", re.I),
+    re.compile(r"(?P<keep>(?<![A-Za-z0-9])[\w-]*(?:token|secret|passw(?:or)?d|api[_-]?key|session[_-]?id|sessionid"
+               r"|credential|signature)[\w-]*[\"']?\s*[:=]\s*[\"']?)(?P<secret>[^\s\"',;&]+)", re.I),
+    # Query values that act as credentials, and credentials embedded in a URL.
+    re.compile(r"(?P<keep>[?&](?:code|state|nonce|ticket|sid|sig|csrf[\w-]*|xsrf[\w-]*|session[\w-]*)=)"
+               r"(?P<secret>[^&\s#]+)", re.I),
+    re.compile(r"(?P<keep>\b[a-z][a-z0-9+.-]*://)(?P<secret>[^\s/@:]+:[^\s/@]+)(?=@)", re.I),
+    re.compile(r"(?P<keep>)(?P<secret>\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)"),
+)
+# Identifiers never need security vocabulary, so they keep the broad check too.
+_IDENTIFIER_SECRET_PATTERNS = (
+    re.compile(r"\b(?:bearer|authorization|set-cookie|cookie)(?:\s+|\s*[:=]\s*)\S+", re.I),
+    re.compile(r"\b(?:(?:access|refresh|client)[_-])?(?:token|secret)\s*[:=]\s*\S+", re.I),
+    re.compile(r"\b(?:password|api[_-]?key)\s*[:=]\s*\S+", re.I),
+)
+
+
 def _plain(value: Any, label: str, *, required: bool = False) -> str:
+    """Validate a stable identifier: no query, fragment, newline, or secret value."""
     text = str(value or "").strip()
     if required and not text:
         raise ValueError(f"{label} is required")
     if any(c in text for c in ("?", "#", "\n", "\r")):
-        raise ValueError(f"{label} must be a stable, non-secret identifier, not a query, fragment, or raw request")
-    if (re.search(r"\b(?:bearer|authorization|set-cookie|cookie)(?:\s+|\s*[:=]\s*)\S+", text, re.I)
-            or re.search(r"\b(?:(?:access|refresh|client)[_-])?(?:token|secret)\s*[:=]\s*\S+", text, re.I)
-            or re.search(r"\b(?:password|api[_-]?key)\s*[:=]\s*\S+", text, re.I)):
-        raise ValueError(f"{label} must not contain authentication material; use an opaque evidence ID")
+        raise ValueError(f"{label} must be a stable identifier without a query, fragment, or newline; "
+                         "keep that detail in a free-text field")
+    if any(pattern.search(text) for pattern in (*_IDENTIFIER_SECRET_PATTERNS, *_SECRET_VALUE_PATTERNS)):
+        raise ValueError(f"{label} contains authentication material; use an opaque evidence ID")
+    return text
+
+
+def _prose(value: Any, label: str, *, required: bool = False) -> str:
+    """Keep free-text reasoning whole; mask only secret-shaped values in place."""
+    text = str(value or "").strip()
+    if required and not text:
+        raise ValueError(f"{label} is required")
+    for pattern in _SECRET_VALUE_PATTERNS:
+        text = pattern.sub(lambda match: match.group("keep") + "[REDACTED]", text)
     return text
 
 
@@ -189,14 +223,14 @@ class SurfaceCoverageStore:
         status = _review_status(status)  # Historical CLI writers remain accepted.
         if status not in STATES - {"no_assessment"}:
             raise ValueError("status must be in_progress, blocked, or bounded_review")
-        reason = _plain(reason, "reason", required=True)
+        reason = _prose(reason, "reason", required=True)
         refs = [_plain(ref, "evidence_ref", required=True) for ref in evidence_refs]
         if not refs:
             raise ValueError("assessment requires at least one evidence reference")
-        pressure = _plain(pressure, "pressure")
-        boundary = _plain(boundary, "boundary")
-        axes = [_plain(axis, "axis", required=True) for axis in (axes or [])]
-        reopen_when = _plain(reopen_when, "reopen_when")
+        pressure = _prose(pressure, "pressure")
+        boundary = _prose(boundary, "boundary")
+        axes = [_prose(axis, "axis", required=True) for axis in (axes or [])]
+        reopen_when = _prose(reopen_when, "reopen_when")
         agent = _plain(agent, "agent")
         run_id = _plain(run_id, "run_id")
         if status == "blocked" and not reopen_when:

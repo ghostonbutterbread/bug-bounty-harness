@@ -67,15 +67,23 @@ step names another test:
    open-source component: known CVEs, common misuse, its sinks and gadgets.
 2. **Trace what feeds what.** Follow each input to every consumer: render,
    template, URL fetch, query, file, message, export, another user's view.
-3. **Work the blocker.** When a sanitizer, parser, CSP, WAF, or access check
-   stops you, name what it enforces, then try each route:
-   - mutate the payload until it satisfies the check (encoding, context,
-     parser differentials): `injection-testing-policy`, `bypass`, `waf`;
+3. **Work the blocker.** When any control stops you (sanitizer, parser, CSP,
+   WAF, URL allowlist, access check, workflow or state rule, rate limit), name
+   what it enforces, then try each route:
+   - mutate the request until it satisfies the check. For injection that is
+     the payload (encoding, context, parser differentials:
+     `injection-testing-policy`, `waf`). For access, logic, and race it is
+     the request around it (object IDs, method, path or API version,
+     headers, role or tenant, step order, timing): `idor-live-policy`,
+     `access-control`, `business-logic`, `race-live-policy`. `bypass` covers
+     every class;
    - supply the missing piece from another gadget: MapStore `gadget` query;
    - research the defense: list what it allows, every known bypass for that
-     configuration, and ones you derive. For CSP, take each allowed source
-     and ask whether it, or any host under an allowed wildcard, lets you host
-     a script, a JSONP callback, an upload, or a redirect: `csp-bypass`.
+     configuration, and ones you derive. Examples: for a CSP, does an allowed
+     host or wildcard subdomain let you host a script, JSONP, an upload, or a
+     redirect (`csp-bypass`)? For an SSRF allowlist, does an allowed host
+     redirect or resolve somewhere internal (`ssrf`)? For an access check,
+     does an older API version, export, or batch endpoint skip it?
 4. **Record and repeat.** Record the turn's attempts before it ends, keep facts
    and gadgets in MapStore, then go back to step 1 or 3 with what you learned.
 

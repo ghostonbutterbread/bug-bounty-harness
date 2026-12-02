@@ -53,10 +53,10 @@ Scope, rate, and the harm boundaries bound the work, not a request count.
 
 Promote only a reproducible change in authorization, route reachability, or
 protected behavior. A `200` alone is not a bypass: confirm the body is the
-protected resource, not a login page, shell, or error. Prove with read-only
-views; admin actions that would change other users' data or production config
-need Ryushe's approval. State changes on verified owned resources are allowed;
-load `skills/access-control/references/idor-postconditions.md` first.
+protected resource, not a login page, shell, or error. Inside a privileged
+panel, capture the landing page or one read-only view, then ask before
+escalating (`live-testing-policy` boundary 6). State changes on verified owned
+resources are allowed; load `skills/access-control/references/idor-postconditions.md` first.
 
 ## 4. Close or stop
 

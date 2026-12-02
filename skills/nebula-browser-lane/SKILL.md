@@ -21,8 +21,8 @@ challenges on harness Chromium (including llvmpipe WebGL).
 `chromium-test` has already failed, and Ryushe is at Nebula's screen, this is
 the physical-screen path. It does not replace `chromium-handoff` for an
 existing harness browser. Do not relaunch the harness browser to qualify for
-handoff. Do not drop Mullvad, change egress to beat the challenge, or evade
-rate controls. This human-present lane is not an unattended device capability;
+handoff. Do not drop Mullvad or evade rate controls; egress rotation follows
+rule 2 below. This human-present lane is not an unattended device capability;
 a new device flow is not the original browser's session or challenge.
 
 The eligible human-controlled physical-screen flow remains available: the human
@@ -65,18 +65,18 @@ configure or alter the remote device blindly or infer an unattended capability.
    for the segment; subagents it spawns inherit that ownership — do not
    acquire again. Never steal, block-wait, or force-kill a live holder. If
    `-n` fails, report "locked" and defer.
-2. **Never drop Mullvad** for target work (no `disconnect`, disable, or
-   lockdown-off) — that exposes the owner's home residential IP to the target.
-   Do not rotate or otherwise change egress to beat a CAPTCHA. Manager detection
-   and coordinated handling are separate unresolved prerequisites: a host may
-   use Tailscale Mullvad rather than a standalone Mullvad daemon. Do not assume
-   a manager or issue direct relay/reconnect commands. For any requested egress
-   change, stop and report until the applicable coordinator and this owner's
-   never-drop protection are independently verified; retain the US West Coast
-   location constraint. Without verified protection and actual browser egress,
-   stop before target navigation.
-3. **Verify egress inside Chrome** before any target navigation: have the human
-   load `https://am.i.mullvad.net/json` in the physical-screen flow and confirm
+2. **Never drop Mullvad** for target work (no `disconnect`, disable,
+   lockdown-off, or clearing the Tailscale exit) — that exposes the owner's
+   home residential IP. Rotation is allowed whenever a fresh exit is needed,
+   except to beat a 429 cooldown or an active `operator_review`. Rotate only
+   with the `script-manager` helper on Nebula (`egress_snapshot.py record KEY`,
+   then `refresh KEY`): it checks which manager is active and switches that
+   manager's exit (the Tailscale exit node, or the standalone Mullvad relay),
+   keeping LAN access and a US West Coast relay. Do not hand-issue relay or
+   reconnect commands. If the helper is missing or cannot verify the manager,
+   stop and report; without verified egress, stop before target navigation.
+3. **Verify egress inside Chrome** before target navigation and after any
+   rotation: have the human load `https://am.i.mullvad.net/json` and confirm
    `mullvad_exit_ip: true` + expected relay. Host-side `curl` is not enough.
    Agent-driven traffic may use the direct VPN exception above; proxy use still
    requires the route and CA checks above.

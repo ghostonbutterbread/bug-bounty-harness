@@ -46,7 +46,8 @@ def test_nebula_lane_replaces_portafort_facts() -> None:
     assert 'rm -rf' not in _bash_blocks(text)
     joined = " ".join(text.split())
     assert "does not replace `chromium-handoff`" in joined
-    assert "Do not drop Mullvad, change egress to beat the challenge, or evade rate controls." in joined
+    assert "Do not drop Mullvad or evade rate controls; egress rotation follows rule 2 below." in joined
+    assert "except to beat a 429 cooldown or an active `operator_review`" in joined
     assert "It does not route here" not in text
     assert "$HOME/AI/nebula-lane/runs/<browser_id>/chrome-profile" in text
     assert "DISPLAY=:0" in text

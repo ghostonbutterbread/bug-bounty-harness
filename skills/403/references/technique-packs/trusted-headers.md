@@ -28,4 +28,4 @@ Load `/headers` for deeper lane-specific guidance:
 
 ## Stop
 
-After a bypass, prove it with read-only views. Admin actions that would change other users' data or production configuration need Ryushe's approval; state changes on approved test-account resources are allowed.
+After a bypass into a privileged panel, capture the landing page or one read-only view, then ask Ryushe before escalating (`live-testing-policy` boundary 6); state changes on approved test-account resources are allowed.

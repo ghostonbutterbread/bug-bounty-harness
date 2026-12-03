@@ -6,8 +6,7 @@ description: "Use when mapping, comparing, or systematically testing an API surf
 # API Surface Mapping
 
 Use this for requests such as “map the API,” “test the API,” “what endpoints
-exist,” “compare web and mobile API,” “do these surfaces use the same API,” or
-“find hidden API parameters and headers.”
+exist,” “compare web and mobile API,” or “find hidden API parameters.”
 
 This skill maps API **operations in context**, rather than treating route strings,
 a raw captured request, or a status code as a sufficient API model. It is an
@@ -152,16 +151,8 @@ responses to select evidence-backed variants. Preserve a fresh baseline for
 stateful flows and change a coherent field group or causal dimension when
 comparison is required.
 
-Relevant dimensions include:
-
-- omission versus null, empty, false, zero, empty collection, or type-valid form;
-- extra/nested properties, duplicate keys, and query/body precedence;
-- enums, state values, feature flags, serializer-only properties, GraphQL
-  variables, and hidden client state;
-- informational versus routing/version/client-marker/idempotency/anti-forgery/
-  authorization-context headers; and
-- whether identity, role, tenant, object, price, locale, platform, or workflow
-  values are client supplied or server derived.
+The variation dimensions are listed in
+`references/side-effect-classification.md`.
 
 Treat JavaScript-derived fields as hypotheses, not an unbounded wordlist. Trace
 them through client request construction and correlate them with runtime behavior
@@ -174,18 +165,23 @@ Do not assume synchronous JSON-over-HTTP. Record observed protocol and lifecycle
 shape where relevant: REST, GraphQL, JSON-RPC, gRPC, SOAP, WebSocket, SSE,
 upload/download, polling, callback/webhook, or asynchronous job/queue flow.
 
-For concrete operations, consider API host/gateway, version/region/client version,
-content negotiation/serialization, pagination/cursors/filtering/sorting, bulk or
-partial updates, cache/ETag behavior, idempotency/retry semantics, correlation or
-task IDs, eventual consistency, and out-of-band completion paths. Classify the
-operation side effect before variation: read, reversible owned mutation,
-irreversible/high-impact mutation, financial/fulfillment action, external
-notification, or background job.
+Classify the operation side effect before variation: read, reversible owned
+mutation, irreversible/high-impact mutation, financial/fulfillment action,
+external notification, or background job. Classify from the shape rather than a
+trial call — a spec, GraphQL schema, or request builder usually settles it, and
+the input fields settle it more reliably than the route name. Load
+`references/side-effect-classification.md` for shape sources, field tells, and
+per-operation evidence prompts. Classification is asymmetric: a shape can put an
+operation on a gate but cannot take one off, because an undocumented
+notification, webhook, or billing effect leaves no trace in a schema — so treat
+an outbound-, financial-, fulfillment-, or publication-shaped input as gated
+until a disposable-fixture call shows otherwise.
 
-These are evidence prompts, not a requirement to exercise every feature. When a
-concrete question involves concurrency, retries, idempotency, asynchronous
-completion, payment, notification, or destructive state, load the policy that
-owns that active decision before testing.
+Once classified, call it. An operation exercised in an owned or disposable
+context is ordinary testing under `live-testing-policy`: no prior mapping, no
+per-action reversal. When a concrete question involves concurrency, retries,
+idempotency, asynchronous completion, payment, notification, or destructive
+state, load the policy that owns that active decision before testing.
 
 ## Auth and state context
 
@@ -273,6 +269,8 @@ Always follow scope, rate, ownership, and live-testing requirements. All active
 traffic uses the task-scoped agent MITM; Ryushe Caido remains read-only historical
 source evidence except in its separately defined environment. Do not interpret a
 source declaration, UI claim, one status, or detached replay as proof of
-server-side behavior. Do not perform destructive, financial, fulfillment, public,
-or non-owned mutation while mapping a contract; route to the owner policy when a
-variation could have such an effect.
+server-side behavior. Mapping does not restrict ordinary owned mutation; route to
+the owner policy when a variation would land on a severe-impact gate in
+`live-testing-policy` → `references/boundaries.md`, such as a destructive action
+on a resource we do not own, or a financial, fulfillment, public, or
+outbound-notification effect.

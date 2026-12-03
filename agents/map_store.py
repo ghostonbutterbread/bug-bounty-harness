@@ -91,6 +91,9 @@ except ImportError:
         query = "&".join(f"{key}={val}" if val else key for key, val in query_pairs)
         return urlunsplit((parsed.scheme.lower() or "https", host, path, query, ""))
 
+from agents.gadget_chain import (  # noqa: E402
+    IMPLIES, WORDS as CHAIN_WORDS, format_gives, format_needs, gives_words, needs_words, parse_gives, parse_needs,
+)
 from agents.storage_resolver import resolve_storage  # noqa: E402
 from bounty_core.provenance import AI_REVIEWED_BY_FIELD, merge_ai_reviewers, reviewer_labels  # noqa: E402
 
@@ -332,6 +335,44 @@ def _require_gadget_for_markers(tags: set[str]) -> None:
         )
 
 
+MAX_HEADLINE_CHARS = 70
+
+
+def _parse_chain(needs: str | None, gives: str | None) -> dict[str, Any]:
+    """Validated ``needs``/``gives`` index fields from their text forms (see agents/gadget_chain.py)."""
+    chain: dict[str, Any] = {}
+    if needs is not None and str(needs).strip():
+        try:
+            chain["needs"] = parse_needs(needs)
+        except ValueError as exc:
+            raise ValueError(f"--needs: {exc}") from None
+    if gives is not None and str(gives).strip():
+        try:
+            chain["gives"] = parse_gives(gives)
+        except ValueError as exc:
+            raise ValueError(f"--gives: {exc}") from None
+    return chain
+
+
+def _chain_header(entry: dict[str, Any]) -> list[str]:
+    """Body header lines mirroring an entry's headline, needs and gives."""
+    lines = []
+    if entry.get("headline"):
+        lines.append(f"Headline: {entry['headline']}")
+    if entry.get("needs"):
+        lines.append(f"Needs: {format_needs(entry['needs'])}")
+    if entry.get("gives"):
+        lines.append(f"Gives: {format_gives(entry['gives'])}")
+    return lines
+
+
+def _clean_headline(headline: str) -> str:
+    headline = " ".join(str(headline).split())
+    if len(headline) > MAX_HEADLINE_CHARS:
+        raise ValueError(f"--headline: keep it to {MAX_HEADLINE_CHARS} characters (plain words, what is broken)")
+    return headline
+
+
 def _title_key(title: str) -> str:
     """Compare titles by case and whitespace only (Unicode-aware).
 
@@ -436,6 +477,7 @@ def build_query_intent_summary(
             "path": entry.get("path", ""),
             "timestamp": entry.get("timestamp", ""),
             **({"superseded_by": entry["superseded_by"]} if entry.get("superseded_by") else {}),
+            **{key: entry[key] for key in ("needs", "gives", "headline") if entry.get(key)},
         })
 
     if not results:
@@ -965,6 +1007,8 @@ class MapStore:
         title: str = "",
         status: str = ACTIVE_STATUS,
         behaviors: list[str] | None = None,
+        needs: str | None = None,
+        gives: str | None = None,
     ) -> Path:
         """Write a surface observation and index it.
 
@@ -985,6 +1029,8 @@ class MapStore:
             run_id: Run identifier.
             title: Observation title for the markdown header and index.
             status: Lifecycle status for opportunistic memory hygiene.
+            needs, gives: a gadget's chain terms (agents/gadget_chain.py),
+                validated and stored on the index entry.
 
         Returns:
             Path to the written observation file.
@@ -994,6 +1040,9 @@ class MapStore:
 
         tags = tags or []
         _require_gadget_for_markers({slugify(tag) for tag in tags if tag})
+        chain = _parse_chain(needs, gives)
+        if chain and "gadget" not in {slugify(tag) for tag in tags if tag}:
+            raise ValueError("needs and gives describe a gadget: write the entry with the gadget tag")
         crossfamily = crossfamily or []
         behaviors = self._behavior_ids(behaviors or [])
         status = normalize_status(status)
@@ -1012,6 +1061,7 @@ class MapStore:
                 title=title,
                 status=status,
                 behaviors=behaviors,
+                chain=chain,
             )
         self._sync_url_coverage(
             url=url,
@@ -1108,6 +1158,7 @@ class MapStore:
         title: str,
         status: str,
         behaviors: list[str],
+        chain: dict[str, Any] | None = None,
     ) -> Path:
         # Determine file path
         if scope == APP_SCOPE:
@@ -1162,6 +1213,7 @@ class MapStore:
             header.append(f"URL: {url}")
         if tags:
             header.append(f"Tags: {' '.join('#' + t for t in tags)}")
+        header.extend(_chain_header(chain or {}))
         if behaviors:
             header.append(f"Application Behaviors: {', '.join(behaviors)}")
         if reviewers:
@@ -1192,6 +1244,7 @@ class MapStore:
             "status_agent": agent,
             "status_reason": "initial write",
             "behaviors": behaviors,
+            **(chain or {}),
         }
         if reviewers:
             entry[AI_REVIEWED_BY_FIELD] = reviewers
@@ -1355,6 +1408,73 @@ class MapStore:
             self._write_index(entries)
             return match
 
+    def update_chain(
+        self,
+        *,
+        path: str,
+        needs: str | None = None,
+        gives: str | None = None,
+        headline: str | None = None,
+        reason: str,
+        agent: str = "ghost",
+    ) -> dict:
+        """Set a gadget's needs, gives or headline in place.
+
+        These index a gadget for chain search and its board card; changing them
+        does not change the fact, so unlike a titled re-write this keeps the
+        path, timestamp and marker tags. An empty headline clears it. The body
+        header mirrors the values and ``chain_history`` records each change.
+        """
+        reason = reason.strip()
+        if not reason:
+            raise ValueError("chain change reason is required")
+        chain = _parse_chain(needs, gives)
+        if headline is not None:
+            chain["headline"] = _clean_headline(headline)
+        if not chain:
+            raise ValueError("name what changes: --needs, --gives or --headline")
+
+        with self._locked():
+            entries = self._read_index()
+            match = next((entry for entry in entries if entry.get("path") == path), None)
+            if match is None:
+                raise ValueError(f"No MapStore entry found for path: {path}")
+            if "gadget" not in _entry_tags(match):
+                raise ValueError("needs and gives describe a gadget; this entry has no gadget tag")
+            obs_path = self._maps_root / path
+            if not obs_path.is_file():
+                raise ValueError(f"Observation file is missing: {path}")
+            changed = {key: value for key, value in chain.items()
+                       if match.get(key, "" if key == "headline" else None) != value}
+            if not changed:
+                return match
+            for key, value in changed.items():
+                if key == "headline" and not value:
+                    match.pop("headline", None)
+                else:
+                    match[key] = value
+            if not match.get("needs") or not match.get("gives"):
+                raise ValueError("a gadget carries both needs and gives: set the missing one in the same change")
+            history = match.get("chain_history")
+            history = list(history) if isinstance(history, list) else []
+            history.append({"timestamp": iso_now(), "agent": agent, "reason": reason, **changed})
+            match["chain_history"] = history
+
+            lines = obs_path.read_text(encoding="utf-8").splitlines()
+            end = next((i for i, line in enumerate(lines) if line.startswith("Updated: ")), min(15, len(lines)))
+            lines = [line for i, line in enumerate(lines)
+                     if not (i <= end and line.startswith(("Headline: ", "Needs: ", "Gives: ")))]
+            end = next((i for i, line in enumerate(lines) if line.startswith("Updated: ")), min(15, len(lines)))
+            anchor = next((i for i, line in enumerate(lines[:end + 1]) if line.startswith("Tags: ")), None)
+            if anchor is None:
+                anchor = next((i for i, line in enumerate(lines[:end + 1])
+                               if line.startswith(("URL: ", "Status: "))), None)
+            at = anchor + 1 if anchor is not None else min(4, len(lines))
+            lines[at:at] = _chain_header(match)
+            _atomic_write_text(obs_path, "\n".join(lines).rstrip() + "\n")
+            self._write_index(entries)
+            return match
+
     def _update_status_unlocked(
         self,
         *,
@@ -1469,6 +1589,8 @@ class MapStore:
         limit: int | None = None,
         cross_family: bool = False,
         cross_family_entries: list[dict] | None = None,
+        needs: str | None = None,
+        gives: str | None = None,
     ) -> list[dict]:
         """Query observations from the index.
 
@@ -1491,6 +1613,10 @@ class MapStore:
                 that have ``crossfamily`` pointing to this one.
             cross_family_entries: Pre-fetched cross-family entries (used
                 internally when the query tool gathers them in advance).
+            needs: A chain word (agents/gadget_chain.py): gadgets that need it,
+                or need something it provides (``xss`` also finds gadgets
+                that need a victim session).
+            gives: A chain word: gadgets that give it.
 
         Returns:
             List of matching index entries, newest first.
@@ -1503,6 +1629,9 @@ class MapStore:
         required_statuses = {
             normalize_status(status) for status in statuses or [] if status
         }
+        needs_word = str(needs or "").strip().lower()
+        gives_word = str(gives or "").strip().lower()
+        unlocked = {needs_word, *IMPLIES.get(needs_word, ())} if needs_word else set()
 
         if url:
             normalized = normalize_url(url)
@@ -1550,6 +1679,10 @@ class MapStore:
 
             # --- Tag filtering ------------------------------------------------
             if required_tags and not required_tags.issubset(entry_tag_set):
+                continue
+            if unlocked and not unlocked & needs_words(entry.get("needs")):
+                continue
+            if gives_word and gives_word not in gives_words(entry.get("gives")):
                 continue
 
             # --- Lifecycle status filtering ---------------------------------
@@ -1824,6 +1957,8 @@ def _build_parser() -> argparse.ArgumentParser:
         type=parse_status_argument,
         help="Lifecycle status for this observation (canonical name or supported alias)",
     )
+    write_p.add_argument("--needs", default=None, help='Gadget needs: words from agents/gadget_chain.py, + joins what is all needed, | separates alternatives (e.g. "xss@www.example.com | victim-session")')
+    write_p.add_argument("--gives", default=None, help='Gadget gives: words joined with + (e.g. "ato")')
 
     # query
     query_p = sub.add_parser("query", help="Query observations by URL and/or surface")
@@ -1842,6 +1977,8 @@ def _build_parser() -> argparse.ArgumentParser:
     query_p.add_argument("--limit", type=int, default=None, help="Maximum observations to show")
     query_p.add_argument("--cross-family", action="store_true", help="Include cross-family observations")
     query_p.add_argument("--intent", default=DEFAULT_QUERY_INTENT, choices=sorted(VALID_QUERY_INTENTS), help="Bound output for a specific agent question")
+    query_p.add_argument("--needs", default=None, help="Gadgets that need this chain word, or something it provides (xss also finds victim-session needs)")
+    query_p.add_argument("--gives", default=None, help="Gadgets that give this chain word")
     query_p.add_argument("--json", action="store_true", help="Output as JSON")
 
     # update-status
@@ -1868,6 +2005,16 @@ def _build_parser() -> argparse.ArgumentParser:
     tag_p.add_argument("--reason", required=True, help="Evidence-backed reason for the change")
     tag_p.add_argument("--agent", default="ghost")
     tag_p.add_argument("--json", action="store_true", help="Output updated index entry as JSON")
+
+    chain_p = sub.add_parser("chain", help="Set a gadget's needs, gives or headline in place")
+    _add_common(chain_p)
+    chain_p.add_argument("--path", required=True, help="MapStore-relative observation path from query output")
+    chain_p.add_argument("--needs", default=None, help='Gadget needs: words from agents/gadget_chain.py, + joins what is all needed, | separates alternatives (e.g. "xss@www.example.com | victim-session")')
+    chain_p.add_argument("--gives", default=None, help='Gadget gives: words joined with + (e.g. "ato")')
+    chain_p.add_argument("--headline", default=None, help="Plain-words name for the board when the title is unclear (max 70 chars; empty clears)")
+    chain_p.add_argument("--reason", required=True, help="Why these values")
+    chain_p.add_argument("--agent", default="ghost")
+    chain_p.add_argument("--json", action="store_true", help="Output updated index entry as JSON")
 
     # rebuild-crossref
     xref_p = sub.add_parser("rebuild-crossref", help="Regenerate _crossref/ views")
@@ -1912,6 +2059,15 @@ def _run_write(store: MapStore, args: argparse.Namespace) -> int:
         body = sys.stdin.read().strip()
     tags = [t.strip() for t in args.tags.split(",") if t.strip()]
     crossfamily = [c.strip() for c in args.crossfamily.split(",") if c.strip()]
+    if "gadget" in {slugify(t) for t in tags} and not (str(args.needs or "").strip() and str(args.gives or "").strip()):
+        print("ERROR: a gadget write needs --needs and --gives (see the map-store skill, Gadget Entries); "
+              "e.g. --needs \"xss@www.example.com | victim-session\" --gives ato", file=sys.stderr)
+        return 2
+    try:
+        _parse_chain(args.needs, args.gives)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     path = store.write(
         url=args.url,
         surface=args.surface,
@@ -1925,6 +2081,8 @@ def _run_write(store: MapStore, args: argparse.Namespace) -> int:
         title=args.title,
         status=args.status,
         behaviors=args.behavior,
+        needs=args.needs,
+        gives=args.gives,
     )
     print(str(path))
     return 0
@@ -2005,6 +2163,14 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
         print("ERROR: gadget query limit must be positive", file=sys.stderr)
         return 2
     requested_tags = [t.strip() for t in args.tags.split(",") if t.strip()]
+    needs_word = str(args.needs or "").strip().lower().partition("@")[0]
+    gives_word = str(args.gives or "").strip().lower().partition("@")[0]
+    for flag, word in (("--needs", needs_word), ("--gives", gives_word)):
+        if word and word not in CHAIN_WORDS:
+            print(f"ERROR: {flag}: unknown chain word {word!r}; use one of {', '.join(CHAIN_WORDS)}", file=sys.stderr)
+            return 2
+    if (needs_word or gives_word) and "gadget" not in {slugify(t) for t in requested_tags}:
+        requested_tags.append("gadget")
     if intent == GADGET_INTENT and "gadget" not in {slugify(t) for t in requested_tags}:
         requested_tags.append("gadget")
     # Fetch one extra gadget to distinguish a complete view from a truncated one.
@@ -2027,6 +2193,8 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
         limit=query_limit,
         cross_family=args.cross_family,
         cross_family_entries=cross_entries,
+        needs=needs_word,
+        gives=gives_word,
     )
     has_more = intent == GADGET_INTENT and args.limit is not None and len(results) > args.limit
     if has_more:
@@ -2065,9 +2233,10 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
                 labels = ", ".join(obs.get("tested_for", [])) or "unclassified"
                 successor = f" | superseded by {obs['superseded_by']}" if obs.get("superseded_by") else ""
                 close = " [close-to-bug]" if "close-to-bug" in {slugify(t) for t in obs.get("tags", [])} else ""
+                chain = f" | {_chain_text(obs)}" if _chain_text(obs) else ""
                 print(
                     f"- {obs.get('status')} | {labels} | "
-                    f"{obs.get('title')}{close} | {obs.get('path')}{successor}"
+                    f"{obs.get('title')}{close}{chain} | {obs.get('path')}{successor}"
                 )
             if intent == GADGET_INTENT and (has_more or len(summary["observations"]) > display_limit):
                 print("(more matches; narrow filters or raise --limit)")
@@ -2124,6 +2293,29 @@ def _run_tag(store: MapStore, args: argparse.Namespace) -> int:
     else:
         print(f"{entry.get('path')} tags: {', '.join(entry.get('tags') or []) or '(none)'}")
     return 0
+
+
+def _run_chain(store: MapStore, args: argparse.Namespace) -> int:
+    try:
+        entry = store.update_chain(
+            path=args.path, needs=args.needs, gives=args.gives, headline=args.headline,
+            reason=args.reason, agent=args.agent,
+        )
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(entry, indent=2, sort_keys=True))
+    else:
+        print(f"{entry.get('path')}: {_chain_text(entry)}")
+    return 0
+
+
+def _chain_text(entry: dict[str, Any]) -> str:
+    """``needs X -> gives Y`` for a pointer line, or empty when unset."""
+    if not entry.get("needs") or not entry.get("gives"):
+        return ""
+    return f"needs {format_needs(entry['needs'])} -> gives {format_gives(entry['gives'])}"
 
 
 def _run_rebuild_crossref(store: MapStore, args: argparse.Namespace) -> int:
@@ -2355,6 +2547,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_update_status(store, args)
     elif args.command == "tag":
         return _run_tag(store, args)
+    elif args.command == "chain":
+        return _run_chain(store, args)
     elif args.command == "rebuild-crossref":
         return _run_rebuild_crossref(store, args)
     elif args.command == "sync-url-ingest":

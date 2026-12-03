@@ -1290,6 +1290,81 @@ class TestMapStore:
         assert done.returncode == 0, done.stderr
         assert f"token read from sibling origin [close-to-bug] | {rel}" in done.stdout
 
+    def test_chain_is_set_in_place_and_found_by_needs_and_gives(self, store: MapStore):
+        store.init()
+        obs = self._gadget(store, tags=["gadget", "cors", "close-to-bug"])
+        rel = self._rel(store, obs)
+        before = next(e for e in store.query() if e["path"] == rel)
+
+        entry = store.update_chain(path=rel, needs="victim-session@app.com | xss@app.com", gives="ato",
+                                   headline="Email change skips OTP", reason="backfill", agent="audit")
+        assert entry["needs"] == [["victim-session@app.com"], ["xss@app.com"]] and entry["gives"] == ["ato"]
+        assert entry["path"] == rel and entry["timestamp"] == before["timestamp"]
+        assert "close-to-bug" in entry["tags"] and entry["chain_history"][-1]["agent"] == "audit"
+        text = obs.read_text(encoding="utf-8")
+        assert "Headline: Email change skips OTP\nNeeds: victim-session@app.com | xss@app.com\nGives: ato\n" in text
+        # xss finds a gadget that needs a victim session (script acts in the session); ssrf does not.
+        assert [e["path"] for e in store.query(needs="xss")] == [rel]
+        assert [e["path"] for e in store.query(gives="ato")] == [rel]
+        assert store.query(needs="ssrf") == [] and store.query(gives="xss") == []
+
+        # Changing one field keeps the others; an empty headline clears it; the body lines follow.
+        entry = store.update_chain(path=rel, gives="ato + 2fa-control", headline="", reason="fix", agent="audit")
+        assert entry["needs"] == [["victim-session@app.com"], ["xss@app.com"]] and "headline" not in entry
+        text = obs.read_text(encoding="utf-8")
+        assert "Headline:" not in text and text.count("Needs: ") == 1 and "Gives: ato + 2fa-control" in text
+        assert len(entry["chain_history"]) == 2
+        same = store.update_chain(path=rel, gives="ato + 2fa-control", reason="again")
+        assert len(same["chain_history"]) == 2
+
+    def test_chain_refuses_bad_terms_non_gadgets_and_half_set_values(self, store: MapStore):
+        store.init()
+        rel = self._rel(store, self._gadget(store, tags=["gadget", "cors"]))
+        with pytest.raises(ValueError, match="unknown word"):
+            store.update_chain(path=rel, needs="magic", gives="ato", reason="r")
+        with pytest.raises(ValueError, match="belongs in needs"):
+            store.update_chain(path=rel, needs="xss", gives="one-click", reason="r")
+        with pytest.raises(ValueError, match="both needs and gives"):
+            store.update_chain(path=rel, needs="xss", reason="r")
+        with pytest.raises(ValueError, match="reason is required"):
+            store.update_chain(path=rel, needs="xss", gives="ato", reason=" ")
+        with pytest.raises(ValueError, match="70 characters"):
+            store.update_chain(path=rel, needs="xss", gives="ato", headline="x" * 71, reason="r")
+        plain = self._rel(store, store.write(url="https://app.com/a", surface="api", title="plain fact",
+                                             tags=["api"], body="Seen.\n"))
+        with pytest.raises(ValueError, match="no gadget tag"):
+            store.update_chain(path=plain, needs="xss", gives="ato", reason="r")
+        with pytest.raises(ValueError, match="gadget tag"):
+            store.write(url="https://app.com/b", surface="api", title="not a gadget", tags=["api"],
+                        body="Seen.\n", needs="anonymous", gives="oracle")
+        assert "needs" not in next(e for e in store.query() if e["path"] == rel)
+
+    def test_cli_gadget_write_requires_chain_and_query_prints_it(self, store: MapStore):
+        store.init()
+        repo = Path(__file__).resolve().parents[1]
+        base = [sys.executable, "agents/map_store.py"]
+        common = ["--program", "testprog", "--root", str(store._layout.base_root)]
+        write = base + ["write", *common, "--url", "https://app.com/settings", "--surface", "auth",
+                        "--title", "Email change skips OTP", "--tags", "gadget,auth", "--agent", "audit",
+                        "--body", "Capability:\n- grants: email change without OTP\n"]
+        refused = subprocess.run(write, cwd=repo, text=True, capture_output=True)
+        assert refused.returncode == 2 and "needs --needs and --gives" in refused.stderr
+        bad = subprocess.run(write + ["--needs", "xss", "--gives", "nonsense"], cwd=repo, text=True, capture_output=True)
+        assert bad.returncode == 2 and "--gives: unknown word 'nonsense'" in bad.stderr
+        done = subprocess.run(write + ["--needs", "xss@app.com", "--gives", "ato"], cwd=repo, text=True, capture_output=True)
+        assert done.returncode == 0, done.stderr
+        rel = Path(done.stdout.strip()).relative_to(store.maps_root).as_posix()
+        query = subprocess.run(base + ["query", *common, "--needs", "xss", "--intent", "gadget"],
+                               cwd=repo, text=True, capture_output=True)
+        assert query.returncode == 0, query.stderr
+        assert f"Email change skips OTP | needs xss@app.com -> gives ato | {rel}" in query.stdout
+        unknown = subprocess.run(base + ["query", *common, "--gives", "magic"], cwd=repo, text=True, capture_output=True)
+        assert unknown.returncode == 2 and "unknown chain word 'magic'" in unknown.stderr
+        chain = subprocess.run(base + ["chain", *common, "--path", rel, "--needs", "xss@app.com | victim-session@app.com",
+                                       "--reason", "session also works"], cwd=repo, text=True, capture_output=True)
+        assert chain.returncode == 0, chain.stderr
+        assert "needs xss@app.com | victim-session@app.com -> gives ato" in chain.stdout
+
     def test_identity_ignores_case_whitespace_and_tag_order(self, store: MapStore):
         store.init()
         first = store.write(

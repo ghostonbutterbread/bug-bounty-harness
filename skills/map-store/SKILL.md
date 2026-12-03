@@ -417,30 +417,28 @@ Use stable `crosses` labels where possible, for example
 target-specific explanation in `crosses_detail`.
 
 Use `chain_status` and `chain_watch` as soft synthesis state, not as gadget
-retirement. A gadget that did not chain during the last checkpoint can still be
-valuable when a new primitive appears. Prefer:
+retirement: a gadget that did not chain last time can matter when a new
+primitive appears. `ready` stays in normal synthesis; `deferred` was reviewed
+against known gadgets and waits for its `chain_watch` condition; `watch` is
+especially relevant if the named future primitive or app condition appears.
 
-- `ready`: keep in normal synthesis consideration.
-- `deferred`: reviewed against current known gadgets; revisit only when
-  `chain_watch` conditions appear.
-- `watch`: especially relevant if the named future primitive or app condition
-  appears.
+Write every gadget with `--needs` and `--gives`; MapStore refuses a gadget
+without them. They index the Capability block in a fixed word list, so the board
+and `query --needs xss` (what XSS unlocks) or `--gives xss` (what gets us XSS)
+find it: `+` joins what is all needed, `|` separates alternatives, and `@host`
+names where a capability must exist. Title the gadget by what is broken, in
+plain words, at most 70 characters, with no FID prefix or path; the board shows
+needs → gives beside it. Words, hosts and examples:
+`references/map-store-reference.md` (Needs and gives).
 
-Example:
-
-```text
-Capability:
-- grants: same-origin JS execution in victim session
-- requires: victim opens a published report page
-- crosses: attacker-content->victim-browser
-- crosses_detail: stored attacker-controlled title reaches a victim-owned report
-  preview context
-- chain_status: watch
-- chain_watch: revisit when another gadget grants cross-account delivery,
-  notification injection, report auto-open, or trusted embed navigation
+```bash
+bbh agents/map_store.py write --program <program> --family web_bounty --lane web --url <url> --surface auth --title "Email change skips OTP" --tags gadget,auth --needs "xss@www.example.com | victim-session@www.example.com" --gives ato --body-file <body.md>
+bbh agents/map_store.py chain --program <program> --family web_bounty --lane web --path <path> --needs "<needs>" --gives "<gives>" --reason "<why>"
 ```
 
-For gadget matching and promotion, load `references/map-store-reference.md`; query:
+`chain` corrects needs, gives or a `--headline` (a plain name for an old,
+unclear title) in place; the path, timestamp and marker tags stay. For gadget
+matching and promotion, load `references/map-store-reference.md`; query:
 
 ```bash
 bbh agents/map_store.py query --program <program> --family web_bounty --lane web --tags gadget --intent gadget --limit 20

@@ -217,9 +217,56 @@ Suggested values:
   `chain_watch` conditions appear.
 - `watch`: especially relevant if the named future primitive appears.
 
+### Needs and gives
+
+Every gadget carries `needs` (what must already be true) and `gives` (what it
+hands over), set with `write --needs/--gives` or corrected in place with
+`chain`. They index the prose in `grants` and `requires`; they do not replace
+it. Words (`agents/gadget_chain.py` owns the list):
+
+- Capabilities, in needs or gives: `xss` (attacker script runs in an origin),
+  `html-injection` (markup renders, no script yet), `csp-bypass` (injected script
+  would not be stopped by CSP: missing, report-only or bypassable), `redirect`, `csrf`,
+  `victim-session` (act inside the victim's logged-in session), `token-theft`
+  (session token, bearer, OAuth code or reset link), `ato`, `2fa-control`,
+  `cross-account-read`, `cross-account-write`, `privilege`, `ssrf`,
+  `internal-read`, `rce`, `file-read`, `file-write`, `oracle` (infer hidden data
+  or existence), `data-leak`, `paywall`, `cache-poison`, `known-id` (a target
+  identifier the attacker must know, or that a leak hands over), `cookie-write`
+  (cookie tossing), `bot-bypass` (CAPTCHA, rate limit or bot check), `payment`
+  (move, divert or create money, credits or orders), `host-control` (attacker
+  content on a host under the target's domain), `prototype-pollution`, `other`
+  (explain in the Capability block).
+- Preconditions, needs only and never with a host: `anonymous`, `own-account`,
+  `role`, `one-click`, `victim-action` (more than one click), `device`.
+
+`gives` joins terms with `+`. `needs` lists alternatives with `|`, each a group
+of terms joined with `+` that are all needed. Add `@host` where the host decides
+whether a chain is real: the origin script runs in, the session or cookie scope,
+where an oracle or fetch lives. `*.example.com` covers the domain and its
+subdomains. Script on a sandbox or user-content host is `xss@<that host>`, not
+XSS on the app. Keep `gives` to the demonstrated effect and put the supplier the
+gadget waits for in `needs`:
+
+```text
+recovery email rebinds without OTP   needs xss@www.example.com | victim-session@www.example.com   gives ato
+upload hosts our JS on a CDN the     needs html-injection@web.example.com                          gives xss@web.example.com
+  app's CSP trusts
+search accepts raw query syntax      needs anonymous                                               gives oracle@www.example.com
+```
+
+`query --gives xss` finds what gets us XSS. `query --needs xss` finds what XSS
+unlocks, including gadgets that need what XSS provides on its host (a victim
+session, a forged request); a stolen token or ATO provides a session the same
+way, and `host-control` provides script and cookie writes for the host it covers. These are candidate matches: compare `grants` with `requires` before
+calling it a chain. A `--headline` on `chain` gives an old, unclear title a
+plain name for the board (at most 70 characters); a new gadget just takes a
+clear title.
+
 ### Composition and cross-run handoff
 
-The gadget query returns pointers, not a semantic chain matcher. A bounded
+The gadget query returns pointers, not a semantic chain matcher; `--needs` and
+`--gives` narrow it to candidates. A bounded
 `--limit` query reports `has_more: true` in JSON and warns in text when matches
 remain; narrow by current location/surface/tags or raise the limit before
 concluding no supplier exists. Open candidate cards and compare proven `grants`

@@ -29,6 +29,7 @@ def test_broad_plan_lists_close_gadgets_oldest_first_and_works_them_before_leads
     store = _store(tmp_path)
     first = _gadget(store, "signed download", "idor", "https://app.example/media")
     store.update_marker_tags(path=first, add=["close-to-bug"], reason="one link: free user's own design", agent="t")
+    store.update_chain(path=first, needs="known-id", gives="cross-account-read", reason="t", agent="t")
     _gadget(store, "image wrapper fetch", "ssrf", "https://img.example/x", tags=("gadget", "close-to-bug"),
             body="Capability:\n- untried: render an internal host through the wrapper\n")
     _gadget(store, "not close", "idor", "https://app.example/other")
@@ -49,6 +50,8 @@ def test_broad_plan_lists_close_gadgets_oldest_first_and_works_them_before_leads
     assert [row["title"] for row in close["shown"]] == ["image wrapper fetch", "signed download"]
     assert close["shown"][0]["remaining_link"] == "render an internal host through the wrapper"
     assert close["shown"][1]["remaining_link"] == "one link: free user's own design"
+    assert close["shown"][1]["needs"] == [["known-id"]] and close["shown"][1]["gives"] == ["cross-account-read"]
+    assert "needs" not in close["shown"][0]  # unset chain terms are left out, not guessed
     assert close["shown"][1]["gadget_path"] == first and close["shown"][1]["tagged_at"] == "2026-11-20T00:00:00Z"
     assert close["shown"][0]["days_tagged"] > close["shown"][1]["days_tagged"] > 0
     assert "the rewrite drops the tag" in close["how_to_work"]

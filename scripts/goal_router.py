@@ -247,6 +247,7 @@ def collect_close_gadgets(*, program: str, vulnerability_class: str | None = Non
             "class": entry.get("surface", ""), "status": entry.get("status", ""), "url": entry.get("url", ""),
             "title": entry.get("title", ""), "gadget_path": entry.get("path", ""), "tagged_at": tagged_at,
             "days_tagged": _days_since(tagged_at), "remaining_link": remaining[:400],
+            **{key: entry[key] for key in ("needs", "gives") if entry.get(key)},
         })
     rows.sort(key=lambda row: row["tagged_at"])
     return {

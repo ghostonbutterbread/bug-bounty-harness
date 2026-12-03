@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'skills/chromium-test/scripts/task_proxy_incident.py'
@@ -58,7 +59,7 @@ class EntryPoint(unittest.TestCase):
             self.listener.close()
         self.temp.cleanup()
 
-    def sample(self, action, ip='8.8.8.8', mutate=False, bad_cert=False, mutate_ca=False, expect_connection=True, mutate_listener=False, bad_hostname=False, race_record=False, assert_lock=False):
+    def sample(self, action, ip='8.8.8.8', mutate=False, bad_cert=False, mutate_ca=False, expect_connection=True, mutate_listener=False, bad_hostname=False, race_record=False, assert_lock=False, probe_foreign=False):
         if bad_hostname:
             subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
                 '-keyout', str(self.root/'key.pem'), '-out', str(self.root/'cert.pem'),
@@ -73,61 +74,99 @@ class EntryPoint(unittest.TestCase):
             self.listener.bind(('127.0.0.1', identity['port']))
             self.listener.listen(1)
         listener = self.listener
-        listener.settimeout(2 if expect_connection else 1)
+        budget = 2 if expect_connection else 1
         identity['port'] = listener.getsockname()[1]
         self.identity.write_text(json.dumps(identity))
         with sqlite3.connect(self.db) as c:
             c.execute('UPDATE task_proxies SET port=?', (identity['port'],))
         errors = []
         replacement = []
+        foreign = []
+        expected_connect = b'CONNECT api.ipify.org:443 HTTP/1.'
+
+        def read_head(conn, timeout):
+            conn.settimeout(timeout)
+            data = b''
+            while b'\r\n\r\n' not in data:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            return data
+
         def serve():
+            # The listener holds an ephemeral localhost port that the rest of the
+            # host can reach, and this box runs scanners and proxies alongside the
+            # suite. Keep accepting until our own child's CONNECT arrives instead
+            # of assuming the first connection is the sample under test.
+            deadline = time.monotonic() + budget
             try:
-                conn, _ = listener.accept()
-                if not expect_connection:
-                    errors.append('unexpected proxy connection')
-                with conn:
-                    if assert_lock:
-                        with open(self.db.with_suffix('.lock'), 'a') as lock:
-                            try:
-                                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            except BlockingIOError:
-                                pass
-                            else:
-                                errors.append('sample was not lifecycle fenced')
-                    request = b''
-                    while b'\r\n\r\n' not in request: request += conn.recv(4096)
-                    assert request.startswith(b'CONNECT api.ipify.org:443 HTTP/1.')
-                    conn.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
-                    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-                    ctx.load_cert_chain(self.root/'cert.pem', self.root/'key.pem')
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise socket.timeout
+                    listener.settimeout(remaining)
+                    conn, _ = listener.accept()
                     try:
-                        with ctx.wrap_socket(conn, server_side=True) as tls:
-                            data = b''
-                            while b'\r\n\r\n' not in data: data += tls.recv(4096)
-                            assert data.startswith(b'GET / HTTP/1.')
-                            if mutate:
-                                self.systemd.write_text(f'ActiveState=active\nInvocationID=replaced\nMainPID={os.getpid()}\n')
-                            if race_record:
-                                target = self.state/'inc-1.json'
-                                target.write_bytes(b'concurrent record')
-                                target.chmod(0o600)
-                            if mutate_listener:
-                                listener.close()
-                                new_listener = socket.socket()
-                                new_listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                                new_listener.bind(('127.0.0.1', identity['port']))
-                                new_listener.listen(1)
-                                replacement.append(new_listener)
-                            if mutate_ca:
-                                ca = self.root/'mitmproxy/mitmproxy-ca-cert.pem'
-                                ca.write_bytes(ca.read_bytes() + (self.root/'cert.pem').read_bytes())
-                            body = ip.encode(); tls.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: ' + str(len(body)).encode() + b'\r\nConnection: close\r\n\r\n' + body)
-                    except ssl.SSLError:
-                        if not (bad_cert or bad_hostname): raise
+                        request = read_head(conn, max(remaining, 0.2))
+                    except OSError:
+                        request = b''
+                    if not request.startswith(expected_connect):
+                        foreign.append(bytes(request[:40]))
+                        conn.close()
+                        continue
+                    if not expect_connection:
+                        errors.append('unexpected proxy connection')
+                    conn.settimeout(None)
+                    with conn:
+                        if assert_lock:
+                            with open(self.db.with_suffix('.lock'), 'a') as lock:
+                                try:
+                                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                except BlockingIOError:
+                                    pass
+                                else:
+                                    errors.append('sample was not lifecycle fenced')
+                        conn.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
+                        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                        ctx.load_cert_chain(self.root/'cert.pem', self.root/'key.pem')
+                        try:
+                            with ctx.wrap_socket(conn, server_side=True) as tls:
+                                data = b''
+                                while b'\r\n\r\n' not in data: data += tls.recv(4096)
+                                assert data.startswith(b'GET / HTTP/1.')
+                                if mutate:
+                                    self.systemd.write_text(f'ActiveState=active\nInvocationID=replaced\nMainPID={os.getpid()}\n')
+                                if race_record:
+                                    target = self.state/'inc-1.json'
+                                    target.write_bytes(b'concurrent record')
+                                    target.chmod(0o600)
+                                if mutate_listener:
+                                    listener.close()
+                                    new_listener = socket.socket()
+                                    new_listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                                    new_listener.bind(('127.0.0.1', identity['port']))
+                                    new_listener.listen(1)
+                                    replacement.append(new_listener)
+                                if mutate_ca:
+                                    ca = self.root/'mitmproxy/mitmproxy-ca-cert.pem'
+                                    ca.write_bytes(ca.read_bytes() + (self.root/'cert.pem').read_bytes())
+                                body = ip.encode(); tls.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: ' + str(len(body)).encode() + b'\r\nConnection: close\r\n\r\n' + body)
+                        except ssl.SSLError:
+                            if not (bad_cert or bad_hostname): raise
+                    return
             except socket.timeout:
                 if expect_connection: errors.append('expected proxy connection missing')
             except Exception as exc: errors.append(repr(exc))
         thread = threading.Thread(target=serve); thread.start()
+        self.foreign = foreign
+        if probe_foreign:
+            # Reproduce the observed flake: an unrelated host client reaches this
+            # ephemeral port and speaks plain HTTP. Synchronous, so serve() meets
+            # it before the child's CONNECT.
+            with socket.create_connection(('127.0.0.1', identity['port']), timeout=2) as stray:
+                stray.sendall(b'GET / HTTP/1.1\r\nHost: 127.0.0.1:' + str(identity['port']).encode()
+                              + b'\r\nUser-Agent: Go-http-client/1.1\r\nConnection: close\r\n\r\n')
         env = dict(os.environ, BROWSER_PROVISIONER_STATE=str(self.db), PATH=str(self.root) + ':' + os.environ['PATH'])
         if bad_cert:
             subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', str(self.root/'other-key.pem'), '-out', str(self.root/'other-cert.pem'), '-days', '1', '-subj', '/CN=Other'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
@@ -135,10 +174,24 @@ class EntryPoint(unittest.TestCase):
         cmd = [sys.executable, str(self.fixture_script), action, '--agent-id', 'a', '--run-id', 'r', '--expected-lane', 'task-123', '--incident-id', 'inc-1', '--state-dir', str(self.state)]
         result = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=10)
         thread.join(6)
-        if not expect_connection and select.select([listener], [], [], 0)[0]:
-            errors.append('unexpected queued proxy connection')
+        if not expect_connection:
+            # Drain and classify: a queued connection only indicts the proxy when
+            # it is our child's CONNECT, not when a host scanner found the port.
+            while select.select([listener], [], [], 0)[0]:
+                queued, _ = listener.accept()
+                try:
+                    pending = read_head(queued, 0.2)
+                except OSError:
+                    pending = b''
+                queued.close()
+                if pending.startswith(expected_connect):
+                    errors.append('unexpected queued proxy connection')
+                else:
+                    foreign.append(bytes(pending[:40]))
         for sock in replacement: sock.close()
-        self.assertFalse(thread.is_alive()); self.assertEqual(errors, [], result.stdout + result.stderr)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [], result.stdout + result.stderr
+                         + (f'\nignored foreign connections: {foreign}' if foreign else ''))
         return result
 
     def test_fixture_entrypoint_holds_manager_lock_during_sample(self):
@@ -175,6 +228,27 @@ class EntryPoint(unittest.TestCase):
         result = self.sample('compare', expect_connection=False)
         self.assertEqual(result.returncode, 2)
         self.assertEqual(path.read_bytes(), baseline)
+
+    def test_foreign_localhost_client_does_not_disturb_the_sample(self):
+        """A host scanner on our ephemeral port must not fail the sample.
+
+        Regression: the fixture used to assert the first accepted connection was
+        the child's CONNECT, so an unrelated 'GET /' from another process on this
+        box turned a passing run red.
+        """
+        result = self.sample('record', probe_foreign=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)['status'], 'recorded')
+        self.assertTrue(self.foreign, 'foreign connection never reached the listener')
+        self.assertTrue(self.foreign[0].startswith(b'GET / HTTP/1.'), self.foreign)
+
+    def test_foreign_client_is_not_counted_as_a_proxy_connection(self):
+        """The no-connection assertions must indict only our own CONNECT."""
+        result = self.sample('compare', expect_connection=False, probe_foreign=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(json.loads(result.stdout)['status'], 'blocked')
+        self.assertTrue(self.foreign, 'foreign connection never reached the listener')
+        self.assertNotIn('8.8.8.8', result.stdout + result.stderr)
 
     def test_real_entrypoint_private_baseline_and_changed_comparison(self):
         first = self.sample('record')

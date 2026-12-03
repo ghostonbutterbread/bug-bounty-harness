@@ -56,12 +56,18 @@ def test_partial_race_is_unknown_and_json_reports_observations(tmp_path):
     assert 'synthetic-secret-marker' not in path.read_text()
 
 
-@pytest.mark.parametrize('mode', ['sync', 'async'])
-@pytest.mark.parametrize('outcome', ['response', 'failure', 'cancel'])
+# Enumerate the pairs that exist rather than crossing mode with outcome: the
+# sync interface has no asyncio cancellation outcome, so ('sync', 'cancel') is
+# not a case to skip but a case that does not exist.
+@pytest.mark.parametrize('mode,outcome', [
+    ('sync', 'response'),
+    ('sync', 'failure'),
+    ('async', 'response'),
+    ('async', 'failure'),
+    ('async', 'cancel'),
+])
 @pytest.mark.parametrize('failed_flush', [1, 2])
 def test_single_flush_failure_before_or_after_client_call(tmp_path, monkeypatch, caplog, mode, outcome, failed_flush):
-    if mode == 'sync' and outcome == 'cancel':
-        pytest.skip('sync interface has no asyncio cancellation outcome')
     monkeypatch.setattr('pathlib.Path.home', lambda: tmp_path)
     waf = WAFInterceptor('https://app.example.test', program='fixture', verbose=False)
     original = open

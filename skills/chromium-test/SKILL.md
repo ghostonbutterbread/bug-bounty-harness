@@ -587,7 +587,7 @@ chosen path before target traffic. Request `about:blank` first when the chosen
 path is not yet known; do not use a different path to bypass a named lease.
 
 1. Read program scope/rules and the interpreted rate limit before live interaction.
-2. Read `prompts/chromium-test-playbook.md`.
+2. Read `references/prompts/chromium-test-playbook.md`.
 3. Check existing program context under `$HARNESS_SHARED_BASE/{normalized-program}/`.
 4. Resolve browser/account state from explicit task context or a locked-down auth seed file. Do not query external profile services during browser launch.
    - If `--auth-seed-file` is not provided, `--account <alias-or-color>` or
@@ -635,7 +635,7 @@ path is not yet known; do not use a different path to bypass a named lease.
 
 ## Canonical Files
 
-- Playbook: `prompts/chromium-test-playbook.md`
+- Playbook: `references/prompts/chromium-test-playbook.md`
 - Launcher: `skills/chromium-test/scripts/chromium_test.py`
 - Persistent profile lease/status: `skills/chromium-test/scripts/browser_profile_lease.py`
 - Script walkthrough: `skills/chromium-test/scripts/README.md`

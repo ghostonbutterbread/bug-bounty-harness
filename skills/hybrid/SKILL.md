@@ -16,7 +16,7 @@ or error mapping.
 ## Engine
 
 - CLI: `agents/hybrid_runner.py`
-- Playbook: `prompts/hybrid-playbook.md`
+- Playbook: `references/prompts/hybrid-playbook.md`
 - Default planner: Codex with `gpt-5.5`
 - Default worker: OpenCode with `deepseek/deepseek-v4-pro`
 - Default request cap: `max_requests_per_worker=0`

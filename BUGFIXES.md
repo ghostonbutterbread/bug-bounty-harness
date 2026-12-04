@@ -645,3 +645,11 @@ vendor-script packet header (fix/js-vendor-scripts-on-scoped-origin, 2026-12-03)
 
 **Impact:** low but misleading scope wording in every non-Canva packet. Fix: say
 "in-scope endpoints" (or the program's scope hosts) instead of a program name.
+
+## skills/pullscope/SKILL.md exceeds its recorded size budget
+
+`tests/test_skill_hygiene.py::test_skill_size_does_not_regress` fails on the beta
+tip (`pullscope: 74 lines, budget 60`), independent of any pending change.
+Observed 2026-12-04 while adding `test_playbook_references_are_skill_relative`;
+`skills/pullscope/` was not touched by that work. Either trim the skill back under
+60 lines or re-ratchet `tests/skill_size_budget.json` deliberately.

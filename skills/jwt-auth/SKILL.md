@@ -16,14 +16,14 @@ For installation, executable checks, offline synthetic self-test, and tool selec
 1. Read program scope, owned-account context, active live-testing policy, and the current `/403`, `/access-control`, `/idor`, or `/api` handoff.
 2. If dispatcher diagnosis is needed, run `bbh --root`; do not select a checkout manually.
 3. Capture and decode only header/payload metadata. Redact signatures, tokens, cookies, and secrets in chat or broad reports. If tooling is needed, use the local tooling reference above rather than assuming the current Python has PyJWT or `jwt_tool` installed.
-4. Read `prompts/jwt-auth-context-pack.md`.
+4. Read `references/prompts/jwt-auth-context-pack.md`.
 5. Classify the lane:
    - `alg:none`, missing signature, or signature not checked -> `skills/jwt-auth/references/technique-packs/algorithm-signature.md`
    - `iss`, `aud`, `jti`, role, scope, tenant, or object claims drive access -> `skills/jwt-auth/references/technique-packs/claims.md`
    - `kid`, `jku`, `x5u`, `x5c`, `x5t`, inline `jwk`, or JWKS lookup appears -> `skills/jwt-auth/references/technique-packs/key-source.md`
    - RS256/HS256 switching, weak HMAC secret, or public key as secret -> `skills/jwt-auth/references/technique-packs/key-confusion-weak-secret.md`
    - malformed JWT, duplicate claims, whitespace, nested token, JWE/JWS confusion -> `skills/jwt-auth/references/technique-packs/format-confusion.md`
-6. Read `prompts/jwt-auth-playbook.md` for deep review, stuck analysis, or report writing.
+6. Read `references/prompts/jwt-auth-playbook.md` for deep review, stuck analysis, or report writing.
 7. Route instead of duplicating:
    - non-JWT signed stateless-session candidates -> `/cookie-session-analysis` for offline format/weak-key analysis of a non-authentic synthetic fixture; do not pass a live cookie value in chat or CLI, and do not route opaque server-side session IDs there
    - path/header/method 403 bypass -> `/403`, `/headers`, or `/bypass`

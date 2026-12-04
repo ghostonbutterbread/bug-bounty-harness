@@ -10,7 +10,7 @@ composition, fuzz campaign manifests, progress updates, and fuzz history logs.
 
 ## Workflow
 
-1. Read `prompts/use-wordlists-playbook.md`.
+1. Read `references/prompts/use-wordlists-playbook.md`.
 2. Prefer local wordlists under `/usr/share/wordlists`; use generated Ghost
    packs and other configured wordlist roots when relevant.
 3. Compose selected files into a temporary run wordlist instead of duplicating

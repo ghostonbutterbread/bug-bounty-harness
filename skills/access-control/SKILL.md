@@ -73,7 +73,7 @@ Read `general-security-testing-policy` first and follow its Cold-Start guidance 
    - one live browser/proxy request must be captured and safely modified -> `/single-request-grabber`
 9. For IDOR/BOLA object mutations, load `skills/access-control/references/mutations/idor.md`.
 10. For header mechanisms, load `/headers`; for encoding, parser, path, WAF, or filter mutations, load `/bypass` instead of duplicating bypass content here.
-11. Load `prompts/access-control-playbook.md` only for deep review, stuck analysis, or report writing.
+11. Load `references/prompts/access-control-playbook.md` only for deep review, stuck analysis, or report writing.
 
 ## Cross-account control harness
 
@@ -84,7 +84,7 @@ first account's result applies to everyone.
 
 For two-identity authorization comparisons, load and follow `idor-live-policy`.
 For API mining, GraphQL, batch REST, or direct replay, load the control-harness
-section of `prompts/access-control-playbook.md`. For a one-shot,
+section of `references/prompts/access-control-playbook.md`. For a one-shot,
 signed, nonce-bound, or stateful action, use `/single-request-grabber` to
 capture and mutate one fresh owned live request.
 

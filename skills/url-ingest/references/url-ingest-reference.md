@@ -4,7 +4,7 @@
 
 - Engine: `agents/url_ingest.py`
 - Recon artifact recorder: `agents/recon_store.py`
-- Playbook: `prompts/url-ingest-playbook.md`
+- Playbook: `references/prompts/url-ingest-playbook.md`
 - Review DB: `~/Shared/web_bounty/<program>/web/recon/url_index/url_index.sqlite`
 - Recon-bus aggregates: `~/Shared/web_bounty/<program>/web/recon/aggregated/`
 

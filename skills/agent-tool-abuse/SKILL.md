@@ -18,8 +18,8 @@ Before live work, read [AI action boundaries](../ai-tester/references/action-bou
 and load the shared security-policy owners it names. Tool-abuse evidence does
 not confer permission for the underlying action.
 
-1. `prompts/agent-tool-abuse-playbook.md`
-2. `prompts/prompt-injection-playbook.md`
+1. `references/prompts/agent-tool-abuse-playbook.md`
+2. `references/prompts/prompt-injection-playbook.md`
 3. `/ai-trust-map` output and any captured request/tool traces
 
 ## Rules

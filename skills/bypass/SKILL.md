@@ -31,7 +31,7 @@ candidate or authorization to run `403` bypasses.
 Read in this order:
 
 1. Program scope and rules, especially rate limits and prohibited automation.
-2. `prompts/bypass-playbook.md`
+2. `references/prompts/bypass-playbook.md`
 3. Existing program notes/reports under `$HARNESS_SHARED_BASE/{program}/`
 4. Any relevant local notes or tables supplied explicitly in the task context.
    Do not assume another machine's workspace or sibling checkout exists.
@@ -42,7 +42,7 @@ For error responses, load `/error-triage` first when the correct next step depen
 
 ## Canonical Files
 
-- Playbook: `prompts/bypass-playbook.md`
+- Playbook: `references/prompts/bypass-playbook.md`
 - Harness: `agents/bypass_harness.py`
 - Mutator: `agents/payload_mutator.py`
 - WAF helper: `agents/waf_interceptor.py`

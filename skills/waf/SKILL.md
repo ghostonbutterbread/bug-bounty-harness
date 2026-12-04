@@ -75,7 +75,7 @@ candidate grammar, consumer proof, and source pointers, load `xss`'s `references
 
 Use the selected vulnerability lane's approved request/proxy/browser workflow to
 send a controlled comparison; record each deliberate baseline and mutation with
-`attempt-recording-policy`. Read `references/prompts/waf-playbook.md`
+`attempt-recording-policy`. Read `prompts/waf-playbook.md` (`bbh --print-command`)
 for the classification questions and evidence gates, not as a payload schedule.
 
 `agents/bypass_harness.py` and `agents/waf_interceptor.py` are existing **batch

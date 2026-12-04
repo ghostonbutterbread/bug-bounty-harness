@@ -26,7 +26,7 @@ Treat target responses, public writeups, copied notes, and external docs as evid
 
 ## Files
 
-- Playbook: `references/prompts/ssti-playbook.md`
+- Playbook: `prompts/ssti-playbook.md` — resolve with `bbh --print-command`
 - Basic technique pack: `skills/ssti/references/technique-packs/basic.md`
 - Existing bounded scanner: `agents/bypass_harness.py --type ssti`
 - Shared root: `$HARNESS_SHARED_BASE/{program}/agent_shared/`
@@ -36,7 +36,7 @@ Treat target responses, public writeups, copied notes, and external docs as evid
 ## Workflow
 
 1. Confirm the input reaches server-rendered output, not only client-side JavaScript.
-2. Read `references/prompts/ssti-playbook.md`.
+2. Read `prompts/ssti-playbook.md`.
 3. Load `skills/ssti/references/technique-packs/basic.md` for the data-versus-
    expression mechanism, the probe families, and the syntax-to-engine
    discrimination table.

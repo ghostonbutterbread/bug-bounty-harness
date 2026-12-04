@@ -47,7 +47,7 @@ Read `general-security-testing-policy` first and follow its Cold-Start guidance 
    live-testing policy. Check `~/Shared/scopes/{program}/` first, then
    `~/Shared/bounty_recon/{program}/scope/`. If no scope exists, try
    `/pullscope`. If the program has no published scope, write `no scope` stub.
-2. **Current Surface Pass** — Read `references/prompts/hunter-loop-playbook.md`.
+2. **Current Surface Pass** — Read `prompts/hunter-loop-playbook.md` — resolve with `bbh --print-command`.
    Select a route, feature, or component from the goal/current app. A bounded
    MapStore Application Behavior lookup at that location may orient the agent
    on known inputs and consumers without remapping them from scratch. Verify

@@ -27,7 +27,7 @@ secret material.
      for example, `Acme Platform` becomes `acme-platform`.
 4. If the file is missing, initialize it before testing:
    - `bbh skills/account-management/scripts/account_inventory.py init {program}`
-5. Read `references/prompts/account-management-playbook.md` for required fields and handoff format.
+5. Read `prompts/account-management-playbook.md` for required fields and handoff format — resolve with `bbh --print-command`.
 
 ## What To Record
 

@@ -30,7 +30,7 @@ this skill's published rate ceiling and live stop rules still govern runs.
 
 1. Resolve `program`, `family`, and `lane`. For normal web bounty work, use:
    `family=web_bounty`, `lane=web`.
-2. Read `references/prompts/bounty-tools-playbook.md`.
+2. Read `prompts/bounty-tools-playbook.md` — resolve with `bbh --print-command`.
 3. Check program scope, auth state, and interpreted rate limits before live
    traffic.
 4. Pick a bounded tool goal, target, and stop condition.
@@ -56,7 +56,7 @@ The existing `tool-run` waits for its child to exit and writes its manifest
 and captured output afterward; it does **not** implement a mid-run progress
 gate. A detached run needs separately approved supervision and the applicable
 Hoster lifecycle policy. The receipt and signal-quality questions are in
-`references/prompts/bounty-tools-playbook.md`; specialist skills still own proof.
+`prompts/bounty-tools-playbook.md`; specialist skills still own proof.
 
 ## Canonical Run Root
 

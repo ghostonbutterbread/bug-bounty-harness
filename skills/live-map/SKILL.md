@@ -67,7 +67,7 @@ For a material browser-backed or stateful surface, correlate available client
 JavaScript/request builders, normal owned-session browser flow, and task-MITM
 request evidence; label an unavailable lens as a coverage gap, not a made-up
 observation or a universal block on mapping. The full procedure and CLI
-contract remain with `/map-store` and `references/prompts/live-map-playbook.md`.
+contract remain with `/map-store` and `prompts/live-map-playbook.md`.
 
 `/live-map` complements `/appmap`:
 - `/appmap` maps local source or extracted binaries.
@@ -79,7 +79,7 @@ contract remain with `/map-store` and `references/prompts/live-map-playbook.md`.
 
 ## Load Order
 
-1. Read `references/prompts/live-map-playbook.md`.
+1. Read `prompts/live-map-playbook.md` — resolve with `bbh --print-command`.
 2. Read scope, live-testing policy, and approved account context.
 3. Initialize or load `$HARNESS_SHARED_BASE/{program}/agent_shared/application-map/`.
 4. Capture or ingest one small exploration slice at a time.

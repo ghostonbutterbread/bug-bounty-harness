@@ -119,7 +119,7 @@ rules, workload safety and recovery remain the caller's responsibility.
 
 ## Conditional procedures and verification
 
-Read only the applicable sections of `references/prompts/mullvad-playbook.md`. Locate it
+Read only the applicable sections of `prompts/mullvad-playbook.md`. Locate it
 with `bbh --print-command prompts/mullvad-playbook.md`; compare `bbh --root` to
 the physical source checkout of this projected skill. If provenance cannot be
 established or the lanes differ, stop rather than reading a different lane.

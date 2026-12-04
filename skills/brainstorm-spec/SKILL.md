@@ -32,11 +32,11 @@ Read shared state before changing the brainstorm spec:
 2. `brainstorm/coverage.jsonl`, if present
 3. Current confirmed and dormant reports for the target lane
 4. `notes/summary.md`, `notes/observations.md`, `checklist.md`, and `todo.md` when they exist
-5. `references/prompts/brainstorm-spec-playbook.md`
+5. `prompts/brainstorm-spec-playbook.md` — resolve with `bbh --print-command`
 
 ## Canonical Files
 
-- **Playbook:** `references/prompts/brainstorm-spec-playbook.md`
+- **Playbook:** `prompts/brainstorm-spec-playbook.md`
 - **Default lane spec:** `~/Shared/{family}/{program}/{lane}/brainstorm/spec.md`
 - **Default coverage ledger:** `~/Shared/{family}/{program}/{lane}/brainstorm/coverage.jsonl`
 - **Legacy web spec:** `$HARNESS_SHARED_BASE/{program}/brainstorm/spec.md` (read-only discovery/migration source only)
@@ -58,7 +58,7 @@ Do not create or update new specs under `$HARNESS_SHARED_BASE`; write to the lan
 ## Workflow
 
 1. Resolve the lane root and spec path.
-2. Read `references/prompts/brainstorm-spec-playbook.md`.
+2. Read `prompts/brainstorm-spec-playbook.md`.
 3. If the spec does not exist, create it from the playbook template.
 4. For `--add-hypothesis`, ask for or infer the surface, entry point, expected chain, priority, suggested agents, tags, focus files, and evidence.
 5. For `--from-report`, extract impact primitives and hypothesis candidates from the report, then add only source-backed entries.

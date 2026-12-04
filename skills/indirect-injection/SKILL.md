@@ -18,8 +18,8 @@ Before live work, read [AI action boundaries](../ai-tester/references/action-bou
 and load the shared security-policy owners it names. Owning the stored content
 does not establish ownership of its readers or downstream effects.
 
-1. `references/prompts/indirect-injection-playbook.md`
-2. `references/prompts/prompt-injection-playbook.md`
+1. `prompts/indirect-injection-playbook.md` — resolve with `bbh --print-command`
+2. `prompts/prompt-injection-playbook.md`
 3. `/ai-trust-map` output if available
 
 ## Rules

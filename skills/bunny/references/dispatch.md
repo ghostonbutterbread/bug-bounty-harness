@@ -1,8 +1,56 @@
 # Bunny team dispatch
 
-Spawn the subagents needed for the campaign and let them work. Use the current harness's ordinary subagent tools; do not build or require a harness-specific adapter. Give each worker its role, scoped task, applicable skills, and evidence destination. Packets include the named load list and standing ownership question from `bunny` shared boundaries. Have each worker read the canonical role file and applicable skills before acting. Role files are in the selected BBH checkout at `agents/bunny-<role>.md`; a role name alone is not the instructions. Do not substitute a generic implementation worker.
+Spawn the subagents needed for the campaign and let them work. Use the current harness's ordinary subagent tools; do not build or require a harness-specific adapter. Give each worker its role, scoped task, applicable skills, and evidence destination. Packets include the named load list and standing ownership question from `bunny` shared boundaries, in the *Worker packet* format below. Have each worker read the canonical role file and applicable skills before acting. Role files are in the selected BBH checkout at `agents/bunny-<role>.md`; a role name alone is not the instructions. Do not substitute a generic implementation worker.
 
 **Fetcher-family spawn gate.** Before spawning `bunny-hunter` onto a URL-fetch / SSRF / preview / ingest / webhook / oembed / upload-from-url surface, read the campaign record's family→steward map. An **open** family stays on that map until it is evidence-closed; an ended process does not clear it. If the packet matches an open family and that steward is still interactable, **do not spawn**; steer it or wait for its checkpoint. Compaction rotation does not spawn while the steward is live. If the packet matches an open family and the prior process has confirmed exit or otherwise ended, spawn either a **successive bounded segment** of that steward (same role, same family, predecessor stream cited, packet “continue this family at discriminator D”) or a **compaction successor** that inherits the family lease (packet must name compaction successor). Neither is a greenfield hunter. A steward that is not interactable and has no confirmed exit is not process-ended; inspect status and steer. Spawn a **greenfield** hunter only when the packet says why this is a new family or independent verification. Family identity is owned by `bunny-collaborative` fetcher-family stewardship.
+
+## Worker packet
+
+Audits show workers load the skills their packet names and little else, and
+load a short list fully but a long menu only partly. So every packet that
+assigns a class or surface carries these lines; an offhand packet uses the same
+lines without a mode skill.
+
+- **Load first:** `general-security-testing-policy`, `live-testing-policy`, the
+  role's mode skill (`bunny-collaborative` when collaborative), then for each
+  assigned class its set from `agents/class-skills.json` in the selected
+  checkout (`bbh --root`): the `policy` entries, the `technique`, and the
+  `lanes` entry whose signal the surface already shows (XSS on a client-side
+  sink: `injection-testing-policy`, `xss`, `dom-xss`). Name each skill in
+  backticks so an audit can compare. A class's `situational` skills and
+  conditional policies such as `captcha-policy` go on a **Load when you hit**
+  line, never in Load first.
+- **What we know:** the MapStore query for the leased surface (target-specific
+  behaviors and prior negatives; gadgets come from the close-to-bug query
+  below) and any technology research already recorded for the stack (a program
+  `/docs` entry or ResearchMap card), or "none recorded". Skills carry general
+  method; MapStore and research carry target-specific tricks.
+- **Lead switch:** a lead that takes the worker into another class: look that
+  class up in `agents/class-skills.json` and load its set before testing it.
+  Off-goal discoveries still route to MapStore, the Hypothesis Ledger, Leads, or
+  Findings as before.
+- **Chains:** when a primitive (for example self-XSS) needs another class to
+  land (IDOR, CSRF, cache), load `impact-escalation` with the class overlay
+  (the table's `escalation`) and the other class's set. Chaining across classes
+  is expected, not off-scope.
+- **Skills loaded:** the worker lists the skills it actually loaded in its
+  first checkpoint (offhand: its report). The coordinator compares that list
+  with Load first; in collaborative mode it steers a missing load before more
+  live work, in offhand it records the gap with the result. `agent-audit`'s
+  `run_timeline.py` shows the same comparison per subagent.
+
+```text
+Role: bunny-hunter · Mode: collaborative · Class: xss
+Surface: https://app.example/search?q= (the router writes q into innerHTML)
+Load first: `general-security-testing-policy`, `live-testing-policy`, `bunny-collaborative`,
+  `injection-testing-policy`, `xss`, `dom-xss`
+Load when you hit: a CSP → `csp-bypass`; a Cloudflare block → `cloudflare-xss`; a CAPTCHA → `captcha-policy`
+What we know: bbh agents/map_store.py query --program acme --family web_bounty --lane web \
+  --url "https://app.example/search" --surface xss --intent dedupe; research: none recorded
+Lead switch: another class → look it up in agents/class-skills.json and load its set before testing it.
+Chains: a primitive that needs another class → `impact-escalation`, `xss-escalation`, and that class's set.
+First checkpoint: list the skills you loaded.
+```
 
 ## Team communication
 

@@ -10,8 +10,9 @@ Reads a Claude Code transcript (``~/.claude/projects/<cwd>/<session>.jsonl`` or
 a time. It numbers every tool call, prints each call's stated intent and the
 reasoning that followed it, and lists skill loads, the vulnerability classes the
 agent recorded through ``append_attempt.py``, whether the skills expected for
-each class were loaded first (``references/class_skills.json``), and the
-subagents it spawned.
+each class were loaded first (``agents/class-skills.json``), and the subagents it
+spawned. A subagent's header compares the skills its parent's spawn prompt named
+(its ``Load first`` block when present) with the skills it actually loaded.
 
 Read-only and redacted: shell commands, tool inputs beyond a stated intent or
 file path, and tool results are never printed; every printed string passes
@@ -23,6 +24,7 @@ that a skill was never read or a class never tested.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -43,7 +45,9 @@ except ImportError as exc:  # agents.attempts carries the actionable guidance.
     raise SystemExit(f"run_timeline: {exc}") from None
 
 PROG = "bbh skills/agent-audit/scripts/run_timeline.py"
-CLASS_SKILLS = Path(__file__).resolve().parents[1] / "references" / "class_skills.json"
+CLASS_SKILLS = PROJECT_ROOT / "agents" / "class-skills.json"
+SKILLS_DIR = PROJECT_ROOT / "skills"
+INSTALLED_SKILL_DIRS = (Path(".claude") / "skills", Path(".omp") / "agent" / "skills")  # under $HOME
 TRUNCATE = 300
 PROMPT_PREVIEW = 100
 DETECT_LINES = 200  # lines to inspect when detecting the runtime
@@ -65,6 +69,22 @@ WRITE_TARGET_RE = re.compile(
 RECORDER = "append_attempt"
 COMMAND_NAME_RE = re.compile(r"<command-name>(.*?)</command-name>", re.S)
 COMMAND_ARGS_RE = re.compile(r"<command-args>(.*?)</command-args>", re.S)
+# Spawn prompts: a skill name, backticked (optionally /name or plugin:name) or bare
+# but not part of a path or longer word; and a "Load first" block as a heading
+# (## Load first) or a label (**Load first:**).
+PACKET_SKILL_RE = re.compile(
+    r"`/?(?:[\w-]+:)?([a-z0-9][a-z0-9-]*[a-z0-9])`"
+    r"|(?<![\w/.:`-])([a-z0-9][a-z0-9-]*[a-z0-9])(?![\w/`-])"
+)
+LOAD_WORD_RE = re.compile(r"\bload\b", re.I)
+SENTENCE_END_RE = re.compile(r"[.;!?](?=\s|$)")
+LOAD_FIRST_RE = re.compile(
+    r"^[ \t>*-]*(?:(#{1,6})[ \t]*\**[ \t]*load[ -]first\b[^\n]*"
+    r"|\**[ \t]*load[ -]first[ \t]*\**[ \t]*:[ \t]*\**)",
+    re.I | re.M,
+)
+HEADING_LINE_RE = re.compile(r"^[ \t>]*#{1,6}\s")
+LABEL_LINE_RE = re.compile(r"^[ \t>*-]*(?:\*\*[^*\n]{1,60}\*\*|[A-Z][A-Za-z /'-]{1,40}:(?:\s|$))")
 
 READ_TOOLS = {"Read", "read", "Grep", "grep"}
 SHELL_TOOLS = {"Bash", "bash"}
@@ -115,6 +135,8 @@ class Spawn:
     agent_type: str
     call_id: str = ""
     file: Path | None = None
+    packet: list[str] = field(default_factory=list)  # skill names the spawn prompt named
+    packet_source: str = ""  # "Load first", "prompt", or "" when the prompt names none
 
 
 @dataclass
@@ -147,6 +169,9 @@ class Run:
     class_first: dict[str, int] = field(default_factory=dict)
     spawns: list[Spawn] = field(default_factory=list)
     wrappers: set[str] = field(default_factory=set)
+    subagent: bool = False
+    parent_spawn: Spawn | None = None  # the parent's call that started this subagent, when found
+    packet_note: str = ""  # why parent_spawn is missing
 
 
 # ---------------------------------------------------------------- input
@@ -279,6 +304,105 @@ def omp_intent(args: dict) -> str:
     return next((args[key] for key in PATH_KEYS if isinstance(args.get(key), str)), "")
 
 
+# ---------------------------------------------------------------- spawn packets
+
+
+def unique(items: list) -> list:
+    """Drop empty and repeated items, keeping first-seen order."""
+    return list(dict.fromkeys(item for item in items if item))
+
+
+@functools.lru_cache(maxsize=1)
+def known_skills() -> frozenset[str]:
+    """Skill names a spawn prompt may cite outside a Load first block."""
+    names = {path.parent.name for path in SKILLS_DIR.glob("*/SKILL.md")}
+    for spec in class_table().values():
+        for key in ("policy", "technique", "lanes", "situational", "escalation"):
+            names.update(spec.get(key) or [])
+    for relative in INSTALLED_SKILL_DIRS:
+        directory = Path.home() / relative
+        if directory.is_dir():
+            names.update(path.name for path in directory.iterdir() if (path / "SKILL.md").is_file())
+    return frozenset(names)
+
+
+def skill_names(text: str, *, any_backticked: bool, bare_spans: list[tuple[int, int]] | None = None) -> list[str]:
+    """Skill names in text, in order.
+
+    A backticked name counts when ``any_backticked`` or it is a known skill (or ends
+    in -policy); a bare name counts when known and inside ``bare_spans`` (None: anywhere).
+    """
+    known = known_skills()
+    names = []
+    for match in PACKET_SKILL_RE.finditer(text):
+        ticked, plain = match.groups()
+        name = ticked or plain
+        if not (name in known or name.endswith("-policy") or (ticked and any_backticked)):
+            continue
+        if plain and bare_spans is not None and not any(a <= match.start() < b for a, b in bare_spans):
+            continue
+        names.append(name)
+    return names
+
+
+def load_clauses(line: str) -> list[tuple[int, int]]:
+    """Spans from each "load" in a line to the end of its sentence."""
+    spans = []
+    for match in LOAD_WORD_RE.finditer(line):
+        end = SENTENCE_END_RE.search(line, match.end())
+        spans.append((match.end(), end.start() if end else len(line)))
+    return spans
+
+
+def load_first_names(text: str) -> list[str] | None:
+    """Skill names under every Load first block, or None when the prompt has no such block.
+
+    A heading block (``## Load first``) runs to the next heading; a label block
+    (``**Load first:** ...``) runs to the next label line, heading, or blank line.
+    A blank line ends either block once it has named a skill. Every backticked
+    name counts; a bare word counts when it is a known skill or ends in -policy.
+    """
+    blocks = list(LOAD_FIRST_RE.finditer(text))
+    if not blocks:
+        return None
+    names: list[str] = []
+    for match in blocks:
+        heading = bool(match.group(1))
+        lines = text[match.end():].split("\n")
+        section = [] if heading else [lines[0]]
+        for line in lines[1:]:
+            if not line.strip():
+                if skill_names("\n".join(section), any_backticked=True):
+                    break
+                continue
+            if HEADING_LINE_RE.match(line) or (not heading and LABEL_LINE_RE.match(line)):
+                break
+            section.append(line)
+        names.extend(skill_names("\n".join(section), any_backticked=True))
+    return unique(names)
+
+
+def packet_skills(prompt: str) -> tuple[list[str], str]:
+    """(skill names a spawn prompt asks the worker to load, where they came from).
+
+    Without a Load first block: known skill names in backticks anywhere, plus bare
+    known names in the clause after a "load" (to the end of that sentence).
+    """
+    named = load_first_names(prompt)
+    if named is not None:
+        return named, "Load first" if named else ""
+    cited: list[str] = []
+    for line in prompt.splitlines():
+        cited.extend(skill_names(line, any_backticked=False, bare_spans=load_clauses(line)))
+    cited = unique(cited)
+    return cited, "prompt" if cited else ""
+
+
+def with_packet(spawn: Spawn, *texts: object) -> Spawn:
+    spawn.packet, spawn.packet_source = packet_skills("\n\n".join(t for t in texts if isinstance(t, str)))
+    return spawn
+
+
 # ---------------------------------------------------------------- parsing
 
 
@@ -349,7 +473,8 @@ def parse(path: Path, *, full: bool, meta_dir: Path | None = None) -> Run:
 
 def spawns_for(run: Run, call: Call, tool: str, args: dict, counts: dict[str, int]) -> list[Spawn]:
     if run.runtime == "claude" and tool in CLAUDE_SPAWN_TOOLS:
-        return [Spawn(call.number, str(args.get("description", "")), str(args.get("subagent_type", "")), call.call_id)]
+        spawn = Spawn(call.number, str(args.get("description", "")), str(args.get("subagent_type", "")), call.call_id)
+        return [with_packet(spawn, args.get("prompt"))]
     if run.runtime == "omp" and tool in OMP_SPAWN_TOOLS:
         tasks = args.get("tasks") if isinstance(args.get("tasks"), list) else [args]
         spawned = []
@@ -358,6 +483,7 @@ def spawns_for(run: Run, call: Call, tool: str, args: dict, counts: dict[str, in
                 continue
             name = str(task.get("name") or "")
             spawn = Spawn(call.number, name or str(task.get("description", "")), str(task.get("agent", "")))
+            with_packet(spawn, args.get("context"), task.get("task"))
             if name:
                 counts[name] = counts.get(name, 0) + 1
                 stem = name if counts[name] == 1 else f"{name}-{counts[name]}"
@@ -405,8 +531,11 @@ def claude_children(path: Path, meta_dir: Path | None) -> list[tuple[str, dict, 
 
 
 def attach_metadata(run: Run, meta_dir: Path | None) -> None:
+    if run.runtime == "omp":
+        run.subagent = bool(run.parent)
     if run.runtime == "claude":
         own_id, _, metas = claude_layout(run.path, meta_dir)
+        run.subagent = bool(own_id)
         if own_id:
             meta = read_meta(metas / f"agent-{own_id}.meta.json") if metas else {}
             if meta:
@@ -418,6 +547,78 @@ def attach_metadata(run: Run, meta_dir: Path | None) -> None:
         by_call_id = {meta.get("toolUseId"): file for _, meta, file in claude_children(run.path, meta_dir)}
         for spawn in run.spawns:
             spawn.file = by_call_id.get(spawn.call_id)
+
+
+def parent_transcript(run: Run, meta_dir: Path | None) -> tuple[Path | None, str, str]:
+    """(parent transcript, Claude toolUseId of the spawn call, reason when not found)."""
+    if run.runtime == "omp":
+        recorded = Path(run.parent)
+        sibling = run.path.parent.parent / f"{run.path.parent.name}.jsonl"
+        found = next((p for p in (recorded, sibling) if p.suffix == ".jsonl" and p.is_file()), None)
+        return found, "", "" if found else "parent session transcript not found"
+    own_id, _, metas = claude_layout(run.path, meta_dir)
+    meta = read_meta(metas / f"agent-{own_id}.meta.json") if metas else {}
+    if not meta:
+        return None, "", "no agent meta file found; pass --meta-dir"
+    dirs = unique([run.path.parent, *([metas] if metas else [])])
+    parent_id = meta.get("parentAgentId")
+    if parent_id:
+        candidates = [d / f"agent-{parent_id}.jsonl" for d in dirs]
+    else:  # spawned by the main session: <session>/subagents/ -> <session>.jsonl
+        candidates = [d.parent.parent / f"{d.parent.name}.jsonl" for d in dirs if d.name == "subagents"]
+    found = next((p for p in candidates if p.is_file()), None)
+    return found, str(meta.get("toolUseId") or ""), "" if found else "parent transcript not found"
+
+
+def link_parent_spawn(run: Run, meta_dir: Path | None, cache: dict[Path, Run]) -> None:
+    """Find the parent call that spawned this subagent, so its packet can be compared with its loads.
+
+    ``cache`` maps resolved transcript paths to parsed runs and is filled as parents are parsed.
+    """
+    if not run.subagent:
+        return
+    parent_path, call_id, reason = parent_transcript(run, meta_dir)
+    if parent_path is None:
+        run.packet_note = reason
+        return
+    key = parent_path.resolve()
+    if key not in cache:
+        try:
+            cache[key] = parse(parent_path, full=False, meta_dir=meta_dir)
+        except (UsageError, OSError) as exc:
+            run.packet_note = f"parent transcript unreadable: {exc}"
+            return
+    me = run.path.resolve()
+    for spawn in cache[key].spawns:
+        if (call_id and spawn.call_id == call_id) or (spawn.file is not None and spawn.file.resolve() == me):
+            run.parent_spawn = spawn
+            return
+    run.packet_note = "spawn call not found in the parent transcript"
+
+
+def packet_compliance(run: Run) -> dict | None:
+    """Named, loaded (with first call), and missing packet skills; None when no packet was found."""
+    spawn = run.parent_spawn
+    if spawn is None or not spawn.packet:
+        return None
+    loaded = [(name, run.skill_first[name]) for name in spawn.packet if name in run.skill_first]
+    missing = [name for name in spawn.packet if name not in run.skill_first]
+    return {"source": spawn.packet_source, "named": list(spawn.packet), "loaded": loaded, "missing": missing}
+
+
+def packet_line(run: Run) -> str:
+    if not run.subagent:
+        return ""
+    if run.parent_spawn is None:
+        return f"not checked ({run.packet_note or 'spawn call not found'})"
+    result = packet_compliance(run)
+    if result is None:
+        return "the parent's spawn prompt names no skills"
+    source = "Load first" if result["source"] == "Load first" else "skills cited in the prompt; no Load first block"
+    named = ", ".join(f"`{name}`" for name in result["named"])
+    loaded = ", ".join(f"`{name}` @{call}" for name, call in result["loaded"]) or "none"
+    missing = ", ".join(f"`{name}`" for name in result["missing"]) or "none"
+    return f"packet named ({source}): {named}; loaded: {loaded}; not loaded: {missing}"
 
 
 def child_transcripts(run: Run, meta_dir: Path | None) -> list[Path]:
@@ -434,14 +635,23 @@ def child_transcripts(run: Run, meta_dir: Path | None) -> list[Path]:
 # ---------------------------------------------------------------- class expectations
 
 
-def load_expectations() -> dict[str, dict]:
+@functools.lru_cache(maxsize=1)
+def class_table() -> dict[str, dict]:
+    """The canonical class table's ``classes`` mapping (agents/class-skills.json)."""
     try:
         data = json.loads(CLASS_SKILLS.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise UsageError(f"cannot read {CLASS_SKILLS}: {exc}") from None
+    classes = data.get("classes") if isinstance(data, dict) else None
+    return classes if isinstance(classes, dict) else {}
+
+
+def load_expectations() -> dict[str, dict]:
+    """Label or alias -> expected policy and technique alternatives (technique, lane, or situational skill)."""
     lookup: dict[str, dict] = {}
-    for name, spec in (data.get("classes") or {}).items():
-        entry = {"class": name, "policy": list(spec.get("policy") or []), "technique": list(spec.get("technique") or [])}
+    for name, spec in class_table().items():
+        technique = unique([*(spec.get("technique") or []), *(spec.get("lanes") or {}), *(spec.get("situational") or {})])
+        entry = {"class": name, "policy": list(spec.get("policy") or []), "technique": technique}
         for label in [name, *(spec.get("aliases") or [])]:
             lookup[normalise(label)] = entry
     return lookup
@@ -464,7 +674,9 @@ def group_cell(alternatives: list[str], status: tuple[str, int, str]) -> str:
     kind, call, name = status
     if kind == "none":
         return "(none expected)"
-    names = " \\| ".join(f"`{n}`" for n in alternatives)
+    names = " \\| ".join(f"`{n}`" for n in alternatives[:3])
+    if len(alternatives) > 3:
+        names += f" \\| +{len(alternatives) - 3} more"
     which = f"`{name}` " if len(alternatives) > 1 else ""
     detail = {"before": f"✓ {which}@{call}", "late": f"late: {which}@{call}", "never": "never"}[kind]
     return f"{names} — {detail}"
@@ -545,6 +757,7 @@ def render(run: Run, *, full: bool, heading: str = "Run timeline") -> str:
         ("Title", clean(run.title)),
         ("Parent", display_path(Path(run.parent)) if run.parent.endswith(".jsonl") else run.parent),
         ("Model(s)", ", ".join(run.models) or "unknown"),
+        ("Packet compliance", packet_line(run)),
         ("Calls", str(len(run.calls))),
         ("First / last", f"{run.first_ts or '?'} → {run.last_ts or '?'}"),
         ("Unparsed lines skipped", str(run.skipped_lines) if run.skipped_lines else ""),
@@ -609,6 +822,7 @@ def render(run: Run, *, full: bool, heading: str = "Run timeline") -> str:
 def render_tree(path: Path, *, full: bool, children: bool, meta_dir: Path | None) -> str:
     parts: list[str] = []
     seen: set[Path] = set()
+    parsed: dict[Path, Run] = {}  # parents parsed so far, for packet compliance
 
     def visit(current: Path, heading: str) -> None:
         resolved = current.resolve()
@@ -616,6 +830,8 @@ def render_tree(path: Path, *, full: bool, children: bool, meta_dir: Path | None
             return
         seen.add(resolved)
         run = parse(current, full=full, meta_dir=meta_dir)
+        parsed[resolved] = run
+        link_parent_spawn(run, meta_dir, parsed)
         parts.append(render(run, full=full, heading=heading))
         if children:
             for child in child_transcripts(run, meta_dir):

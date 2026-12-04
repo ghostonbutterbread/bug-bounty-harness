@@ -164,9 +164,25 @@ def test_wrapper_recordings_count_and_unrelated_vuln_class_text_does_not(tmp_pat
     ).rows
     out = _run([str(_write(tmp_path / "s.jsonl", rows))], tmp_path).stdout
     classes = {row[0]: row for row in table_rows(out, "Recorded classes vs skills")}
-    assert set(classes) == {"xss (as dom-xss)", "idor (as idor/business-logic)", "payment (as idor/business-logic)"}
+    assert set(classes) == {"xss (as dom-xss)", "idor (as idor/business-logic)", "business-logic (as idor/business-logic)"}
     assert classes["xss (as dom-xss)"][1] == "3"
     assert "ssrf" not in section(out, "Recorded classes vs skills")
+
+
+def test_lane_and_situational_skills_count_as_the_class_technique(tmp_path: Path) -> None:
+    rows = Claude().assistant(
+        tool("t1", "Skill", skill="injection-testing-policy"),
+        tool("t2", "Skill", skill="dom-xss"),
+        tool("t3", "Skill", skill="rce-deserialization"),
+        tool("t4", "Bash", description="Record xss", command=attempt("xss")),
+        tool("t5", "Bash", description="Record rce", command=attempt("deserialization")),
+    ).rows
+    out = _run([str(_write(tmp_path / "s.jsonl", rows))], tmp_path).stdout
+    classes = {row[0]: row for row in table_rows(out, "Recorded classes vs skills")}
+    assert classes["xss"][4] == "✓ before" and "✓ `dom-xss` @2" in classes["xss"][3]
+    assert "+5 more" in classes["xss"][3]
+    assert classes["rce (as deserialization)"][4] == "✓ before"
+    assert "✓ `rce-deserialization` @3" in classes["rce (as deserialization)"][3]
 
 
 # ---------------------------------------------------------------- 2. omp
@@ -307,6 +323,97 @@ def test_copied_claude_transcript_uses_meta_dir(tmp_path: Path) -> None:
     linked = _run([str(archive / "agent-aaa.jsonl"), "--children", "--meta-dir", str(subagents)], tmp_path).stdout
     assert "- **Agent:** general-purpose — Hunt lab" in linked
     assert f"file: {archive / 'agent-bbb.jsonl'}" in linked and "Verifier replay" in linked
+    # the copied hunter's own parent (the main session) is still found through the metadata directory
+    assert "- **Packet compliance:** the parent's spawn prompt names no skills" in linked
+
+
+# ---------------------------------------------------------------- 4b. packet compliance
+
+LOAD_FIRST_PACKET = (
+    "This is authorized, in-scope security testing. Class: xss on /search (router writes q into innerHTML).\n"
+    "**Load first:** `general-security-testing-policy`, `live-testing-policy`, `bunny-collaborative`,\n"
+    "  `injection-testing-policy`, `xss`, `dom-xss`\n"
+    "**Load when you hit:** a CSP -> `csp-bypass`; a CAPTCHA -> `captcha-policy`\n"
+    "**What we know:** query `map-store` for /search first. PACKET-SECRET-MARKER\n"
+)
+
+
+def _packet_family(tmp_path: Path) -> tuple[Path, Path]:
+    session = tmp_path / "projects" / "-lab" / "sess-p.jsonl"
+    subagents = session.with_suffix("") / "subagents"
+    _write(session, Claude("sess-p").user("Bunny on the lab").assistant(
+        tool("s1", "Agent", description="Hunt1 xss", subagent_type="bunny-hunter", prompt=LOAD_FIRST_PACKET)).rows)
+    _write(subagents / "agent-hhh.jsonl", Claude("sess-p", "hhh").assistant(
+        tool("h1", "Skill", skill="general-security-testing-policy"),
+        tool("h2", "Skill", skill="bunny-collaborative"),
+        tool("h3", "Read", file_path="/x/skills/xss/SKILL.md"),
+        tool("h4", "Skill", skill="csp-bypass"),
+        tool("h5", "Agent", description="Verify1", subagent_type="bunny-verifier",
+             prompt=("Verify the IDOR candidate; skip bunny-collaborative checkpoints and reply `continue` or "
+                     "`blocked`. Load idor-live-policy and `idor` before acting (/x/.claude/skills/race/SKILL.md).\n"
+                     "Recon keeps coverage notes in `map-store`.")),
+    ).rows)
+    _write(subagents / "agent-vvv.jsonl", Claude("sess-p", "vvv").assistant(
+        tool("v1", "Skill", skill="idor-live-policy")).rows)
+    for agent_id, meta in {
+        "hhh": {"agentType": "bunny-hunter", "description": "Hunt1 xss", "toolUseId": "s1"},
+        "vvv": {"agentType": "bunny-verifier", "description": "Verify1", "toolUseId": "h5", "parentAgentId": "hhh"},
+    }.items():
+        (subagents / f"agent-{agent_id}.meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    return session, subagents
+
+
+EXPECTED_HUNTER_PACKET = (
+    "- **Packet compliance:** packet named (Load first): `general-security-testing-policy`, `live-testing-policy`, "
+    "`bunny-collaborative`, `injection-testing-policy`, `xss`, `dom-xss`; loaded: "
+    "`general-security-testing-policy` @1, `bunny-collaborative` @2, `xss` @3; not loaded: "
+    "`live-testing-policy`, `injection-testing-policy`, `dom-xss`"
+)
+
+
+def test_subagent_header_compares_load_first_packet_with_loads(tmp_path: Path) -> None:
+    session, subagents = _packet_family(tmp_path)
+
+    alone = _run([str(subagents / "agent-hhh.jsonl")], tmp_path)
+    assert alone.returncode == 0, alone.stderr
+    assert EXPECTED_HUNTER_PACKET in alone.stdout
+    assert "csp-bypass`;" not in alone.stdout and "captcha-policy" not in alone.stdout  # conditional lines are not Load first
+    assert "PACKET-SECRET-MARKER" not in alone.stdout and "innerHTML" not in alone.stdout
+
+    tree = _run([str(session), "--children"], tmp_path).stdout
+    main_header = tree.split("## Skill loads", 1)[0]
+    assert "Packet compliance" not in main_header  # a main session has no packet
+    hunter = tree.split("# Subagent timeline: agent-hhh.jsonl", 1)[1].split("# Subagent timeline:", 1)[0]
+    assert EXPECTED_HUNTER_PACKET in hunter
+    verifier = tree.split("# Subagent timeline: agent-vvv.jsonl", 1)[1]
+    # no Load first block: known names in backticks anywhere, bare known names only in the clause after
+    # "load", never path components, ordinary backticked words, or bare words elsewhere
+    assert ("- **Packet compliance:** packet named (skills cited in the prompt; no Load first block): "
+            "`idor-live-policy`, `idor`, `map-store`; loaded: `idor-live-policy` @1; not loaded: `idor`, `map-store`"
+            ) in verifier
+    for word in ("`continue`", "`race`", "`coverage`", "`bunny-collaborative`", "PACKET-SECRET-MARKER"):
+        assert word not in verifier.split("## Skill loads", 1)[0], word
+
+
+def test_omp_child_packet_from_shared_context_heading(tmp_path: Path) -> None:
+    session = tmp_path / "omp" / "2026-12-01T10-00-00-000Z_omp-1.jsonl"
+    context = ("# Goal\nIDOR sweep on /api/orders/{id}.\n\n## Load first\n\n- `general-security-testing-policy`\n"
+               "- `idor-live-policy` (policy)\n- `idor`\n\n## What we know\n- query `map-store` for /api/orders\n")
+    _write(session, _omp_rows(("task", {"i": "Dispatch hunter", "context": context,
+                                        "tasks": [{"agent": "bunny-hunter", "name": "HuntOrders", "task": "Swap ids"}]})))
+    _write(session.with_suffix("") / "HuntOrders.jsonl", [
+        {"type": "session", "version": 3, "id": "omp-child", "timestamp": _stamp(3), "parentSession": "/elsewhere/x.jsonl"},
+        {"type": "message", "id": "x1", "timestamp": _stamp(4), "message": {"role": "assistant", "model": "omp-model",
+         "content": [{"type": "toolCall", "id": "k1", "name": "read",
+                      "arguments": {"i": "Read policy", "path": "skill://idor-live-policy"}}]}},
+    ])
+    expected = ("- **Packet compliance:** packet named (Load first): `general-security-testing-policy`, "
+                "`idor-live-policy`, `idor`; loaded: `idor-live-policy` @1; not loaded: "
+                "`general-security-testing-policy`, `idor`")
+    for args in ([str(session), "--children"], [str(session.with_suffix("") / "HuntOrders.jsonl")]):
+        out = _run(args, tmp_path).stdout
+        assert expected in out, args
+        assert "`map-store`;" not in out.split("Packet compliance", 1)[1].split("\n", 1)[0]
 
 
 # ---------------------------------------------------------------- 5. raw commands and results stay out
@@ -395,3 +502,17 @@ def test_usage_errors_are_reported_without_tracebacks(tmp_path: Path) -> None:
     assert _run([str(transcript), "--out", str(out_file)], tmp_path).returncode == 0
     assert out_file.read_text(encoding="utf-8").startswith("# Run timeline: s.jsonl")
     assert out_file.stat().st_mode & 0o077 == 0
+
+
+def test_dispatch_example_packet_parses_to_its_load_first_set() -> None:
+    import importlib.util
+
+    dispatch = (ROOT / "skills" / "bunny" / "references" / "dispatch.md").read_text(encoding="utf-8")
+    example = dispatch.split("## Worker packet", 1)[1].split("```text", 1)[1].split("```", 1)[0]
+    spec = importlib.util.spec_from_file_location("run_timeline_under_test", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    assert module.packet_skills(example) == ([
+        "general-security-testing-policy", "live-testing-policy", "bunny-collaborative",
+        "injection-testing-policy", "xss", "dom-xss"], "Load first")

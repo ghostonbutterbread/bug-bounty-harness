@@ -231,6 +231,35 @@ class BunnySkillTests(unittest.TestCase):
             dispatch,
         )
 
+    def test_packets_load_the_assigned_class_set(self):
+        import json
+
+        router = _skn(ROUTER.read_text(encoding="utf-8"))
+        dispatch = _skn((SKILLS / "bunny" / "references" / "dispatch.md").read_text(encoding="utf-8"))
+        collaborative = _skn(COLLABORATIVE.read_text(encoding="utf-8"))
+        offhand = _skn(OFFHAND.read_text(encoding="utf-8"))
+        self.assertNotIn("any specialists that pertain", router)
+        for phrase in ("Load first", "agents/class-skills.json", "the lane the surface already shows",
+                       "not a menu", "What we know", "Lead switch", "Chains", "impact-escalation",
+                       "first checkpoint or report", "compares that list with the packet",
+                       "(references/dispatch.md) Worker packet"):
+            self.assertIn(phrase, router)
+        for phrase in ("## Worker packet", "injection-testing-policy, xss, dom-xss", "Load when you hit",
+                       "captcha-policy", "never in Load first", "bbh --root", "MapStore query for the leased surface",
+                       "none recorded", "Chaining across classes is expected, not off-scope",
+                       "Off-goal discoveries still route", "steers a missing load",
+                       "shows the same comparison per subagent"):
+            self.assertIn(phrase, dispatch)
+        self.assertIn("Load first list with the policy chain and each assigned class's set", collaborative)
+        self.assertIn("names the skills it loaded in its first checkpoint", collaborative)
+        self.assertIn("Load first block without a mode skill", offhand)
+        self.assertIn("the skills they loaded", offhand)
+        table = json.loads((ROOT / "agents" / "class-skills.json").read_text(encoding="utf-8"))["classes"]
+        self.assertEqual(table["xss"]["technique"], ["xss"])
+        self.assertIn("dom-xss", table["xss"]["lanes"])
+        self.assertEqual(table["xss"]["escalation"], ["impact-escalation", "xss-escalation"])
+        self.assertEqual(table["ssrf"]["escalation"], ["impact-escalation", "ssrf-impact-escalation"])
+
     def test_fetcher_family_steward_keeps_one_hunter_per_family(self):
         collaborative = _skn(COLLABORATIVE.read_text(encoding="utf-8"))
         dispatch = _skn((SKILLS / "bunny" / "references" / "dispatch.md")

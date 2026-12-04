@@ -24,6 +24,10 @@ class BunnyAgentSourcesTest(unittest.TestCase):
                 self.assertIn("description: ", body)
                 self.assertIn("load `bunny-collaborative`", body)
                 self.assertIn("Do not allocate other workers", body)
+                self.assertIn("**Load first** list", body)
+                self.assertIn("first checkpoint", body)
+                self.assertIn("load that class's set from `agents/class-skills.json`", body)
+                self.assertNotIn("applicable policy and specialist skills before acting", body)
 
     def test_specialist_identity_leads_and_instincts_remain_evidence_led(self):
         specialties = {

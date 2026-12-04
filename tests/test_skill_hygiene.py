@@ -211,18 +211,25 @@ TECHNIQUE_POLICY_PAIRS = {
 PAIR_OPENING_LINES = 40
 
 
-def test_technique_skills_name_their_policy_in_the_opening():
+def test_technique_skills_tell_agents_to_load_their_policy_in_the_opening():
+    """The policy is named in an opening line that says to load (or read) it.
+
+    A Pair line that only names the policy as a resource was skipped in the
+    Juice Shop lab run; the instruction is what gets it loaded.
+    """
     missing = []
     for skill, policies in sorted(TECHNIQUE_POLICY_PAIRS.items()):
         path = SKILLS / skill / "SKILL.md"
         assert path.is_file(), f"paired technique skill is gone: {skill}"
-        opening = "\n".join(path.read_text(encoding="utf-8").splitlines()[:PAIR_OPENING_LINES])
+        lines = path.read_text(encoding="utf-8").splitlines()[:PAIR_OPENING_LINES]
+        paragraphs = re.split(r"\n\s*\n", "\n".join(lines))
         for policy in policies:
-            if not re.search(rf"`/?{re.escape(policy)}`", opening):
+            named = rf"(load|read)\b[^.;]*`/?{re.escape(policy)}`"
+            if not any(re.search(named, part, re.I | re.S) for part in paragraphs):
                 missing.append(f"{skill} -> {policy}")
     assert not missing, (
-        f"technique skill does not name its policy in its first {PAIR_OPENING_LINES} lines:\n  "
-        + "\n  ".join(missing))
+        f"technique skill does not tell agents to load its policy in its first "
+        f"{PAIR_OPENING_LINES} lines:\n  " + "\n  ".join(missing))
 
 
 DESCRIPTION_MAX_CHARS = 120  # omp shows <=100 verbatim; policy-authoring caps at 120

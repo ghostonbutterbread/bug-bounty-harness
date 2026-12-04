@@ -21,8 +21,8 @@ The question is not merely whether a payload was accepted, but **which controlle
 value reaches which executor, by which transform and trigger, with what observable
 effect and authority**. A client-side script effect is XSS, not server-side RCE.
 
-**Pair:** load `injection-testing-policy` with this skill; it owns the
-mutation method and when a vector counts as closed.
+**Pair:** load `injection-testing-policy` now, before the first payload; it
+owns the mutation method and when a vector counts as closed.
 
 ## Where to Look
 

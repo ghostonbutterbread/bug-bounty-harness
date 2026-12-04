@@ -10,8 +10,8 @@ tested-state system. It is how agents answer "has this URL or parameter already
 been looked at?" It is not the canonical recon aggregate writer and it is not
 the notes layer.
 
-**Pair:** `recon-corpus-write-policy` owns how new recon reaches this index
-(Recon Bus); load it when persisting recon output.
+**Pair:** load `recon-corpus-write-policy` before persisting recon output; it
+owns how new recon reaches this index (Recon Bus).
 
 Use it for:
 

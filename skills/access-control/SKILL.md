@@ -7,8 +7,8 @@ description: "Use for broken access control: IDOR/BOLA, roles, tenants, workflow
 
 Use for broken access control, IDOR/BOLA, role confusion, tenant isolation, workflow authorization, unauthenticated access to authenticated-only resources, and object/function-level authorization bugs.
 
-**Pair:** load `idor-live-policy` with this skill; it owns object-authorization
-boundaries and ID-enumeration rules.
+**Pair:** load `idor-live-policy` now, before the first cross-account request;
+it owns object-authorization boundaries and ID-enumeration rules.
 
 This is a router skill. Classify the boundary, load every reference pack that fits the observed behavior, then spawn or hand off when the category changes.
 

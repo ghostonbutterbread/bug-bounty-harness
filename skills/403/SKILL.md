@@ -13,6 +13,9 @@ description: "Use when an in-scope route or host returns 403: classify it, then 
 - **Limits:** the harm boundaries in `live-testing-policy`; never aim this at a
   specific other user's object (use an owned equivalent).
 
+**Pair:** load `http-status-live-policy` now; it decides whether to continue,
+pivot, ask, or stop on this status before you try bypass families.
+
 For dispatcher diagnosis run `bbh --root`. Branch map:
 `prompts/403-context-pack.md`; harness and report fields: `prompts/403-playbook.md`.
 

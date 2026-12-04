@@ -9,8 +9,8 @@ Use when a hunt needs reusable owned-account context: account aliases, user IDs,
 roles, PwnFox colors, workspace IDs, document/design IDs, upload IDs, order IDs,
 or other object handles tied to Ryushe/Ghost-controlled accounts.
 
-**Pair:** load `account-testing-policy` with this skill; it owns account
-selection, owned mutation, and cleanup rules.
+**Pair:** load `account-testing-policy` now, before creating or changing an
+account; it owns account selection, owned mutation, and cleanup rules.
 
 This skill stores identifiers only. Never store passwords, cookies, bearer
 tokens, reset links, API keys, recovery codes, private request bodies, or other

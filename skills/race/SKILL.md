@@ -6,8 +6,8 @@ description: "Use when testing race conditions: double-submit, parallel requests
 
 Test for race conditions, state desynchronization, and concurrent workflow flaws.
 
-**Pair:** load `race-live-policy` with this skill; it owns the 35-request cap,
-approvals, and stop rules.
+**Pair:** load `race-live-policy` now, before the first burst; it owns the
+35-request cap, approvals, and stop rules.
 
 ## Required Preflight
 

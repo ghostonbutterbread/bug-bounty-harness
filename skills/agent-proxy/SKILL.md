@@ -7,6 +7,9 @@ description: "Lease and use the task-scoped agent MITM listener that captures ac
 
 Use this when an agent needs to send active browser/API traffic or inspect the agent’s own proxy history.
 
+**Pair:** load `proxy-routing-policy` now, before routing traffic; it owns the
+task-MITM transport and the host-direct diagnostic exception.
+
 ## Rule
 
 The agent lane is a task-scoped local `mitmproxy`/`mitmdump` listener—not Caido—except when the agent is actually executing on **Abommie**, where local Caido is permitted. Outside Abommie, Ryushe’s Caido is a read-only source-history lane; load `ryushe-proxy` only when Ryushe explicitly asks to inspect/compare his traffic or refresh a named approved auth seed.

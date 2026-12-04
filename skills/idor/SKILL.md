@@ -6,6 +6,9 @@ description: "Use when testing IDOR/BOLA: object IDs, cross-account or tenant ac
 
 Test for Insecure Direct Object Reference vulnerabilities.
 
+**Pair:** load `idor-live-policy` now, before the first cross-account request;
+it owns ownership and impact boundaries and ID-enumeration rules.
+
 For broader broken access control work, start with `/access-control`. Use `/idor` when the observed surface is specifically object-level authorization, BOLA, cross-account object access, tenant/object ID swapping, or hidden object handles.
 
 ## Required Preflight

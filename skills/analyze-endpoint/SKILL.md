@@ -1,6 +1,6 @@
 ---
 name: analyze-endpoint
-description: "Analyze a proxy-observed endpoint into reusable request contracts, parameter dictionaries, sanitized replay templates, and fuzzing handoffs."
+description: "Use to turn a proxy-observed endpoint into a request contract, param list, and replay template."
 ---
 
 # Analyze Endpoint

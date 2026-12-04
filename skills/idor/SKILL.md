@@ -1,6 +1,6 @@
 ---
 name: idor
-description: Use when testing Insecure Direct Object Reference, IDOR, broken object-level authorization, cross-account access, tenant isolation, user ID tampering, or resource ownership checks.
+description: "Use when testing IDOR/BOLA: object IDs, cross-account or tenant access, resource ownership checks."
 ---
 # IDOR Testing
 

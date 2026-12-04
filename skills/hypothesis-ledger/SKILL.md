@@ -1,6 +1,6 @@
 ---
 name: hypothesis-ledger
-description: "Capture agent-generated hypotheses privately, preserve their branches, and reclaim only stale owner work without injecting other agents' ideas."
+description: "Use to capture your own hypotheses privately, keep their branches, and reclaim stale owner work."
 ---
 
 # Hypothesis Ledger

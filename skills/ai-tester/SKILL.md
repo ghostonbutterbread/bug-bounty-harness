@@ -1,6 +1,6 @@
 ---
 name: ai-tester
-description: "Test AI features for prompt injection, tool abuse, model-mediated IDOR, scanner SSRF, output sinks, and action-boundary failures."
+description: "Use when testing an AI feature: prompt injection, tool abuse, model-mediated IDOR/SSRF, AI output."
 ---
 # AI Tester
 

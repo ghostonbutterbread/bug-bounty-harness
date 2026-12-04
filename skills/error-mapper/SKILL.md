@@ -1,6 +1,6 @@
 ---
 name: error-mapper
-description: "Use when mapping parser, validation, SQL-like, template-like, path, and encoding error behavior for one URL or small route cluster with comparison probes at the program rate."
+description: "Use to map how one URL's params, paths, or headers react to parser and error characters."
 ---
 
 # Error Mapper

@@ -1,6 +1,6 @@
 ---
 name: error-triage
-description: "Classify HTTP error responses during bug bounty testing and route agents into the next safe skill or stop condition based on goal, ownership, status code, and response evidence."
+description: "Use when an error response needs a decision: investigate, route to a skill, back off, or stop."
 ---
 
 # Error Triage

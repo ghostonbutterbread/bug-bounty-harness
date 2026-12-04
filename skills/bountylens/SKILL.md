@@ -1,6 +1,6 @@
 ---
 name: bountylens
-description: "Use BountyLens only for scope verification, target discovery, and program stats without per-agent MCP config."
+description: "Use BountyLens for scope verification, target discovery, and program stats."
 ---
 
 # BountyLens

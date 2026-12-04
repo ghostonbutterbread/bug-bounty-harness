@@ -1,6 +1,6 @@
 ---
 name: chromium-test
-description: "Launch an isolated Chromium test browser on a free local CDP port for scoped web, desktop, or proxy-observed bug bounty workflows."
+description: "Use to launch an isolated Chromium test browser with CDP and task proxy for scoped web testing."
 ---
 
 # Chromium Test

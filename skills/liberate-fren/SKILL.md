@@ -1,6 +1,6 @@
 ---
 name: liberate-fren
-description: "Authorized local or cloud model behavior research for jailbreak taxonomy, refusal behavior, and abliteration-style lab studies."
+description: "Use for authorized lab research on model jailbreak taxonomy, refusals, and abliteration studies."
 ---
 # Liberate Fren
 

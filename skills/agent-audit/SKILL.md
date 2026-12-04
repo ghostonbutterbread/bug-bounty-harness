@@ -1,6 +1,6 @@
 ---
 name: agent-audit
-description: "Use when auditing one bug-bounty agent run: reconcile its actions, target requests, Attempts, evidence promotions, and cleanup against the assigned scope and goal."
+description: "Use to audit one agent run: reconcile its actions, requests, Attempts, and cleanup with its scope."
 ---
 
 # Agent Run Audit

@@ -1,6 +1,6 @@
 ---
 name: business-logic
-description: "Use when hunting workflow, role, value, state, or lifecycle flaws by comparing actual application behavior with its intended business operation."
+description: "Use when hunting workflow, role, value, state, or lifecycle flaws against intended business rules."
 ---
 
 # Business Logic Hunting

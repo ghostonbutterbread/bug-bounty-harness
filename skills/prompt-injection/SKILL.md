@@ -1,6 +1,6 @@
 ---
 name: prompt-injection
-description: "Use when testing AI-integrated app behavior, prompt injection, indirect prompt injection, LLM tool misuse, AI content manipulation, system prompt leakage, or trust-boundary failures."
+description: "Use when testing prompt injection, LLM tool misuse, system-prompt leaks, or AI trust boundaries."
 ---
 # Prompt Injection
 

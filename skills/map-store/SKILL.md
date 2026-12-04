@@ -1,6 +1,6 @@
 ---
 name: map-store
-description: Use when an agent learns reusable app, URL, endpoint, auth, defense, vuln-lead, or negative-test behavior that future agents should query by URL, surface, scope, tag, or status.
+description: "Use when you learn app behavior future agents should query: endpoints, auth, defenses, negatives."
 ---
 
 # Map Store

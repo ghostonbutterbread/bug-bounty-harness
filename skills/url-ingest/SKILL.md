@@ -1,6 +1,6 @@
 ---
 name: url-ingest
-description: Use when importing, indexing, filtering, queueing, checking, or marking recon URLs in the SQLite-backed per-lane URL review tracker.
+description: "Use to import, filter, queue, or mark recon URLs in the per-lane URL review index."
 ---
 
 # URL Ingest

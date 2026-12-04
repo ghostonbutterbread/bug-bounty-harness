@@ -223,3 +223,17 @@ def test_technique_skills_name_their_policy_in_the_opening():
     assert not missing, (
         f"technique skill does not name its policy in its first {PAIR_OPENING_LINES} lines:\n  "
         + "\n  ".join(missing))
+
+
+DESCRIPTION_MAX_CHARS = 120  # omp shows <=100 verbatim; policy-authoring caps at 120
+
+
+def test_descriptions_fit_the_discovery_limit():
+    """omp rewrites a description over 100 characters; Claude drops long ones first."""
+    long = []
+    for p in SKILL_FILES:
+        description = " ".join(frontmatter(p.read_text(encoding="utf-8")).get("description", "").split())
+        if len(description) > DESCRIPTION_MAX_CHARS:
+            long.append(f"{p.parent.name}: {len(description)} characters")
+    assert not long, (
+        f"descriptions over {DESCRIPTION_MAX_CHARS} characters (aim for 100):\n  " + "\n  ".join(long))

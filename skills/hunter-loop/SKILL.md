@@ -1,6 +1,6 @@
 ---
 name: hunter-loop
-description: "Use when orchestrating a goal-driven bounty-hunter loop that maps an app, maintains target memory, and dispatches scoped specialist agents."
+description: "Use to run one goal-driven hunter that maps an app, keeps memory, and dispatches specialists."
 ---
 
 # Hunter Loop

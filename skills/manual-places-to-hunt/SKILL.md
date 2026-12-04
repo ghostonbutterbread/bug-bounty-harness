@@ -1,6 +1,6 @@
 ---
 name: manual-places-to-hunt
-description: Use after a meaningful hunt segment or handoff to rank current-run evidence into a compact, read-only manual inspection queue.
+description: "Use after a hunt segment or handoff to rank the run's evidence into a manual inspection queue."
 ---
 
 # Manual Surface Review

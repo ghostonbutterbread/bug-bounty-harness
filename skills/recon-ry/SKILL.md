@@ -1,6 +1,6 @@
 ---
 name: recon-ry
-description: "Run Ryushe's recon-ry on Hoster and ingest completed outputs into canonical recon artifact directories."
+description: "Use to run Ryushe's recon-ry on Hoster and ingest its outputs into canonical recon directories."
 ---
 
 # Recon Ry

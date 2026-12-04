@@ -1,6 +1,6 @@
 ---
 name: ssti
-description: "Use when testing server-side template injection, template expression evaluation, template-engine fingerprinting, or template-rendered user input."
+description: "Use when testing server-side template injection: expression evaluation and engine fingerprinting."
 ---
 
 # SSTI Testing

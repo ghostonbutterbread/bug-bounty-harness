@@ -1,6 +1,6 @@
 ---
 name: use-wordlists
-description: Use when composing local wordlists and generated packs, running rate-limited fuzz campaigns, posting fuzzing updates, and recording fuzz history.
+description: "Use to compose wordlists and run rate-limited fuzz campaigns with fuzz history and updates."
 ---
 
 # Use Wordlists

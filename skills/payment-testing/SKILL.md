@@ -1,6 +1,6 @@
 ---
 name: payment-testing
-description: "Route checkout, billing, subscriptions, coupons, credits, gift cards, invoices, refunds, payment authorization, and paid-entitlement testing into safe zero-dollar-first workflows."
+description: "Use for checkout, billing, subscriptions, coupons, credits, refunds, or paid-entitlement testing."
 ---
 
 # Payment Testing

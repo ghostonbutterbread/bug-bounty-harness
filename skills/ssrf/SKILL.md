@@ -1,6 +1,6 @@
 ---
 name: ssrf
-description: "Use when testing Server-Side Request Forgery, URL fetchers, webhooks, importers, metadata access, internal reachability, redirect bypasses, or server-side URL validation."
+description: "Use when testing SSRF: URL fetchers, webhooks, importers, metadata, internal reach, redirect bypass."
 ---
 
 # SSRF Testing

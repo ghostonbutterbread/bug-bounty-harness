@@ -1,6 +1,6 @@
 ---
 name: sync-reports
-description: Use when syncing reports, importing vulnerabilities from source report directories into the Ghost pipeline, writing reports from memory, or running /sync-reports for a program.
+description: "Use to sync reports or import findings from report directories into the Ghost pipeline."
 ---
 # /sync-reports skill
 

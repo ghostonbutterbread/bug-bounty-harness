@@ -1,6 +1,6 @@
 ---
 name: parameter-mining
-description: Mine parameter names, request fields, and endpoint shapes from JavaScript, proxy history, aggregate recon files, and parameter-mining tool output, then route source-attributed candidates into wordlists, URL ingest, and vuln-lane fuzzing.
+description: "Use to mine parameter names and request fields from JS, proxy history, and recon output."
 ---
 
 # Parameter Mining

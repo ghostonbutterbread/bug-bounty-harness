@@ -1,6 +1,6 @@
 ---
 name: pwnfox
-description: "Use when inspecting proxy traffic from PwnFox-profiled browser sessions, filtering Caido/Burp/proxy history by X-PwnFox-Color, or interpreting user phrases like 'Red session' as a distinct browser/auth/profile lane."
+description: "Use when filtering proxy history by PwnFox color, or a user names a colored session like 'Red'."
 ---
 
 # PwnFox Profile Headers

@@ -1,6 +1,6 @@
 ---
 name: indirect-injection
-description: "Test attacker-controlled content that an AI feature reads through docs, pages, comments, files, OCR, RAG, or shared artifacts."
+description: "Use to test attacker content an AI reads via docs, pages, comments, files, OCR, or RAG."
 ---
 # Indirect Injection
 

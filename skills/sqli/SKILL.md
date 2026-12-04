@@ -1,6 +1,6 @@
 ---
 name: sqli
-description: "Use when testing SQL injection, SQLi, database query injection, parameter tampering against SQL-backed endpoints, error-based injection, boolean/time-based injection, or stacked query behavior."
+description: "Use when testing SQL injection: error, boolean, time, OAST, stacked, or second-order behavior."
 ---
 
 # SQL Injection Testing

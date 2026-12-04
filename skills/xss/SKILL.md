@@ -1,6 +1,6 @@
 ---
 name: xss
-description: Use when testing Cross-Site Scripting or routing XSS work into reflected, stored, DOM, or blind lanes. Load this first for XSS triage, then load reflected-xss, stored-xss, dom-xss, or blind-xss based on where attacker-controlled input lands.
+description: "Use first for any XSS testing; routes to the reflected, stored, DOM, or blind XSS lane."
 ---
 
 # XSS Router

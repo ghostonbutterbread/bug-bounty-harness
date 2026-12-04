@@ -1,6 +1,6 @@
 ---
 name: pi-cordinator
-description: "Use only when the operator explicitly asks a BBH agent to contact another agent via remote-pi; coordinate resources without revealing the vulnerability."
+description: "Use only when the operator asks you to contact another agent via remote-pi."
 ---
 
 # PI Coordinator: remote-pi mesh preflight

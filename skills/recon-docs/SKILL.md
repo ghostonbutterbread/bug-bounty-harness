@@ -1,6 +1,6 @@
 ---
 name: recon-docs
-description: Use when full or focused recon needs product/developer docs as bounded source evidence and Program Docs candidates.
+description: "Use when recon needs product or developer docs as bounded evidence and Program Docs candidates."
 ---
 # Recon Documentation Collection
 

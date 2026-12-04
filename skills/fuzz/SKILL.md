@@ -1,6 +1,6 @@
 ---
 name: fuzz
-description: Use when discovering hidden endpoints, parameters, files, routes, directories, request fields, or undocumented application surface through fuzzing.
+description: "Use when discovering hidden endpoints, params, files, routes, or fields by fuzzing or wordlists."
 ---
 # Web Fuzzing
 

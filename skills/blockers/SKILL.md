@@ -1,6 +1,6 @@
 ---
 name: blockers
-description: "Use when an agent hits an external prerequisite it cannot solve, or needs an end-of-run blocker brief."
+description: "Use when you hit a prerequisite you cannot fix yourself, or need an end-of-run blocker brief."
 ---
 
 # Blockers

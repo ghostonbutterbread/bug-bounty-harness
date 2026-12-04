@@ -1,6 +1,6 @@
 ---
 name: upload-surface
-description: Use when mapping or testing file upload, import, attachment, preview, conversion, extraction, storage, or retrieval surfaces. Trace bytes, names, metadata, references, and later consumers, then route each concrete mechanism to its specialist skill.
+description: "Use when mapping or testing file upload, import, preview, conversion, or storage surfaces."
 ---
 
 # Upload Surface

@@ -1,6 +1,6 @@
 ---
 name: waf
-description: Use when detecting, fingerprinting, or bypassing WAF blocks, rate limits, payload filtering, blocked probes, CDN security rules, or application firewall behavior during testing.
+description: "Use when a WAF, filter, or CDN rule blocks probes: fingerprint it and research a bypass."
 ---
 # WAF Skill
 

@@ -1,6 +1,6 @@
 ---
 name: chromium-handoff
-description: "Expose a safe manual handoff page for an existing CDP Chromium session through Tailscale Serve with an SSH tunnel fallback."
+description: "Use to hand an existing CDP Chromium session to a human via Tailscale Serve or an SSH tunnel."
 ---
 
 # Chromium Handoff

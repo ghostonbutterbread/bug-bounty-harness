@@ -1,6 +1,6 @@
 ---
 name: jwt-auth
-description: "Route JWT/JWS/JWK/JWKS authorization testing into focused token, claim, key-source, and format-confusion lanes."
+description: "Use for JWT/JWS/JWK/JWKS testing: token, claim, key-source, and format-confusion lanes."
 ---
 
 # JWT Auth

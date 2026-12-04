@@ -1,6 +1,6 @@
 ---
 name: bounty-tools
-description: Use when running external bug bounty tooling such as nmap, ffuf, dirbuster, gobuster, dalfox, dursgo, ssrfmap, nuclei, httpx, katana, gau, or one-off recon/fuzz/mapping commands so outputs, manifests, rate limits, and ingest handoffs land in canonical directories.
+description: "Use when running external tools (nmap, ffuf, nuclei, httpx, katana...) so outputs land canonically."
 ---
 
 # Bounty Tools

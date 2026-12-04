@@ -1,6 +1,6 @@
 ---
 name: lfi
-description: "Use when testing Local File Inclusion, file path traversal, file read sinks, path normalization bypasses, wrappers, null bytes, log poisoning, or proc/environment disclosure."
+description: "Use when testing LFI or path traversal: file-read sinks, normalization bypasses, wrappers, /proc."
 ---
 
 # LFI — Local File Inclusion Bypass

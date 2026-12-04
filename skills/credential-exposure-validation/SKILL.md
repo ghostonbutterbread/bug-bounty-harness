@@ -1,6 +1,6 @@
 ---
 name: credential-exposure-validation
-description: Use when in-scope artifacts expose login credentials or a portal needs a bounded default-admin credential check.
+description: "Use when in-scope artifacts expose login credentials, or a portal needs a capped default-login test."
 ---
 
 # Credential Exposure Validation

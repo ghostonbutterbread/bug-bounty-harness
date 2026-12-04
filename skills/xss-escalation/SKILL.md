@@ -1,6 +1,6 @@
 ---
 name: xss-escalation
-description: "Use after XSS is confirmed, as a finding or a primitive, to explore victim actions, account control, credentials, and other impact chains."
+description: "Use after XSS is confirmed, to explore victim actions, account control, and credential impact."
 ---
 
 # XSS Impact Escalation

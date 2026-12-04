@@ -1,6 +1,6 @@
 ---
 name: jsluice
-description: Use when parsing local JavaScript with upstream JSLuice for URL, request, secret, or syntax-tree leads.
+description: "Use to parse local JavaScript with JSLuice for URL, request, secret, or syntax-tree leads."
 ---
 
 # JSLuice Tool

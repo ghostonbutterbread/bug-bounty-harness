@@ -1,6 +1,6 @@
 ---
 name: recon
-description: "Use when initializing a program fully or running full-platform reconnaissance: establish a scoped baseline, enrich runtime evidence, and hand off ranked surfaces."
+description: "Use to initialize a program or run full recon: scoped baseline, runtime evidence, ranked surfaces."
 ---
 # Full-Platform Reconnaissance
 

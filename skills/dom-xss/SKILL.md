@@ -1,6 +1,6 @@
 ---
 name: dom-xss
-description: Use when XSS depends on browser-side sources and sinks such as URL/query/hash, router state, local/session storage, cookies, postMessage, DOM parsing, framework render paths, or client-side sanitizer behavior.
+description: "Use when XSS depends on browser-side sources and sinks: URL/hash, storage, postMessage, DOM, router."
 ---
 
 # DOM XSS

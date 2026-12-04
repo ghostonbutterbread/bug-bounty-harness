@@ -1,6 +1,6 @@
 ---
 name: bug-goals
-description: Route an explicitly invoked /goal bug-bounty objective into the right hunt mode, reasoning cadence, retrieval choices, and existing skills without changing normal agent use.
+description: "Use when an explicit /goal sets a bug bounty objective: picks hunt mode, cadence, and skills."
 ---
 
 # Bug Goals

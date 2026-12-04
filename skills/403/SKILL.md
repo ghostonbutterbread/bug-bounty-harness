@@ -1,6 +1,6 @@
 ---
 name: "403"
-description: "Use when an in-scope route or host returns 403 Forbidden: classify it, then walk every applicable bypass family, including edge-enforced, admin, internal, staging, and hook surfaces."
+description: "Use when an in-scope route or host returns 403: classify it, then try each applicable bypass family."
 ---
 
 # 403 Forbidden Bypass

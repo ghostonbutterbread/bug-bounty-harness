@@ -1,6 +1,6 @@
 ---
 name: access-control
-description: "Route broken access control, IDOR, BOLA, role, tenant, workflow, method, header, path, and auth-state testing into focused authorization lanes."
+description: "Use for broken access control: IDOR/BOLA, roles, tenants, workflow, method, or auth-state checks."
 ---
 
 # Access Control

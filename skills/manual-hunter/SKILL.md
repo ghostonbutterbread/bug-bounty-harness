@@ -1,6 +1,6 @@
 ---
 name: manual-hunter
-description: Use when adding manual security findings to the Ghost pipeline, importing findings from files, watching report directories, or running /manual_hunter workflows.
+description: "Use to add manual findings to the Ghost pipeline, import them from files, or run /manual_hunter."
 ---
 # manual-hunter skill
 

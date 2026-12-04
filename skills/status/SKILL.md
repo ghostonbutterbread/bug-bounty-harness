@@ -1,6 +1,6 @@
 ---
 name: status
-description: Use when checking orchestrator status, active targets, current findings, running agents, Ghost pipeline state, or /status-style progress during a hunt.
+description: "Use to check orchestrator status: active targets, findings, running agents, pipeline progress."
 ---
 # Status — Orchestrator Status
 

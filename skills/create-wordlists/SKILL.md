@@ -1,6 +1,6 @@
 ---
 name: create-wordlists
-description: Use when building bug bounty wordlist packs from JavaScript, URL params, proxy traffic, recon artifacts, technology fingerprints, documentation, or subdomain patterns.
+description: "Use to build target wordlist packs from JS, params, proxy traffic, recon, docs, or fingerprints."
 ---
 
 # Create Wordlists

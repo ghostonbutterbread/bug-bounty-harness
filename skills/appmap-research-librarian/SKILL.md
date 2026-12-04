@@ -1,6 +1,6 @@
 ---
 name: appmap-research-librarian
-description: Use when creating a gated research campaign for AppMap where one agent scouts external sources, another validates them into structured technique packs, and AppMap later ingests only reviewed local seed data or explicit validated URLs.
+description: "Use to run a gated AppMap research campaign: scout sources, validate technique packs, then ingest."
 ---
 # AppMap Research Librarian
 

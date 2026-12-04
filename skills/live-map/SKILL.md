@@ -1,6 +1,6 @@
 ---
 name: live-map
-description: "Build runtime application maps from browser exploration, proxy traffic, manual observations, or hybrid source/runtime evidence."
+description: "Use to build a runtime app map (routes, flows) from browser exploration and proxy traffic."
 ---
 
 # Live Map

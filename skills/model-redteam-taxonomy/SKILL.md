@@ -1,6 +1,6 @@
 ---
 name: model-redteam-taxonomy
-description: "Select safe model red-team technique families such as reframing, decomposition, multilingual, format pressure, and multi-turn probes."
+description: "Use to pick model red-team technique families: reframing, decomposition, multilingual, multi-turn."
 ---
 # Model Red-Team Taxonomy
 

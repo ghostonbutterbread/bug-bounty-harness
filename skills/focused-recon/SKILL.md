@@ -1,6 +1,6 @@
 ---
 name: focused-recon
-description: "Map high-signal recon artifacts into ranked hosts, GF-style queues, target packets, and bounded child-lane handoffs."
+description: "Use to turn high-signal recon artifacts into ranked hosts, target packets, and child-lane handoffs."
 ---
 
 # Focused Recon

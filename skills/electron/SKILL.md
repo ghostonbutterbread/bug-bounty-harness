@@ -7,7 +7,10 @@ description: "Use to run Electron team profiles against a local Electron app, ap
 Run beta Electron Team profiles through the normal BaseTeam storage, review, and ledger flow.
 
 **Pair:** load `electron-live-testing-policy` now, before touching the running
-app, and `desktop-mobile-amplifier-policy` before calling a finding reportable.
+app.
+
+**Next:** before calling a finding reportable, load
+`desktop-mobile-amplifier-policy`.
 
 ## Invocation
 

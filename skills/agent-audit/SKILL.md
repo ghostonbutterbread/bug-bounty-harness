@@ -7,7 +7,7 @@ description: "Use to audit one agent run: reconcile its actions, requests, Attem
 
 This is the BBH owner for a **read-only, evidence-backed audit of an agent run**. Invoke as `/agent-audit <program> <run-id-or-handoff>` when Ryushe asks what an agent actually did, whether it stayed within its assignment, or whether its claimed coverage/finding survived review. This skill does not run the agent again, send target traffic, validate a vulnerability, or replace a program's scope or live-testing policy. An audit of several runs repeats this procedure per run and then compares the resulting receipts.
 
-**Pair:** load `attempt-recording-policy` to judge what each Attempt should
+**Policy:** load `attempt-recording-policy` to judge what each Attempt should
 contain; this audit reads Attempts, it never writes them.
 
 ## Identify the run and sources

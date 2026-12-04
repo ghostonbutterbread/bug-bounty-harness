@@ -8,7 +8,7 @@ description: "Use when filtering proxy history by PwnFox color, or a user names 
 Use this when a request/proxy task mentions PwnFox, colored sessions, browser
 profiles, tab sessions, or a user phrase such as "look at the Red session".
 
-**Pair:** load `proxy-routing-policy` now, before reading or replaying
+**Policy:** load `proxy-routing-policy` now, before reading or replaying
 traffic; it owns which proxy carries agent traffic and how source and replay
 evidence are labelled.
 

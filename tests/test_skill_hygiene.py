@@ -174,61 +174,94 @@ def test_no_two_skills_share_a_near_identical_trigger():
         "descriptions too similar to select between:\n  " + "\n  ".join(collisions))
 
 
-# Each technique skill names the policy that owns its boundaries near the top,
-# so loading either half of a pair reaches the other. The AI Policies lint
-# checks the policy-to-technique direction.
+# Each skill links back near its top to the policy it belongs to, worded by kind
+# (policy-authoring, "Policy links in the opening"). The AI Policies lint checks
+# the policy side.
+#
+# Pair: the rules for this skill's own activity; load them now.
 TECHNIQUE_POLICY_PAIRS = {
     "payment-testing": ["payment-testing-policy"],
     "waf": ["waf-live-policy"],
     "idor": ["idor-live-policy"],
     "access-control": ["idor-live-policy"],
-    "electron": ["electron-live-testing-policy", "desktop-mobile-amplifier-policy"],
-    "android-adb": ["desktop-mobile-amplifier-policy"],
+    "electron": ["electron-live-testing-policy"],
     "race": ["race-live-policy"],
     **{name: ["injection-testing-policy"] for name in ("xss", "sqli", "ssrf", "lfi", "ssti", "rce")},
+    "credential-exposure-validation": ["information-disclosure-policy"],
+    "403": ["http-status-live-policy"],
+    "business-logic": ["business-logic-modeling"],
+}
+# Policy: a tool, store, or mode loads the policy that decides when and how it is used.
+SKILL_OWNING_POLICY = {
     "account-management": ["account-testing-policy"],
     "account-registry": ["account-testing-policy"],
-    "credential-exposure-validation": ["information-disclosure-policy"],
+    "url-ingest": ["recon-corpus-write-policy"],
+    "public-artifacts": ["public-forums"],
     "chromium-test": ["browser-session-policy"],
     "live-map": ["browser-session-policy"],
     "agent-proxy": ["proxy-routing-policy"],
     "pwnfox": ["proxy-routing-policy"],
     "caido": ["proxy-routing-policy"],
-    "403": ["http-status-live-policy"],
+    "pullscope": ["program-testing-policy"],
+    "temporary-email": ["email-access-policy"],
     "mullvad": ["captcha-policy"],
     "nebula-browser-lane": ["captcha-policy"],
     "chromium-handoff": ["captcha-policy"],
     "bunny": ["hunt-orchestration-policy"],
     "hunter-loop": ["hunt-orchestration-policy"],
-    "pullscope": ["program-testing-policy"],
-    "temporary-email": ["email-access-policy"],
-    "public-artifacts": ["public-forums"],
-    "url-ingest": ["recon-corpus-write-policy"],
-    "business-logic": ["business-logic-modeling"],
     "vulnerability-patch-research": ["technology-research"],
     "agent-audit": ["attempt-recording-policy"],
 }
+# Next: a policy that applies after this skill's work, at a named moment.
+SKILL_NEXT_POLICY = {
+    "electron": ["desktop-mobile-amplifier-policy"],
+    "android-adb": ["desktop-mobile-amplifier-policy"],
+}
 PAIR_OPENING_LINES = 40
+LOAD_POLICY = r"(load|read)\b[^.;]*`/?{policy}`"
+NEXT_POLICY = r"(before|after|once|when)\b[^.;]*load\b[^.;]*`/?{policy}`"
+
+
+def _opening_paragraphs(skill: str) -> list[str]:
+    path = SKILLS / skill / "SKILL.md"
+    assert path.is_file(), f"linked skill is gone: {skill}"
+    lines = path.read_text(encoding="utf-8").splitlines()[:PAIR_OPENING_LINES]
+    return re.split(r"\n\s*\n", "\n".join(lines))
+
+
+def _missing_links(table: dict[str, list[str]], pattern: str, *, pair_label_ok: bool) -> list[str]:
+    missing = []
+    for skill, policies in sorted(table.items()):
+        paragraphs = _opening_paragraphs(skill)
+        for policy in policies:
+            rx = re.compile(pattern.format(policy=re.escape(policy)), re.I | re.S)
+            hits = [part for part in paragraphs if rx.search(part)]
+            if not hits:
+                missing.append(f"{skill} -> {policy}")
+            elif not pair_label_ok and all("**Pair:**" in part for part in hits):
+                missing.append(f"{skill} -> {policy} (labelled **Pair:**, but it is not a pair)")
+    return missing
 
 
 def test_technique_skills_tell_agents_to_load_their_policy_in_the_opening():
-    """The policy is named in an opening line that says to load (or read) it.
-
-    A Pair line that only names the policy as a resource was skipped in the
-    Juice Shop lab run; the instruction is what gets it loaded.
-    """
-    missing = []
-    for skill, policies in sorted(TECHNIQUE_POLICY_PAIRS.items()):
-        path = SKILLS / skill / "SKILL.md"
-        assert path.is_file(), f"paired technique skill is gone: {skill}"
-        lines = path.read_text(encoding="utf-8").splitlines()[:PAIR_OPENING_LINES]
-        paragraphs = re.split(r"\n\s*\n", "\n".join(lines))
-        for policy in policies:
-            named = rf"(load|read)\b[^.;]*`/?{re.escape(policy)}`"
-            if not any(re.search(named, part, re.I | re.S) for part in paragraphs):
-                missing.append(f"{skill} -> {policy}")
+    """A Pair line that only names the policy was skipped in the Juice Shop lab run."""
+    missing = _missing_links(TECHNIQUE_POLICY_PAIRS, LOAD_POLICY, pair_label_ok=True)
     assert not missing, (
         f"technique skill does not tell agents to load its policy in its first "
+        f"{PAIR_OPENING_LINES} lines:\n  " + "\n  ".join(missing))
+
+
+def test_tools_and_stores_tell_agents_to_load_their_owning_policy():
+    missing = _missing_links(SKILL_OWNING_POLICY, LOAD_POLICY, pair_label_ok=False)
+    assert not missing, (
+        f"skill does not tell agents to load the policy that owns it (as **Policy:**) in its first "
+        f"{PAIR_OPENING_LINES} lines:\n  " + "\n  ".join(missing))
+
+
+def test_next_policies_are_loaded_at_a_named_moment():
+    missing = _missing_links(SKILL_NEXT_POLICY, NEXT_POLICY, pair_label_ok=False)
+    assert not missing, (
+        f"skill does not say when to load its next policy in its first "
         f"{PAIR_OPENING_LINES} lines:\n  " + "\n  ".join(missing))
 
 

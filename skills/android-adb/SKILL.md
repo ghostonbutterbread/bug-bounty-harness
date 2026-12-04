@@ -9,8 +9,8 @@ Use this skill for dynamic testing of Ryushe's disposable Android emulator. It
 covers the established ADB topology for Abommie and Hoster; it does not authorize
 access to a physical device or alter program scope, rate, or test policy.
 
-**Pair:** load `desktop-mobile-amplifier-policy` before calling an APK,
-WebView, or bridge finding reportable.
+**Next:** before calling an APK, WebView, or bridge finding reportable, load
+`desktop-mobile-amplifier-policy`.
 
 ## When To Use
 

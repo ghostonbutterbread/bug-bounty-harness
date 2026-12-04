@@ -10,7 +10,7 @@ resource, listing, or other artifact that can be visible outside the acting
 account. It records only non-secret ownership references and public artifact
 pointers; it does not authorize publication or replace the public-forums policy.
 
-**Pair:** load `public-forums` now, before creating anything visible; it owns
+**Policy:** load `public-forums` now, before creating anything visible; it owns
 whether a public or community artifact may be created.
 
 **Ordinary owned-profile exception:** Editing our validated account's own

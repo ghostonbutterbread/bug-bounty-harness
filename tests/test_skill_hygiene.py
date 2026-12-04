@@ -22,6 +22,29 @@ BUDGET = Path(__file__).with_name("skill_size_budget.json")
 
 SKILL_FILES = sorted(p for p in SKILLS.glob("*/SKILL.md"))
 NAMES = {p.parent.name for p in SKILL_FILES}
+CLASS_SKILLS = ROOT / "agents" / "class-skills.json"
+
+# Skills owned outside this tree. Add a name only when it is genuinely owned elsewhere.
+EXTERNAL_SKILLS = {
+    # AI Policies repository
+    "general-security-testing-policy", "live-testing-policy", "program-testing-policy",
+    "bug-bounty-approach", "browser-session-policy", "attempt-recording-policy",
+    "injection-testing-policy", "waf-live-policy", "http-status-live-policy",
+    "idor-live-policy", "race-live-policy", "payment-testing-policy",
+    "account-testing-policy", "email-access-policy", "captcha-policy",
+    "hypothesis-live-testing", "hypothesis-expansion-policy", "impact-fit-policy",
+    "impact-escalation", "class-derivation-policy", "hunt-orchestration-policy",
+    "assumption-testing", "technology-research", "business-logic-modeling",
+    "information-disclosure-policy", "electron-live-testing-policy",
+    "desktop-mobile-amplifier-policy", "poc-tooling-policy",
+    "triager-first-poc-authoring", "recon-corpus-write-policy",
+    "bounty-directory-structure-policy", "resource-safety-policy",
+    "social-integration-policy", "public-forums", "safe-fetch",
+    "proxy-routing-policy", "surface-expansion", "policy-authoring", "cloudflare-waf",
+    # installed from other sources
+    "bunny-report-and-triage", "hoster-ssh", "script-manager",
+    "agent-network", "web-data-source-analysis", "mail", "bitwarden",
+}
 
 
 def frontmatter(text: str) -> dict[str, str]:
@@ -55,39 +78,36 @@ def test_every_skill_has_a_description():
 def test_backticked_skill_references_resolve():
     """A load directive naming a skill that does not exist is a silent no-op.
 
-    Cross-repo policy names and CLI subcommands are excluded by the allowlist;
+    Cross-repo policy names and CLI subcommands are excluded by EXTERNAL_SKILLS;
     add to it only when the name is genuinely owned elsewhere.
     """
-    external = {
-        # AI Policies repository
-        "general-security-testing-policy", "live-testing-policy", "program-testing-policy",
-        "bug-bounty-approach", "browser-session-policy", "attempt-recording-policy",
-        "injection-testing-policy", "waf-live-policy", "http-status-live-policy",
-        "idor-live-policy", "race-live-policy", "payment-testing-policy",
-        "account-testing-policy", "email-access-policy", "captcha-policy",
-        "hypothesis-live-testing", "hypothesis-expansion-policy", "impact-fit-policy",
-        "impact-escalation", "class-derivation-policy", "hunt-orchestration-policy",
-        "assumption-testing", "technology-research", "business-logic-modeling",
-        "information-disclosure-policy", "electron-live-testing-policy",
-        "desktop-mobile-amplifier-policy", "poc-tooling-policy",
-        "triager-first-poc-authoring", "recon-corpus-write-policy",
-        "bounty-directory-structure-policy", "resource-safety-policy",
-        "social-integration-policy", "public-forums", "safe-fetch",
-        "proxy-routing-policy", "surface-expansion", "policy-authoring",
-        # installed from other sources
-        "bunny-report-and-triage", "hoster-ssh", "script-manager",
-        "agent-network", "web-data-source-analysis", "mail", "bitwarden",
-    }
     dangling: dict[str, set[str]] = {}
     for p in SKILL_FILES:
         text = p.read_text(encoding="utf-8")
         for m in re.finditer(r"load `(/?[a-z][a-z0-9-]{3,})`", text, re.I):
             ref = m.group(1).lstrip("/")
-            if ref in NAMES or ref in external or ref == p.parent.name:
+            if ref in NAMES or ref in EXTERNAL_SKILLS or ref == p.parent.name:
                 continue
             dangling.setdefault(p.parent.name, set()).add(ref)
     assert not dangling, "load directives naming no known skill:\n  " + "\n  ".join(
         f"{k}: {sorted(v)}" for k, v in sorted(dangling.items()))
+
+
+def test_class_skill_table_names_resolve():
+    """Bunny packets load the class sets in agents/class-skills.json; a dangling name is a silent no-op."""
+    classes = json.loads(CLASS_SKILLS.read_text(encoding="utf-8"))["classes"]
+    dangling, owners = [], {}
+    for name, spec in classes.items():
+        assert spec.get("technique") or spec.get("policy"), f"{name}: names no policy or technique"
+        for key in ("lanes", "situational"):
+            assert all(isinstance(v, str) and v for v in spec.get(key, {}).values()), f"{name}.{key}: needs a 'when'"
+        for key in ("policy", "technique", "lanes", "situational", "escalation"):
+            dangling += [f"{name}.{key}: {skill}" for skill in spec.get(key, [])
+                         if skill not in NAMES and skill not in EXTERNAL_SKILLS]
+        assert "impact-escalation" in spec.get("escalation", []), f"{name}: escalation lacks impact-escalation"
+        for label in [name, *spec.get("aliases", [])]:
+            assert owners.setdefault(label, name) == name, f"alias {label!r} belongs to {owners[label]} and {name}"
+    assert not dangling, "class-skills.json names no known skill:\n  " + "\n  ".join(dangling)
 
 
 def test_reference_paths_resolve():

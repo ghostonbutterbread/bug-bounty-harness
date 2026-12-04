@@ -1,0 +1,208 @@
+{
+  "_about": {
+    "use": "Canonical vulnerability class -> skills table. Bunny packets build each worker's Load first list from it, a worker whose lead enters another class looks that class up here, and agent-audit's run_timeline.py checks Attempts vuln_class labels against it. Mirrors the general-security-testing-policy routes and the Pair/Records/Tool/Next links.",
+    "lookup": "Match a class name or alias after lowercasing and turning _ and spaces into -; check a compound label such as xss/ssti per part. Each alias belongs to exactly one class.",
+    "policy": "Policy skills for the class. A packet names every one; an audit counts any one loaded.",
+    "technique": "The class's technique skill. A packet names it; an empty list means the policy carries the method.",
+    "lanes": "Context sub-skill -> the surface signal that selects it. A packet adds a lane to Load first when the surface already shows that signal.",
+    "situational": "Skill -> the obstacle that calls for it. Packets keep these as 'load when you hit X' lines, never Load first.",
+    "escalation": "Load once a primitive is captured or a chain needs another class: impact-escalation plus the class overlay where one exists.",
+    "audit": "run_timeline.py counts any technique, lane, or situational skill as the class technique being loaded."
+  },
+  "classes": {
+    "idor": {
+      "aliases": ["bola", "broken-object-level-authorization", "object-authorization", "cross-account"],
+      "policy": ["idor-live-policy"],
+      "technique": ["idor"],
+      "lanes": {
+        "access-control": "a role, tenant, function, or workflow rule decides access, not one object ID"
+      },
+      "situational": {},
+      "escalation": ["impact-escalation"]
+    },
+    "access-control": {
+      "aliases": ["mass-assignment", "role", "privilege-escalation", "authz", "authorization", "broken-access-control", "access-control-bypass", "bfla", "broken-function-level-authorization"],
+      "policy": ["idor-live-policy"],
+      "technique": ["access-control"],
+      "lanes": {
+        "idor": "access turns on one object or resource ID"
+      },
+      "situational": {},
+      "escalation": ["impact-escalation"]
+    },
+    "payment": {
+      "aliases": ["checkout", "coupon", "wallet", "billing"],
+      "policy": ["payment-testing-policy", "business-logic-modeling"],
+      "technique": ["payment-testing"],
+      "lanes": {
+        "business-logic": "the flaw is a workflow, state, or lifecycle rule around the payment"
+      },
+      "situational": {},
+      "escalation": ["impact-escalation"]
+    },
+    "business-logic": {
+      "aliases": ["logic-flaw", "workflow"],
+      "policy": ["business-logic-modeling"],
+      "technique": ["business-logic"],
+      "lanes": {},
+      "situational": {},
+      "escalation": ["impact-escalation"]
+    },
+    "sqli": {
+      "aliases": ["sql-injection"],
+      "policy": ["injection-testing-policy"],
+      "technique": ["sqli"],
+      "lanes": {},
+      "situational": {},
+      "escalation": ["impact-escalation"]
+    },
+    "nosqli": {
+      "aliases": ["nosql-injection"],
+      "policy": ["injection-testing-policy"],
+      "technique": [],
+      "lanes": {},
+      "situational": {},
+      "escalation": ["impact-escalation"]
+    },
+    "xss": {
+      "aliases": ["dom-xss", "stored-xss", "reflected-xss", "blind-xss"],
+      "policy": ["injection-testing-policy"],
+      "technique": ["xss"],
+      "lanes": {
+        "dom-xss": "a browser-side source or sink: URL/hash, storage, postMessage, DOM, router",
+        "stored-xss": "input is saved and shown later: profile, comment, admin view, export, email",
+        "reflected-xss": "input comes back in the immediate response or rendered page",
+        "blind-xss": "stored input renders where you cannot see it: support, moderation, staff tools"
+      },
+      "situational": {
+        "csp-bypass": "a CSP blocks an injection that otherwise reaches a browser consumer",
+        "cloudflare-xss": "Cloudflare blocks or rewrites the payload",
+        "xss-gtm": "a preconfigured GTM container can serve as the proof fixture"
+      },
+      "escalation": ["impact-escalation", "xss-escalation"]
+    },
+    "ssrf": {
+      "aliases": [],
+      "policy": ["injection-testing-policy"],
+      "technique": ["ssrf"],
+      "lanes": {},
+      "situational": {},
+      "escalation": ["impact-escalation", "ssrf-impact-escalation"]
+    },
+    "ssti": {
+      "aliases": ["template-injection"],
+      "policy": ["injection-testing-policy"],
+      "technique": ["ssti"],
+      "lanes": {},
+      "situational": {},
+      "escalation": ["impact-escalation"]
+    },
+    "lfi": {
+      "aliases": ["path-traversal", "traversal", "file-read", "null-byte"],
+      "policy": ["injection-testing-policy"],
+      "technique": ["lfi"],
+      "lanes": {},
+      "situational": {
+        "bypass": "a normalization, encoding, or path filter blocks traversal"
+      },
+      "escalation": ["impact-escalation"]
+    },
+    "rce": {
+      "aliases": ["command-injection", "deserialization", "xxe"],
+      "policy": ["injection-testing-policy"],
+      "technique": ["rce"],
+      "lanes": {
+        "rce-surface-mapping": "candidate execution paths across the mapped surface are not derived yet",
+        "rce-exploration": "a named source-to-executor hypothesis needs classifying and a packet",
+        "rce-deserialization": "state may be rebuilt as runtime objects: cookies, headers, typed imports",
+        "rce-validation": "a plausible chain needs a precursor, differential, or bounded confirmation"
+      },
+      "situational": {
+        "rce-lifecycle": "the value is stored, transformed, queued, or consumed later",
+        "rce-technology-research": "the observed stack or an advisory changes feasibility"
+      },
+      "escalation": ["impact-escalation"]
+    },
+    "info-disclosure": {
+      "aliases": ["information-disclosure", "data-exposure", "exposure", "credential-exposure"],
+      "policy": ["information-disclosure-policy"],
+      "technique": ["credential-exposure-validation"],
+      "lanes": {},
+      "situational": {
+        "error-intelligence": "errors or debug output reveal security-relevant internals"
+      },
+      "escalation": ["impact-escalation"]
+    },
+    "jwt": {
+      "aliases": ["jwt-auth", "token-forgery"],
+      "policy": [],
+      "technique": ["jwt-auth"],
+      "lanes": {},
+      "situational": {
+        "cookie-session-analysis": "a non-JWT signed stateless session cookie carries the claims"
+      },
+      "escalation": ["impact-escalation"]
+    },
+    "race": {
+      "aliases": ["race-condition", "toctou", "concurrency"],
+      "policy": ["race-live-policy"],
+      "technique": ["race"],
+      "lanes": {},
+      "situational": {},
+      "escalation": ["impact-escalation"]
+    },
+    "csrf": {
+      "aliases": [],
+      "policy": [],
+      "technique": ["csrf"],
+      "lanes": {},
+      "situational": {
+        "single-request-grabber": "the token is per request and needs a fresh owned-session capture"
+      },
+      "escalation": ["impact-escalation"]
+    },
+    "ato": {
+      "aliases": ["account-takeover", "password-reset", "2fa", "mfa", "auth-bypass"],
+      "policy": ["account-testing-policy"],
+      "technique": ["ato"],
+      "lanes": {
+        "password-reset": "a reset, recovery, magic-link, or login-code flow"
+      },
+      "situational": {},
+      "escalation": ["impact-escalation"]
+    },
+    "waf": {
+      "aliases": ["filter-bypass"],
+      "policy": ["waf-live-policy"],
+      "technique": ["waf"],
+      "lanes": {},
+      "situational": {
+        "cloudflare-waf": "Cloudflare returns the block"
+      },
+      "escalation": ["impact-escalation"]
+    },
+    "upload": {
+      "aliases": ["file-upload"],
+      "policy": [],
+      "technique": ["upload-surface"],
+      "lanes": {
+        "pfp": "the upload is a profile picture or avatar"
+      },
+      "situational": {},
+      "escalation": ["impact-escalation"]
+    },
+    "ai": {
+      "aliases": ["prompt-injection", "llm", "chatbot"],
+      "policy": [],
+      "technique": ["ai-tester"],
+      "lanes": {
+        "ai-trust-map": "the feature's inputs, tools, memory, and sinks are not mapped yet",
+        "prompt-injection": "attacker text reaches the model directly",
+        "indirect-injection": "the model reads attacker content from docs, pages, comments, files, OCR, or RAG",
+        "agent-tool-abuse": "the model can call tools, edit, message, or hit APIs"
+      },
+      "situational": {},
+      "escalation": ["impact-escalation"]
+    }
+  }
+}

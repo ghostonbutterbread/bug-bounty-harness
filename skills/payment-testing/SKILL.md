@@ -27,7 +27,7 @@ Read `general-security-testing-policy` first and follow its Cold-Start guidance 
    entitlement boundaries, or processor behaviors from direct observation. A narrow or
    already-warm surface need not meet a count; it is orientation, not a quota.
 4. **Memory Overlay** — Now read
-   `prompts/payment-testing-context-pack.md` and prior state.
+   `references/prompts/payment-testing-context-pack.md` and prior state.
 5. Read only the focused technique pack matching observed behavior:
    - cart total can reach `$0` -> `zero-dollar.md`
    - request has `paid`, `success`, `status`, `price`, `currency`, `amount`, `quantity`, `plan`, `seats`, or entitlement fields -> `client-trust.md`
@@ -36,7 +36,7 @@ Read `general-security-testing-policy` first and follow its Cold-Start guidance 
    - card form, setup intent, payment intent, hosted checkout, webhook-like callback, or decline path -> `processor-boundary.md`
    - refund, cancellation, invoice, receipt, tax, shipping, or fulfillment state -> `refunds-invoices.md`
    - duplicate submit, concurrent redeem, finalize, or state transition -> `race-state.md`
-6. Load `prompts/payment-testing-playbook.md` for full workflow mapping, stuck analysis, or report writing.
+6. Load `references/prompts/payment-testing-playbook.md` for full workflow mapping, stuck analysis, or report writing.
 7. Route cross-skill work instead of duplicating it:
    - one live request capture or intercept -> `/single-request-grabber`
    - access control, customer/invoice/subscription object ownership -> `/access-control` or `/idor`

@@ -11,7 +11,7 @@ collection when useful, not as a prerequisite to tracing a strong lead or local
 artifact. Collection follows scope and policy, except that an explicitly
 offline analysis has no network collection at all. Inspect existing
 material and report missing artifacts instead. The canonical detail is in
-`prompts/js-playbook.md` (inventory, source maps, provenance, scope, and artifact
+`references/prompts/js-playbook.md` (inventory, source maps, provenance, scope, and artifact
 contracts); do not create a second downloader or copy bundles into prompts.
 
 ## Inputs and Scope
@@ -23,7 +23,7 @@ contracts); do not create a second downloader or copy bundles into prompts.
    JS acquisition is cheap relative to its value, so bias toward re-pulling.
    Browser-observed scripts with a non-JS suffix (for example `chunk.php`)
    need the explicit `--input` URL plus a matching `--provenance-input` row;
-   see `prompts/js-playbook.md` for the evidence fields and response checks.
+   see `references/prompts/js-playbook.md` for the evidence fields and response checks.
    Apply an **age edge to the current URL mapping**: re-pull if its successful
    fetch is older than seven days or its status/fetch time is unknown. Legacy
    `last_seen` does not prove a fetch. When the operator asks for
@@ -144,7 +144,7 @@ recovery does not verify a match to current bundle bytes. Even equal archived
 and current JS hashes do not independently verify the map-to-build binding.
 Names without `sourcesContent` are not recovered source text. Report blocked,
 capped, or unattempted archive work as a gap, not an empty archive. Canonical
-limits and examples are in `prompts/js-playbook.md`.
+limits and examples are in `references/prompts/js-playbook.md`.
 
 ## Handoff and Verification
 

@@ -29,13 +29,13 @@ Examples:
 
 Read the playbook before running or preparing prompts:
 
-1. `prompts/electron-playbook.md`
+1. `references/prompts/electron-playbook.md`
 2. Existing target lane notes and reports, when present
 3. Any operator-supplied `--research-context` paths
 
 ## Canonical Files
 
-- **Playbook:** `prompts/electron-playbook.md`
+- **Playbook:** `references/prompts/electron-playbook.md`
 - **Team CLI:** `agents/electron_team.py`
 - **Profiles:** `agents/electron_profiles/`
 - **Default storage:** `~/Shared/binaries/{program}/exe/`

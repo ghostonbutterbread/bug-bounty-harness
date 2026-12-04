@@ -13,7 +13,7 @@ This skill is a request-shape preservation skill. It does not decide whether a t
 
 1. Read scope, owned-account context, live-testing policy, and the owning skill for the security question.
 2. If dispatcher diagnosis is needed, run `bbh --root`; do not select a checkout manually.
-3. Read `prompts/proxy-curl-playbook.md`.
+3. Read `references/prompts/proxy-curl-playbook.md`.
 4. If a raw request is available as a file or pasted block, use:
    ```bash
    bbh skills/proxy-curl/scripts/raw_to_curl.py request.raw

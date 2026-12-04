@@ -145,6 +145,32 @@ def test_reference_paths_resolve():
     assert not bad, "unresolvable reference paths:\n  " + "\n  ".join(bad)
 
 
+def test_playbook_references_are_skill_relative():
+    """A repo-root-relative `prompts/x.md` does not resolve from an agent's cwd.
+
+    Agents run from a target lane, so a bare `prompts/x.md` read instruction fails
+    and the agent proceeds without the playbook. Cite playbooks through the skill's
+    own `references/prompts/` link, which `test_reference_paths_resolve` then checks.
+    An argument to `bbh --print-command` is exempt: that option takes a
+    repo-relative path and is the documented fallback.
+    """
+    bad = []
+    for p in sorted(SKILLS.rglob("*.md")):
+        text = p.read_text(encoding="utf-8", errors="replace")
+        for m in re.finditer(r"(?<!references/)\bprompts/[a-z0-9][a-z0-9-]*\.md", text):
+            before = text[max(0, m.start() - 20):m.start()]
+            if before.endswith("--print-command "):
+                continue
+            # a retired playbook named in a Supersedes note is history, not a path
+            if "Supersedes" in text:
+                continue
+            bad.append(f"{p.relative_to(ROOT)}: {m.group(0)}")
+    assert not bad, (
+        "playbook cited by a repo-root path that will not resolve from an agent's cwd;\n"
+        "use references/prompts/<file>.md instead:\n  " + "\n  ".join(bad)
+    )
+
+
 def test_skill_size_does_not_regress():
     """Ratchet: SKILL.md may shrink, not grow past its recorded worst case.
 

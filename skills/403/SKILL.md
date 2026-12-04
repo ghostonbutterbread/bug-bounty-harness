@@ -17,7 +17,7 @@ description: "Use when an in-scope route or host returns 403: classify it, then 
 pivot, ask, or stop on this status before you try bypass families.
 
 For dispatcher diagnosis run `bbh --root`. Branch map:
-`prompts/403-context-pack.md`; harness and report fields: `prompts/403-playbook.md`.
+`references/prompts/403-context-pack.md`; harness and report fields: `references/prompts/403-playbook.md`.
 
 ## 1. Classify
 

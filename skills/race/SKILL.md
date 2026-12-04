@@ -101,7 +101,7 @@ requests. Everything else is transport and output plumbing.
 
 ## Files
 
-- **Playbook:** `prompts/race-playbook.md`
+- **Playbook:** `references/prompts/race-playbook.md`
 - **Shared Root:** `$HARNESS_SHARED_BASE/{program}/agent_shared/`
 - **Race Findings:** `$HARNESS_SHARED_BASE/{program}/agent_shared/findings/race/findings.md`
 - **Bypass Artifacts:** `$HARNESS_SHARED_BASE/{program}/agent_shared/findings/bypass/`
@@ -109,7 +109,7 @@ requests. Everything else is transport and output plumbing.
 ## Workflow
 
 1. Complete the required preflight reads in shared state order.
-2. Read `prompts/race-playbook.md`.
+2. Read `references/prompts/race-playbook.md`.
 3. Measure the window, then pick delivery from it. Use
    `agents/bypass_harness.py` in `--type race` mode for a wide window; for a
    sub-millisecond window use synchronized delivery and record that the

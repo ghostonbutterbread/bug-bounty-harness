@@ -16,7 +16,7 @@ next step that answers the open question under the current goal.
 
 1. Read program scope, owned-account context, current task goal, and live-testing policy.
 2. If dispatcher diagnosis is needed, run `bbh --root`; do not select a checkout manually.
-3. Read `prompts/error-triage-context-pack.md`.
+3. Read `references/prompts/error-triage-context-pack.md`.
 4. Classify by current goal plus observed response. For a CAPTCHA-bearing `403`,
    follow `captcha-policy` before `/403`; keep applicable rate-control stops:
    - login/session/account setup errors -> `skills/error-triage/references/technique-packs/auth-errors.md`
@@ -26,7 +26,7 @@ next step that answers the open question under the current goal.
    - `405` or method mismatch -> `skills/error-triage/references/technique-packs/method-errors.md`
    - `429`, WAF, CAPTCHA, bot challenge, or temporary block -> `skills/error-triage/references/technique-packs/rate-limit-waf.md`
    - unclear, mixed, custom, or unhandled errors -> `skills/error-triage/references/technique-packs/unhandled-errors.md`
-5. Read `prompts/error-triage-playbook.md` for deep review, stuck analysis, or report writing.
+5. Read `references/prompts/error-triage-playbook.md` for deep review, stuck analysis, or report writing.
 6. Route instead of duplicating:
    - concrete owned `403` without a CAPTCHA -> `/403`
    - CAPTCHA -> `captcha-policy`

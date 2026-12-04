@@ -115,7 +115,7 @@ ffuf -u 'https://target.com/api/search?FUZZ=test' \
 
 ## Files
 
-- **Playbook:** `prompts/fuzz-playbook.md`
+- **Playbook:** `references/prompts/fuzz-playbook.md`
 - **Shared Root:** `$HARNESS_SHARED_BASE/{program}/agent_shared/`
 - **Fuzz Findings:** `$HARNESS_SHARED_BASE/{program}/agent_shared/findings/fuzz/findings.md`
 - **Fuzz Artifacts:** `$HARNESS_SHARED_BASE/{program}/agent_shared/findings/fuzz/`
@@ -124,7 +124,7 @@ ffuf -u 'https://target.com/api/search?FUZZ=test' \
 ## Workflow
 
 1. Complete the required preflight reads in shared state order.
-2. Read `prompts/fuzz-playbook.md`.
+2. Read `references/prompts/fuzz-playbook.md`.
 3. For tailored or multi-list campaigns, load `/use-wordlists`.
 4. Run `ffuf` with the wordlist set that answers the current question, at the program rate.
 5. Record the URL pattern, date, wordlists, output path, and outcome in fuzz history.

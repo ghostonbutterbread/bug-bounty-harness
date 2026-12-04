@@ -32,13 +32,13 @@ Examples:
 
 Read the playbook before running the mapper:
 
-1. `prompts/appmap-playbook.md`
+1. `references/prompts/appmap-playbook.md`
 2. Existing target lane notes when the family/lane is obvious
 3. Existing `brainstorm/spec.md` only for context; do not overwrite it from AppMap
 
 ## Canonical Files
 
-- **Playbook:** `prompts/appmap-playbook.md`
+- **Playbook:** `references/prompts/appmap-playbook.md`
 - **Mapper:** `agents/app_mapper.py`
 - **Research module:** `agents/appmap_research.py`
 - **Default output:** `~/Shared/appmap/{program}/static/appmap/{run_id}/`

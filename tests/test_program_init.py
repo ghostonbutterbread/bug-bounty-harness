@@ -36,7 +36,7 @@ def test_initializer_explicit_artifact_root_overrides_empty_env(monkeypatch, tmp
 
 def test_initializer_rejects_unmounted_bounty_before_scope_or_layout(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr("os.path.ismount", lambda path: False)
-    with patch.object(program_init, "pull_scope", side_effect=AssertionError("scope pull before mount preflight")) as pull, patch.object(program_init, "ensure_layout") as layout:
+    with patch.object(program_init, "run_pull", side_effect=AssertionError("scope pull before mount preflight")) as pull, patch.object(program_init, "ensure_layout") as layout:
         with pytest.raises(SystemExit, match="/mnt/bounty.*mount"):
             program_init.initialize_program(
                 "demo", lanes=["web"], shared_root=tmp_path / "Shared",
@@ -58,7 +58,7 @@ def test_initializer_rejects_nested_symlink_into_unmounted_bounty_before_scope(m
     (artifact_root / "demo").symlink_to(unmounted, target_is_directory=True)
     monkeypatch.setattr(root_guard, "LEGACY_ARTIFACT_ROOT", unmounted)
     monkeypatch.setattr("os.path.ismount", lambda path: False)
-    with patch.object(program_init, "pull_scope", side_effect=AssertionError("scope pull before mount preflight")) as pull:
+    with patch.object(program_init, "run_pull", side_effect=AssertionError("scope pull before mount preflight")) as pull:
         with pytest.raises(SystemExit, match="not mounted"):
             program_init.initialize_program(
                 "demo", lanes=["web"], shared_root=tmp_path / "Shared",
@@ -81,7 +81,7 @@ def test_reinitialization_rejects_changed_root_before_scope_or_layout(monkeypatc
     original_manifest, original_map = meta.read_bytes(), artifact_map.read_bytes()
     assert json.loads(original_manifest)["artifact_host"] == "node-a"
     assert "node-a" in original_map.decode()
-    with patch.object(program_init, "pull_scope") as pull:
+    with patch.object(program_init, "run_pull", return_value=0) as pull:
         with pytest.raises(ValueError, match="artifact root.*existing"):
             program_init.initialize_program("demo", lanes=["web"], shared_root=shared,
                 artifact_root=second, platform="hackerone", skip_scope=False, dry_run=False)
@@ -124,7 +124,7 @@ def test_initializer_rejects_unreadable_existing_pointer_before_scope(tmp_path: 
     manifest = shared / "web_bounty" / "demo" / "web" / "recon" / "_meta" / "program-init.json"
     manifest.parent.mkdir(parents=True)
     manifest.write_text("{not-valid-json", encoding="utf-8")
-    with patch.object(program_init, "pull_scope") as pull:
+    with patch.object(program_init, "run_pull", return_value=0) as pull:
         with pytest.raises(ValueError, match="cannot verify existing artifact root"):
             program_init.initialize_program("demo", lanes=["web"], shared_root=shared,
                 artifact_root=tmp_path / "bulk", platform="hackerone", skip_scope=False, dry_run=False)
@@ -151,7 +151,7 @@ def test_initializer_rejects_cross_lane_shared_js_root_mismatch(tmp_path: Path, 
     with patch.object(program_init, "_read_scope", return_value=(set(), set())):
         program_init.initialize_program("demo", lanes=[first_lane], shared_root=shared,
             artifact_root=first, platform=None, skip_scope=True, dry_run=False)
-    with patch.object(program_init, "pull_scope") as pull:
+    with patch.object(program_init, "run_pull", return_value=0) as pull:
         with pytest.raises(ValueError, match="artifact root.*existing"):
             program_init.initialize_program("demo", lanes=[second_lane], shared_root=shared,
                 artifact_root=second, platform="hackerone", skip_scope=False, dry_run=False)
@@ -164,7 +164,7 @@ def test_handoff_records_artifact_host_for_each_invocation(monkeypatch, tmp_path
     kwargs: dict[str, Any] = dict(lanes=["web"], shared_root=shared, artifact_root=artifact_root,
         platform="hackerone", skip_scope=False, dry_run=False, mode="js")
     with patch.object(program_init, "_read_scope", return_value=({"demo.test"}, set())), patch.object(
-        program_init, "pull_scope", return_value=object()
+        program_init, "run_pull", return_value=0
     ):
         monkeypatch.setattr("socket.gethostname", lambda: "node-a")
         first = program_init.initialize_program("demo", **kwargs)
@@ -240,8 +240,32 @@ def test_initialize_program_requires_scope_decision(tmp_path: Path) -> None:
         raise AssertionError("scope modes should be mutually exclusive")
 
 
+def test_scope_refresh_goes_through_the_saved_origin_path(tmp_path: Path) -> None:
+    """An existing scope dir must refresh from the URL it recorded, not from its slug.
+
+    Passing a freshness window routes the pull through the puller's saved-origin
+    handling, which reuses the recorded source URL and keeps the saved grant when
+    a refresh fails. Deriving the URL from the slug alone fetched the wrong page
+    for any program whose platform handle differs from its directory name.
+    """
+    with patch.object(program_init, "run_pull", return_value=0) as pull:
+        program_init.initialize_program(
+            "demo",
+            lanes=["web"],
+            shared_root=tmp_path / "Shared",
+            artifact_root=tmp_path / "bounty",
+            platform="intigriti",
+            skip_scope=False,
+            dry_run=False,
+        )
+
+    assert pull.call_count == 1
+    assert pull.call_args.kwargs["if_older_than"] == program_init.SCOPE_REFRESH_DAYS
+    assert pull.call_args.args[:2] == ("demo", "intigriti")
+
+
 def test_failed_scope_pull_fails_before_creating_program_layout(tmp_path: Path) -> None:
-    with patch.object(program_init, "pull_scope", return_value=None):
+    with patch.object(program_init, "run_pull", return_value=1):
         try:
             program_init.initialize_program(
                 "demo",
@@ -413,7 +437,7 @@ def test_full_handoff_is_deterministic_and_pending(tmp_path: Path) -> None:
     artifacts = tmp_path / "artifacts"
     kwargs: dict[str, Any] = dict(lanes=["web"], shared_root=shared, artifact_root=artifacts,
                                   platform="bugcrowd", skip_scope=False, dry_run=False, mode="full")
-    with patch.object(program_init, "pull_scope", return_value=object()), patch.object(
+    with patch.object(program_init, "run_pull", return_value=0), patch.object(
         program_init, "_read_scope", return_value=({"*.demo.test"}, {"https://api.demo.test/v1"})
     ):
         first = program_init.initialize_program("demo", **kwargs)
@@ -496,7 +520,7 @@ def test_js_mode_can_opt_into_docs(tmp_path: Path) -> None:
 def test_focused_handoff_writes_once_and_refreshes_without_target_traffic(tmp_path: Path) -> None:
     kwargs: dict[str, Any] = dict(lanes=["web"], shared_root=tmp_path / "Shared", artifact_root=tmp_path / "artifacts",
                                   platform="bugcrowd", skip_scope=False, dry_run=False, mode="params")
-    with patch.object(program_init, "pull_scope", return_value=object()) as pull, patch.object(
+    with patch.object(program_init, "run_pull", return_value=0) as pull, patch.object(
         program_init, "_read_scope", return_value=({"demo.test"}, set())
     ) as read_scope:
         first = program_init.initialize_program("demo", **kwargs)
@@ -516,7 +540,7 @@ def test_focused_handoff_writes_once_and_refreshes_without_target_traffic(tmp_pa
 
 @pytest.mark.parametrize("mode", ["js", "api", "params"])
 def test_focused_modes_reject_missing_scope_before_layout(tmp_path: Path, mode: str) -> None:
-    with patch.object(program_init, "pull_scope", return_value=object()), patch.object(
+    with patch.object(program_init, "run_pull", return_value=0), patch.object(
         program_init, "_read_scope", return_value=(set(), set())
     ):
         with pytest.raises(ValueError, match="non-empty saved scope"):
@@ -548,7 +572,7 @@ def test_full_rejects_missing_scope_and_skip_before_layout(tmp_path: Path) -> No
     kwargs: dict[str, Any] = dict(lanes=["web"], shared_root=tmp_path / "Shared",
                                   artifact_root=tmp_path / "artifacts", platform="bugcrowd",
                                   skip_scope=False, dry_run=False, mode="full")
-    with patch.object(program_init, "pull_scope", return_value=object()), patch.object(
+    with patch.object(program_init, "run_pull", return_value=0), patch.object(
         program_init, "_read_scope", return_value=(set(), set())
     ):
         try:
@@ -570,7 +594,7 @@ def test_full_rejects_missing_scope_and_skip_before_layout(tmp_path: Path) -> No
 def test_full_handoff_refresh_not_created_and_dry_run_preview(tmp_path: Path) -> None:
     kwargs = dict(lanes=["web"], shared_root=tmp_path / "Shared", artifact_root=tmp_path / "artifacts",
                   platform="bugcrowd", skip_scope=False, mode="full")
-    with patch.object(program_init, "pull_scope", return_value=object()), patch.object(
+    with patch.object(program_init, "run_pull", return_value=0), patch.object(
         program_init, "_read_scope", return_value=({"demo.test"}, set())
     ) as read_scope:
         first = program_init.initialize_program("demo", **kwargs, dry_run=False)
@@ -587,7 +611,7 @@ def test_full_handoff_refresh_not_created_and_dry_run_preview(tmp_path: Path) ->
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_full_rejects_custom_root_before_pull_or_layout(tmp_path: Path, dry_run: bool) -> None:
     mode = "full"
-    with patch.object(program_init, "pull_scope") as pull, patch.object(program_init, "_read_scope") as read:
+    with patch.object(program_init, "run_pull", return_value=0) as pull, patch.object(program_init, "_read_scope") as read:
         with pytest.raises(ValueError, match="--shared-root is not supported"):
             program_init.initialize_program("demo", lanes=["web"], shared_root=tmp_path / "custom",
                                             artifact_root=tmp_path / "artifacts", platform="bugcrowd",
@@ -599,7 +623,7 @@ def test_full_rejects_custom_root_before_pull_or_layout(tmp_path: Path, dry_run:
 
 
 def test_basic_platform_retains_custom_root(tmp_path: Path) -> None:
-    with patch.object(program_init, "pull_scope", return_value=object()), patch.object(
+    with patch.object(program_init, "run_pull", return_value=0), patch.object(
         program_init, "_read_scope", return_value=({"demo.test"}, set())
     ):
         result = program_init.initialize_program(

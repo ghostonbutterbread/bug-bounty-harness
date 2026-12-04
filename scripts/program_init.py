@@ -23,7 +23,7 @@ if str(HARNESS_ROOT) not in sys.path:
     sys.path.insert(0, str(HARNESS_ROOT))
 
 from agents.artifact_root import preflight_artifact_paths, resolve_artifact_root
-from agents.scope_puller import canonical_program_slug, pull_scope
+from agents.scope_puller import canonical_program_slug, run_pull
 from agents.scope_seed_files import recon_seed_lines
 from agents.scope_manager import ScopeManager
 from agents.storage_resolver import (
@@ -41,6 +41,10 @@ LANE_FAMILIES = {
     "exe": BINARIES_FAMILY,
     "mac": BINARIES_FAMILY,
 }
+
+
+# Matches the documented agent rule: pull only when the saved scope is 7+ days old.
+SCOPE_REFRESH_DAYS = 7
 
 
 def _mkdirs(paths: Iterable[Path], *, dry_run: bool) -> list[str]:
@@ -266,8 +270,13 @@ def initialize_program(
         preflight_artifact_paths(artifact_root, *destinations)
 
     if platform and not dry_run:
-        pulled_scope = pull_scope(program, platform)
-        if pulled_scope is None:
+        # Refresh through the puller's saved-origin path: an existing scope dir
+        # is re-pulled from the source URL it recorded, and a fresh one is left
+        # alone. Deriving the URL from the slug fetches the wrong page whenever
+        # the platform's own handle differs from it, and a failed refresh must
+        # keep the saved grant rather than discard the layout.
+        if run_pull(program, platform, use_api=False, release_check=True,
+                    if_older_than=SCOPE_REFRESH_DAYS) != 0:
             raise RuntimeError("scope pull failed; no program layout was created")
 
     scope_state = "skipped" if skip_scope else "pulled" if platform else "unknown"

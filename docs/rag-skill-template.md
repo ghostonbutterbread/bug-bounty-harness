@@ -34,8 +34,16 @@ For narrow utility skills, `SKILL.md` plus one small reference file may be enoug
 ## SKILL.md Rules
 
 - Keep `SKILL.md` lean.
-- Frontmatter must include quoted `description`.
+- Frontmatter must include quoted `description`: one when-to-use sentence,
+  trigger first, at most 100 characters (`test_skill_hygiene` caps it at 120).
 - Describe when to use the skill, not the entire vulnerability class.
+- If an AI Policies policy owns this skill's boundaries, link to it in the
+  first 40 lines, worded by kind: `**Pair:** load `<policy>` now, before <first
+  action>` when the policy is the rules for this skill's own activity;
+  `**Policy:** load `<policy>` before <using it>` for a tool, store, or mode;
+  `**Next:** before <moment>, load `<policy>`` for a later decision. Register it
+  in `tests/test_skill_hygiene.py`. The AI Policies `policy-authoring` docs
+  (*Policy links*) explain the kinds and why a bare mention is not enough.
 - Include exact load order.
 - Load only one deep reference pack after classification.
 - Route to the owning skill instead of duplicating another skill's job.
@@ -54,12 +62,14 @@ For narrow utility skills, `SKILL.md` plus one small reference file may be enoug
 ````markdown
 ---
 name: {skill}
-description: "Route {surface/class} testing into focused {lane-list} workflows."
+description: "Use when {observable trigger}: {what it does}."
 ---
 
 # {Human Skill Name}
 
 Use for {surface/class names and common synonyms}.
+
+**Pair:** load `{owning-policy}` now, before {first action}; it owns {rules}.
 
 This is a RAG-style skill. Keep the first pass small: classify the lane, load one focused reference pack, then test or hand off.
 

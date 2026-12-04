@@ -73,7 +73,8 @@ Default lane root: `~/Shared/{family}/{program}/{lane}/`
 
 - `notes/timeline/YYYY-MM-DD.md` - chronology and decisions
 - `notes/hypotheses/<slug>.md` - deliberately published human hypothesis or coordination decisions, linked to ledger IDs
-- `notes/handoffs/<run-id>.md` - takeover-ready summaries
+- `notes/handoffs/<run-id>.md` - takeover-ready summaries; `/manual-places-to-hunt`
+  ranks the run's evidence into a manual inspection queue for the handoff
 - `notes/faq/<slug>.md` - stable solved target facts
 - `notes/_index/` and `notes/index.md` - generated lookup/pointers
 - `<lane>/attempts/_runs/<run-id>/attempts.jsonl` - exact payload/probe attempts,

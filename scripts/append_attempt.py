@@ -48,6 +48,16 @@ PROG = "bbh scripts/append_attempt.py"
 # charset the writer's redaction never rewrites, so stored row, path and output agree.
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 NO_INPUT = "no attempt JSON; pass --json or a quoted heredoc (<<'JSON' ... JSON)"
+# Agents seldom re-read a skill mid-run, but they read this receipt. When an
+# outcome names a signal or a block, the receipt carries the skill to load next.
+NEXT_STEPS = (
+    (re.compile(r"\b(confirmed|executed|exploited|bypassed|leaked|exfiltrated|vulnerable)\b", re.I),
+     "signal: if this validates a vulnerability, capture it in Findings now, then load "
+     "impact-escalation; otherwise keep varying it under hypothesis-live-testing"),
+    (re.compile(r"\b(blocked|denied|rejected|defended|forbidden|filtered|challenge|captcha|waf|403|429)\b", re.I),
+     "blocked: locate the blocking layer with blocker-first-analysis before changing payloads; "
+     "a status or challenge goes to http-status-live-policy, a WAF to waf-live-policy + waf"),
+)
 
 
 class UsageError(Exception):
@@ -68,7 +78,8 @@ def build_parser() -> argparse.ArgumentParser:
             "Destination: --program/--lane/--run-id resolve the run-owned stream "
             "<lane>/attempts/_runs/<run-id>/attempts.jsonl in an existing program lane; "
             "--path appends to an exact stream handed over by a packet. Prints the stored "
-            "attempt_id, run_id and absolute path as JSON; an array prints one entry per attempt."
+            "attempt_id, run_id and absolute path as JSON; an array prints one entry per attempt. "
+            "When an outcome names a signal or a block, 'next' lists the skill to load next."
         ),
     )
     destination = parser.add_argument_group("destination")
@@ -250,15 +261,27 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 2
     receipts = _receipts(stored)
-    if batch:
-        print(json.dumps({"attempts": receipts, "path": str(path)}))
-    else:
-        print(json.dumps({**receipts[0], "path": str(path)}))
+    hints = next_steps(attempts)
+    body = {"attempts": receipts, "path": str(path)} if batch else {**receipts[0], "path": str(path)}
+    if hints:
+        body["next"] = hints
+    print(json.dumps(body))
     return 0
 
 
 def _receipts(stored: list[dict]) -> list[dict]:
     return [{"attempt_id": row["attempt_id"], "run_id": row.get("run_id")} for row in stored]
+
+
+def next_steps(attempts: list[dict]) -> list[str]:
+    """Return the routing hints the recorded outcomes call for, deduplicated in order."""
+    hints: list[str] = []
+    for attempt in attempts:
+        outcome = str(attempt.get("outcome", ""))
+        for pattern, hint in NEXT_STEPS:
+            if pattern.search(outcome) and hint not in hints:
+                hints.append(hint)
+    return hints
 
 
 if __name__ == "__main__":

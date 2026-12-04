@@ -69,3 +69,8 @@ move, such as one baseline retry, one request-shape comparison, `/live-map`,
 Write notes under `$HARNESS_SHARED_BASE/{program}/ghost/error-triage/` or the owning finding lane.
 
 Record the current task goal, full URL, status, auth state, owned resource decision, loaded reference pack, classification, route/stop decision, and next safe test.
+
+## Related skills
+
+- If one URL or route cluster needs a bounded parser/error probe set, load `error-mapper`.
+- To record an error fingerprint that later agents can query, load `error-intelligence`.

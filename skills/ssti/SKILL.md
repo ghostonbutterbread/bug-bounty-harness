@@ -7,6 +7,9 @@ description: "Use when testing server-side template injection, template expressi
 
 Use for Server-Side Template Injection leads in rendered pages, emails, exports, CMS fields, preview features, custom templates, and server-side markdown or document rendering.
 
+**Pair:** load `injection-testing-policy` with this skill; it owns the
+mutation method and when a vector counts as closed.
+
 Keep this lane small: prove server-side expression evaluation, identify the engine if possible, and stop before destructive exploitation or data extraction.
 
 ## Required Preflight

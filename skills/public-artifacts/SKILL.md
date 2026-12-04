@@ -10,6 +10,9 @@ resource, listing, or other artifact that can be visible outside the acting
 account. It records only non-secret ownership references and public artifact
 pointers; it does not authorize publication or replace the public-forums policy.
 
+**Pair:** load `public-forums` with this skill; it owns whether a public or
+community artifact may be created.
+
 **Ordinary owned-profile exception:** Editing our validated account's own
 username, display name, bio, banner, avatar/profile picture, or profile
 fields does not require a public-artifact registry entry or private/delete

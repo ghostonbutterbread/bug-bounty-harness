@@ -7,6 +7,9 @@ description: "Inspect Ryushe’s Caido history as read-only source evidence; nev
 
 Use this only when a task explicitly needs Ryushe’s personal Caido project/history, a PwnFox-colored source request, or a named account’s approved auth refresh source.
 
+**Pair:** load `proxy-routing-policy` with this skill; it owns which proxy
+carries agent traffic and how source and replay evidence are labelled.
+
 ## Boundary
 
 Caido is **source history**, not the agent proxy, unless the agent itself is executing on **Abommie**. Outside Abommie, agents poll relevant Ryushe-Caido history from an approved Hoster context, copy only the minimum non-secret request shape needed to understand a flow, and perform every active replay/browser action through the task-scoped agent MITM listener.

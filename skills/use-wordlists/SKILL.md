@@ -26,4 +26,5 @@ composition, fuzz campaign manifests, progress updates, and fuzz history logs.
 Load `/bounty-tools` before the fuzz command when the run should produce a
 reusable external-tool artifact directory.
 
-Use `/fuzz` for the underlying fuzzing method and safety rules.
+Use `/fuzz` for the underlying fuzzing method and safety rules. If no pack fits
+the target, build one with `/create-wordlists`.

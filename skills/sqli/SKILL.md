@@ -9,6 +9,9 @@ Use for SQL injection: attacker-controlled input that may change SQL query
 structure, query logic, result shape, database errors, timing, OAST behavior, or
 stored second-order query behavior.
 
+**Pair:** load `injection-testing-policy` with this skill; it owns the
+mutation method and when a vector counts as closed.
+
 This is a RAG-style skill. Load a small "where to look" reference first, then a
 small PortSwigger-derived "what to try" seed reference once a likely SQL-backed
 surface exists. Treat references as idea seeds, not lab walkthroughs or a

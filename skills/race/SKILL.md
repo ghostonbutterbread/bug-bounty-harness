@@ -6,6 +6,9 @@ description: Use when testing race conditions, concurrent workflow flaws, double
 
 Test for race conditions, state desynchronization, and concurrent workflow flaws.
 
+**Pair:** load `race-live-policy` with this skill; it owns the 35-request cap,
+approvals, and stop rules.
+
 ## Required Preflight
 
 Read the relevant notes for the concrete surface when they exist:

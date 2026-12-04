@@ -6,6 +6,9 @@ description: Use when running beta Electron Team profiles against a local Electr
 
 Run beta Electron Team profiles through the normal BaseTeam storage, review, and ledger flow.
 
+**Pair:** load `electron-live-testing-policy` with this skill for live-action
+approvals, and `desktop-mobile-amplifier-policy` before calling a finding reportable.
+
 ## Invocation
 
 ```text

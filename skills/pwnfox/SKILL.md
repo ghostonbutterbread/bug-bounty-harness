@@ -8,6 +8,9 @@ description: "Use when inspecting proxy traffic from PwnFox-profiled browser ses
 Use this when a request/proxy task mentions PwnFox, colored sessions, browser
 profiles, tab sessions, or a user phrase such as "look at the Red session".
 
+**Pair:** load `proxy-routing-policy` with this skill; it owns which proxy
+carries agent traffic and how source and replay evidence are labelled.
+
 PwnFox adds a request header that identifies the browser profile color:
 
 ```text

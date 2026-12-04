@@ -10,6 +10,9 @@ instance with remote debugging, an isolated profile, and its task-owned MITM
 proxy. Ordinary browsing, documentation lookup, and unrelated UI automation
 use Hermes's managed browser provider without a security proxy.
 
+**Pair:** load `browser-session-policy` with this skill; it owns browser-first
+mapping, profile leases, and session cleanup.
+
 Use this for scoped live application exploration, not as the default replay
 transport. A generic request to look up a URL is ordinary browsing, not an
 implicit security engagement. For a scoped security flow, request the browser

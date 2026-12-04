@@ -5,7 +5,7 @@ description: "Use when an agent hits an external prerequisite it cannot solve, o
 
 # Blockers
 
-Use this only after **remediation-first** work establishes that the condition is
+Use this only after **remediation-first** work (`blocker-first-analysis`) establishes that the condition is
 outside the agent's authorized ability to fix. The agent must first attempt any
 feasible ordinary authorized remedy: create the needed owned resource/fixture,
 create or repair an owned account, use a permitted free trial or signup path,

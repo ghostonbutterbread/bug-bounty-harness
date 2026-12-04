@@ -9,6 +9,9 @@ Use for Server-Side Request Forgery: server-side features that fetch, render,
 import, preview, proxy, convert, or validate attacker-controlled URLs or network
 resources.
 
+**Pair:** load `injection-testing-policy` with this skill; it owns the
+mutation method and when a vector counts as closed.
+
 This is a RAG-style skill. Load a small "where to look" reference first, then a
 small "what to try" reference once a fetch surface exists. Treat references as
 idea seeds, not checklists or ceilings.

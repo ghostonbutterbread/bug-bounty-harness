@@ -68,7 +68,7 @@ payload; do not leave a warm vector to record a blocker.
    protocol-boundary families; the GET-to-POST pack narrows the method boundary.
    Load the pack that matches observed behavior;
    do not repeat the short idea seeds as a ceiling.
-9. Read `references/prompts/ssrf-playbook.md` only for deep review, stuck
+9. Read `prompts/ssrf-playbook.md` only for deep review, stuck — resolve with `bbh --print-command`
    analysis, or report writing.
 10. Route instead of duplicating:
    - URL/parser/filter bypasses -> `/bypass`

@@ -40,8 +40,8 @@ complete ceiling.
    discriminator: a primitive that works on one engine and not another is the
    fingerprint, and a missing delay primitive describes the engine rather than
    the vector.
-7. Use `references/prompts/sqli-payloads.md` only after choosing a lane.
-8. Read `references/prompts/sqli-playbook.md` only for deep review, stuck
+7. Use `prompts/sqli-payloads.md` only after choosing a lane — resolve with `bbh --print-command`.
+8. Read `prompts/sqli-playbook.md` only for deep review, stuck
    analysis, or report writing.
 9. Route instead of duplicating:
    - encoding, parser, WAF, or filter mutations -> `/bypass` or `/waf`

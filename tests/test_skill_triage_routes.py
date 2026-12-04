@@ -84,7 +84,7 @@ def test_exact_url_scope_file_is_only_a_host_filter() -> None:
 def test_mandatory_recon_ry_child_route_preserves_exact_host_stop_gate() -> None:
     child = " ".join(text("skills/recon-ry/SKILL.md").split())
     playbook = " ".join(text("prompts/recon-ry-playbook.md").split())
-    assert "Read `references/prompts/recon-ry-playbook.md`" in child
+    assert "Read `prompts/recon-ry-playbook.md`" in child
     assert "host-granular scope file does not enforce scheme, port, or path" in child
     assert "one distinct project per eligible host" in child
     assert "A grant limited to one origin or path does not authorize that active profile" in child

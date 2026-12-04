@@ -118,7 +118,7 @@ bbh agents/bypass_harness.py --target https://target.com/api/v1/order?id=123 \
 
 ## Files
 
-- **Playbook:** `references/prompts/idor-playbook.md`
+- **Playbook:** `prompts/idor-playbook.md` — resolve with `bbh --print-command`
 - **Shared Root:** `$HARNESS_SHARED_BASE/{program}/agent_shared/`
 - **IDOR Findings:** `$HARNESS_SHARED_BASE/{program}/agent_shared/findings/idor/findings.md`
 - **Bypass Artifacts:** `$HARNESS_SHARED_BASE/{program}/agent_shared/findings/bypass/`
@@ -126,8 +126,8 @@ bbh agents/bypass_harness.py --target https://target.com/api/v1/order?id=123 \
 ## Workflow
 
 1. Complete the required preflight reads in shared state order.
-2. Read `references/prompts/access-control-context-pack.md` if the request is broader than direct object references.
-3. Read `references/prompts/idor-playbook.md`.
+2. Read `prompts/access-control-context-pack.md` if the request is broader than direct object references.
+3. Read `prompts/idor-playbook.md`.
 4. Run `agents/bypass_harness.py` in `--type idor` mode for first-pass coverage.
 5. Confirm promising cases manually with baseline captures and multi-account comparison from `/account-management` owned records. For any state-changing owned request, load `skills/access-control/references/idor-postconditions.md` and verify the resulting state; a response code alone is inconclusive.
    Every harness-positive is confirmed by that owned multi-account comparison or recorded `inconclusive` with the exact comparison owed before any finding is written.

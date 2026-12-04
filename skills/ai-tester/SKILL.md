@@ -33,10 +33,10 @@ Before live work, read [AI action boundaries](references/action-boundaries.md)
 and load the shared security-policy owners it names. This skill does not grant
 permission for the actions described by its playbooks.
 
-1. `references/prompts/ai-action-chain-playbook.md`
-2. `references/prompts/ai-trust-map-playbook.md`
-3. `references/prompts/agent-tool-abuse-playbook.md`
-4. `references/prompts/model-redteam-taxonomy-playbook.md`
+1. `prompts/ai-action-chain-playbook.md` — resolve with `bbh --print-command`
+2. `prompts/ai-trust-map-playbook.md`
+3. `prompts/agent-tool-abuse-playbook.md`
+4. `prompts/model-redteam-taxonomy-playbook.md`
 5. Existing program notes, attempts artifacts, object IDs, proxy traces, AI
    logs, lab docs, and owned test-resource details
 

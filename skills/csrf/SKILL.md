@@ -32,7 +32,7 @@ If the token is generated per action or per request, use `/single-request-grabbe
 
 ## Files
 
-- **Playbook:** `references/prompts/csrf-playbook.md`
+- **Playbook:** `prompts/csrf-playbook.md` — resolve with `bbh --print-command`
 - **Origin/Referer Headers:** `skills/headers/references/technique-packs/origin.md`
 - **Live Request Capture:** `skills/single-request-grabber/references/technique-packs/csrf-token.md`
 - **Shared Root:** `$HARNESS_SHARED_BASE/{program}/agent_shared/`
@@ -42,7 +42,7 @@ If the token is generated per action or per request, use `/single-request-grabbe
 ## Workflow
 
 1. Complete the required preflight reads in shared state order.
-2. Read `references/prompts/csrf-playbook.md`.
+2. Read `prompts/csrf-playbook.md`.
 3. If the defense depends on `Origin`, `Referer`, or `Sec-Fetch-*`, load `/headers` origin instead of duplicating header checks here.
 4. If a fresh per-action/per-request token is required, load `/single-request-grabber` before replaying.
 5. Capture authenticated state-changing requests and build the simplest matching cross-site PoC.

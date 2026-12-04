@@ -10,7 +10,7 @@ lists; it does not run fuzzing campaigns.
 
 ## Workflow
 
-1. Read `references/prompts/create-wordlists-playbook.md`.
+1. Read `prompts/create-wordlists-playbook.md` — resolve with `bbh --print-command`.
 2. Resolve the program recon root and existing aggregate files.
 3. Try Ryushe proxy as a best-effort source. If unavailable, report that and
    continue with recon, local proxy, agent proxy, JS, docs, and technology

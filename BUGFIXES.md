@@ -653,3 +653,25 @@ tip (`pullscope: 74 lines, budget 60`), independent of any pending change.
 Observed 2026-12-04 while adding `test_playbook_references_are_skill_relative`;
 `skills/pullscope/` was not touched by that work. Either trim the skill back under
 60 lines or re-ratchet `tests/skill_size_budget.json` deliberately.
+
+## _infer_review_tier downgrades confident findings on substring matches
+
+`agents/manual_hunter.py:_infer_review_tier` substring-matches its `blocked` and
+`vague` word lists against a blob that includes `description` and `review_notes`,
+with no negation handling. Confident findings are therefore downgraded:
+
+```
+DORMANT_ACTIVE        <- "DOM XSS fires on page load with no user interaction at all."
+DORMANT_HYPOTHETICAL  <- "The attacker may read any note on the origin."
+CONFIRMED             <- "DOM XSS fires on page load via autofocus onfocus."
+```
+
+The first matches `"user interaction"` while *denying* that it is needed; the
+second matches the hedge `"may"` while using it as a capability claim. Both are
+strength statements scored as weakness. Observed 2026-12-04 when a lab hunt's
+confirmed DOM XSS was tiered DORMANT_ACTIVE for saying it needs no interaction.
+
+**Impact:** real findings mis-tiered at ingest, which changes review routing.
+Fix direction: match preconditions in the `Attacker needs`/`blocked_reason`
+fields rather than free prose, and require word boundaries plus negation
+awareness for any description-level hedge match.

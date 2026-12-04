@@ -1,14 +1,14 @@
 # JS vendor scripts on scoped origins integration dossier
 
-- **Status:** review-ready
+- **Status:** accepted for `beta` (Ryushe approved commit and merge, 2026-12-03)
 - **Owner:** Claude (for Ryushe)
 - **Branch:** fix/js-vendor-scripts-on-scoped-origin
 - **Base commit:** 8a9ada43 (origin/beta)
 - **Intended integration target:** `beta`
 - **Last updated:** 2026-12-03
 - **Owning feature branch/ref:** fix/js-vendor-scripts-on-scoped-origin
-- **Latest immutable recovery checkpoint:** none yet (first commit carries this dossier)
-- **Feature implementation commit(s):** see branch tip
+- **Latest immutable recovery checkpoint:** 87cae6c6
+- **Feature implementation commit(s):** 87cae6c6
 - **Inspiration / canonical references:** campaign retro (SoundCloud Extole/Statsig
   findings lived in vendor code on in-scope origins); `live-testing-policy`
   `references/boundaries.md` "Third-Party Delivery And Processing".
@@ -64,4 +64,4 @@ vendor hosts themselves out of scope.
 ## Interruption / resume handoff
 
 - **Owning feature branch/ref:** fix/js-vendor-scripts-on-scoped-origin
-- **Exact resume point:** address review findings, then merge into `beta`.
+- **Exact resume point:** merged; dossier removed from `beta` in the merge commit.

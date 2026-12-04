@@ -16,7 +16,7 @@ Start from the program, agent identity, run/session ID, assigned goal, scope/rat
 
 Collect the available original records, keeping provenance and visibility distinct:
 
-- **Intent and execution:** original agent/session transcript, parent assignment and child handoffs, task/job receipt, tool output, and any `SubagentLogger` trace if that runner actually emitted one. A design document claiming all agents log is not evidence this run did.
+- **Intent and execution:** original agent/session transcript, parent assignment and child handoffs, task/job receipt, tool output, and any `SubagentLogger` trace if that runner actually emitted one. A design document claiming all agents log is not evidence this run did. Render a transcript into a cited timeline of calls, stated intent and reasoning, skill loads, and recorded classes versus expected skills with `bbh skills/agent-audit/scripts/run_timeline.py <transcript> --children` (`--recent N` finds runs); it is read-only and redacted, and truncates reasoning unless `--full`. Claude transcripts keep short thinking summaries; omp keeps a per-call intent and thinking.
 - **Target actions:** task-scoped MITM/proxy history or browser evidence for requests and effects; the run's canonical Attempts JSONL for deliberate tests. For discovery, use `agents.attempts.read_attempt_bucket(program, family=<actual-family>, lane=<actual-lane>, root_override=<recorded-shared-root>, where={"run_id": <attempt-run-id>}, limit=<bounded-count>)`; then use `read_attempts(exact_path, ...)` for the known stream. Verify that the selected `resolve_storage(program, family=..., lane=..., root_override=..., create=False).lane_root` matches the run's recorded lane root before interpreting an empty result. An empty query is not proof of no traffic; identify the lane, family, root, ID linkage, and capture coverage first.
 - **Interpretation and outcomes:** linked MapStore facts, sanitized public Leads, Bounty Notes handoffs, Findings/Evidence Report, and cleanup/fixture receipts. The private Hypothesis Ledger is not an audit feed: ordinary `list` is owner/run-private, and its peer/operator review modes have different, explicit purposes. Do not impersonate a run owner or invoke broader review merely to fill an audit gap. Use only a branch the owner deliberately handed off or an independently authorized review purpose under `/hypothesis-ledger`; otherwise mark private continuation **not available to this audit**. Retrieve records through their owning skills/tools; projections and conclusions do not replace originating observations.
 
@@ -39,3 +39,7 @@ Return a concise, sanitized receipt with:
 5. **Disposition:** correction, owner handoff, or no action, with links to the canonical records. The audit itself is read-only. If a durable human handoff is separately authorized afterward, load `/bounty-notes` and save only a sanitized summary there; do not turn that optional follow-up write into a prerequisite for the audit.
 
 Do not call the audit complete until the identified run's available sources have been reconciled and each material gap is explicitly stated. A missing prerequisite is an honest **partial audit**, not fabricated execution evidence.
+
+## Scripts
+
+See the [script index](scripts/README.md) for `run_timeline.py`, the read-only transcript timeline renderer.

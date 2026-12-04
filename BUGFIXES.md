@@ -633,3 +633,15 @@ scratch directory, `program_init.py ledger-repro --lane web --skip-scope` and a
 host's mount) still writes program state into the real shared tree. Fix in Bounty
 Core's resolver (honor the variable when no `root_override` is given) or correct
 the skills to name `--root`; pick one owner.
+
+## JS deep-review packets name Canva as the in-scope owner for every program
+
+**Location:** `agents/js_analyzer.py`, `build_packet` Review Goals ("Keep scope
+boundaries explicit: Canva-owned endpoints can become test targets ...").
+
+**Evidence:** the line is a fixed string, so every program's packet tells review
+workers that "Canva-owned" endpoints are the testable set. Seen while adding the
+vendor-script packet header (fix/js-vendor-scripts-on-scoped-origin, 2026-12-03).
+
+**Impact:** low but misleading scope wording in every non-Canva packet. Fix: say
+"in-scope endpoints" (or the program's scope hosts) instead of a program name.

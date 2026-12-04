@@ -66,8 +66,8 @@ normal `general-security-testing-policy` / `live-testing-policy` chain; load
 `resource-safety-policy` for local artifact processing. For script-run coverage
 judgment, load `/bb-script-rules`. Offline JS review never authorizes a live
 probe: the review workers stay offline even in the default online mode, where
-live validation is a separate stage. Third-party URLs in scoped JS are
-read-only context, not targetable scope.
+live validation is a separate stage. Vendor hosts are never targets, but
+vendor JS an in-scope page runs is in-scope behavior, tested via that page.
 
 Keep the evidence chain `page/flow -> JS URL -> sha256 -> packet/module ->
 behavior -> related request -> next discriminator`. A regex/AST hit, source-map

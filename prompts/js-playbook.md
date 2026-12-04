@@ -343,6 +343,14 @@ Script responsibilities:
 - extract cheap signals: URLs, API paths, params, imports, source maps,
   source/sink keywords, framework/router clues, GraphQL operations, route hints,
   interesting object/request keys, and flow categories
+- analyze off-host scripts an in-scope document executed (an executable
+  `--page` `<script src>`, or an `--input` URL whose `--provenance-input` row
+  shows an in-scope executing document: the frame when recorded, else the
+  page), marked `vendor_on_scoped_origin`. Only public hosts qualify (never
+  loopback, private, link-local or single-label names); the fetch carries no
+  `--header` values, the response must be JavaScript, relative request paths
+  resolve against the executing page, and the host is never a source for
+  source-map or Wayback retrieval
 - split extracted endpoints into in-scope endpoints and external
   integration/reference endpoints when `--target-host` is provided
 - write external integration/reference URLs into the program integration index
@@ -378,7 +386,10 @@ to manually sample a large JS list. Keep discovery and parsing separate:
 
 - Browser/CDP or task-scoped proxy observations are the best evidence for
   actually loaded and lazy chunks. Export observed script URLs and page/flow
-  provenance into the inventory inputs; passive observation does not discover
+  provenance into the inventory inputs, including off-host vendor scripts:
+  tag-manager and loader-injected scripts appear only in this capture, and
+  inventory keeps an off-host script only when a provenance row shows an
+  in-scope executing document ran it. Passive observation does not discover
   dormant routes. Browser interaction follows the normal live-testing policies.
 - For historical candidates, run Waymore in URL-only mode (`-mode U -oU`) on
   the approved domain, then scope-check, deduplicate, and feed selected JS URLs

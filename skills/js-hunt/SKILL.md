@@ -143,7 +143,7 @@ For each selected lead, retain controllability, observed versus inferred edges,
 a hypothesis, missing proof and the next discriminator. In the default mode,
 live validation follows synthesis automatically as a policy-governed stage on
 scoped, owned resources; offline workers never send target requests. Treat
-third-party URLs as context, not automatic scope.
+third-party hosts as context; `vendor_on_scoped_origin` JS is tested via its page.
 
 Output three bounded sections, plus lead dispositions in the default mode:
 

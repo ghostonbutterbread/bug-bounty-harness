@@ -44,6 +44,9 @@ Use `docs/skill-tree-handoff-template.md` in addition to the RAG template when:
   `docs/executable-harness-template.md`; heuristic hits are seeds and misses are
   unknown unless the script can prove closed-world completeness.
 - Keep `SKILL.md` as the trigger and load-order file, not the full textbook.
+- Link the owning AI Policies policy near the top, worded by kind (`**Pair:**`,
+  `**Policy:**`, or `**Next:**`), and register it in `tests/test_skill_hygiene.py`;
+  see `docs/rag-skill-template.md`.
 - Put verbose method in `prompts/{skill}-playbook.md`.
 - Put branch maps in `prompts/{skill}-context-pack.md` or `skills/{skill}/references/`.
 - Put lane-specific depth under `skills/{skill}/references/technique-packs/`.

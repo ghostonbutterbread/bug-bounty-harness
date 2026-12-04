@@ -1,6 +1,6 @@
 ---
 name: bypass
-description: "Use when testing access, parser, encoding, WAF, redirect, LFI, SSRF, IDOR, CORS, SQLi, XSS, RCE, or other bypass techniques against a scoped target."
+description: "Use when testing bypass techniques: parser, encoding, WAF, redirect, path, CORS, or filter tricks."
 ---
 
 # Bypass

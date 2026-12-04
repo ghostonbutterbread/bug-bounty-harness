@@ -124,3 +124,8 @@ High-signal errors are priority routing: relevant specialist skill or Finding Ca
 A completed error characterization has a baseline, safe evidence for each
 material differential, an Error Store event queryable by route or fingerprint,
 and the correct MapStore/Hypothesis/Findings routing decision.
+
+## Related skills
+
+- If an error needs an immediate continue, route, back-off, or stop decision, load `error-triage`.
+- If one URL needs a bounded parser/error probe set, load `error-mapper`.

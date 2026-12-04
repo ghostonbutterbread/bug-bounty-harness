@@ -8,7 +8,6 @@ ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = ROOT / "skills/ai-tester/references/action-boundaries.md"
 DOCUMENTS = (
     "skills/ai-tester/SKILL.md",
-    "skills/ai-action-chain/SKILL.md",
     "skills/agent-tool-abuse/SKILL.md",
     "skills/prompt-injection/SKILL.md",
     "skills/indirect-injection/SKILL.md",

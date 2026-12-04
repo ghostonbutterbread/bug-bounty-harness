@@ -1,6 +1,6 @@
 ---
 name: hunt
-description: Use for the `/hunt` slash entry on a program: explore a current surface through normal browser and task-proxy behavior. Goal-driven runs load `bug-goals`; solo hunting cadence loads `hunter-loop`; multi-agent campaigns load `bunny`.
+description: "Use for the /hunt entry on a program: explore a current surface through normal browser use."
 ---
 # Hunt — Start a Bug Bounty Hunt
 

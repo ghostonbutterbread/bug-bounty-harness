@@ -1,12 +1,15 @@
 ---
 name: pwnfox
-description: "Use when inspecting proxy traffic from PwnFox-profiled browser sessions, filtering Caido/Burp/proxy history by X-PwnFox-Color, or interpreting user phrases like 'Red session' as a distinct browser/auth/profile lane."
+description: "Use when filtering proxy history by PwnFox color, or a user names a colored session like 'Red'."
 ---
 
 # PwnFox Profile Headers
 
 Use this when a request/proxy task mentions PwnFox, colored sessions, browser
 profiles, tab sessions, or a user phrase such as "look at the Red session".
+
+**Pair:** load `proxy-routing-policy` with this skill; it owns which proxy
+carries agent traffic and how source and replay evidence are labelled.
 
 PwnFox adds a request header that identifies the browser profile color:
 

@@ -391,3 +391,24 @@ def test_documented_commands_use_only_supported_options() -> None:
     for line in commands:
         used = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", line.split("append_attempt.py", 1)[1]))
         assert used and used <= supported, (line, used - supported)
+
+
+def test_receipt_routes_blocked_and_signal_outcomes_to_the_next_skill(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    blocked = {**ATTEMPT, "outcome": "blocked by WAF (403)"}
+    signal = {**ATTEMPT, "payload_family": "svg-onload", "outcome": "executed in owned browser"}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps([blocked, signal, blocked]))
+
+    assert result.returncode == 0, result.stderr
+    hints = json.loads(result.stdout)["next"]
+    assert len(hints) == 2
+    assert hints[0].startswith("blocked:") and "blocker-first-analysis" in hints[0] and "waf-live-policy" in hints[0]
+    assert hints[1].startswith("signal:") and "impact-escalation" in hints[1]
+
+
+def test_neutral_outcome_carries_no_routing_hint(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps(ATTEMPT))
+
+    assert result.returncode == 0, result.stderr
+    assert "next" not in json.loads(result.stdout)

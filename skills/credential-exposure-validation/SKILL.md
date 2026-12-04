@@ -1,11 +1,14 @@
 ---
 name: credential-exposure-validation
-description: Use when in-scope artifacts expose login credentials or a portal needs a bounded default-admin credential check.
+description: "Use when in-scope artifacts expose login credentials, or a portal needs a capped default-login test."
 ---
 
 # Credential Exposure Validation
 
 Use when an in-scope URL, page source, JavaScript bundle, source map, configuration artifact, or target documentation exposes a complete login username/password pair. Also trigger immediately when mapping reaches an in-scope admin, claim, portal, or other privileged login panel.
+
+**Pair:** load `information-disclosure-policy` with this skill; it owns
+restricted proof and when to stop expanding access.
 
 This skill validates target-disclosed credentials and runs a capped default-admin credential campaign on discovered privileged panels. It does **not** enumerate users, permute unbounded passwords, spray an account list, or stuff third-party credential sets.
 

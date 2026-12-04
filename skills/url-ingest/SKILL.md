@@ -1,6 +1,6 @@
 ---
 name: url-ingest
-description: Use when importing, indexing, filtering, queueing, checking, or marking recon URLs in the SQLite-backed per-lane URL review tracker.
+description: "Use to import, filter, queue, or mark recon URLs in the per-lane URL review index."
 ---
 
 # URL Ingest
@@ -9,6 +9,9 @@ URL Ingest is the durable URL/parameter review index, queue, and per-lane
 tested-state system. It is how agents answer "has this URL or parameter already
 been looked at?" It is not the canonical recon aggregate writer and it is not
 the notes layer.
+
+**Pair:** `recon-corpus-write-policy` owns how new recon reaches this index
+(Recon Bus); load it when persisting recon output.
 
 Use it for:
 
@@ -32,7 +35,8 @@ Use `/map-store` for technical observations learned from a URL. Use
 2. Promote reusable recon output through recon-bus when it should update
    canonical aggregate stores.
 3. Ingest large URL sets into URL Ingest when agents need review queues,
-   filtering, or tested/untested state.
+   filtering, or tested/untested state. A dataset too large for one agent to
+   read goes through `/huge-ingest` first.
 4. Query `brief`, `next`, `status`, `params`, or `history` before testing.
 5. After testing, `mark` URL/parameter coverage with agent, skill, family,
    technique, notes, and evidence path.

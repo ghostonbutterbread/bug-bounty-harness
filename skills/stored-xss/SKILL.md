@@ -1,6 +1,6 @@
 ---
 name: stored-xss
-description: Use when attacker-controlled input is saved and rendered later in a profile, comment, title, notification, admin view, export, email, feed, upload metadata, or other stored render surface.
+description: "Use when input is saved and shown later (profile, comment, admin view, export, email): stored XSS."
 ---
 
 # Stored XSS

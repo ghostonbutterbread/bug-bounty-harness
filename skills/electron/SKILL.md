@@ -1,10 +1,13 @@
 ---
 name: electron
-description: Use when running beta Electron Team profiles against a local Electron app, extracted app.asar, or desktop application source, including Electron config, preload bridge, IPC, custom protocol, and research-note-assisted prompt preparation.
+description: "Use to run Electron team profiles against a local Electron app, app.asar, or desktop app source."
 ---
 # Electron
 
 Run beta Electron Team profiles through the normal BaseTeam storage, review, and ledger flow.
+
+**Pair:** load `electron-live-testing-policy` with this skill for live-action
+approvals, and `desktop-mobile-amplifier-policy` before calling a finding reportable.
 
 ## Invocation
 

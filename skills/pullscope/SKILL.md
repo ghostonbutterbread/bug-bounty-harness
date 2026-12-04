@@ -6,6 +6,9 @@ description: Use when pulling scope or recording target duplicate risk.
 
 Fetches and parses scope from HackerOne, Bugcrowd and Intigriti.
 
+**Pair:** load `program-testing-policy` with this skill; it owns scope
+freshness and program rules.
+
 **Agent rule:** before starting work on a program, run
 `bbh agents/scope_puller.py <program> --if-older-than 7`. It pulls only when the saved
 scope is 7+ days old; a failed refresh keeps the saved scope, warns and exits 0 (no retry for 24 h).

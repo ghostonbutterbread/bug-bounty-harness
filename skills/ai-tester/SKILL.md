@@ -1,6 +1,6 @@
 ---
 name: ai-tester
-description: "Test AI features for prompt injection, tool abuse, model-mediated IDOR, scanner SSRF, output sinks, and action-boundary failures."
+description: "Use when testing an AI feature: prompt injection, tool abuse, model-mediated IDOR/SSRF, AI output."
 ---
 # AI Tester
 
@@ -8,8 +8,8 @@ Use when an AI feature can read attacker-controlled content and may perform or
 prepare actions: fetch, scan, search, edit, export, share, invite, message, call
 APIs, fill tool arguments, or touch cross-user/org objects.
 
-`/ai-tester` is the user-facing name for the AI action-chain methodology. The
-older `/ai-action-chain` command remains a compatibility alias.
+`/ai-tester` is the user-facing name for the AI action-chain methodology; it
+replaces the retired `/ai-action-chain` alias.
 
 This skill coordinates `/ai-trust-map`, `/model-redteam-taxonomy`,
 `/prompt-injection`, `/agent-tool-abuse`, `/idor`, `/access-control`,
@@ -176,3 +176,7 @@ Record:
 - durable observations written or proposed
 - killed hypotheses and why
 - cleanup
+
+For JavaScript evidence, ask `/js` for AI routes, tool/function names, object
+ID fields, share/invite/export and fetch endpoints, and client sinks that
+consume AI JSON, Markdown, HTML, URLs, or generated tool arguments.

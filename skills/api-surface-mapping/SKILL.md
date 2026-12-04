@@ -1,6 +1,6 @@
 ---
 name: api-surface-mapping
-description: "Use when mapping, comparing, or systematically testing an API surface. Build reconciled operation context and route concrete contracts or discrepancies to their owning skills."
+description: "Use when mapping, comparing, or systematically testing an API surface and its operations."
 ---
 
 # API Surface Mapping

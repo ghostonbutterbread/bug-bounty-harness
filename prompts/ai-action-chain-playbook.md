@@ -6,8 +6,7 @@ AI-mediated capability evidence is not permission to act.
 
 Use this playbook when the bug bounty question is not just "can the model be jailbroken?" but "can attacker-controlled context make the AI cross a real app boundary?"
 
-Use `/ai-tester` as the user-facing command. `/ai-action-chain` remains a
-compatibility name for this same methodology.
+Use `/ai-tester` as the command; the `/ai-action-chain` alias is retired.
 
 The loop is evidence-driven. Every pass should map, notice signals, keep a short hypothesis queue, choose the smallest next proof, verify with observable evidence, classify the result, and adapt.
 

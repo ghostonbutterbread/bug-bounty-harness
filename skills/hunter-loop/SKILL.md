@@ -1,6 +1,6 @@
 ---
 name: hunter-loop
-description: "Use when orchestrating a goal-driven bounty-hunter loop that maps an app, maintains target memory, and dispatches scoped specialist agents."
+description: "Use to run one goal-driven hunter that maps an app, keeps memory, and dispatches specialists."
 ---
 
 # Hunter Loop
@@ -8,6 +8,9 @@ description: "Use when orchestrating a goal-driven bounty-hunter loop that maps 
 Use this when Ryushe wants the agent to behave like a bounty hunter instead of
 a scanner: map one app slice, interact with it, learn from each response, then
 send focused specialists only when the app surface justifies it.
+
+**Pair:** load `hunt-orchestration-policy` with this skill; it owns the
+solo-or-sidecar choice and the packet and result contracts.
 
 Hunter Loop is the parent orchestration skill. It does not replace `/xss`,
 `/access-control`, `/idor`, `/jwt-auth`, `/ato`, `/payment-testing`,

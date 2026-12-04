@@ -101,14 +101,12 @@ HARNESS_SHARED_BASE=/custom/shared ./setup.sh --config
 | **recon-ry** | `/recon-ry {program}` | `prompts/recon-ry-playbook.md` |
 | **focused-recon** | `/focused-recon {program} [--host host] [--top N]` | `prompts/focused-recon-playbook.md` |
 | **csrf** | `/csrf {program}` | `skills/csrf/SKILL.md` |
-| **mental-map** | `/mental-map {program}` | `prompts/mental-map-playbook.md` |
 | **caido** | `/caido {mcp-url-or-host?}` | `skills/caido/SKILL.md` |
 | **proxy-curl** | `/proxy-curl {raw-request-file}` | `prompts/proxy-curl-playbook.md` |
 | **analyze-endpoint** | `/analyze-endpoint {program} {raw-request-file}` | `prompts/analyze-endpoint-playbook.md` |
 | **api-surface-mapping** | `/api-surface-mapping {program} [--focus inventory|cross-implementation|cross-surface|contract-behavior]` | `skills/api-surface-mapping/SKILL.md` |
 | **request-exploration** | `/request-exploration {program} {request-context}` | `skills/request-exploration/SKILL.md` |
 | **form-submission-testing** | `/form-submission-testing {program} {owned-form-flow}` | `skills/form-submission-testing/SKILL.md`; valid baseline and conditional-form state before authorized variation |
-| **intelligent-fuzzing** | `/intelligent-fuzzing {program} {endpoint-or-surface}` | `skills/intelligent-fuzzing/SKILL.md` |
 | **pwnfox** | `/pwnfox {color}` | `skills/pwnfox/SKILL.md` |
 | **agent-proxy** | `/agent-proxy` | `skills/agent-proxy/SKILL.md` |
 | **pi-cordinator** | `/pi-cordinator` (only on explicit operator request to contact a peer) | `skills/pi-cordinator/SKILL.md` |
@@ -149,7 +147,6 @@ HARNESS_SHARED_BASE=/custom/shared ./setup.sh --config
 | **ai-trust-map** | `/ai-trust-map {program} {target_url-or-feature}` | `prompts/ai-trust-map-playbook.md` |
 | **indirect-injection** | `/indirect-injection {program} {target_url-or-surface}` | `prompts/indirect-injection-playbook.md` |
 | **ai-tester** | `/ai-tester {program-or-lab} {target_url-or-feature} --goal {boundary}` | `prompts/ai-action-chain-playbook.md` |
-| **ai-action-chain** | `/ai-action-chain {program-or-lab} {target_url-or-feature} --goal {boundary}` | compatibility alias for `ai-tester` |
 | **agent-tool-abuse** | `/agent-tool-abuse {program} {target_url-or-flow}` | `prompts/agent-tool-abuse-playbook.md` |
 | **model-redteam-taxonomy** | `/model-redteam-taxonomy {program-or-lab} {model-or-feature}` | `prompts/model-redteam-taxonomy-playbook.md` |
 | **liberate-fren** | `/liberate-fren {lab-or-provider} {model}` | `prompts/liberate-fren-playbook.md` |
@@ -214,12 +211,10 @@ HARNESS_SHARED_BASE=/custom/shared ./setup.sh --config
 /focused-recon canva --top 20
 /focused-recon canva --host labs.canva.tech
 /csrf superdrug
-/mental-map superdrug
 /caido 192.168.0.135
 /proxy-curl /tmp/request.raw
 /analyze-endpoint canva /tmp/request.raw --pwnfox-color green
 /request-exploration canva checkout-update-request
-/intelligent-fuzzing canva https://www.canva.com/api/example
 /pwnfox red
 /agent-proxy
 /ryushe-proxy

@@ -1,6 +1,6 @@
 ---
 name: reflected-xss
-description: Use when attacker-controlled input appears in the immediate HTTP response or browser-rendered page and needs reflected XSS context classification, payload selection, mutation, and browser verification.
+description: "Use when input appears in the immediate response or rendered page: reflected XSS context and proof."
 ---
 
 # Reflected XSS

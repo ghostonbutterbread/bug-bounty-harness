@@ -9,6 +9,9 @@ Use when a hunt needs reusable owned-account context: account aliases, user IDs,
 roles, PwnFox colors, workspace IDs, document/design IDs, upload IDs, order IDs,
 or other object handles tied to Ryushe/Ghost-controlled accounts.
 
+**Pair:** load `account-testing-policy` with this skill; it owns account
+selection, owned mutation, and cleanup rules.
+
 This skill stores identifiers only. Never store passwords, cookies, bearer
 tokens, reset links, API keys, recovery codes, private request bodies, or other
 secret material.
@@ -164,6 +167,8 @@ Caido color filter template: req.raw.cont:"X-PwnFox-Color" AND req.raw.cont:"{co
 ## Lifecycle migration
 
 When an agent observes the recognized legacy lifecycle value `live` in the selected program inventory, it should run `migrate-lifecycle {program}` before continuing account work. The command rewrites only `live` to canonical `active`, is idempotent, and reports aliases changed without exposing credentials. Use `--dry-run` when the agent needs to report the intended change before writing. Unknown lifecycle values remain unchanged and must be handled explicitly rather than guessed.
+Removing an account from a shared design, team, folder, or resource is not
+account deletion: keep lifecycle `active` unless the account itself is deleted.
 
 ## CLI
 

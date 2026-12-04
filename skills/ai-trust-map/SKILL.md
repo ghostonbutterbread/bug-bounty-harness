@@ -1,6 +1,6 @@
 ---
 name: ai-trust-map
-description: "Map AI feature inputs, tools, memory, output sinks, and trust boundaries before prompt-injection testing."
+description: "Use to map an AI feature's inputs, tools, memory, and sinks before prompt-injection testing."
 ---
 # AI Trust Map
 

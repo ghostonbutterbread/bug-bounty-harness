@@ -1,6 +1,6 @@
 ---
 name: focused-recon
-description: "Map high-signal recon artifacts into ranked hosts, GF-style queues, target packets, and bounded child-lane handoffs."
+description: "Use to turn high-signal recon artifacts into ranked hosts, target packets, and child-lane handoffs."
 ---
 
 # Focused Recon
@@ -10,7 +10,7 @@ history, or JavaScript inventory when the goal is to turn large URL lists into
 small, explainable target maps and next-lane packets.
 
 This skill does not replace `/recon-ry`, `/js`, `/parameter-mining`,
-`/live-map`, `/hunter-loop`, `/intelligent-fuzzing`, `/403`, or `/bypass`.
+`/live-map`, `/hunter-loop`, `/fuzz`, `/403`, or `/bypass`.
 It selects and organizes the next useful work, and performs the one-request
 checks that need no lane owner's technique.
 

@@ -1,6 +1,6 @@
 ---
 name: ssrf-impact-escalation
-description: "Use after SSRF is confirmed, as a finding or a primitive, to turn internal reach, reads, and actions into verified impact."
+description: "Use after SSRF is confirmed, to turn internal reach, reads, and actions into proven impact."
 ---
 
 # SSRF Impact Escalation

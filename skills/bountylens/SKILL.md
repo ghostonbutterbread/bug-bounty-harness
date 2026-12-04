@@ -1,6 +1,6 @@
 ---
 name: bountylens
-description: "Use BountyLens only for scope verification, target discovery, and program stats without per-agent MCP config."
+description: "Use BountyLens for scope verification, target discovery, and program stats."
 ---
 
 # BountyLens
@@ -27,7 +27,7 @@ Canonical local knowledge routes:
 - `/bounty-notes` stores timeline entries, hypotheses, handoffs, FAQs, and
   human-readable investigation narrative.
 - `/js` owns JavaScript endpoint, source/sink, source map, and JS-derived wordlist knowledge.
-- `/mental-map` owns application flow mapping, proxy-derived route grouping, and sequence/context notes.
+- `/live-map` owns application flow mapping, proxy-derived route grouping, and runtime flow records.
 - Target directories under `~/Shared/bounty_recon/{program}/` and `~/Shared/bounty/{program}/` hold durable evidence, reports, ledgers, and agent outputs.
 
 Token source:
@@ -70,7 +70,7 @@ BOUNTYLENS_URL=https://bountylens.com
    bbh skills/bountylens/scripts/bountylens_api.py GET /watchlist
    bbh skills/bountylens/scripts/bountylens_api.py GET /stats
    ```
-3. Before using BountyLens data in a hunt, resolve local context first through `/bounty-storage`, `/map-store`, and the relevant lane skill such as `/js` or `/mental-map`.
+3. Before using BountyLens data in a hunt, resolve local context first through `/bounty-storage`, `/map-store`, and the relevant lane skill such as `/js` or `/live-map`.
 4. Report back with local ledger/report/map paths first. If BountyLens supplied scope, discovery, or stat context, include only the relevant non-secret program/scope/stat details. Do not include the API token or raw auth headers.
 
 ## Useful Endpoints
@@ -127,7 +127,7 @@ The process expects `BOUNTYLENS_API_KEY` and optionally `BOUNTYLENS_URL` in its 
 ## Stop Conditions
 
 - `BOUNTYLENS_API_KEY` is missing from the environment and `~/.env`.
-- The task needs hunt knowledge, mapped endpoints, tested endpoint state, findings, report drafts, notes, or agent memory. Use local files, `/bounty-storage`, `/map-store`, `/js`, `/mental-map`, or the relevant local lane skill instead.
+- The task needs hunt knowledge, mapped endpoints, tested endpoint state, findings, report drafts, notes, or agent memory. Use local files, `/bounty-storage`, `/map-store`, `/js`, `/live-map`, or the relevant local lane skill instead.
 - An agent is about to write a new finding or report only to BountyLens without first recording it in the local Ghost ledger/report pipeline.
 - A normal hunt workflow is about to use BountyLens instead of local files as the source of truth.
 - A BountyLens write was not explicitly requested by Ryushe as a BountyLens-specific operation.

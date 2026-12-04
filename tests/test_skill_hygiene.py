@@ -75,7 +75,7 @@ def test_backticked_skill_references_resolve():
         "social-integration-policy", "public-forums", "safe-fetch",
         "proxy-routing-policy", "surface-expansion", "policy-authoring",
         # installed from other sources
-        "bunny-report-and-triage", "hoster-ssh", "script-manager", "account-manager",
+        "bunny-report-and-triage", "hoster-ssh", "script-manager",
         "agent-network", "web-data-source-analysis", "mail", "bitwarden",
     }
     dangling: dict[str, set[str]] = {}
@@ -172,3 +172,68 @@ def test_no_two_skills_share_a_near_identical_trigger():
                 collisions.append(f"{a} / {b}: jaccard {j:.2f}")
     assert not collisions, (
         "descriptions too similar to select between:\n  " + "\n  ".join(collisions))
+
+
+# Each technique skill names the policy that owns its boundaries near the top,
+# so loading either half of a pair reaches the other. The AI Policies lint
+# checks the policy-to-technique direction.
+TECHNIQUE_POLICY_PAIRS = {
+    "payment-testing": ["payment-testing-policy"],
+    "waf": ["waf-live-policy"],
+    "idor": ["idor-live-policy"],
+    "access-control": ["idor-live-policy"],
+    "electron": ["electron-live-testing-policy", "desktop-mobile-amplifier-policy"],
+    "android-adb": ["desktop-mobile-amplifier-policy"],
+    "race": ["race-live-policy"],
+    **{name: ["injection-testing-policy"] for name in ("xss", "sqli", "ssrf", "lfi", "ssti", "rce")},
+    "account-management": ["account-testing-policy"],
+    "account-registry": ["account-testing-policy"],
+    "credential-exposure-validation": ["information-disclosure-policy"],
+    "chromium-test": ["browser-session-policy"],
+    "live-map": ["browser-session-policy"],
+    "agent-proxy": ["proxy-routing-policy"],
+    "pwnfox": ["proxy-routing-policy"],
+    "caido": ["proxy-routing-policy"],
+    "403": ["http-status-live-policy"],
+    "mullvad": ["captcha-policy"],
+    "nebula-browser-lane": ["captcha-policy"],
+    "chromium-handoff": ["captcha-policy"],
+    "bunny": ["hunt-orchestration-policy"],
+    "hunter-loop": ["hunt-orchestration-policy"],
+    "pullscope": ["program-testing-policy"],
+    "temporary-email": ["email-access-policy"],
+    "public-artifacts": ["public-forums"],
+    "url-ingest": ["recon-corpus-write-policy"],
+    "business-logic": ["business-logic-modeling"],
+    "vulnerability-patch-research": ["technology-research"],
+    "agent-audit": ["attempt-recording-policy"],
+}
+PAIR_OPENING_LINES = 40
+
+
+def test_technique_skills_name_their_policy_in_the_opening():
+    missing = []
+    for skill, policies in sorted(TECHNIQUE_POLICY_PAIRS.items()):
+        path = SKILLS / skill / "SKILL.md"
+        assert path.is_file(), f"paired technique skill is gone: {skill}"
+        opening = "\n".join(path.read_text(encoding="utf-8").splitlines()[:PAIR_OPENING_LINES])
+        for policy in policies:
+            if not re.search(rf"`/?{re.escape(policy)}`", opening):
+                missing.append(f"{skill} -> {policy}")
+    assert not missing, (
+        f"technique skill does not name its policy in its first {PAIR_OPENING_LINES} lines:\n  "
+        + "\n  ".join(missing))
+
+
+DESCRIPTION_MAX_CHARS = 120  # omp shows <=100 verbatim; policy-authoring caps at 120
+
+
+def test_descriptions_fit_the_discovery_limit():
+    """omp rewrites a description over 100 characters; Claude drops long ones first."""
+    long = []
+    for p in SKILL_FILES:
+        description = " ".join(frontmatter(p.read_text(encoding="utf-8")).get("description", "").split())
+        if len(description) > DESCRIPTION_MAX_CHARS:
+            long.append(f"{p.parent.name}: {len(description)} characters")
+    assert not long, (
+        f"descriptions over {DESCRIPTION_MAX_CHARS} characters (aim for 100):\n  " + "\n  ".join(long))

@@ -1,6 +1,6 @@
 ---
 name: hunter-memory
-description: "Use when agents need an observe-learn-adapt memory loop during mapping, web testing, manual hunting, child-agent handoffs, or BBH team runs."
+description: "Use for an observe-learn-adapt memory loop during mapping, testing, or child-agent handoffs."
 ---
 
 # Hunter Memory

@@ -1,6 +1,6 @@
 ---
 name: analyze-endpoint
-description: "Analyze a proxy-observed endpoint into reusable request contracts, parameter dictionaries, sanitized replay templates, and fuzzing handoffs."
+description: "Use to turn a proxy-observed endpoint into a request contract, param list, and replay template."
 ---
 
 # Analyze Endpoint
@@ -67,7 +67,7 @@ Keep this skill's canonical contract shape either way.
 - API-wide inventory, cross-client/cross-surface comparison, or operation-context mapping -> `api-surface-mapping`; this skill remains the canonical selected-operation contract writer
 - Replay exact shape -> `proxy-curl` or a fresh-auth local replay from `replay.md`
 - Mutate known request fields -> `request-exploration`
-- Discover hidden fields/params -> `intelligent-fuzzing`
+- Discover hidden fields/params -> `fuzz` (stack-informed discovery)
 - Object/user/tenant binding -> `access-control` or `idor`
 - Header trust or auth/context headers -> `headers`
 - CSRF-sensitive state change -> `csrf`

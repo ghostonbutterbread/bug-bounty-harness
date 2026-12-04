@@ -1,6 +1,6 @@
 ---
 name: retard_collaboration
-description: Use when the user asks for Retard mode, retard collaboration, creative multi-agent bug bounty brainstorming, or attack-chain generation from existing zero_day_team findings and wants lateral ideas, filtered concepts, or synthesized exploit chains.
+description: "Use when asked for Retard mode: multi-agent brainstorming of attack chains from existing findings."
 ---
 # Retard Collaboration — Creative Multi-Agent Brainstorming
 

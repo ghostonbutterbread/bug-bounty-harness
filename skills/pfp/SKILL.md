@@ -1,6 +1,6 @@
 ---
 name: pfp
-description: "Route profile-picture, avatar, and image-profile workflows into focused upload, SSRF, XSS, IDOR, WAF, race, and storage testing lanes."
+description: "Use for profile-picture and avatar workflows: upload, SSRF, XSS, IDOR, race, and storage lanes."
 ---
 
 # Profile Picture Testing

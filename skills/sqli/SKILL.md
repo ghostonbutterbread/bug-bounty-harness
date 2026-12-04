@@ -1,6 +1,6 @@
 ---
 name: sqli
-description: "Use when testing SQL injection, SQLi, database query injection, parameter tampering against SQL-backed endpoints, error-based injection, boolean/time-based injection, or stacked query behavior."
+description: "Use when testing SQL injection: error, boolean, time, OAST, stacked, or second-order behavior."
 ---
 
 # SQL Injection Testing
@@ -8,6 +8,9 @@ description: "Use when testing SQL injection, SQLi, database query injection, pa
 Use for SQL injection: attacker-controlled input that may change SQL query
 structure, query logic, result shape, database errors, timing, OAST behavior, or
 stored second-order query behavior.
+
+**Pair:** load `injection-testing-policy` with this skill; it owns the
+mutation method and when a vector counts as closed.
 
 This is a RAG-style skill. Load a small "where to look" reference first, then a
 small PortSwigger-derived "what to try" seed reference once a likely SQL-backed

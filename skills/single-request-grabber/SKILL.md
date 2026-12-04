@@ -1,6 +1,6 @@
 ---
 name: single-request-grabber
-description: "Capture one live owned-session request through proxy or browser, then perform a bounded modify/replay test for CSRF, access-control, header, or request-shape validation."
+description: "Use to capture one owned-session request, then modify and replay it for CSRF, access, or headers."
 ---
 
 # Single Request Grabber

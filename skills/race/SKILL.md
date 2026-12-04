@@ -1,10 +1,13 @@
 ---
 name: race
-description: Use when testing race conditions, concurrent workflow flaws, double-submit bugs, parallel requests, locking issues, time-of-check/time-of-use behavior, or state consistency under load.
+description: "Use when testing race conditions: double-submit, parallel requests, locking, TOCTOU, state drift."
 ---
 # Race Condition Testing
 
 Test for race conditions, state desynchronization, and concurrent workflow flaws.
+
+**Pair:** load `race-live-policy` with this skill; it owns the 35-request cap,
+approvals, and stop rules.
 
 ## Required Preflight
 

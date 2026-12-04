@@ -1,6 +1,6 @@
 ---
 name: csrf
-description: Use when testing Cross-Site Request Forgery, CSRF, anti-CSRF token validation, SameSite bypasses, Origin or Referer enforcement, state-changing requests, or browser-driven unauthorized actions.
+description: "Use when testing CSRF: token validation, SameSite, Origin/Referer checks, state-changing requests."
 ---
 # CSRF Testing
 

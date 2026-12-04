@@ -7,6 +7,9 @@ description: "Maintain canonical non-secret account registries, migrations, and 
 
 Use when consolidating, moving, validating, or consuming reusable owned-account metadata across bounty programs. This complements `account-management`, which owns account/resource content and auth handoff.
 
+**Pair:** load `account-testing-policy` with this skill; it owns account
+selection, owned mutation, and cleanup rules.
+
 ## Canonical location
 
 Resolve the canonical non-secret inventory with `account-management` and

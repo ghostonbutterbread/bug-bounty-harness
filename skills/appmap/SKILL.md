@@ -1,6 +1,6 @@
 ---
 name: appmap
-description: Use when mapping a local application source tree or extracted binary source with /appmap to produce static AppMap artifacts and generated brainstorm specs before handing execution to zero_day_team or apk_team.
+description: "Use with /appmap to map a local source tree or extracted binary into static AppMap artifacts."
 ---
 # AppMap
 

@@ -1,6 +1,6 @@
 ---
 name: agent-tool-abuse
-description: "Test whether AI tools, APIs, browser actions, edits, publishes, messages, or workflow calls can be induced outside user intent."
+description: "Use to test whether AI tools, actions, edits, messages, or API calls can be induced against intent."
 ---
 # Agent Tool Abuse
 

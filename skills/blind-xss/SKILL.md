@@ -1,6 +1,6 @@
 ---
 name: blind-xss
-description: Use when the plausible consumer of an input is a human or system the agent cannot observe - support tickets, moderation queues, grant/partner applications, staff dashboards, log viewers, or any stored field with unaccountable render points. Load as a lane from the xss router. Owns callback collection, correlation, capture boundaries, and deferred (Pending-OOB) lifecycle for blind XSS.
+description: "Use when stored input renders where you can't see it (support, moderation, staff tools): blind XSS."
 ---
 
 # Blind XSS Lane

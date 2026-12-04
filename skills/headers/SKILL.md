@@ -1,6 +1,6 @@
 ---
 name: headers
-description: "Route security testing for HTTP header trust, origin validation, proxy context, route overrides, host routing, method overrides, content negotiation, and auth-header precedence."
+description: "Use for HTTP header trust testing: origin, host routing, proxy context, overrides, auth headers."
 ---
 
 # Headers

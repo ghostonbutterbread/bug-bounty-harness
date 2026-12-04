@@ -1,6 +1,6 @@
 ---
 name: docs
-description: Use when a bug bounty agent needs to retrieve, create, or update concise program-specific documentation linked to MapStore, such as SDK integrations, provider models, authorization objects, callback flows, or architecture.
+description: "Use to read or write concise program docs linked to MapStore: SDKs, providers, auth objects, flows."
 ---
 
 # Program Docs

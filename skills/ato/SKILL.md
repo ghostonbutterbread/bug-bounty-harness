@@ -1,6 +1,6 @@
 ---
 name: ato
-description: "Route account takeover testing across signup, recovery, SSO/OAuth, account linking, MFA, email change, sessions, invites, and identity-binding flows."
+description: "Use for account takeover testing: signup, recovery, SSO/OAuth, linking, MFA, email change, sessions."
 ---
 
 # Account Takeover

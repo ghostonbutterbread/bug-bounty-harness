@@ -1,6 +1,6 @@
 ---
 name: request-exploration
-description: "Systematic live request mutation: flip booleans, field ops, headers, content-type, parser differentials, replay vs intercept, null/empty testing. Inherits live-testing-policy scope/rate/ownership rules."
+description: "Use to mutate a live request systematically: booleans, fields, headers, content-type, parsers."
 ---
 
 # Request Exploration

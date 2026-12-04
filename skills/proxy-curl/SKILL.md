@@ -1,6 +1,6 @@
 ---
 name: proxy-curl
-description: "Convert a saved raw proxy request into an auth-preserving curl replay while keeping method, URL, header order, cookies, content type, and body shape intact."
+description: "Use to turn a saved raw proxy request into an auth-preserving curl replay with its exact shape."
 ---
 
 # Proxy Curl

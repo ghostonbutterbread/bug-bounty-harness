@@ -1,6 +1,6 @@
 ---
 name: error-mapper
-description: "Use when mapping parser, validation, SQL-like, template-like, path, and encoding error behavior for one URL or small route cluster with comparison probes at the program rate."
+description: "Use to map how one URL's params, paths, or headers react to parser and error characters."
 ---
 
 # Error Mapper
@@ -64,3 +64,8 @@ Keep evidence compact: baseline status/length, changed status/length, visible
 error class, response-shape delta, and the exact parameter/header/path segment
 tested. Do not store secrets, cookies, tokens, private headers, or full raw
 responses containing sensitive material.
+
+## Related skills
+
+- If a response needs a continue, route, back-off, or stop decision, load `error-triage`.
+- To record a differential as a queryable error fingerprint, load `error-intelligence`.

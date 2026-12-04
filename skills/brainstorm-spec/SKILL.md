@@ -1,6 +1,6 @@
 ---
 name: brainstorm-spec
-description: Use when creating, editing, summarizing, or importing a target-lane brainstorm spec with /brainstorm-spec so zero_day_team, apk_team, and future harness modules can consume hypothesis-driven dynamic agents.
+description: "Use with /brainstorm-spec to create, edit, or import a target-lane brainstorm spec for team modules."
 ---
 # Brainstorm Spec
 

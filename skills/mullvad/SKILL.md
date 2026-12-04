@@ -1,6 +1,6 @@
 ---
 name: mullvad
-description: "Check VPN egress, rotate exits for edge challenges or IP blocks, and preserve the active manager safely."
+description: "Use to check VPN egress or rotate exits for edge challenges or IP blocks."
 ---
 
 # Mullvad egress

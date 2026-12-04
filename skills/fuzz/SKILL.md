@@ -1,6 +1,6 @@
 ---
 name: fuzz
-description: Use when discovering hidden endpoints, parameters, files, routes, directories, request fields, or undocumented application surface through fuzzing.
+description: "Use when discovering hidden endpoints, params, files, routes, or fields by fuzzing or wordlists."
 ---
 # Web Fuzzing
 
@@ -54,7 +54,7 @@ ffuf -u https://target.com/FUZZ \
 
 For multi-list or target-tailored campaigns, load `/use-wordlists` first. It
 owns temporary wordlist composition, fuzz history, Telegram progress updates,
-and URL-ingest handoff.
+and URL-ingest handoff. To build a target-specific pack, load `/create-wordlists`.
 
 ## Depth Policy
 
@@ -79,6 +79,10 @@ state-changing spam, or testing outside scope.
 | `extensions` | Static file or backup exposure is likely | `.bak`, `.old`, config, env, and source artifacts |
 | `params` | Interesting endpoints exist already | Hidden parameters and debug switches |
 | `vhost` | Shared infrastructure or wildcard hosting is suspected | Alternate virtual hosts and shadow apps |
+
+For `params` on a known endpoint, derive candidates from the stack, naming
+conventions, and app vocabulary first: read `references/stack-informed-discovery.md`,
+then hand each discovered parameter to `/request-exploration`.
 
 ## Primary Commands
 

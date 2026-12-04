@@ -1,6 +1,6 @@
 ---
 name: xss
-description: Use when testing Cross-Site Scripting or routing XSS work into reflected, stored, DOM, or blind lanes. Load this first for XSS triage, then load reflected-xss, stored-xss, dom-xss, or blind-xss based on where attacker-controlled input lands.
+description: "Use first for any XSS testing; routes to the reflected, stored, DOM, or blind XSS lane."
 ---
 
 # XSS Router
@@ -10,6 +10,9 @@ matching lane as the path becomes clear. Explore context-matched parser and
 sanitizer differentials while keeping impact, ownership, rate, cleanup, and
 human-visible effects within the inherited live-testing boundary. A blocked
 payload is evidence about a boundary, not a verdict on a plausible XSS path.
+
+**Pair:** load `injection-testing-policy` with this skill; it owns the
+mutation method and when a vector counts as closed.
 
 ## Entry and lane selection
 

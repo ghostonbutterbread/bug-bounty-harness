@@ -79,7 +79,10 @@ stored `attempt_id`, `run_id`, and `path`. To record every attempt sent in one
 turn with a single call, pass a JSON array of objects instead: each is checked
 before any is written (one bad entry writes nothing and names its position),
 `--timestamp-now` stamps each, and the receipt lists `attempts` (one
-`attempt_id`/`run_id` per entry) with the shared `path`. Use `--path <attempts.jsonl>`
+`attempt_id`/`run_id` per entry) with the shared `path`. When an `outcome`
+names a block (`blocked`, `denied`, `403`, `waf`, ...) or a signal (`confirmed`,
+`executed`, `bypassed`, ...), the receipt adds `next`: the skill to load next.
+Use `--path <attempts.jsonl>`
 instead of program/lane/run when a packet hands over the exact stream,
 `--family` for a custom lane, and `--agent-id`/`--model-id` for the optional
 `ai_reviewed_by` tag. Keep the quoted `'JSON'` heredoc delimiter so the shell

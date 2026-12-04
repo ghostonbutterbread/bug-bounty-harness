@@ -1,6 +1,6 @@
 ---
 name: chromium-test
-description: "Launch an isolated Chromium test browser on a free local CDP port for scoped web, desktop, or proxy-observed bug bounty workflows."
+description: "Use to launch an isolated Chromium test browser with CDP and task proxy for scoped web testing."
 ---
 
 # Chromium Test
@@ -9,6 +9,9 @@ Use when an authorized security-testing task needs a fresh Chromium/Chrome
 instance with remote debugging, an isolated profile, and its task-owned MITM
 proxy. Ordinary browsing, documentation lookup, and unrelated UI automation
 use Hermes's managed browser provider without a security proxy.
+
+**Pair:** load `browser-session-policy` with this skill; it owns browser-first
+mapping, profile leases, and session cleanup.
 
 Use this for scoped live application exploration, not as the default replay
 transport. A generic request to look up a URL is ordinary browsing, not an

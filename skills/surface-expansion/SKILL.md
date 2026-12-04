@@ -1,6 +1,6 @@
 ---
 name: surface-expansion
-description: Use when a security hunt needs new in-scope surfaces. Compare adjacent consumers, inputs, client routes, and hosts without a mandatory sweep.
+description: "Use when a hunt needs new in-scope surfaces: adjacent consumers, inputs, routes, and hosts."
 ---
 
 # Find New Surface

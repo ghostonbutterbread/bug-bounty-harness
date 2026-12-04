@@ -1,6 +1,6 @@
 ---
 name: hybrid
-description: "Use when running a config-driven hybrid bug bounty workflow where a persistent planner such as Codex/GPT-5.5 maps and monitors focused worker CLIs such as OpenCode/OpenRouter/DeepSeek, Claude, or Codex."
+description: "Use to run a hybrid workflow: a persistent planner model maps and monitors focused worker CLIs."
 ---
 
 # Hybrid

@@ -13,6 +13,7 @@ import fcntl
 from contextvars import ContextVar
 import hashlib
 import html.parser
+import ipaddress
 import http.client
 import json
 import multiprocessing
@@ -260,10 +261,17 @@ def deterministic_signal_coverage() -> dict[str, object]:
     }
 
 
+EXECUTABLE_SCRIPT_TYPES = frozenset((
+    "", "module", "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript",
+))
+NON_PUBLIC_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa", ".lan")
+
+
 class ScriptSrcParser(html.parser.HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.scripts: list[str] = []
+        self.non_executable_srcs: set[str] = set()
         self.inline_scripts: list[tuple[int, str]] = []
         self.inline_truncated = 0
         self.script_ordinal = 0
@@ -277,11 +285,12 @@ class ScriptSrcParser(html.parser.HTMLParser):
         self.script_ordinal += 1
         attrs_by_name = {name.lower(): value for name, value in attrs}
         src = attrs_by_name.get("src")
+        script_type = (attrs_by_name.get("type") or "").split(";", 1)[0].strip().lower()
         if src:
             self.scripts.append(src)
-        elif (attrs_by_name.get("type") or "").split(";", 1)[0].strip().lower() in (
-            "", "module", "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript"
-        ):
+            if script_type not in EXECUTABLE_SCRIPT_TYPES and script_type != "text/plain":
+                self.non_executable_srcs.add(src)
+        elif script_type in EXECUTABLE_SCRIPT_TYPES:
             self._inline_ordinal = self.script_ordinal
             self._inline_parts = []
             self._inline_size = 0
@@ -319,6 +328,8 @@ class JsRecord:
     reused_chunks: bool = False
     page_context: str = ""
     source: str = ""
+    # Off-host script executed by an in-scope document: analyze, never test its host.
+    vendor_on_scoped_origin: bool = False
     source_map: str = ""
     source_map_status: str = "not_detected"
     source_map_discovery: str = ""
@@ -574,12 +585,13 @@ def set_extra_http_headers(values: list[str] | None) -> None:
         EXTRA_HTTP_HEADERS[name] = value
 
 
-def _request_headers(accept: str) -> dict[str, str]:
+def _request_headers(accept: str, include_program_headers: bool = True) -> dict[str, str]:
     headers = {
         "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36",
         "Accept": accept,
     }
-    headers.update(EXTRA_HTTP_HEADERS)
+    if include_program_headers:
+        headers.update(EXTRA_HTTP_HEADERS)
     return headers
 
 
@@ -606,10 +618,10 @@ def source_map_header(headers) -> tuple[str, str]:
     return "", ""
 
 
-def http_get(url: str, timeout: int = 20) -> tuple[bytes, int | None, str]:
+def http_get(url: str, timeout: int = 20, *, include_program_headers: bool = True) -> tuple[bytes, int | None, str]:
     req = urllib.request.Request(
         url,
-        headers=_request_headers("*/*"),
+        headers=_request_headers("*/*", include_program_headers),
     )
     try:
         with urllib.request.build_opener(NoRedirectHandler()).open(req, timeout=timeout) as resp:
@@ -752,6 +764,17 @@ def in_scope_url(url: str, scope_hosts: list[str]) -> bool:
     return any(same_host_or_child(url, scope_host) for scope_host in scope_hosts)
 
 
+def public_vendor_host(url: str) -> bool:
+    """Off-host scripts are fetched from this machine: never loopback, private or local names."""
+    host = (urllib.parse.urlparse(url).hostname or "").lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith(NON_PUBLIC_HOST_SUFFIXES):
+        return False
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        return "." in host  # single-label names are intranet hosts
+
+
 def url_host(url: str) -> str:
     try:
         return urllib.parse.urlparse(url).hostname or ""
@@ -810,20 +833,28 @@ def collect_from_page(page_url: str, page_context: str, scope_hosts: list[str]) 
         for ordinal, content in parser.inline_scripts
     }
     js_urls = []
+    vendor_urls = []
     for script in parser.scripts:
         normalized = normalize_url(script, page_url)
-        if normalized and in_scope_url(normalized, scope_hosts):
+        if not normalized:
+            continue
+        if in_scope_url(normalized, scope_hosts):
             js_urls.append(normalized)
+        elif script not in parser.non_executable_srcs and public_vendor_host(normalized):
+            # An executable (or consent-gated) <script src> runs in this in-scope
+            # document whatever public host serves it.
+            vendor_urls.append(normalized)
     page_records = [{
         "page_url": page_url,
         "status": status,
         "content_type": content_type,
         "page_context": page_context,
         "script_count": len(js_urls),
+        "vendor_script_count": len(dedupe(vendor_urls)),
         "inline_script_count": len(inline_bodies),
         "inline_scripts_truncated": parser.inline_truncated,
     }]
-    return dedupe(js_urls), page_records, inline_bodies
+    return dedupe(js_urls + vendor_urls), page_records, inline_bodies
 
 
 # Dispatch threshold, not a coverage cutoff: every byte is parsed or reported.
@@ -963,14 +994,18 @@ def extract_signals(
     text: str, base_url: str, scope_hosts: list[str] | None = None, *,
     source_map_header: tuple[str, str] = ("", ""),
     source_map_parse_max_bytes: int = SOURCE_MAP_PARSE_MAX_BYTES,
+    endpoint_base: str | None = None,
 ) -> dict:
+    # Request paths resolve against the executing document (endpoint_base for a
+    # vendor script); source-map references still resolve against the script URL.
+    request_base = endpoint_base or base_url
     endpoints = set()
     for match in URL_RE.findall(text):
-        normalized = normalize_url(match.rstrip(".,;)"), base_url)
+        normalized = normalize_url(match.rstrip(".,;)"), request_base)
         if normalized:
             endpoints.add(normalized)
     for match in PATH_RE.finditer(text):
-        endpoints.add(urllib.parse.urljoin(base_url, match.group("path")))
+        endpoints.add(urllib.parse.urljoin(request_base, match.group("path")))
 
     params = set(PARAM_RE.findall(text))
     for endpoint in endpoints:
@@ -1531,6 +1566,22 @@ JS_CONTENT_TYPES = {
 
 def is_js_content_type(value: object) -> bool:
     return str(value or "").split(";", 1)[0].strip().lower() in JS_CONTENT_TYPES
+
+
+def scoped_execution_document(hints: list[dict], scope_hosts: list[str]) -> str:
+    """The in-scope document a browser row shows executing this script, or "".
+
+    A script loaded inside an off-scope frame runs on that frame's origin, so the
+    frame URL, when recorded, decides the executing document. Each row must pass
+    the browser-provenance checks on its own.
+    """
+    if not scope_hosts:
+        return ""
+    for hint in hints:
+        document = normalize_url(str(hint.get("frame_url") or hint.get("document_url") or hint.get("page_url") or ""))
+        if document and in_scope_url(document, scope_hosts) and has_browser_script_provenance([hint]):
+            return document
+    return ""
 
 
 def has_browser_script_provenance(hints: list[dict]) -> bool:
@@ -2430,6 +2481,10 @@ def build_packet(record: JsRecord, chunk_index: int, start: int, end: int, chunk
         "- Deterministic seed coverage: non-exhaustive starting points for agent review",
         "- Coverage limit: Zero hits do not mean the bundle or technology was fully searched",
         f"- Page context: {record.page_context or 'unknown'}",
+        *([f"- Script host: outside the scope hosts ({url_host(record.url)}), executed by an in-scope page. Its "
+           "behavior on that page's origin is in scope; test it only through the page, never this host. "
+           "Relative request paths below are resolved against the page."]
+          if record.vendor_on_scoped_origin else []),
         f"- Source map: {record.source_map or 'none detected'}",
         f"- In-scope extracted endpoints: {len(record.in_scope_endpoints)}",
         f"- External integration/reference endpoints: {len(record.external_endpoints)}",
@@ -2580,16 +2635,30 @@ def _command_inventory(args: argparse.Namespace) -> int:
         page_records.extend(page_rows)
 
     normalized_urls = []
+    vendor_script_urls: dict[str, str] = {}  # vendor script URL -> in-scope executing document
     for url in urls:
         normalized = normalize_url(url)
-        if normalized and in_scope_url(normalized, scope_hosts) and (
-            url in page_urls or Path(urllib.parse.urlparse(normalized).path).suffix.lower() in JS_URL_SUFFIXES
-            or (target_host and has_browser_script_provenance(provenance_hints.get(normalized, [])))
-        ):
+        if not normalized:
+            continue
+        hints = provenance_hints.get(normalized, [])
+        if in_scope_url(normalized, scope_hosts):
+            if (url in page_urls or Path(urllib.parse.urlparse(normalized).path).suffix.lower() in JS_URL_SUFFIXES
+                    or (target_host and has_browser_script_provenance(hints))):
+                normalized_urls.append(normalized)
+        elif public_vendor_host(normalized) and (
+                document := args.page if url in page_urls else (
+                    scoped_execution_document(hints, scope_hosts) if target_host else "")):
+            # Vendor code running on an in-scope origin is analyzable surface; its
+            # host stays out of scope (no program headers, source maps or Wayback).
             normalized_urls.append(normalized)
+            vendor_script_urls[normalized] = document
     normalized_urls = dedupe(normalized_urls)
     normalized_urls.extend(inline_bodies)
-    input_id = hashlib.sha256(json.dumps(normalized_urls, ensure_ascii=False).encode("utf-8")).hexdigest()
+    # Vendor admission depends on scope, so a resume must keep it; runs without
+    # vendor scripts keep their earlier identity.
+    input_identity: object = normalized_urls if not vendor_script_urls else {
+        "urls": normalized_urls, "scope_hosts": scope_hosts, "vendor_scripts": vendor_script_urls}
+    input_id = hashlib.sha256(json.dumps(input_identity, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
     checkpoint_path = root / "checkpoint.json"
     checkpoint = None
     if args.resume:
@@ -2713,7 +2782,8 @@ def _command_inventory(args: argparse.Namespace) -> int:
                 if url in inline_bodies:
                     body, status, content_type = inline_bodies[url], None, "application/javascript"
                 else:
-                    response = http_get(url, timeout=args.timeout)
+                    response = (http_get(url, timeout=args.timeout, include_program_headers=False)
+                                if url in vendor_script_urls else http_get(url, timeout=args.timeout))
                     body, status, content_type = response
                     map_header = getattr(response, "map_header", ("", ""))
                 if getattr(response, "reason", "") == "bundle_memory":
@@ -2739,7 +2809,7 @@ def _command_inventory(args: argparse.Namespace) -> int:
                 map_header = ("", "")
                 cached = None
                 reused_download = False
-            if observed_non_js_suffix:
+            if observed_non_js_suffix or url in vendor_script_urls:
                 if (not isinstance(status, int) or not 200 <= status < 300
                         or not is_js_content_type(content_type)):
                     print(f"[{index}/{len(normalized_urls)}] {url} -> skipped non-JS response", file=sys.stderr)
@@ -2779,6 +2849,7 @@ def _command_inventory(args: argparse.Namespace) -> int:
                     write_bytes_checked(artifact_path, body)
             text = body.decode("utf-8", errors="ignore")
             signals = extract_signals(text, url, scope_hosts, source_map_header=map_header,
+                                      endpoint_base=vendor_script_urls.get(url),
                                       source_map_parse_max_bytes=args.source_map_parse_max_bytes)
             source_map_discovery = signals["source_map_discovery"]
             scan_reason = signals["source_map_scan_reason"]
@@ -2884,6 +2955,7 @@ def _command_inventory(args: argparse.Namespace) -> int:
                 reused_chunks=reused_chunks,
                 page_context=args.page_context or "",
                 source=args.input or args.page or "",
+                vendor_on_scoped_origin=url in vendor_script_urls,
                 source_map=signals["source_map"],
                 source_map_status=source_map_status,
                 source_map_discovery=source_map_discovery,
@@ -3181,6 +3253,7 @@ def _command_inventory(args: argparse.Namespace) -> int:
         "source_site_hits": sum(len(record.source_sites) for record in records) + sum(len(row["source_sites"]) for row in source_map_module_rows),
         "source_site_capped_artifacts": sum(record.source_sites_truncated for record in records) + sum(row["source_sites_truncated"] for row in source_map_module_rows),
         "packets": len(packet_rows),
+        "vendor_scripts_on_scoped_origin": sum(record.vendor_on_scoped_origin for record in records),
         "external_integrations": len(external_integration_rows),
         "outputs": {
             "metadata": str(root / "metadata.jsonl"),
@@ -3288,10 +3361,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     inv = sub.add_parser("inventory", help="Collect/download/hash/chunk JavaScript and write agent packets")
     inv.add_argument("program", help="Program name, e.g. canva")
-    inv.add_argument("--input", help="File containing scoped JavaScript URLs; non-JS suffixes need observed script --provenance-input and a 2xx JavaScript response")
+    inv.add_argument("--input", help="File of JavaScript URLs; non-JS suffixes and off-scope hosts need observed script --provenance-input (an in-scope executing page for off-scope hosts) and a 2xx JavaScript response")
     inv.add_argument("--page", help="Page URL to fetch and extract script[src] from")
     inv.add_argument("--page-context", default="", help="Short context such as login/auth, billing, editor")
-    inv.add_argument("--target-host", help="Host or parent domain to constrain JS URLs")
+    inv.add_argument("--target-host", help="Host or parent domain in scope; off-scope scripts are kept only when an in-scope page executed them")
     inv.add_argument("--run-id", help="Stable run id")
     inv.add_argument("--resume", action="store_true", help="Resume a partial run from its checkpoint; requires the same input and run id")
     inv.add_argument("--output-root", help="Override output root")

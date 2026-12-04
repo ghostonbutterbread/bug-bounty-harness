@@ -2302,3 +2302,194 @@ def test_oversized_page_is_partial_not_empty_complete(tmp_path: Path):
     assert state['status'] == 'incomplete'
     assert state['pending_pages'] == [page]
     assert state['partial_seed_counts']['pages_oversized'] == 1
+
+
+def test_inventory_page_analyzes_vendor_script_executed_on_scoped_origin(tmp_path: Path):
+    page = "https://app.example.com/invite"
+    vendor = "https://cdn.vendor.test/widget.js"
+    html = f'<html><script src="/static/app.js"></script><script src="{vendor}"></script></html>'.encode()
+    requested = []
+
+    def fake_get(url: str, timeout: int = 20, **kwargs):
+        requested.append(url)
+        if url == page:
+            return html, 200, "text/html"
+        if url == "https://app.example.com/static/app.js":
+            return b"console.log('app')", 200, "application/javascript"
+        if url == vendor:
+            return (b"window.addEventListener('message', e => { document.body.innerHTML = e.data; });\n"
+                    b"//# sourceMappingURL=https://cdn.vendor.test/widget.js.map"), 200, "application/javascript"
+        raise AssertionError(f"unexpected fetch: {url}")
+
+    with patch.object(J, "http_get", side_effect=fake_get), patch.object(J, "http_get_limited") as map_get:
+        assert J.main([
+            "inventory", "demo", "--source-map-wayback", "off", "--page", page, "--target-host", "example.com",
+            "--output-root", str(tmp_path / "out"), "--library-root", str(tmp_path / "library"),
+            "--integration-index-root", str(tmp_path / "integrations"),
+        ]) == 0
+    map_get.assert_not_called()  # the vendor host's source map is never retrieved
+    assert requested == [page, "https://app.example.com/static/app.js", vendor]
+    rows = {row["url"]: row for row in J.read_jsonl(tmp_path / "out" / "metadata.jsonl")}
+    assert rows[vendor]["vendor_on_scoped_origin"] is True
+    assert rows[vendor]["sink_sites"]
+    assert rows[vendor]["source_map_status"] == "external_not_fetched"
+    assert rows["https://app.example.com/static/app.js"]["vendor_on_scoped_origin"] is False
+    page_row = J.read_jsonl(tmp_path / "out" / "page_context.jsonl")[0]
+    assert page_row["script_count"] == 1 and page_row["vendor_script_count"] == 1
+    packet_paths = rows[vendor]["artifact_links"]["packets"]
+    assert "Script host: outside the scope hosts (cdn.vendor.test)" in Path(packet_paths[0]).read_text(encoding="utf-8")
+
+
+def _vendor_input_run(tmp_path: Path, hint: dict | None, *, target_host: bool = True):
+    vendor = "https://cdn.vendor.test/loader.js"
+    source = tmp_path / "scripts.txt"
+    source.write_text(vendor + "\n")
+    hints = tmp_path / "observed.jsonl"
+    hints.write_text(json.dumps({"js_url": vendor, **hint}) + "\n" if hint is not None else "")
+    argv = [
+        "inventory", "demo", "--source-map-wayback", "off", "--input", str(source), "--provenance-input", str(hints),
+        "--output-root", str(tmp_path / "out"), "--library-root", str(tmp_path / "lib"),
+        "--integration-index-root", str(tmp_path / "integrations"),
+    ] + (["--target-host", "example.com"] if target_host else ["--page", "https://app.example.com/home"])
+    page_html = (b"<html></html>", 200, "text/html")
+    with patch.object(J, "http_get", side_effect=lambda url, timeout=20, **kw: page_html if url.startswith("https://app.")
+                      else (b"document.write(location.hash)", 200, "application/javascript")) as get:
+        assert J.main(argv) == 0
+    fetched = [call.args[0] for call in get.call_args_list]
+    return vendor, fetched, J.read_jsonl(tmp_path / "out" / "metadata.jsonl")
+
+
+SCOPED_LOAD = {"page_url": "https://app.example.com/checkout", "proxy_request_id": "req-9",
+               "initiator": "script", "status": 200, "content_type": "application/javascript"}
+
+
+def test_inventory_input_accepts_vendor_script_a_scoped_page_executed(tmp_path: Path):
+    vendor, fetched, rows = _vendor_input_run(tmp_path, SCOPED_LOAD)
+    assert fetched == [vendor]
+    assert rows[0]["url"] == vendor and rows[0]["vendor_on_scoped_origin"] is True
+
+
+@pytest.mark.parametrize("hint", [
+    None,  # a crawled vendor URL with no evidence an in-scope page ran it
+    {**SCOPED_LOAD, "page_url": "https://other.test/page"},  # loaded by an off-scope page
+    {**SCOPED_LOAD, "frame_url": "https://cdn.vendor.test/frame.html"},  # ran inside the vendor's own frame
+    {**SCOPED_LOAD, "proxy_request_id": ""},  # no saved browser request
+    {**SCOPED_LOAD, "content_type": "text/html"},
+])
+def test_inventory_input_rejects_vendor_script_without_scoped_execution(tmp_path: Path, hint: dict | None):
+    vendor, fetched, rows = _vendor_input_run(tmp_path, hint)
+    assert vendor not in fetched
+    assert rows == []
+
+
+def test_inventory_input_vendor_provenance_requires_target_host(tmp_path: Path):
+    vendor, fetched, rows = _vendor_input_run(tmp_path, SCOPED_LOAD, target_host=False)
+    assert vendor not in fetched
+    assert all(row["url"] != vendor for row in rows)
+
+
+def _vendor_page_run(tmp_path: Path, html: bytes, scripts: dict[str, tuple[bytes, str]], extra: list[str] | None = None):
+    page = "https://app.example.com/invite"
+    calls = []
+
+    def fake_get(url: str, timeout: int = 20, **kwargs):
+        calls.append((url, kwargs))
+        if url == page:
+            return html, 200, "text/html"
+        if url in scripts:
+            return scripts[url][0], 200, scripts[url][1]
+        raise AssertionError(f"unexpected fetch: {url}")
+
+    with patch.object(J, "http_get", side_effect=fake_get):
+        assert J.main([
+            "inventory", "demo", "--source-map-wayback", "off", "--page", page, "--target-host", "example.com",
+            "--output-root", str(tmp_path / "out"), "--library-root", str(tmp_path / "library"),
+            "--integration-index-root", str(tmp_path / "integrations"), *(extra or []),
+        ]) == 0
+    rows = {row["url"]: row for row in J.read_jsonl(tmp_path / "out" / "metadata.jsonl")}
+    return calls, rows, J.read_jsonl(tmp_path / "out" / "page_context.jsonl")[0]
+
+
+def test_vendor_script_fetch_omits_program_headers(tmp_path: Path):
+    vendor = "https://cdn.vendor.test/w.js"
+    html = f'<script src="/a.js"></script><script src="{vendor}"></script>'.encode()
+    scripts = {"https://app.example.com/a.js": (b"1", "application/javascript"), vendor: (b"2", "application/javascript")}
+    with patch.dict(J.EXTRA_HTTP_HEADERS, {}, clear=True):
+        calls, rows, _ = _vendor_page_run(tmp_path, html, scripts, ["--header", "Cookie: session=secret"])
+    kwargs = dict(calls)
+    assert kwargs[vendor] == {"include_program_headers": False}
+    assert kwargs["https://app.example.com/a.js"] == {}
+    with patch.dict(J.EXTRA_HTTP_HEADERS, {"Cookie": "session=secret"}, clear=True):
+        assert "Cookie" not in J._request_headers("*/*", include_program_headers=False)
+        assert J._request_headers("*/*")["Cookie"] == "session=secret"
+
+
+def test_http_get_without_program_headers_sends_none(tmp_path: Path):
+    sent = {}
+
+    class Opener:
+        def open(self, req, timeout):
+            sent.update(req.header_items())
+            raise OSError("no network in tests")
+
+    with patch.dict(J.EXTRA_HTTP_HEADERS, {"Cookie": "session=secret", "X-Bug-Bounty": "me"}, clear=True), \
+            patch.object(J.urllib.request, "build_opener", return_value=Opener()):
+        J.http_get("https://cdn.vendor.test/w.js", include_program_headers=False)
+    assert sent and not {"Cookie", "X-bug-bounty"} & set(sent)
+
+
+@pytest.mark.parametrize("src", [
+    "http://localhost:3000/static/js/bundle.js", "http://169.254.169.254/latest/meta-data/",
+    "http://127.0.0.1:9222/json/list", "http://10.0.0.5/app.js", "http://[::1]/x.js",
+    "http://intranet/app.js", "https://build.internal/app.js", "https://printer.local/x.js",
+])
+def test_page_never_fetches_non_public_off_host_script(tmp_path: Path, src: str):
+    calls, rows, page_row = _vendor_page_run(tmp_path, f'<script src="{src}"></script>'.encode(), {})
+    assert [url for url, _ in calls] == ["https://app.example.com/invite"]
+    assert rows == {} and page_row["vendor_script_count"] == 0
+
+
+def test_page_skips_non_executing_vendor_script_types_but_keeps_consent_gated(tmp_path: Path):
+    data, gated = "https://cdn.vendor.test/data.json", "https://cdn.vendor.test/consent.js"
+    html = f'<script type="application/ld+json" src="{data}"></script><script type="text/plain" src="{gated}"></script>'
+    calls, rows, _ = _vendor_page_run(tmp_path, html.encode(), {gated: (b"x()", "application/javascript")})
+    assert data not in [url for url, _ in calls]
+    assert rows[gated]["vendor_on_scoped_origin"] is True
+
+
+def test_vendor_script_with_non_js_response_is_not_packetized(tmp_path: Path):
+    vendor = "https://cdn.vendor.test/w.js"
+    calls, rows, _ = _vendor_page_run(tmp_path, f'<script src="{vendor}"></script>'.encode(),
+                                      {vendor: (b"<html>login</html>", "text/html")})
+    assert vendor in [url for url, _ in calls]
+    assert vendor not in rows
+
+
+def test_vendor_relative_request_paths_resolve_against_executing_page(tmp_path: Path):
+    vendor = "https://cdn.vendor.test/w.js"
+    body = b"fetch('/api/v1/account/settings'); fetch('https://api.vendor.test/v2/track');"
+    _, rows, _ = _vendor_page_run(tmp_path, f'<script src="{vendor}"></script>'.encode(),
+                                  {vendor: (body, "application/javascript")})
+    assert "https://app.example.com/api/v1/account/settings" in rows[vendor]["in_scope_endpoints"]
+    assert "https://api.vendor.test/v2/track" in rows[vendor]["external_endpoints"]
+    assert not any(url.startswith("https://cdn.vendor.test/api/") for url in rows[vendor]["endpoints"])
+
+
+def test_inventory_input_accepts_vendor_script_run_in_scoped_frame_of_offscope_page(tmp_path: Path):
+    hint = {**SCOPED_LOAD, "page_url": "https://partner.test/embed", "frame_url": "https://app.example.com/widget"}
+    vendor, fetched, rows = _vendor_input_run(tmp_path, hint)
+    assert fetched == [vendor] and rows[0]["vendor_on_scoped_origin"] is True
+
+
+def test_inventory_input_rejects_non_public_vendor_host_even_with_provenance(tmp_path: Path):
+    source = tmp_path / "scripts.txt"
+    source.write_text("http://127.0.0.1:9222/x.js\n")
+    hints = tmp_path / "observed.jsonl"
+    hints.write_text(json.dumps({"js_url": "http://127.0.0.1:9222/x.js", **SCOPED_LOAD}) + "\n")
+    with patch.object(J, "http_get") as get:
+        assert J.main([
+            "inventory", "demo", "--source-map-wayback", "off", "--input", str(source), "--provenance-input", str(hints),
+            "--target-host", "example.com", "--output-root", str(tmp_path / "out"),
+            "--library-root", str(tmp_path / "lib"), "--integration-index-root", str(tmp_path / "integrations"),
+        ]) == 0
+    get.assert_not_called()

@@ -9,8 +9,8 @@ Use this when Ryushe wants the agent to behave like a bounty hunter instead of
 a scanner: map one app slice, interact with it, learn from each response, then
 send focused specialists only when the app surface justifies it.
 
-**Pair:** load `hunt-orchestration-policy` with this skill; it owns the
-solo-or-sidecar choice and the packet and result contracts.
+**Pair:** load `hunt-orchestration-policy` now, before dispatching any worker;
+it owns the solo-or-sidecar choice and the packet and result contracts.
 
 Hunter Loop is the parent orchestration skill. It does not replace `/xss`,
 `/access-control`, `/idor`, `/jwt-auth`, `/ato`, `/payment-testing`,

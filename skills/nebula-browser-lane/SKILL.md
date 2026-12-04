@@ -10,6 +10,9 @@ screen after the harness GPU/headed lane (`chromium-test`) already failed:
 login, signup, password-reset, magic-link Continue, CAPTCHA, and
 authenticity/IP blocks. Not a WAF-payload bypass.
 
+**Pair:** load `captcha-policy` now; it owns the CAPTCHA decision and sends
+you here only after `chromium-test` has failed.
+
 When a prompt is on Nebula's screen, reserve the human handoff as described
 below **before** asking Ryushe to interact. Once reservation succeeds, tell
 Ryushe immediately (site + what to click) and wait. Do not loop image

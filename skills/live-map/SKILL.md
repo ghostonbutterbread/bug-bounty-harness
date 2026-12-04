@@ -11,6 +11,9 @@ not a requirement to initialize the universal map for every specialist probe;
 specialist testing and lineage stay with the relevant class skill. The Load
 Order applies when building that universal runtime map.
 
+**Pair:** load `browser-session-policy` now, before exploring in the browser;
+it owns browser-first mapping, profile leases, and cleanup.
+
 ## Connect the application views
 
 For live application behavior, use the authorized task browser and its task-MITM

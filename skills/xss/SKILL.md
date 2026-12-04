@@ -11,8 +11,8 @@ sanitizer differentials while keeping impact, ownership, rate, cleanup, and
 human-visible effects within the inherited live-testing boundary. A blocked
 payload is evidence about a boundary, not a verdict on a plausible XSS path.
 
-**Pair:** load `injection-testing-policy` with this skill; it owns the
-mutation method and when a vector counts as closed.
+**Pair:** load `injection-testing-policy` now, before the first payload; it
+owns the mutation method and when a vector counts as closed.
 
 ## Entry and lane selection
 

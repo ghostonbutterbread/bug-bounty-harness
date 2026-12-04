@@ -7,8 +7,9 @@ description: "Inspect Ryushe’s Caido history as read-only source evidence; nev
 
 Use this only when a task explicitly needs Ryushe’s personal Caido project/history, a PwnFox-colored source request, or a named account’s approved auth refresh source.
 
-**Pair:** load `proxy-routing-policy` with this skill; it owns which proxy
-carries agent traffic and how source and replay evidence are labelled.
+**Pair:** load `proxy-routing-policy` now, before reading or replaying
+traffic; it owns which proxy carries agent traffic and how source and replay
+evidence are labelled.
 
 ## Boundary
 

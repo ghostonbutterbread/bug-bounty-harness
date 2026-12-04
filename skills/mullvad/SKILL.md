@@ -10,6 +10,10 @@ Use for VPN setup, West Coast exit rotation (edge challenges and IP blocks per
 the working manager; prefer Tailscale for a new directed setup, not as a reason
 to displace standalone Mullvad.
 
+**Pair:** load `captcha-policy` before rotating for an edge challenge or IP
+block; it decides when rotation is allowed and routes it through
+`egress_snapshot.py`.
+
 ## Preflight — before external traffic or VPN action
 
 1. Inspect the actual egress host and path, including remote hosts, proxies and

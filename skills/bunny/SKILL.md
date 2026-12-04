@@ -14,8 +14,8 @@ metadata:
 
 Bunny is an **opt-in** BBH campaign mode. A coordinator owns the program map, work allocation, resource conflicts, and next decision. Use it when Ryushe asks for Bunny or explicitly chooses campaign orchestration; do not silently switch an ordinary hunt into Bunny. Keep `hunter-loop` for a solo primary hunter with event-driven sidecars.
 
-**Pair:** load `hunt-orchestration-policy` with this skill; it owns the
-solo-or-sidecar choice and the packet and result contracts.
+**Pair:** load `hunt-orchestration-policy` now, before dispatching any worker;
+it owns the solo-or-sidecar choice and the packet and result contracts.
 
 ## Select one mode
 

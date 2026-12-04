@@ -103,6 +103,14 @@ def canonical_program_slug(program: str) -> str:
         idx = parts.index("engagements")
         if idx + 1 < len(parts):
             return parts[idx + 1]
+    if "programs" in parts:
+        # Intigriti: /programs/<owner>/<handle>[/detail|/updates|...] and
+        # /researcher/programs/<owner>/<handle>. The handle follows the owner,
+        # so the last path part can be a tab name ("detail"), never the program.
+        idx = parts.index("programs")
+        for offset in (2, 1):
+            if idx + offset < len(parts):
+                return parts[idx + offset]
     if parts:
         return parts[-1]
     return parsed.netloc.replace(".", "-")
@@ -496,6 +504,62 @@ def parse_bugcrowd_public_engagement(program: str, html_content: str) -> dict:
 
 INTIGRITI_ASSET_TYPES = {"URL", "Wildcard", "Other", "Android", "iOS", "Source code"}
 
+# An Intigriti card may be a *category* whose own name is a product label
+# ("Elvenar", "Backend/Non-Game") rather than a routable target. The real
+# assets are then the markdown bullets of its description, each shaped
+# "<host><br><what it does>". Those bullets are the only authoritative host
+# list for such a program, so a parser reading card names alone records no
+# scope at all.
+INTIGRITI_HOST_RANGE = re.compile(r"\((\d+)\s*-\s*(\d+)\)")
+INTIGRITI_MAX_HOST_RANGE = 16
+
+
+def expand_intigriti_host_range(label: str) -> list[str] | None:
+    """Expand one ``xs(1-3).example.com`` shorthand into its explicit hosts.
+
+    Return ``None`` when the shorthand is absent, reversed, wider than
+    ``INTIGRITI_MAX_HOST_RANGE``, or would yield a non-host, so the caller
+    routes it to review instead of inventing permission for hosts the program
+    never enumerated.
+    """
+    matches = INTIGRITI_HOST_RANGE.findall(label)
+    if len(matches) != 1:
+        return None
+    start, end = (int(bound) for bound in matches[0])
+    if start > end or end - start + 1 > INTIGRITI_MAX_HOST_RANGE:
+        return None
+    hosts = [
+        INTIGRITI_HOST_RANGE.sub(str(index), label, count=1)
+        for index in range(start, end + 1)
+    ]
+    if not all(SCOPE_DOMAIN_PATTERN.fullmatch(host) for host in hosts):
+        return None
+    return hosts
+
+
+def intigriti_description_assets(description_html: str) -> list[dict]:
+    """Return the ``<host><br><description>`` bullets of a category card."""
+    assets: list[dict] = []
+    for item in re.findall(
+        r"<li\b[^>]*>(.*?)</li>", description_html, flags=re.IGNORECASE | re.DOTALL
+    ):
+        # Split on the whole <br> tag: partitioning on "<br" would leave the
+        # tag's own ">" at the front of the description text.
+        head, _, tail = (re.split(r"(<br\b[^>]*>)", item, maxsplit=1) + ["", ""])[:3]
+        label = html_to_text(head).strip()
+        if not label:
+            continue
+        description = html_to_text(tail).strip()
+        # "a.example.com / b.example.com" names one asset reachable at either
+        # host. Split only on a whitespace-padded separator: a URL's own path
+        # separator never carries surrounding whitespace, so an explicit
+        # "https://host/path" bullet stays intact.
+        for candidate in re.split(r"\s+/\s+", label):
+            candidate = candidate.strip()
+            if candidate:
+                assets.append({"name": candidate, "description": description})
+    return assets
+
 
 def parse_intigriti_public_program(program: str, html_content: str) -> dict:
     """Parse rendered public Intigriti asset cards without an authenticated API."""
@@ -503,6 +567,7 @@ def parse_intigriti_public_program(program: str, html_content: str) -> dict:
     urls: set[str] = set()
     groups: dict[str, list[dict]] = {}
     out_of_scope: list[dict] = []
+    unresolved: list[str] = []
     cards = re.findall(
         r"<lib-asset-detail\b.*?</lib-asset-detail>", html_content,
         flags=re.IGNORECASE | re.DOTALL,
@@ -521,7 +586,17 @@ def parse_intigriti_public_program(program: str, html_content: str) -> dict:
         name = html_to_text(name_match.group(1)).strip()
         if not name:
             continue
-        card_text = html_to_text(card)
+        # Read type, tier, and the out-of-scope flag from the card header only.
+        # A description may itself say "out-of-scope" about one bullet or name
+        # another asset type, which must not reclassify the whole card.
+        description_match = re.search(
+            r'<div[^>]*class="[^"]*asset-description[^"]*"[^>]*>(.*)\Z',
+            card,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        description_html = description_match.group(1) if description_match else ""
+        header_html = card[: description_match.start()] if description_match else card
+        card_text = html_to_text(header_html)
         asset_type = next(
             (kind for kind in INTIGRITI_ASSET_TYPES if re.search(rf"\b{re.escape(kind)}\b", card_text, re.IGNORECASE)),
             "other",
@@ -542,10 +617,55 @@ def parse_intigriti_public_program(program: str, html_content: str) -> dict:
         if is_out_of_scope:
             out_of_scope.append(target)
             continue
-        add_bugcrowd_target_to_scope(domains, urls, name=name, uri=name)
+
+        # Prefer the card's own name whenever it is routable, so cards that
+        # already resolved keep their exact previous scope entries.
+        card_domains: set[str] = set()
+        card_urls: set[str] = set()
+        add_bugcrowd_target_to_scope(card_domains, card_urls, name=name, uri=name)
+        if card_domains or card_urls:
+            domains |= card_domains
+            urls |= card_urls
+            groups.setdefault(group, []).append(target)
+            continue
+
+        # The name is not routable. Keep the card itself as an inventory record,
+        # as every non-routable asset (app, source tree, product label) already
+        # was, then add any hosts its description enumerates.
         groups.setdefault(group, []).append(target)
+        for sub_asset in intigriti_description_assets(description_html):
+            label = sub_asset["name"]
+            candidates = [label]
+            if not SCOPE_DOMAIN_PATTERN.fullmatch(label):
+                candidates = expand_intigriti_host_range(label) or [label]
+            for candidate in candidates:
+                sub_domains: set[str] = set()
+                sub_urls: set[str] = set()
+                add_bugcrowd_target_to_scope(sub_domains, sub_urls, name=candidate, uri=candidate)
+                if not (sub_domains or sub_urls):
+                    unresolved.append(f"{name}: {label}")
+                    continue
+                domains |= sub_domains
+                urls |= sub_urls
+                groups.setdefault(group, []).append({
+                    **target,
+                    "name": candidate,
+                    "uri": candidate,
+                    "description": sub_asset["description"],
+                    "parent": name,
+                })
 
     if not domains and not urls:
+        if "asset-description" not in html_content:
+            # Intigriti renders a category card's host list client-side, so a
+            # plain fetch of such a program carries names like "Elvenar" and no
+            # hosts at all. Say so, rather than implying an empty scope.
+            raise RuntimeError(
+                "Intigriti public page contained no in-scope network assets and no rendered asset "
+                "descriptions: this program's assets are category cards whose hosts load client-side. "
+                "Render the program page in a browser, expand the assets, save the DOM, and re-run with "
+                "--html-file <saved.html>"
+            )
         raise RuntimeError("Intigriti public page contained no in-scope network assets")
 
     source_url = default_source_url(program, "intigriti")
@@ -575,10 +695,60 @@ def parse_intigriti_public_program(program: str, html_content: str) -> dict:
             participation="public" if re.search(r"\bPublic\b", rules_text) else None,
             rules_text=rules_text,
             blocked_or_sensitive_classes=blocked,
-            needs_review=["Public rendered Intigriti asset cards are authoritative for assets; review the program rules before live testing."],
+            needs_review=[
+                "Public rendered Intigriti asset cards are authoritative for assets; review the program rules before live testing.",
+                *(
+                    [
+                        "Unresolved Intigriti asset labels (review by hand; not added to scope): "
+                        + "; ".join(sorted(set(unresolved)))
+                    ]
+                    if unresolved
+                    else []
+                ),
+            ],
         ),
         "raw": html_content,
     }
+
+
+def render_asset_descriptions(scope_data: dict) -> str:
+    """Render what each asset is for, keeping the scope lists hosts-only.
+
+    A platform that explains its assets ("the master server", "the actual game
+    world") carries targeting detail that belongs with the scope but must never
+    widen it, so it is written here instead of in in-scope.txt.
+    """
+    rows: list[tuple[str, str, str, str]] = []
+    for group in scope_data.get("assets", []):
+        for target in group.get("targets", []):
+            description = str(target.get("description") or "").strip()
+            if not description:
+                continue
+            rows.append((
+                str(group.get("name") or target.get("group") or ""),
+                str(target.get("parent") or ""),
+                str(target.get("uri") or target.get("name") or ""),
+                description,
+            ))
+    if not rows:
+        return ""
+    program = scope_data.get("program", "")
+    lines = [f"# Asset descriptions - {program}", ""]
+    lines += [
+        "Platform-supplied notes on what each in-scope asset does. Reference only:",
+        "`in-scope.txt` and `out-of-scope.txt` remain the authoritative scope lists.",
+        "",
+    ]
+    current = None
+    for group_name, parent, uri, description in sorted(rows):
+        heading = f"{group_name} / {parent}" if parent else group_name
+        if heading != current:
+            if current is not None:
+                lines.append("")
+            lines += [f"## {heading}", ""]
+            current = heading
+        lines.append(f"- `{uri}` - {description}")
+    return "\n".join(lines).rstrip() + "\n"
 
 
 SCOPE_DOMAIN_PATTERN = re.compile(
@@ -871,6 +1041,8 @@ def save_scope(program: str, scope_data: dict, *, legacy: bool = True, release_c
         (base / "rules-of-engagement.json", json.dumps(scope_data.get("rules", {}), indent=2, sort_keys=True) + "\n"),
         (base / "program-policy.md", render_program_policy(scope_data)),
     ]
+    if asset_descriptions := render_asset_descriptions(scope_data):
+        files.append((base / "asset-descriptions.md", asset_descriptions))
     if scope_data.get("raw"):
         raw = scope_data["raw"]
         if isinstance(raw, str):
@@ -950,12 +1122,16 @@ def _pin_slug(scope_data: dict, slug: str | None) -> dict:
 
 
 def pull_scope(program: str, platform: str = None, *, use_api: bool = False, release_check: bool = True,
-               slug: str | None = None):
+               slug: str | None = None, html_file: str | None = None):
     """Pull scope for a program.
 
     ``slug`` pins the output directory. A refresh passes the existing dir name
     with the recorded source URL so the save lands in the dir being refreshed
     even when its name differs from the URL's last path part.
+
+    ``html_file`` parses an already-rendered copy of the program page instead of
+    fetching it. A platform that builds its asset list client-side cannot be
+    read by a plain fetch, so the rendered DOM is the only complete source.
     """
     print(f"[*] Pulling scope for: {program}")
     platform = detect_platform(program, platform)
@@ -1002,7 +1178,11 @@ def pull_scope(program: str, platform: str = None, *, use_api: bool = False, rel
     print(f"[*] Fetching from: {url}")
     
     # Fetch
-    content = fetch_page(url)
+    if html_file:
+        content = Path(html_file).read_text(encoding="utf-8", errors="replace")
+        print(f"[*] Parsing saved rendered page: {html_file} ({len(content)} bytes)")
+    else:
+        content = fetch_page(url)
     if not content:
         print("[!] Failed to fetch page")
         return
@@ -1104,7 +1284,8 @@ def _record(base: Path, status: str, *, error: str | None = None, program: str) 
 
 
 def run_pull(program: str, platform: str | None, *, use_api: bool, release_check: bool,
-             if_older_than: float | None = None, force_platform: bool = False) -> int:
+             if_older_than: float | None = None, force_platform: bool = False,
+             html_file: str | None = None) -> int:
     """CLI pull with saved-origin reuse, freshness skip, failure recording and backoff.
 
     An existing scope dir is refreshed from the platform and source URL it
@@ -1164,7 +1345,8 @@ def run_pull(program: str, platform: str | None, *, use_api: bool, release_check
         return 0 if if_older_than is not None else 1
 
     try:
-        result = pull_scope(target, platform, use_api=use_api, release_check=release_check, slug=target_slug)
+        result = pull_scope(target, platform, use_api=use_api, release_check=release_check,
+                            slug=target_slug, html_file=html_file)
         error = None if result is not None else "failed to fetch program page"
     except Exception as exc:  # noqa: BLE001 - any pull failure keeps the saved scope
         error = f"{type(exc).__name__}: {exc}"
@@ -1235,6 +1417,13 @@ def main() -> int:
         action="store_true",
         help="Skip the per-pull app/executable release-changed requests.",
     )
+    parser.add_argument(
+        "--html-file",
+        metavar="PATH",
+        help="Parse this already-rendered copy of the program page instead of fetching it. Use it when "
+             "the platform builds its asset list client-side: render the page, expand the assets, save "
+             "the DOM, then pass the file with the program URL or handle.",
+    )
     args = parser.parse_args()
 
     if args.force_platform and not args.platform:
@@ -1251,7 +1440,7 @@ def main() -> int:
         parser.error("program is required")
     if args.if_older_than is not None and args.if_older_than < 0:
         parser.error("--if-older-than must be >= 0")
-    return run_pull(args.program, args.platform, use_api=args.api,
+    return run_pull(args.program, args.platform, use_api=args.api, html_file=args.html_file,
                     release_check=not args.no_release_check, if_older_than=args.if_older_than,
                     force_platform=args.force_platform)
 

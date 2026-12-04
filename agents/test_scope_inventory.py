@@ -530,7 +530,7 @@ def test_if_older_than_falls_back_to_file_mtime(isolated, monkeypatch, capsys):
     called = []
     monkeypatch.setattr(scope_puller, "pull_scope", lambda *a, **k: called.append(k) or {})
     assert run_cli(monkeypatch, "demo", "--if-older-than", "7", "--no-release-check") == 0
-    assert called == [{"use_api": False, "release_check": False, "slug": "demo"}]
+    assert called == [{"use_api": False, "release_check": False, "slug": "demo", "html_file": None}]
     called.clear()
     assert run_cli(monkeypatch, "demo", "--if-older-than", "30") == 0
     assert called == [] and "scope fresh (pulled 10 days ago)" in capsys.readouterr().out

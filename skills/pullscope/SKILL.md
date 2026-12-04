@@ -22,6 +22,7 @@ name, or pass the program page URL (that writes the dir named by its handle).
 ```
 /pullscope superdrug --platform hackerone      # also: h1/superdrug, canva --platform bugcrowd
 bbh agents/scope_puller.py <program> [--platform P] [--if-older-than DAYS] [--no-release-check]
+bbh agents/scope_puller.py <program-url> --html-file <rendered.html>   # client-side asset lists
 bbh agents/scope_puller.py --rebuild-inventory <program>|--all   # offline, inventory files only
 ```
 
@@ -37,6 +38,7 @@ bbh agents/scope_puller.py --rebuild-inventory <program>|--all   # offline, inve
 ├── scope-items.json             # Typed inventory: apps, exes, source, hosts; enforced flag, release signal
 ├── scope-history.jsonl          # Append-only: added/removed/changed items, release_changed
 ├── scope-pull.json              # Last pull: pulled_at, last_attempt_status, last_error
+├── asset-descriptions.md        # What each asset is for, when the platform says; reference only
 ├── duplicate-intelligence.md    # Manual, non-authoritative risk observations
 └── raw/                         # Raw platform response snapshots
 ```
@@ -47,7 +49,19 @@ Only `in-scope.txt`/`out-of-scope.txt` feed the scope checker; inventory `enforc
 app/exe (iTunes lookup, Play page, download HEAD); `--no-release-check` skips them. Contract and kinds:
 `references/scope-inventory.md`.
 
-For Bugcrowd, public `/engagements/<program>` scraping is the default. Intigriti uses public rendered program pages (normally `owner/program` or a full program URL), not an authenticated API. Use `--api` only when an authenticated API path is intentionally implemented and configured.
+For Bugcrowd, public `/engagements/<program>` scraping is the default. Intigriti uses public rendered program pages (normally `owner/program` or a full program URL), not an authenticated API.
+
+An Intigriti program may group its assets into **category cards** whose name is a
+product label ("Elvenar", "Backend/Non-Game") and whose hosts live in the card
+description, one bullet per host. Those descriptions are rendered client-side, so
+a plain fetch of such a program sees the labels and no hosts, and the pull fails
+naming this requirement. Render the program page in the task browser, expand the
+assets, save the DOM, then pull with `--html-file <saved.html>` and the program
+URL. The bullets' "what it does" text is written to `asset-descriptions.md`;
+`in-scope.txt` stays hosts-only. A `host-a / host-b` bullet records both hosts,
+and an `xs(1-3).example.com` bullet expands to the hosts it names; anything that
+does not resolve to a host is listed in the pull's `needs_review` for manual
+reading instead of being added to scope. Use `--api` only when an authenticated API path is intentionally implemented and configured.
 
 ## Manual duplicate intelligence
 

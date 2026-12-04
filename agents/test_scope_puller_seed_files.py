@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 
+import pytest
+
 from agents import scope_puller
 import program_config
 import pytest
@@ -275,6 +277,123 @@ def test_intigriti_public_page_parses_rendered_in_and_out_of_scope_cards() -> No
     assert parsed["urls"] == {"https://api.example.com/v1"}
     assert [target["uri"] for target in parsed["out_of_scope"]] == ["*.out.example.com", "example CTF"]
     assert parsed["rules"]["platform"] == "intigriti"
+
+
+def _intigriti_category_card(name: str, tier: str, bullets: str, *, oos: bool = False) -> str:
+    container = "asset-container oos-asset" if oos else "asset-container"
+    return (
+        f'<lib-asset-detail><div class="{container}"><div class="asset-details">'
+        f'<div class="asset-name"><span>{name}</span></div><div>Other</div><div>{tier}</div>'
+        f'</div><div class="asset-description"><lib-markdown-viewer><div class="marked">'
+        f"<ul>{bullets}</ul></div></lib-markdown-viewer></div></div></lib-asset-detail>"
+    )
+
+
+def test_intigriti_category_card_resolves_its_description_hosts() -> None:
+    """A card named for a product carries its real hosts in the description."""
+    html = _intigriti_category_card(
+        "Elvenar",
+        "Tier 2",
+        "<li><p>xs-play.elvenar.com<br>The landing page for the game login.</p></li>"
+        "<li><p>xs0.elvenar.com<br>The master server.</p></li>",
+    )
+
+    parsed = scope_puller.parse_intigriti_public_program("owner/demo", html)
+
+    assert parsed["domains"] == {"xs-play.elvenar.com", "xs0.elvenar.com"}
+    targets = {t["uri"]: t for group in parsed["assets"] for t in group["targets"]}
+    assert targets["xs0.elvenar.com"]["parent"] == "Elvenar"
+    assert targets["xs0.elvenar.com"]["description"] == "The master server."
+    assert targets["xs0.elvenar.com"]["group"] == "tier-2"
+    # The product label itself stays an inventory record but never a host.
+    assert "Elvenar" in targets
+    assert "Elvenar" not in parsed["domains"]
+
+
+def test_intigriti_category_bullets_split_alternates_and_expand_ranges() -> None:
+    html = _intigriti_category_card(
+        "Tribal Wars",
+        "Tier 2",
+        "<li><p>tribalwars.cash / xs0.tribalwars.cash<br>The master server.</p></li>"
+        "<li><p>xs(1-3).tribalwars.cash<br>The actual game worlds.</p></li>",
+    )
+
+    parsed = scope_puller.parse_intigriti_public_program("owner/demo", html)
+
+    assert parsed["domains"] == {
+        "tribalwars.cash", "xs0.tribalwars.cash",
+        "xs1.tribalwars.cash", "xs2.tribalwars.cash", "xs3.tribalwars.cash",
+    }
+
+
+def test_intigriti_category_card_keeps_prose_and_links_out_of_scope_entries() -> None:
+    """Trailing prose is not an asset, and a bullet's wording cannot reclassify the card."""
+    html = _intigriti_category_card(
+        "Backend/Non-Game",
+        "Tier 1",
+        '<li><p><a href="http://www.innogames.com">www.innogames.com</a><br>'
+        "<em><strong>The application form is a 3rd party tool and out-of-scope.</strong></em></p></li>"
+        "<li><p>*.igpayment.com</p></li>",
+    ) + "<p><strong>Note for automated-scanning:</strong><br>keep scanners to 1 request/s.</p>"
+
+    parsed = scope_puller.parse_intigriti_public_program("owner/demo", html)
+
+    assert parsed["domains"] == {"www.innogames.com", "*.igpayment.com"}
+    # "out-of-scope" inside a bullet must not move the Tier 1 card out of scope.
+    assert parsed["out_of_scope"] == []
+    assert any(t["group"] == "tier-1" for g in parsed["assets"] for t in g["targets"])
+
+
+def test_intigriti_unrendered_category_page_names_the_rendering_requirement() -> None:
+    html = (
+        '<lib-asset-detail><div class="asset-container"><div class="asset-name">'
+        "<span>Elvenar</span></div><div>Other</div><div>Tier 2</div></div></lib-asset-detail>"
+    )
+
+    with pytest.raises(RuntimeError, match="--html-file"):
+        scope_puller.parse_intigriti_public_program("owner/demo", html)
+
+
+def test_intigriti_program_url_slug_is_the_handle_not_the_tab() -> None:
+    """A tab suffix such as /detail must not become the scope directory name."""
+    slug = scope_puller.canonical_program_slug
+    assert slug("https://app.intigriti.com/programs/innogames/innogames/detail") == "innogames"
+    assert slug("https://app.intigriti.com/programs/owner/demo/updates") == "demo"
+    assert slug("https://app.intigriti.com/researcher/programs/owner/demo") == "demo"
+    assert slug("https://app.intigriti.com/programs/owner/handle") == "handle"
+    # Unchanged for other platforms and bare handles.
+    assert slug("https://bugcrowd.com/engagements/canva") == "canva"
+    assert slug("owner/demo") == "demo"
+
+
+def test_asset_descriptions_render_grouped_and_stay_out_of_the_scope_lists() -> None:
+    scope_data = {
+        "program": "demo",
+        "assets": [{"name": "tier-2", "targets": [
+            {"uri": "xs0.demo.test", "description": "The master server.", "parent": "Elvenar"},
+            {"uri": "xs1.demo.test", "description": "The game world.", "parent": "Elvenar"},
+            {"uri": "Elvenar", "description": ""},
+        ]}],
+    }
+
+    rendered = scope_puller.render_asset_descriptions(scope_data)
+
+    assert rendered.count("## tier-2 / Elvenar") == 1
+    assert "- `xs0.demo.test` - The master server." in rendered
+    assert "- `xs1.demo.test` - The game world." in rendered
+    # A description-less inventory record contributes no row.
+    assert "Elvenar`" not in rendered
+    # No descriptions at all means no file body to write.
+    assert scope_puller.render_asset_descriptions({"program": "demo", "assets": []}) == ""
+
+
+def test_intigriti_host_range_refuses_unbounded_or_malformed_shorthand() -> None:
+    assert scope_puller.expand_intigriti_host_range("xs(1-3).example.com") == [
+        "xs1.example.com", "xs2.example.com", "xs3.example.com",
+    ]
+    assert scope_puller.expand_intigriti_host_range("xs(3-1).example.com") is None
+    assert scope_puller.expand_intigriti_host_range("xs(1-500).example.com") is None
+    assert scope_puller.expand_intigriti_host_range("plain.example.com") is None
 
 
 def test_intigriti_shorthand_uses_public_program_url_and_saves_scope(monkeypatch) -> None:

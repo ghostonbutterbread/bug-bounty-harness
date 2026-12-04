@@ -69,7 +69,10 @@ contract remain with `/map-store` and `prompts/live-map-playbook.md`.
 `/live-map` complements `/appmap`:
 - `/appmap` maps local source or extracted binaries.
 - `/live-map` maps runtime behavior from browser navigation, proxy traffic, and manual observations.
-- `/mental-map` remains the detailed flow-note workflow; `/live-map` writes the universal JSONL map that other skills can query.
+- Map first the end-to-end flows another agent would need to replay: auth,
+  signup, login, forgot-password, profile, cart, checkout, and any billing,
+  admin, upload, or API workflow that changes state. Record each flow's request
+  sequence, auth/session/CSRF needs, and state transitions in `flows.jsonl`.
 
 ## Load Order
 

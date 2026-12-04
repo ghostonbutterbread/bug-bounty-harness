@@ -62,7 +62,7 @@ Do not persist:
 9. Route next work:
    - exact replay shape -> `/proxy-curl`
    - known-field mutation -> `/request-exploration`
-   - hidden field discovery -> `/intelligent-fuzzing`
+   - hidden field discovery -> `/fuzz` (stack-informed discovery reference)
    - object/account binding -> `/access-control` or `/idor`
    - auth/context headers -> `/headers`
    - CSRF/state-changing browser action -> `/csrf`

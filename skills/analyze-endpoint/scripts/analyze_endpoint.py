@@ -519,7 +519,7 @@ def main(argv: list[str]) -> int:
             "one_time_token_warning": "unknown",
         },
         "fuzzing_handoff": {
-            "candidate_skills": ["request-exploration", "intelligent-fuzzing"],
+            "candidate_skills": ["request-exploration", "fuzz"],
             "notes": "Keep auth-bound fields stable unless testing owned auth/object binding.",
         },
         "redaction": {
@@ -560,7 +560,7 @@ def main(argv: list[str]) -> int:
 ## Next Handoffs
 
 - Load `request-exploration` for omission/null/type-change tests.
-- Load `intelligent-fuzzing` for hidden sibling fields.
+- Load `fuzz` and its `references/stack-informed-discovery.md` for hidden sibling fields.
 - Load `access-control` or `idor` for owned cross-account object binding.
 """
 

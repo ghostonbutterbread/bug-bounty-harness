@@ -9,8 +9,8 @@ Use `/parameter-mining` when the goal is to expand parameter coverage before
 XSS, SSRF, SQLi, IDOR, open-redirect, LFI, or request-shape testing.
 
 This skill is a router and evidence combiner. It does not replace `/js`,
-`/create-wordlists`, `/url-ingest`, `/use-wordlists`, `/fuzz`, or
-`/intelligent-fuzzing`; it coordinates them into a parameter-first workflow.
+`/create-wordlists`, `/url-ingest`, `/use-wordlists`, or `/fuzz`;
+it coordinates them into a parameter-first workflow.
 
 ## Load Order
 
@@ -131,8 +131,8 @@ Route candidates by evidence, not just name:
   `/access-control`
 - file/path/template fields -> `/lfi` or `/ssti`
 - redirect/return params -> `/bypass` or the relevant open-redirect workflow
-- unknown but promising fields -> `/intelligent-fuzzing` then
-  `/request-exploration`
+- unknown but promising fields -> `/fuzz` (`references/stack-informed-discovery.md`)
+  then `/request-exploration`
 
 Before active testing, query `/url-ingest next` with the right lane, skill, test
 family, and `--param` when the task is parameter-specific. After testing, mark

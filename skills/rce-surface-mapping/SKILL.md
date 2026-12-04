@@ -8,13 +8,13 @@ platforms: [linux, macos, windows]
 metadata:
   hermes:
     tags: [security, rce, mapping, primitives, consumers]
-    related_skills: [rce, rce-exploration, appmap, live-map, mental-map, class-derivation-policy]
+    related_skills: [rce, rce-exploration, appmap, live-map, class-derivation-policy]
 ---
 
 # RCE Surface Mapping
 
 Load from `rce` for broad mapped-surface coverage, or from `rce-exploration`
-for a selected primitive branch, after `/appmap`, `/live-map`, `/mental-map`, source
+for a selected primitive branch, after `/appmap`, `/live-map`, source
 review, runtime observations, or technology research. Its purpose is broad RCE
 lead generation: examine the mapped application for every component that could
 consume attacker-controlled data as instructions. It does not replace the

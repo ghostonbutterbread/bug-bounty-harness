@@ -11,7 +11,6 @@ The goal is to make agents explore from observed app behavior instead of from le
 ## Relationship To Other Maps
 
 - `/appmap`: source/static map for local code, extracted apps, binaries, and generated brainstorm specs.
-- `/mental-map`: human-readable flow notes from Caido/proxy traffic.
 - `/live-map`: universal runtime JSONL map from browser, proxy, manual, or hybrid observations.
 - `/map-store`: URL-specific factual observations and named Application Behaviors linked to those observations. It is not another route inventory or a finding store.
 

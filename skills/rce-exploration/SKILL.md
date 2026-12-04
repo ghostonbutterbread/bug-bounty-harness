@@ -37,7 +37,7 @@ exists.
 2. Load `injection-testing-policy` and `attempt-recording-policy` before a
    deliberate mutation sequence.
 3. Use existing application mapping as input: `/appmap` for local source,
-   `/live-map` for runtime routes/flows, and `/mental-map` for replayable
+   and `/live-map` for runtime routes, flows, and replayable
    workflow detail. Establish scope, owned resource, rate, baseline, and a named
    primitive question. A concrete sink need not already be evidenced: bounded
    precursor probes may create that evidence. Public reports provide research
@@ -53,7 +53,7 @@ scope, synthesis, execution decisions, and closure.
 
 | Signal | Load | Returns |
 |---|---|---|
-| Need routes, flows, state, source, or runtime technology facts | `/appmap`, `/live-map`, or `/mental-map` | Reusable application map and bounded handoff context |
+| Need routes, flows, state, source, or runtime technology facts | `/appmap` or `/live-map` | Reusable application map and bounded handoff context |
 | Application mapping or technology evidence is available and RCE coverage needs leads | `rce-surface-mapping` | Candidate RCE primitive packets across mapped consumers |
 | Round-tripped state or a nested blob may be reconstructed as runtime objects | `rce-deserialization` | Accepted-control, integrity, object-loader, and trigger analysis |
 | A marker or file is stored, queued, transformed, previewed, imported, or later-consumed | `rce-lifecycle` | RCE-specific producer/consumer lineage and branch packets |

@@ -228,7 +228,7 @@ Useful dispatches:
 
 - `/js` for JS/config/chunk/source-map analysis
 - `/parameter-mining` for parameter/field extraction
-- `/intelligent-fuzzing` for small targeted endpoint mining
+- `/fuzz` (stack-informed discovery reference) for small targeted endpoint mining
 - `/403`, `/headers`, `/bypass`, `/error-triage` for 401/403/405 boundaries
 - `/auth`, `/ato`, `/jwt-auth`, `/access-control`, `/idor` for auth or object
   boundary leads

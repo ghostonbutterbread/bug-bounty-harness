@@ -7,7 +7,7 @@ description: "Create and read disposable Mail.tm inboxes for owned test account 
 
 Use when Codex or Claude needs a disposable inbox for an owned target account.
 
-**Pair:** load `email-access-policy` before creating an inbox; it owns which
+**Policy:** load `email-access-policy` before creating an inbox; it owns which
 email identity a test account uses.
 
 This skill only manages temporary inboxes and verification mail. It does not manage Ghost's Gmail and it does not create durable researcher accounts.

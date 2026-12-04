@@ -7,7 +7,7 @@ description: "Lease and use the task-scoped agent MITM listener that captures ac
 
 Use this when an agent needs to send active browser/API traffic or inspect the agent’s own proxy history.
 
-**Pair:** load `proxy-routing-policy` now, before routing traffic; it owns the
+**Policy:** load `proxy-routing-policy` now, before routing traffic; it owns the
 task-MITM transport and the host-direct diagnostic exception.
 
 ## Rule

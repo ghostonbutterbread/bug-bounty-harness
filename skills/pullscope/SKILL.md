@@ -6,7 +6,7 @@ description: Use when pulling scope or recording target duplicate risk.
 
 Fetches and parses scope from HackerOne, Bugcrowd and Intigriti.
 
-**Pair:** load `program-testing-policy` now, before testing the program; it
+**Policy:** load `program-testing-policy` now, before testing the program; it
 owns scope freshness and program rules.
 
 **Agent rule:** before starting work on a program, run

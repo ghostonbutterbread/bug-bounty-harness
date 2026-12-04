@@ -615,3 +615,21 @@ for "perform it only after\nthe user requests it", which the skill no longer
 contains; fails on beta e6de1b81.
 **Impact:** a red skill test hides real regressions in that skill. Decide whether
 the live-action gate wording moved on purpose, then update the test or the skill.
+
+## `HARNESS_SHARED_BASE` is documented but the storage resolver ignores it
+
+**Location:** `bounty_core.storage.resolve_storage` (installed package; BBH imports
+it through `agents/storage_resolver.py`), used by `scripts/program_init.py` and
+`agents/me_ledger.py`.
+
+**Evidence:** skills such as `account-management` tell agents to resolve
+`$HARNESS_SHARED_BASE`, but `resolve_storage` reads only `root_override` and
+otherwise uses `Path.home() / "Shared"`. With `HARNESS_SHARED_BASE` pointed at a
+scratch directory, `program_init.py ledger-repro --lane web --skip-scope` and a
+`me_ledger.py add` both wrote under the real `~/Shared/web_bounty/ledger-repro/`
+(found and removed 2026-12-03). Browser and task-proxy code does honor the variable.
+
+**Impact:** a run that sets the variable to isolate itself (tests, labs, another
+host's mount) still writes program state into the real shared tree. Fix in Bounty
+Core's resolver (honor the variable when no `root_override` is given) or correct
+the skills to name `--root`; pick one owner.

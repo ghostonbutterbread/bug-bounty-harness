@@ -21,7 +21,7 @@ from agents.coverage import register_commands
 from agents.finding_visibility import is_confirmed_finding, normalize_submission, visible_for_default_work
 from agents.ledger import ledger_add, ledger_check, ledger_get, ledger_list, ledger_path, update_team_finding
 from agents.ledger_tombstones import skip_message, tombstone_guard
-from agents.snapshot_identity import get_snapshot_identity
+from agents.snapshot_identity import _normalize_version_label, get_snapshot_identity
 from agents.storage_resolver import resolve_storage
 from agents.web_finding_identity import finding_web_route, is_legacy_web_label, web_route
 from bounty_core.finding import normalize_severity
@@ -262,13 +262,14 @@ def _examined_files(payload: dict[str, Any], class_name: str, snapshot_id: str |
     return examined
 
 
-def _resolve_target_root(
+def _recorded_target_root(
     program: str,
     lane: str = "apk",
     family: str = "binaries",
     *,
     root_override: str | Path | None = None,
-) -> Path:
+) -> Path | None:
+    """Return the program's recorded local target tree, or None when it has none."""
     index_path = _shared_brain_index_path(
         program,
         lane=lane,
@@ -276,15 +277,26 @@ def _resolve_target_root(
         root_override=root_override,
     )
     payload = _read_json(index_path, {})
-    target_root = Path(str(payload.get("target_root") or "")).expanduser()
-    if str(target_root).strip():
-        return target_root.resolve(strict=False)
+    # Test the raw value: Path("") is "." (the cwd), which made an absent root look recorded.
+    recorded = str(payload.get("target_root") or "").strip()
+    if recorded:
+        return Path(recorded).expanduser().resolve(strict=False)
 
     explicit = str(os.environ.get("SNAPSHOT_TARGET_ROOT") or "").strip()
     if explicit:
         return Path(explicit).expanduser().resolve(strict=False)
+    return None
 
-    return Path.cwd().resolve(strict=False)
+
+def _resolve_target_root(
+    program: str,
+    lane: str = "apk",
+    family: str = "binaries",
+    *,
+    root_override: str | Path | None = None,
+) -> Path:
+    recorded = _recorded_target_root(program, lane=lane, family=family, root_override=root_override)
+    return recorded if recorded is not None else Path.cwd().resolve(strict=False)
 
 
 def _resolve_snapshot(
@@ -295,10 +307,21 @@ def _resolve_snapshot(
     family: str = "binaries",
     root_override: str | Path | None = None,
 ) -> dict[str, Any]:
-    return get_snapshot_identity(
-        _resolve_target_root(program, lane=lane, family=family, root_override=root_override),
-        version_label=version_label,
-    )
+    """Identify the target snapshot from its recorded tree; never from the cwd.
+
+    Hashing an unrecorded cwd hangs from a large directory (every file under ~ is
+    read) and from a checkout it stamps that repository's commit. A program with
+    no local target tree, such as any web lane, gets a version-label identity.
+    """
+    target_root = _recorded_target_root(program, lane=lane, family=family, root_override=root_override)
+    if target_root is None:
+        return {
+            "version_label": _normalize_version_label(version_label),
+            "git_head": None,
+            "manifest_hash": None,
+            "snapshot_id": "",
+        }
+    return get_snapshot_identity(target_root, version_label=version_label)
 
 
 def cmd_check(args: argparse.Namespace) -> int:

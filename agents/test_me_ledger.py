@@ -738,3 +738,57 @@ class MeLedgerCliAdapterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SnapshotRootTests(unittest.TestCase):
+    """A snapshot is hashed only from a recorded target tree, never from the cwd."""
+
+    def test_unrecorded_target_never_hashes_the_working_directory(self) -> None:
+        with patch("agents.me_ledger._recorded_target_root", return_value=None), \
+             patch("agents.me_ledger.get_snapshot_identity") as hashed:
+            snapshot = me_ledger._resolve_snapshot("example", "Juice Shop 20.5.0", lane="web", family="web_bounty")
+        hashed.assert_not_called()
+        self.assertEqual(snapshot["snapshot_id"], "")
+        self.assertEqual(snapshot["version_label"], me_ledger._normalize_version_label("Juice Shop 20.5.0"))
+
+    def test_snapshot_target_root_env_is_hashed(self) -> None:
+        with tempfile.TemporaryDirectory() as target, \
+             patch.dict("os.environ", {"SNAPSHOT_TARGET_ROOT": target}), \
+             patch("agents.me_ledger._read_json", return_value={}), \
+             patch("agents.me_ledger.get_snapshot_identity", return_value={"snapshot_id": "h"}) as hashed:
+            me_ledger._resolve_snapshot("example", None, lane="apk", family="binaries")
+        hashed.assert_called_once_with(Path(target).resolve(), version_label=None)
+
+    def test_index_target_root_is_hashed(self) -> None:
+        with tempfile.TemporaryDirectory() as target, \
+             patch("agents.me_ledger._read_json", return_value={"target_root": target}), \
+             patch("agents.me_ledger.get_snapshot_identity", return_value={"snapshot_id": "h"}) as hashed:
+            me_ledger._resolve_snapshot("example", "1.0", lane="apk", family="binaries")
+        hashed.assert_called_once_with(Path(target).resolve(), version_label="1.0")
+
+    def test_cli_add_from_an_unrelated_directory_completes_without_hashing_it(self) -> None:
+        import os
+        import subprocess
+        import sys
+
+        from agents.storage_resolver import resolve_storage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            shared = Path(tmp) / "shared"
+            resolve_storage("example", family="web_bounty", lane="web", root_override=shared, create=True)
+            workdir = Path(tmp) / "unrelated"
+            workdir.mkdir()
+            (workdir / "not-the-target.bin").write_bytes(b"x" * 4096)
+            env = {**os.environ, "BBH_SKIP_DEP_CHECK": "1"}
+            env.pop("SNAPSHOT_TARGET_ROOT", None)
+            result = subprocess.run(
+                [sys.executable, str(Path(me_ledger.__file__)), "add", "--root", str(shared),
+                 "--program", "example", "--family", "web_bounty", "--lane", "web", "--agent", "t",
+                 "--severity", "UNKNOWN", "--file", "/rest/basket/:id", "--class", "idor",
+                 "--type", "basket read", "--verification", "verifier verdict"],
+                cwd=workdir, env=env, capture_output=True, text=True, timeout=60, check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = json.loads(result.stdout)
+        self.assertTrue(output["added"])
+        self.assertEqual(output["snapshot_id"], "")

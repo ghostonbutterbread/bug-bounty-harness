@@ -4,7 +4,7 @@
 
 1. Resolve active program, family, and lane from `/ledger`,
    `context/target_profile.json`, or the user request.
-2. Read `references/prompts/bounty-notes-playbook.md` when methodology is needed.
+2. Read `prompts/bounty-notes-playbook.md` when methodology is needed.
 3. Use `agents/bounty_notes.py` for deterministic note and artifact writes.
 4. Use specialist systems for owned state: findings, coverage, URL review, and
    hunter-memory claims.

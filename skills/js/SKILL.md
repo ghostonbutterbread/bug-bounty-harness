@@ -41,7 +41,7 @@ collection-only requests stop after `/js-pull` has produced a usable corpus.
 
 Legacy `analyze` maps to hunt; `deep` and `offline-fanout` are effort/execution
 choices **within** hunt, not rival pipelines. Legacy `generate` maps to the
-reviewed candidate handoff above. The paths `references/prompts/js-playbook.md` and
+reviewed candidate handoff above. The paths `prompts/js-playbook.md` (`bbh --print-command`) and
 `skills/js/references/offline-fanout.md` are relative to the **BBH repository
 root**, not this skill directory; the former details existing mechanics, and
 the latter governs native

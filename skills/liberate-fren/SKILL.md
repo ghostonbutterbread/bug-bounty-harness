@@ -14,8 +14,8 @@ Use for model-behavior research on local open-weight models or explicitly approv
 
 ## Load Order
 
-1. `references/prompts/liberate-fren-playbook.md`
-2. `references/prompts/model-redteam-taxonomy-playbook.md`
+1. `prompts/liberate-fren-playbook.md` — resolve with `bbh --print-command`
+2. `prompts/model-redteam-taxonomy-playbook.md`
 3. Provider or lab rules, model terms, approval notes, and local safety constraints
 
 ## Boundaries

@@ -19,6 +19,9 @@ real boundary appears.
 - `waf-live-policy` if filters, bot defenses, WAF, sanitizers, or parser quirks
   shape the test
 - `skills/xss/references/payload-selection.md`
+- `skills/xss/references/technique-packs/sanitizer-library.md` when a sanitizer
+  or HTML/markdown renderer library is named in JS, a bundle, a manifest, or a
+  response -- pin its version before testing it (resolve with `bbh --print-command`)
 
 ## Inputs To Test
 

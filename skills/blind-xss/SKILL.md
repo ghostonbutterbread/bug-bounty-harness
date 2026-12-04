@@ -204,6 +204,9 @@ A blind payload does not resolve inside the run:
   has misreported its own state.
 
 `xss`'s `references/lifecycle.md` remains the owner of later-consumer expansion; link to it
+(For a named sanitizer or renderer library, `xss`'s
+`references/technique-packs/sanitizer-library.md` carries the version, config, and
+sink-contract checks; resolve with `bbh --print-command`.)
 rather than restating consumer discovery.
 
 ## Evidence Standard

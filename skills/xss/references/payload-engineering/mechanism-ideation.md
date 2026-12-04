@@ -110,6 +110,9 @@ Hypothesis Ledger, and exact controlled probes in canonical Attempts. A card's
 local reproduction is not target proof.
 
 Sources for the narrow parser/composition principles:
+- For a named sanitizer library, `references/technique-packs/sanitizer-library.md`
+  carries the detection keywords, the config/sink/post-edit order, and the
+  upstream attack-class catalogue.
 - DOMPurify README, “Is there any foot-gun potential?” (post-sanitize
   modification): https://github.com/cure53/DOMPurify
 - Gareth Heyes, “Bypassing DOMPurify again with mutation XSS” (historical,

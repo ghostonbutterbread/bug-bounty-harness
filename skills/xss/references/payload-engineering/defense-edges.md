@@ -30,4 +30,6 @@ validated); WHATWG nonce hiding
 https://html.spec.whatwg.org/multipage/urls-and-fetching.html#nonce-attributes;
 W3C Content Security Policy Level 3 https://www.w3.org/TR/CSP3/;
 Trusted Types https://www.w3.org/TR/trusted-types/;
-DOMPurify README https://github.com/cure53/DOMPurify.
+DOMPurify README https://github.com/cure53/DOMPurify. For a named sanitizer
+library, `references/technique-packs/sanitizer-library.md` carries its
+attack classes, per-class fix versions, and the sink-contract check.

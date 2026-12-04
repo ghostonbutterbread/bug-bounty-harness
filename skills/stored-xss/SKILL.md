@@ -17,6 +17,9 @@ render context. Treat both as first-class evidence.
 - `account-testing-policy` before creating accounts or mutating owned state
 - `waf-live-policy` if filtering or sanitizer behavior matters
 - `skills/xss/references/payload-selection.md`
+- `skills/xss/references/technique-packs/sanitizer-library.md` when a sanitizer
+  or HTML/markdown renderer library is named in JS, a bundle, a manifest, or a
+  response -- pin its version before testing it (resolve with `bbh --print-command`)
 
 ## Ownership And Blast Radius
 

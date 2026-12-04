@@ -675,3 +675,27 @@ confirmed DOM XSS was tiered DORMANT_ACTIVE for saying it needs no interaction.
 Fix direction: match preconditions in the `Attacker needs`/`blocked_reason`
 fields rather than free prose, and require word boundaries plus negation
 awareness for any description-level hedge match.
+
+## 49 same-skill references use a repo-root path that an agent's cwd cannot resolve
+
+`skills/<name>/**.md` cites 49 of its own skill's references as
+`skills/<name>/references/<file>.md`. That is repo-root-relative, so it does not
+resolve from an agent's cwd (a target lane) -- the same defect fixed for
+`prompts/` in `413e2135`. Verified from `/mnt/bounty/dompurify-lab/web`:
+`cat skills/xss/references/payload-selection.md` -> No such file or directory.
+All four XSS lane skills route through that exact path.
+
+Shortening them to the skill-relative `references/<file>.md` was attempted on
+2026-12-04 and **reverted**, because it is not safe as a blanket rewrite:
+
+- `tests/test_js_hunt_skill.py::test_js_router_references_resolve_from_bbh_root`
+  documents the repo-root form as deliberate for `js`, whose workflow runs from
+  the BBH repository root (`bbh agents/js_analyzer.py`). It asserts the literal
+  `skills/js/references/offline-fanout.md` is present and that the
+  double-prefixed path does not exist.
+- 8 further occurrences are `**Canonical path:**` / `Supersedes:` declarations,
+  which name a location rather than instruct a read, and must not change.
+
+Fix direction: audit the 49 per skill rather than sweeping. Where the skill does
+not declare a repo-root working context, the skill-relative form is correct;
+where it does, keep the repo-root path and name `bbh --print-command` beside it.

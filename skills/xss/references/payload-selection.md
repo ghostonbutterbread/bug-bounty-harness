@@ -62,7 +62,9 @@ match the observed context, mutate freely, and follow signal.
 - JSON from API inserted with template string
 - markdown parser fed from URL/storage/API
 - sanitizer output passed to `innerHTML`
-- DOMPurify/trusted helper used with wrong config
+- DOMPurify/trusted helper used with wrong config -- for a named sanitizer or
+  renderer library, load `references/technique-packs/sanitizer-library.md` first:
+  pin the version, then follow the sanitized value to its sink
 - `document.write` fed by location or referrer
 - `insertAdjacentHTML` fed by API data
 - `outerHTML` replacement with partial markup

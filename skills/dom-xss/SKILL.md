@@ -15,6 +15,9 @@ requires browser-side source-to-sink reasoning and execution proof.
 - `waf-live-policy` for browser/raw-client, sanitizer, and parser differences
 - `chromium-test` when local browser verification is possible
 - `skills/xss/references/payload-selection.md`
+- `skills/xss/references/technique-packs/sanitizer-library.md` when a sanitizer
+  or HTML/markdown renderer library is named in JS, a bundle, a manifest, or a
+  response -- pin its version before testing it (resolve with `bbh --print-command`)
 - `skills/xss/references/research-card-integration.md` when a framework,
   renderer, sanitizer, source, or sink fingerprint needs a next discriminating
   check

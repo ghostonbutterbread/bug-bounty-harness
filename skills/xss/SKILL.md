@@ -75,6 +75,7 @@ and a reflected value may become dangerous only after client-side parsing.
 | Plausible warm/hot vector needs payload selection, mutation, or reduction | `references/payload-engineering.md` |
 | Sanitized/escaped output, inert payload matrices, or a second parser leave an idea-generation question | `references/payload-engineering/mechanism-ideation.md`; select a causal branch rather than a larger payload list |
 | A mapped source, sink, surprising transform, or research clue suggests another mechanism | `references/payload-engineering/idea-tree.md`; start with relevant leaves and keep other distinct ideas open, including mechanisms not listed in the tree |
+| A sanitizer or HTML/markdown renderer library is named in JS, a bundle, a manifest, or a response | `references/technique-packs/sanitizer-library.md` |
 | Observed renderer, parser, sanitizer, framework, or defense may change the next hypothesis | `references/technology-research.md` |
 | Filtering, challenge, or edge/origin difference needs characterization | `waf-live-policy` |
 | A controlled source can select a GTM container ID or load a GTM script | `xss-gtm` for the preconfigured XSS fixture; selected lane still owns proof |
@@ -96,7 +97,7 @@ the selected XSS lane still owns browser proof. An easy unprotected sink is not
 the ceiling of XSS coverage, and a blocked string without a plausible consumer
 is not automatically a bypass lead.
 
-- Sanitizer behavior: load `references/technology-research.md` and `references/payload-engineering.md` to map the observed transform and choose sanitizer-/parser-matched candidates.
+- Sanitizer behavior: load `references/technology-research.md` and `references/payload-engineering.md` to map the observed transform and choose sanitizer-/parser-matched candidates. When the sanitizer is a named library, load `references/technique-packs/sanitizer-library.md` first for its version, config, and sink-contract checks.
 - CSP behavior: when a delivered enforcing policy appears to block a plausible controlled execution path, load `csp-bypass` to resolve the effective policy/browser trust mechanism and derive a mechanism-matched candidate. Then return to the selected XSS lane for end-to-end source-to-consumer tracing and browser proof; use `references/technology-research.md` or `references/payload-engineering.md` for separate stack- or payload-specific questions.
 - WAF/filter behavior: load `waf-live-policy` to classify the control, then return its evidence to the XSS candidate queue. Once a plausible consumer and reproducible filter differential exist, load `waf` plus `references/waf-evasion.md` for the adaptive card → research → candidate → proof loop; a vendor label alone is not a bypass plan.
 - Changed or later consumer: load `references/lifecycle.md` and branch the original producer into the new render path rather than calling the first inert view a negative for all views.

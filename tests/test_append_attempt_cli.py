@@ -400,6 +400,7 @@ def test_receipt_routes_blocked_and_signal_outcomes_to_the_next_skill(tmp_path: 
     result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps([blocked, signal, blocked]))
 
     assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith('{"next": ['), "next must lead the receipt so truncated output keeps it"
     hints = json.loads(result.stdout)["next"]
     assert len(hints) == 2
     assert hints[0].startswith("blocked:") and "blocker-first-analysis" in hints[0] and "waf-live-policy" in hints[0]
@@ -412,3 +413,17 @@ def test_neutral_outcome_carries_no_routing_hint(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert "next" not in json.loads(result.stdout)
+
+
+def test_stop_reason_verdict_routes_even_when_the_outcome_is_descriptive(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    confirmed = {**ATTEMPT, "outcome": "200 with UserId 27 and B's products returned to A",
+                 "stop_reason": "confirmed read BOLA"}
+    parked = {**ATTEMPT, "outcome": "provisioner proxy-unavailable", "stop_reason": "blocker; parked as lead"}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps([confirmed, parked]))
+
+    assert result.returncode == 0, result.stderr
+    hints = json.loads(result.stdout)["next"]
+    assert hints[0].startswith("signal: load impact-escalation")
+    assert hints[1].startswith("blocked: load blocker-first-analysis")
+    assert "impact-escalation" in result.stdout[:200]

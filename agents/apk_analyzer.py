@@ -75,6 +75,10 @@ class Finding:
 
 FINDINGS: list[Finding] = []
 FINDING_COUNTER = 0
+# One smali file over this size is refused and reported rather than scanned: a
+# single generated class can cost minutes of regex. This bounds one input, not
+# how many files the scan covers.
+MAX_SMALI_FILE_BYTES = 4 * 1024 * 1024
 
 
 def add(severity: str, surface: str, title: str, description: str,
@@ -181,12 +185,17 @@ def scan_manifest(apk_dir: Path, logger=None) -> None:
                output_bytes=0, success=True)
 
 
-def scan_smali(apk_dir: Path, logger=None, max_files: int = 0) -> None:
+def scan_smali(apk_dir: Path, logger=None, max_files: int = 0,
+               max_file_bytes: int = MAX_SMALI_FILE_BYTES) -> None:
     """Scan smali files for vulnerability patterns.
 
     `max_files` is an optional budget for a quick look; 0 (default) scans every
     smali file in the extracted APK. When a budget stops the scan, the result
     records `truncated` and how many files were left unscanned.
+
+    `max_file_bytes` refuses one pathologically large file instead of stalling
+    the whole scan on it; refused files are named in the result as `oversized`.
+    Both are reported, never silently applied.
     """
     smali_dirs = list(apk_dir.glob("smali*/"))
     if not smali_dirs:
@@ -199,7 +208,9 @@ def scan_smali(apk_dir: Path, logger=None, max_files: int = 0) -> None:
     # Critical patterns
     PATTERNS = [
         # (regex, severity, surface, title, evidence_template, remediation)
-        (r"setJavaScriptEnabled\(Z\)V.*addJavascriptInterface",
+        # The gap is bounded: an unbounded `.*` with re.DOTALL is quadratic in
+        # file size, and the finding means "in the same method" anyway.
+        (r"setJavaScriptEnabled\(Z\)V.{0,4000}?addJavascriptInterface",
          "CRITICAL", "webview-rce",
          "WebView with JavaScript enabled + addJavascriptInterface",
          "setJavaScriptEnabled + addJavascriptInterface in same method",
@@ -312,20 +323,33 @@ def scan_smali(apk_dir: Path, logger=None, max_files: int = 0) -> None:
     total_files = len(smali_files)
     file_count = 0
     truncated = False
+    oversized: list[str] = []
+    seen_hits: set[tuple] = set()
     for smali_file in smali_files:
         if max_files and file_count >= max_files:
             truncated = True
             break
         try:
+            rel_path = smali_file.relative_to(apk_dir).as_posix()
+            if max_file_bytes and smali_file.stat().st_size > max_file_bytes:
+                # Refuse loudly rather than spend minutes of regex on one
+                # generated class; the file is named so it can be run alone.
+                oversized.append(rel_path)
+                print(f"  [apk] SKIPPED {rel_path}: larger than --max-file-bytes "
+                      f"({smali_file.stat().st_size} > {max_file_bytes})")
+                continue
             content = smali_file.read_text(encoding="utf-8", errors="replace")
             total_bytes += len(content.encode())
-            rel_path = smali_file.relative_to(apk_dir).as_posix()
 
             for pattern, severity, surface, title, evidence, remediation in PATTERNS:
                 matches = list(re.finditer(pattern, content, re.IGNORECASE | re.DOTALL))
                 if matches:
                     for m in matches:
                         line_num = content[:m.start()].count("\n") + 1
+                        hit = (rel_path, line_num, title)
+                        if hit in seen_hits:
+                            continue  # same line, same rule: one finding
+                        seen_hits.add(hit)
                         snippet = content[max(0, m.start()-40):m.end()+40].strip().replace("\n", " ")
                         add(severity, surface, title, f"{title} in {rel_path}",
                             rel_path, line_num, snippet[:200], remediation)
@@ -340,6 +364,7 @@ def scan_smali(apk_dir: Path, logger=None, max_files: int = 0) -> None:
                message=(
                    f"Smali scan: {new_findings} findings from {file_count} of {total_files} files"
                    + (" (budget reached; remaining files unscanned)" if truncated else "")
+                   + (f"; {len(oversized)} file(s) over the size limit were skipped" if oversized else "")
                ),
                tool_name="apk_surface_analyzer", tool_category="android",
                target=str(apk_dir),
@@ -349,6 +374,8 @@ def scan_smali(apk_dir: Path, logger=None, max_files: int = 0) -> None:
                    "files_unscanned": total_files - file_count,
                    "truncated": truncated,
                    "max_files": max_files,
+                   "oversized_skipped": oversized,
+                   "max_file_bytes": max_file_bytes,
                },
                prompt_tokens=total_bytes // 4,
                completion_tokens=0,
@@ -519,6 +546,8 @@ def main():
     parser.add_argument("--output-dir", help="Override output directory")
     parser.add_argument("--max-smali", type=int, default=0,
                         help="Optional smali file budget for a quick look (default: 0 = scan every file)")
+    parser.add_argument("--max-file-bytes", type=int, default=MAX_SMALI_FILE_BYTES,
+                        help=f"Skip (and report) one smali file larger than this (default: {MAX_SMALI_FILE_BYTES}; 0 = no limit)")
     args = parser.parse_args()
 
     program = args.program
@@ -546,7 +575,7 @@ def main():
     print(f"[apk_surface_analyzer] Output: {output_dir}")
 
     scan_manifest(apk_dir, log)
-    scan_smali(apk_dir, log, max_files=args.max_smali)
+    scan_smali(apk_dir, log, max_files=args.max_smali, max_file_bytes=args.max_file_bytes)
     scan_assets(apk_dir, log)
 
     results = write_report(program, apk_dir, output_dir, log)

@@ -389,9 +389,18 @@ def test_fetch_budget_preserves_unsent_planned_requests(tmp_path: Path) -> None:
 
 
 def test_fetch_without_budget_sends_every_planned_request(tmp_path: Path) -> None:
+    module = load_module()
+    # The old default was 20, so the row count below must exceed it for this
+    # case to tell "no budget" from "the previous default".
+    defaults = {
+        action.dest: action.default
+        for action in module.parser()._subparsers._group_actions[0].choices["fetch"]._actions
+    }
+    assert defaults["max_requests"] == 0
+
     planned = tmp_path / "planned_requests.jsonl"
     rows = []
-    for index in range(4):
+    for index in range(25):
         rows.append(
             {
                 "source_id": f"src{index}",
@@ -421,7 +430,7 @@ def test_fetch_without_budget_sends_every_planned_request(tmp_path: Path) -> Non
     )
 
     responses = read_jsonl(out_dir / "responses.jsonl")
-    assert len(responses) == 4
+    assert len(responses) == 25
     assert read_jsonl(out_dir / "pending_requests.jsonl") == []
 
 

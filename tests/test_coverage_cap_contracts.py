@@ -15,7 +15,8 @@ import pytest
 
 import program_config
 from agents import apk_analyzer, google_dorker, rate_limiter
-from agents.xss_framework import ParameterDiscovery
+from agents import xss_framework, xss_hunter
+from agents.xss_framework import DOMTester, ParameterDiscovery
 from agents.xss_hunter import XSSHunter
 
 SCRIPT_COUNT = 40
@@ -73,9 +74,100 @@ def test_hunter_collects_every_script_url() -> None:
     assert len(urls) == SCRIPT_COUNT
 
 
-def test_hunter_rate_limit_is_actually_enforced() -> None:
+def test_hunter_paces_every_request_it_makes(monkeypatch) -> None:
+    """The hunter used to store --rate-limit and never act on it."""
     hunter = XSSHunter("https://target.invalid/app", {"q": "1"}, rate_limit=4.0)
     assert hunter._request_delay == pytest.approx(0.25)
+
+    waits: list[str] = []
+    monkeypatch.setattr(hunter, "_limiter", None)  # exercise the sleep fallback
+    monkeypatch.setattr(xss_hunter.time, "sleep", lambda seconds: waits.append(seconds))
+    hunter.session = _RecordingSession("<html></html>")
+    hunter._make_request({"q": "probe"})
+    assert waits == [pytest.approx(0.25)], "no pace applied to the main request path"
+
+    waits.clear()
+    base = "https://target.invalid"
+    hunter.session = _RecordingSession(_page_with_scripts(base))
+    hunter._collect_sinks(_Response(_page_with_scripts(base)))
+    assert len(waits) == SCRIPT_COUNT, "JS collection must pace every fetch"
+
+
+def test_hunter_pacing_prefers_the_rate_limiter() -> None:
+    """A loop without a cap must pace through rate_limiter, which backs off on 429."""
+    hunter = XSSHunter("https://target.invalid/app", {"q": "1"}, rate_limit=4.0)
+    assert isinstance(hunter._limiter, rate_limiter.RateLimiter)
+
+
+def test_js_discovery_and_dom_analysis_pace_every_fetch(monkeypatch) -> None:
+    base = "https://target.invalid"
+    waits: list[float] = []
+    monkeypatch.setattr(xss_framework.time, "sleep", lambda seconds: waits.append(seconds))
+
+    discovery = ParameterDiscovery(_RecordingSession(_page_with_scripts(base)), rate_limit=4.0)
+    monkeypatch.setattr(discovery, "_limiter", None)  # exercise the sleep fallback
+    discovery._extract_from_js(f"{base}/app")
+    assert len(waits) == SCRIPT_COUNT, "JS parameter discovery must pace every fetch"
+
+    waits.clear()
+    dom = DOMTester(_RecordingSession(_page_with_scripts(base)), rate_limit=4.0)
+    monkeypatch.setattr(dom, "_limiter", None)
+    dom.analyze(f"{base}/app")
+    assert len(waits) == SCRIPT_COUNT, "DOM analysis must pace every fetch"
+
+
+def test_payload_phases_stay_at_the_fragile_flow_pace() -> None:
+    """`bounty-tools` keeps authenticated/fragile flows at 1-3 rps.
+
+    Reading the app runs at the host ceiling; payload-bearing phases must not
+    inherit it just because the cap came off the discovery loops.
+    """
+    assert rate_limiter.DEFAULT_PAYLOAD_RPS == 3.0
+    framework = xss_framework.XSSFramework(
+        "https://target.invalid/app", program="adhoc", skip_scope=True
+    )
+    assert framework.rate_limit == rate_limiter.DEFAULT_TARGET_RPS
+    assert framework.payload_rate == rate_limiter.DEFAULT_PAYLOAD_RPS
+    payload_delay = pytest.approx(1.0 / rate_limiter.DEFAULT_PAYLOAD_RPS)
+    assert framework.screener._delay == payload_delay
+    assert framework.reflected_tester._delay == payload_delay
+    assert framework.stored_tester._delay == payload_delay
+    # Read-only phases keep the faster host pace.
+    assert framework.discovery.rate_limit == rate_limiter.DEFAULT_TARGET_RPS
+    assert framework.dom_tester._delay == pytest.approx(1.0 / rate_limiter.DEFAULT_TARGET_RPS)
+
+
+def test_explicit_payload_rate_overrides_the_default() -> None:
+    framework = xss_framework.XSSFramework(
+        "https://target.invalid/app", program="adhoc", skip_scope=True,
+        rate_limit=10.0, payload_rate=1.0,
+    )
+    assert framework.payload_rate == 1.0
+    assert framework.reflected_tester._delay == pytest.approx(1.0)
+
+
+def test_every_default_pace_fallback_matches_the_canonical_value() -> None:
+    """Modules keep a literal fallback for standalone imports; pin them together."""
+    repo = Path(__file__).resolve().parents[1]
+    literals: dict[str, float] = {}
+    for path in sorted(repo.rglob("*.py")):
+        if ".venv" in path.parts or "__pycache__" in path.parts:
+            continue
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            stripped = line.strip()
+            for name in ("DEFAULT_TARGET_RPS", "DEFAULT_PAYLOAD_RPS"):
+                if stripped.startswith(f"{name} = "):
+                    literals.setdefault(f"{path.relative_to(repo)}:{name}", float(stripped.split("=")[1]))
+    canonical = {
+        "DEFAULT_TARGET_RPS": rate_limiter.DEFAULT_TARGET_RPS,
+        "DEFAULT_PAYLOAD_RPS": rate_limiter.DEFAULT_PAYLOAD_RPS,
+    }
+    mismatched = {
+        where: value
+        for where, value in literals.items()
+        if value != canonical[where.rsplit(":", 1)[1]]
+    }
+    assert not mismatched, f"fallback pace drifted from agents/rate_limiter.py: {mismatched}"
 
 
 class _SpanLogger:

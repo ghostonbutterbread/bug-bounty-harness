@@ -714,3 +714,19 @@ Observed while verifying `fix/coverage-caps`, which touches none of
 fixtures. Fix direction: run the one failing case with `-x` and read the
 `index-failed` reason the store returns; the status is swallowed into the
 assertion rather than reported.
+
+## threat_map.py ships a live-format Tavily API key as a committed default
+
+**Location:** `threat_map.py:43` — `TAVILY_KEY = os.getenv("TAVILY_KEY", "<58-char tvly-dev-... literal>")`.
+
+**Evidence:** the fallback value has Tavily's live key shape (`tvly-dev-` prefix,
+58 characters) and is tracked in Git, so it is in the history of `beta` and
+`main`, not only the working tree. Found while auditing that file for item caps
+on 2026-12-04; the value is not reproduced here.
+
+**Impact:** anyone with repository read access can use the key, and `fix/coverage-caps`
+raises this file's Tavily `max_results` 5 → 20 and runs every public-report query,
+so it is now exercised harder. **Rotate the key at Tavily first** — removing the
+literal does not revoke it. Then drop the default to `""`, require the env var,
+and check the same file's other `os.getenv` defaults. A history rewrite is a
+separate decision; rotation makes the committed value worthless either way.

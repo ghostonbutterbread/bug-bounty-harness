@@ -31,9 +31,10 @@ except ImportError as exc:
 else:
     _scope_import_error = None
 try:
-    from rate_limiter import RateLimiter
+    from rate_limiter import RateLimiter, create_api_limiter
 except ImportError:
     RateLimiter = None
+    create_api_limiter = None
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -219,8 +220,31 @@ class GoogleDorker:
         else:
             self.scope = None
 
-        # Setup rate limiter
+        # Search-engine HTML scraping pace.
         self.limiter = RateLimiter(requests_per_second=5) if RateLimiter else None
+        # The Brave API is quota-metered, so it gets the provider's own pace
+        # from the rate_limiter provider table rather than a target pace.
+        self._brave = None
+        # Non-200 provider answers, so a fallback is reported, not hidden.
+        self.provider_errors: list[dict] = []
+
+    def _brave_limiter(self):
+        """Lazily built Brave limiter; a no-op stand-in when unavailable."""
+        if self._brave is None:
+            if create_api_limiter is not None:
+                self._brave = create_api_limiter("brave")
+            elif RateLimiter is not None:
+                self._brave = RateLimiter(requests_per_second=1, burst=2)
+            else:
+                class _NoPace:
+                    def wait(self):
+                        time.sleep(1.0)
+
+                    def adapt_to_response(self, response):
+                        return None
+
+                self._brave = _NoPace()
+        return self._brave
 
     def is_in_scope(self, url: str) -> bool:
         """Check if URL is in scope. Skip if no scope loaded."""
@@ -258,6 +282,7 @@ class GoogleDorker:
             "planned_searches": planned_searches,
             "stopped_early": False,
             "dorks_unrun": 0,
+            "provider_errors": self.provider_errors,
         }
 
         for domain in self.domains:
@@ -349,18 +374,22 @@ class GoogleDorker:
                 headers = {"Accept": "application/json", "X-Subscription-Token": api_key}
                 results = []
                 seen_urls = set()
+                answered = False
+                refused = None
                 # Page through the whole result set at the API's maximum page
                 # size; stop when a page is short or the API runs out of pages.
                 for offset in range(BRAVE_MAX_OFFSET + 1):
-                    if offset and self.limiter:
-                        self.limiter.wait()
+                    self._brave_limiter().wait()
                     params = {"q": query, "count": BRAVE_PAGE_SIZE, "offset": offset}
                     resp = httpx.get(
                         "https://api.search.brave.com/res/v1/web/search",
                         headers=headers, params=params, timeout=15
                     )
+                    self._brave_limiter().adapt_to_response(resp)
                     if resp.status_code != 200:
+                        refused = resp.status_code
                         break
+                    answered = True
                     page = resp.json().get("web", {}).get("results", [])
                     for item in page:
                         url = item.get("url", "")
@@ -374,8 +403,18 @@ class GoogleDorker:
                         })
                     if len(page) < BRAVE_PAGE_SIZE:
                         break
-                if results:
+                if answered:
+                    # A successful empty page means "no hits for this dork", not
+                    # "try somewhere else": returning here keeps the run from
+                    # scraping an HTML search engine once per dork.
                     return results
+                if refused is not None:
+                    # Quota or auth refusal: record it once so the run reports
+                    # why it fell back instead of hiding hundreds of scrapes.
+                    self.provider_errors.append({"provider": "brave", "status": refused, "query": query})
+                    if len(self.provider_errors) == 1:
+                        print(f"   ⚠️  Brave Search refused a query (HTTP {refused}); "
+                              "this run falls back to HTML search")
             except Exception:
                 pass
 

@@ -344,6 +344,13 @@ class RateLimiter:
 DEFAULT_TARGET_RPS = 15.0
 DEFAULT_TARGET_BURST = 30
 
+# Pace for payload-bearing and state-changing requests. `bounty-tools` keeps
+# authenticated or fragile flows at 1-3 rps even when the host ceiling is
+# higher, so injection and submission loops default here, not to the ceiling.
+# This is a pace, never a cap on how many payloads a run may try.
+DEFAULT_PAYLOAD_RPS = 3.0
+DEFAULT_PAYLOAD_BURST = 6
+
 # Default limits per program. `hackerone`/`bugcrowd` here are the platform APIs,
 # not target traffic, so they keep their own conservative pace.
 _PROGRAM_DEFAULTS: dict[str, dict] = {
@@ -380,6 +387,8 @@ def create_http_limiter(program: str = "default", target: str = "") -> RateLimit
 
 # Known API rate limits (requests/second)
 _API_LIMITS: dict[str, dict] = {
+    "brave":               {"rps": 1.0,   "burst": 2},   # free tier: 1 q/s
+    "api.search.brave.com": {"rps": 1.0,  "burst": 2},
     "crt.sh":              {"rps": 10.0,  "burst": 20},
     "crtsh":               {"rps": 10.0,  "burst": 20},
     "urlscan.io":          {"rps": 5.0,   "burst": 10},

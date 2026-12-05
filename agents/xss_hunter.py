@@ -19,11 +19,12 @@ from uuid import uuid4
 
 import httpx
 try:
-    from agents.rate_limiter import DEFAULT_TARGET_RPS
+    from agents.rate_limiter import RateLimiter, DEFAULT_TARGET_RPS
 except ImportError:  # pragma: no cover - standalone script path
     try:
-        from rate_limiter import DEFAULT_TARGET_RPS
+        from rate_limiter import RateLimiter, DEFAULT_TARGET_RPS
     except ImportError:
+        RateLimiter = None
         DEFAULT_TARGET_RPS = 15.0
 try:
     from subagent_logger import SubagentLogger, compute_pte_lite
@@ -98,8 +99,15 @@ class XSSHunter:
         self.params = self._normalize_params(params)
         self.program = program or "adhoc"
         # Volume is bounded by pace, not by truncating what the hunt looks at.
+        # The limiter carries 429/Retry-After backoff; the sleep is the fallback
+        # when rate_limiter cannot be imported from a standalone script path.
         self.rate_limit = rate_limit
         self._request_delay = 1.0 / max(rate_limit, 0.1)
+        self._limiter = (
+            RateLimiter(requests_per_second=rate_limit, burst=max(2, int(rate_limit * 2)))
+            if RateLimiter is not None
+            else None
+        )
         self.scan_depth = scan_depth
         self.session = httpx.Client(
             timeout=30,
@@ -292,13 +300,22 @@ class XSSHunter:
         )
 
     def _pace(self) -> None:
-        """Sleep so requests honour the configured requests-per-second rate."""
+        """Block until the configured requests-per-second rate allows a request."""
+        if self._limiter is not None:
+            self._limiter.wait_for_host(urlsplit(self.target_url).netloc or self.target_url)
+            return
         time.sleep(self._request_delay)
+
+    def _observe(self, response) -> None:
+        """Let a 429/Retry-After slow the hunt instead of hammering on."""
+        if self._limiter is not None:
+            self._limiter.adapt_to_response(response)
 
     def _make_request(self, params: dict[str, str]) -> httpx.Response:
         start = time.time()
         self._pace()
         response = self.session.get(self._base_url(), params=params)
+        self._observe(response)
         response.raise_for_status()
         try:
             output_bytes = len(response.text.encode("utf-8", errors="replace"))
@@ -327,6 +344,7 @@ class XSSHunter:
             self._pace()
             try:
                 js_response = self.session.get(script_url)
+                self._observe(js_response)
                 js_response.raise_for_status()
             except Exception:
                 continue

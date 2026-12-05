@@ -50,9 +50,12 @@ Caps removed (every discovered item is now processed):
 - `agents/js_analyzer.py` — `summarize_provenance` keeps every deduplicated
   pointer (was 50, and 100 related requests).
 - `program_config.py` — keeps every parsed in-scope domain (was 20).
-- `threat_map.py` — loads every dork finding (was 20) and every scope domain
-  (was 10); runs every public-report query (was 4) at Tavily's full page size
-  (was 5). Prompt samples stay bounded but now print `showing N of M`.
+- `threat_map.py` — loads every dork finding (was 20) at Tavily's full page
+  size (was 5). Prompt samples stay bounded but now print `showing N of M`.
+  Two `[:N]` slices here were cosmetic and are noted as such: `queries[:4]` cut
+  a hardcoded 4-element list, and `run_threat_map`'s `domains[:10]` feeds only
+  a `print` count and a parameter `fetch_public_reports` never reads — removing
+  them changed no behaviour.
 - `scripts/research_map.py` — `query --limit 0` (the new default) returns every
   matching card; the old default returned 8 and `--limit 0` was rejected.
 - `skills/xss/scripts/xss_canary_mapper.py` — `--max-requests` defaults to `0`
@@ -74,9 +77,71 @@ requirement, with the opt-in-budget-plus-pending-artifact shape and the list of
 limits that are *not* item caps (body bytes, concurrency, timeouts, loud
 refusals, labelled samples, documented crawl stop conditions).
 
+## Review round 2 (independent review of 8f585d89)
+
+An independent reviewer read the whole diff and found five defects worth
+blocking on. Fixes, in its ranking:
+
+1. **Uncapped Wayback CDX could return fewer params than the old cap** — an
+   unbounded `resp.json()` plus `except Exception: return found` meant one slow
+   or large response produced *zero* params, silently. `_fetch_wayback` now uses
+   the CDX pagination API: `showNumPages` then every `page`, so one response is
+   bounded by `pageSize` while every archived URL is still read. A failed page,
+   or a pagination API that does not answer, prints a warning and is listed in
+   `ParameterDiscovery.partial_sources`; the fallback request is explicitly
+   bounded and announced as partial.
+2. **Payload-bearing phases must not run at the host ceiling** — `bounty-tools`
+   keeps authenticated and fragile flows at 1-3 rps, and the first commit moved
+   `XSSScreener`/`ReflectedTester`/`StoredTester` from 1.0 to 15.0. New
+   `rate_limiter.DEFAULT_PAYLOAD_RPS = 3.0`: reading the app uses `--rate-limit`
+   (15), payload-bearing and stored phases use `--payload-rate`
+   (`min(--rate-limit, 3)`). The same split applies in `webhook.py`.
+3. **Pacing now goes through `agents/rate_limiter.py`**, as this branch's own
+   policy clause requires — `ParameterDiscovery`, `DOMTester` and `XSSHunter`
+   used a bare `time.sleep`, so they had no 429/`Retry-After` backoff and no
+   per-host bucket. They now use the limiter (sleep stays as the fallback when
+   `rate_limiter` is not importable) and call `adapt_to_response`.
+4. **`scan_smali` could stall on one file** — `setJavaScriptEnabled\(Z\)V.*addJavascriptInterface`
+   with `re.DOTALL` is quadratic: measured 2.11s at 200KB and 8.28s at 400KB.
+   The gap is now bounded (`.{0,4000}?`, which also matches the rule's "same
+   method" intent): 0.14s at 200KB, 2.58s at 4MB, linear. A file over
+   `--max-file-bytes` (4MB default) is refused loudly and named in
+   `oversized_skipped`. Identical (file, line, rule) hits dedupe.
+5. **Brave control flow and quota** — the pagination rewrite had made a
+   successful empty page fall through to scraping DuckDuckGo once per dork
+   (hundreds per run). A 200 now returns its results, empty or not. Brave is
+   quota-metered, so it gets its own 1 rps provider limiter (new
+   `rate_limiter._API_LIMITS` entry) rather than a target pace, and a refusal is
+   recorded in `stats["provider_errors"]` instead of silently changing source.
+
+Also fixed from the same review: `webhook.discover_endpoints` probed a random
+impossible path and compares against it, so an SPA catch-all no longer turns all
+14 path hints into "endpoints" (that cap was masking a weak predicate, and
+removing it would have meant 126 payload POSTs at non-webhook pages); every
+payload POST and delivery read is paced individually rather than once per pair;
+`ai_recon`'s Perplexity batch loop is paced like its Tavily sibling and a
+`max_dorks` budget now records `report.dorks_unrun`; `hunter_memory_adapter`
+bounds the *error strings* it returns (20 plus a count) while still ingesting
+every row; `threat_map.py` constants moved out of the import block and a
+pre-existing doubled-brace f-string two lines from an edited line now prints the
+snippet instead of the expression.
+
+The reviewer also proved by mutation that three of the first round's tests
+pinned nothing: deleting `XSSHunter._pace()` and restoring `--max-requests 20`
+both left the suite green. `tests/test_coverage_cap_contracts.py` now asserts
+that the main request path and the JS loop each pace once per request, that
+discovery and DOM analysis pace every fetch, that the limiter (not a sleep) is
+the pacer, and that every module's literal pace fallback equals the canonical
+value; the canary-mapper case uses 25 rows (> the old default of 20) and asserts
+the parser default is 0.
+
+Escalated, not fixed here: `threat_map.py:43` carries a live-format Tavily API
+key as a committed `os.getenv` default, on `beta` and in history. Recorded in
+`BUGFIXES.md`; it needs rotation at the provider, which is Ryushe's call.
+
 ## Tests
 
-New: `tests/test_coverage_cap_contracts.py` (9 cases) pins the pace default,
+New: `tests/test_coverage_cap_contracts.py` (14 cases) pins the pace default,
 all-scripts JS discovery, enforced hunter pacing, scan-everything smali with an
 honest truncation record, every-dork sweeps with budget reporting, and the full
 scope-domain list. Extended `skills/xss/scripts/test_xss_canary_mapper.py` with
@@ -86,7 +151,7 @@ Focused run (worktree): `tests/test_coverage_cap_contracts.py`,
 `tests/test_script_policy.py`, `agents/test_xss_framework.py`,
 `agents/test_rate_limiter.py`, `agents/test_ai_recon.py`,
 `agents/test_xss_hunter_signal.py`,
-`skills/xss/scripts/test_xss_canary_mapper.py` — 104 passed.
+`skills/xss/scripts/test_xss_canary_mapper.py` — 98 passed.
 `py_compile` on every touched module; `git diff --check` clean.
 
 Pre-existing failures on the base, not caused by this change:
@@ -110,9 +175,22 @@ byte caps. Concurrency caps (`MAX_PARALLEL_AGENTS`). Loud refusals
 `agents/bounty_notes.py`, `agents/error_store.py`, `agents/blockers.py`) —
 worth a follow-up pass to confirm each exposes a total or cursor.
 
+End-to-end (real entry points, local only): a 30-script page served from
+`127.0.0.1` — `ParameterDiscovery._extract_from_js` fetched 30 of 30 in 2.06s,
+i.e. paced at 15 rps, not truncated. `research_map.py query` returns all 12
+indexed cards by default and 3 with `--limit 3`. `ProgramConfig.load` over the
+real `~/Shared/web_bounty` tree: unpublished programs resolve to 15 rps, and
+`krisp`, which publishes 5 rps, still resolves to 5. `--help` on each changed
+CLI shows the new defaults. Not exercised live: Wayback CDX paging, Brave,
+Tavily and Perplexity (no external calls were made from this task).
+
 ## Review
 
-Independent review: pending.
+Independent review: one round completed against `8f585d89`; verdict "accept with
+fixes", five blocking findings, all fixed above plus the lower-ranked ones. The
+reviewer's own evidence included a base-checkout run proving all 11 new cases
+failed pre-change, and mutation tests on the test suite. Re-review of the
+corrections: pending.
 
 ## Next
 

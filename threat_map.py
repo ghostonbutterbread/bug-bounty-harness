@@ -28,15 +28,15 @@ import json
 import os
 import re
 import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
 
 # One Tavily page per query; the search API's page maximum, not a result budget.
 TAVILY_MAX_RESULTS = 20
 # How many examples the generated prompt quotes. The full set stays in the
 # loaded data and the count is always reported, so nothing is hidden.
 PROMPT_EXAMPLES = 5
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Optional
 
 
 BASE_DIR = Path.home() / "Shared" / "bounty_recon"
@@ -193,7 +193,7 @@ def build_claude_prompt(program: str, data: dict, reports: dict) -> str:
                 for item in items[:PROMPT_EXAMPLES]:
                     public_reports += f"- [{item['title']}]({item['url']})\n"
                     if item.get("snippet"):
-                        public_reports += f"  _{{item['snippet'][:200]}}..._\n"
+                        public_reports += f"  _{item['snippet'][:200]}..._\n"
 
     prompt = f"""You are a senior bug bounty researcher generating a comprehensive threat landscape report.
 

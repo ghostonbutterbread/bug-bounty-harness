@@ -113,6 +113,8 @@ class ReconReport:
     domains: list = field(default_factory=list)
     perplexity_intel: str = ""
     generated_dorks: list = field(default_factory=list)
+    # Dorks a caller-supplied budget left unrun; empty on a complete sweep.
+    dorks_unrun: list = field(default_factory=list)
     tavily_results: int = 0
     errors: list = field(default_factory=list)
 
@@ -122,6 +124,7 @@ class ReconReport:
             "domains": self.domains,
             "perplexity_intel": self.perplexity_intel,
             "generated_dorks": self.generated_dorks,
+            "dorks_unrun": self.dorks_unrun,
             "tavily_results": self.tavily_results,
             "findings": [
                 {
@@ -152,6 +155,8 @@ class AIReconAgent:
     """
 
     def __init__(self, program: str, domains: list[str], results_dir: str = None):
+        # Dorks a budget left unrun on the last sweep; empty when complete.
+        self.dorks_unrun: list[str] = []
         self.program = program
         self.domains = [self._normalize_scope_domain(domain) for domain in domains if self._normalize_scope_domain(domain)]
         self.primary_domain = domains[0] if domains else ""
@@ -237,7 +242,9 @@ class AIReconAgent:
         print(f"  ✅ Generated {len(dorks)} targeted dorks")
 
         # Step 3: Execute dorks via Tavily
+        self.dorks_unrun = []
         findings = self._execute_dorks(dorks, max_dorks)
+        report.dorks_unrun = list(self.dorks_unrun)
         report.findings = findings
         report.tavily_results = len(findings)
         print(f"  ✅ Tavily returned {len(findings)} findings")
@@ -393,6 +400,10 @@ Try running with PERPLEXITY_API_KEY set for full AI-powered recon.
         dropping dorks.
         """
         selected = dorks[:max_dorks] if max_dorks else dorks
+        if len(selected) < len(dorks):
+            # A budget stops the sweep; it never drops dorks without a record.
+            self.dorks_unrun = dorks[len(selected):]
+            print(f"  ⚠️  max_dorks budget reached: {len(self.dorks_unrun)} dork(s) unrun")
         if not TAVILY_API_KEY:
             return self._execute_dorks_via_perplexity(selected)
 
@@ -475,6 +486,10 @@ Try running with PERPLEXITY_API_KEY set for full AI-powered recon.
         findings: list[ReconFinding] = []
         for start in range(0, len(dorks), PERPLEXITY_DORKS_PER_PROMPT):
             batch = dorks[start:start + PERPLEXITY_DORKS_PER_PROMPT]
+            if start and self.limiter:
+                self.limiter.wait()   # same pace the Tavily path uses
+            elif start:
+                time.sleep(1)
             findings.extend(self._perplexity_dork_batch(batch))
         return findings
 

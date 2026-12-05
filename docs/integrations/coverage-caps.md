@@ -319,6 +319,15 @@ measurement note turned up the branch's own worst self-throttle:
   instead of `wait()`, and `DOMTester` uses the inherited `_observe` instead of
   an inline `adapt_to_response`.
 
+One consequence of the clamp, stated here so that whoever later wonders why a
+run never speeds up finds the answer: **nothing in the codebase can raise a
+limiter's rate.** The header path was the only upward caller and it is clamped,
+and there is no public setter. If a provider ever publishes a higher allowance
+than we construct with, we will not take it — going faster means constructing
+faster (`--rate-limit`, `--payload-rate`, `ProgramConfig.rate_limit_rps`,
+`SUBAGENT_TARGET_RPS`). For a bounty tool that is the right default, and it is
+what the clause this branch added asks for.
+
 Round 5 was reviewed in turn; its one blocking finding — the unclamped
 target-driven rate raise — is the second bullet above, and the burst and
 `subdomain_agent` points are the ones after it. Verified for this round: focused

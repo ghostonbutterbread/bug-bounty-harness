@@ -381,10 +381,17 @@ class GoogleDorker:
                 for offset in range(BRAVE_MAX_OFFSET + 1):
                     self._brave_limiter().wait()
                     params = {"q": query, "count": BRAVE_PAGE_SIZE, "offset": offset}
-                    resp = httpx.get(
-                        "https://api.search.brave.com/res/v1/web/search",
-                        headers=headers, params=params, timeout=15
-                    )
+                    try:
+                        resp = httpx.get(
+                            "https://api.search.brave.com/res/v1/web/search",
+                            headers=headers, params=params, timeout=15
+                        )
+                    except Exception as exc:
+                        # A reset or read timeout on a later page is the same
+                        # situation as a 429: keep the pages that succeeded and
+                        # report the gap rather than discarding both.
+                        refused = f"error:{type(exc).__name__}"
+                        break
                     self._brave_limiter().adapt_to_response(resp)
                     if resp.status_code != 200:
                         refused = resp.status_code
@@ -416,7 +423,7 @@ class GoogleDorker:
                         "results_before_refusal": len(results) if answered else 0,
                     })
                     if len(self.provider_errors) == 1:
-                        print(f"   ⚠️  Brave Search refused a query (HTTP {refused}); "
+                        print(f"   ⚠️  Brave Search did not complete a query ({refused}); "
                               f"{'results for it are partial' if answered else 'this run falls back to HTML search'}")
                 if answered:
                     # A successful empty page means "no hits for this dork", not

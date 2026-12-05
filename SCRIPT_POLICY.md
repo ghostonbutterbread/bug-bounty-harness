@@ -167,7 +167,9 @@ of 300 JS files reports success in the same words as one that scanned all 300.
   through `agents/rate_limiter.py`, not a bare `sleep`, so the loop carries
   429/`Retry-After` backoff and a per-host bucket. `DEFAULT_TARGET_RPS` (15)
   carries the `bounty-tools` ceiling of `min(program_rate_limit, 15 rps)` per
-  host or app area for reading a target; `DEFAULT_PAYLOAD_RPS` (3) is for
+  host or app area for reading a target -- per host means per host: a limiter's
+  per-host bucket carries the whole configured rate, and its global bucket
+  bounds the total across hosts. `DEFAULT_PAYLOAD_RPS` (3) is for
   payload-bearing, state-changing and authenticated flows, which `bounty-tools`
   keeps at 1-3 rps whatever the host ceiling is. A published program limit
   always wins over both. Pacing a loop is not optional once its cap is removed,

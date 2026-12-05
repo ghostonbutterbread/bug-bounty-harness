@@ -744,3 +744,29 @@ one error per bad row and continues; the claims loop records one error and stops
 **Impact:** a single malformed claim row silently drops every later claim of that
 run, and the returned `errors` list shows one message, so the loss looks like one
 skipped row. Fix by moving the `try` inside the loop to match the attempts path.
+
+## agents/test_js_analyzer.py spends ~2 minutes blocked, not computing
+
+**Location:** `agents/test_js_analyzer.py` (347 cases).
+
+**Evidence:** observed while verifying `fix/coverage-caps` on 2026-12-04: the
+file alone takes ~117s, around 43% of a 273s touched-area run, while every file
+that exercises the rate limiters takes 2-4s. CPU use during it is near zero
+(~3s of CPU at ~5%), so it is blocked on I/O or a sleep rather than working.
+~0.34s per test points at a per-test subprocess spawn or an unmocked wait.
+
+**Impact:** pre-existing CI cost, not caused by that branch — the same file on a
+clean base checkout ran past 540s without finishing. Likely a cheap fix once the
+blocking call is identified; worth its own task.
+
+## Smali pattern tuples carry an `evidence` field nothing reads
+
+**Location:** `agents/apk_analyzer.py` — `SMALI_PATTERNS` tuples' fifth element.
+
+**Evidence:** the loop unpacks `evidence` but `add()` is passed
+`snippet[:200]` instead, so the per-rule evidence string never reaches output.
+Found on 2026-12-04 when correcting one of those strings, which revealed the
+correction can have no visible effect.
+
+**Impact:** cosmetic but misleading: the strings read like output and are
+maintained as if they were. Either pass them to `add()` or delete the field.

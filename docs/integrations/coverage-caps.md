@@ -142,13 +142,13 @@ key as a committed `os.getenv` default, on `beta` and in history. Recorded in
 
 ## Tests
 
-New: `tests/test_coverage_cap_contracts.py` (14 cases) pins the pace default,
+New: `tests/test_coverage_cap_contracts.py` (33 cases) pins the pace default,
 all-scripts JS discovery, enforced hunter pacing, scan-everything smali with an
 honest truncation record, every-dork sweeps with budget reporting, and the full
 scope-domain list. Extended `skills/xss/scripts/test_xss_canary_mapper.py` with
 the pending-plan and no-budget cases.
 
-Round 3 verification. Focused set: **115 passed** (was 98). Mutation checks I
+Round 3 verification. Focused set: 115 passed (98 before the new cases). Mutation checks I
 ran myself on 11 reverts of the fixed behaviour — the pagination call, the
 zero-page branch, the Brave `answered` flag, the smali gap bound, the webhook
 baseline, webhook payload pacing, the saved `partial_sources`, the hunter's
@@ -164,7 +164,7 @@ Focused run (worktree): `tests/test_coverage_cap_contracts.py`,
 `tests/test_script_policy.py`, `agents/test_xss_framework.py`,
 `agents/test_rate_limiter.py`, `agents/test_ai_recon.py`,
 `agents/test_xss_hunter_signal.py`,
-`skills/xss/scripts/test_xss_canary_mapper.py` — 98 passed.
+`skills/xss/scripts/test_xss_canary_mapper.py` — 119 passed.
 `py_compile` on every touched module; `git diff --check` clean.
 
 Touched-area sweep, run on this worktree and on the untouched base checkout
@@ -251,16 +251,71 @@ so their behaviour is pinned only by the new tests; and `hunter_memory_adapter`'
 claim loop has its `except` outside the `for`, so one bad claim row still aborts
 the rest — pre-existing, now in `BUGFIXES.md`.
 
+## Round 5 (the per-host halving, and round 4's remaining notes)
+
+Round 4 returned "mergeable as-is" and verified the `_PacedPhase` refactor by
+instrumentation (no pace dropped, none doubled, no call count changed; where it
+changed it went up, and in both those places the old code was under-pacing).
+It raised one new defect, two leftovers and one measurement note. Fixing the
+measurement note turned up the branch's own worst self-throttle:
+
+- **`wait_for_host` halved the configured rate, so "default 15" meant 7.5.**
+  `_host_bucket` created each per-host bucket at `max(rps / 2, 0.5)`, so a
+  single-host run — the normal case for one program — delivered half the rate
+  its config, help text, `SCRIPT_POLICY.md` and this file all advertise. The
+  ceiling `bounty-tools` publishes is *per host or app area*, so the per-host
+  bucket now carries the configured rate and the global bucket bounds the total
+  across hosts. **This raises outbound rate against a single host from 7.5 to 15
+  rps** (and payload phases from 1.5 to 3), which is what the config always
+  said; a program publishing less still wins through `_PROGRAM_DEFAULTS`. One
+  line in `_host_bucket` reverts it.
+  While there: `_set_rate` now propagates to existing host buckets. Before, a
+  429 backoff reached only the global bucket, so an already-created host bucket
+  kept its pre-backoff rate (the global bucket still bound the result, so this
+  was latent rather than live).
+- **A Brave transport error mid-pagination discarded the pages that had
+  succeeded** and fell back with nothing recorded — the same shape as the 429
+  case fixed in round 3, left open for a reset or read timeout, which is likelier
+  across a 10-page sweep over 107 dorks. It now records
+  `status: "error:<ExceptionName>"`, keeps the collected results and marks them
+  partial.
+- **`_adaptive_bypass` was a sixth payload loop outside the pace system**: its
+  baseline request had no pace and no observe at all, and its variants used a
+  bare sleep with no backoff — in a loop that runs *only* after a WAF block has
+  been detected, i.e. when the target is already pushing back. `XSSFramework` is
+  now a `_PacedPhase` itself and that loop paces and observes like the rest.
+- **Two pace sites were still undefended**: deleting `self._pace(url)` from
+  `XSSScreener._fetch` or `StoredTester._find_render` left the suite green,
+  because the payload-phase assertions tested truthiness, not counts. They
+  assert counts now.
+- Minor, from the same round: `webhook` paces with `wait_for_host` like the rest
+  instead of `wait()`, and `DOMTester` uses the inherited `_observe` instead of
+  an inline `adapt_to_response`.
+
+Measured again on the local server, with enough requests to pass the burst:
+121 read requests in 6.07s and 31 payload requests in 8.34s. Those averages
+(19.9 and 3.7 rps) are above the configured rates because a token bucket starts
+full: 30 free then 15/s sustained, and 6 free then 3/s. The arithmetic matches
+to a hundredth of a second, so what is configured is what is delivered — which
+was the point of the halving fix. Round 4's note that the earlier 31- and
+7-request runs were burst-dominated was right.
+
 ## Review
 
-Independent review: three rounds with the same reviewer. Round 1 against
+Independent review: four rounds with the same reviewer. Round 1 against
 `8f585d89` returned "accept with fixes" (five blocking findings). Round 2 against
 `ccfdd2eb` confirmed those fixed, nothing newly broken, 1344 tests passing, and
 listed six residuals. Round 3 is this branch tip. The reviewer's evidence
 included a base-checkout run proving the new cases failed pre-change, and 11
 mutation tests; its figures for the old quadratic smali pattern were 1.41s at
 200KB, 5.59s at 400KB, 23.45s at 800KB and 92.13s at 1.6MB (the numbers quoted
-earlier in this file as the reviewer's were mine).
+earlier in this file as the reviewer's were mine). Round 4 against `129749d3`
+returned "mergeable as-is" with one new defect and three notes, all fixed above;
+it verified the refactor by instrumenting pace and request counts per phase, and
+compared all 18 smali patterns across commits by AST (identical). Round 5 is
+this tip. Mutation evidence across rounds: 11 reverts caught at round 3, the two
+survivors it found at round 4 now caught, and 6 more on this round's fixes — all
+caught.
 
 ## Next
 

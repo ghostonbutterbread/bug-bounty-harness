@@ -373,10 +373,12 @@ def test_partial_discovery_reaches_the_saved_report(tmp_path, monkeypatch) -> No
 class _BraveSession:
     """Stands in for the httpx module: Brave API pages, plus a scrape counter."""
 
-    def __init__(self, pages: list[tuple[int, list[str]]]) -> None:
+    def __init__(self, pages: list[tuple[int, list[str]]],
+                 raise_on_offset: int | None = None) -> None:
         self.pages = pages
         self.offsets: list[int] = []
         self.scraped: list[str] = []
+        self.raise_on_offset = raise_on_offset
 
     def get(self, url: str, headers=None, params=None, timeout=None):
         if "duckduckgo" in url or "google" in url:
@@ -384,6 +386,8 @@ class _BraveSession:
             return _BraveResponse(200, [])
         offset = int((params or {}).get("offset", 0))
         self.offsets.append(offset)
+        if offset == self.raise_on_offset:
+            raise OSError("connection reset by peer")
         status, urls = self.pages[offset] if offset < len(self.pages) else (200, [])
         return _BraveResponse(status, urls)
 
@@ -617,4 +621,66 @@ def test_discovery_and_payload_phases_report_throttling(monkeypatch) -> None:
     reflected = xss_framework.ReflectedTester(session)
     reflected._limiter = _RecordingLimiter()
     reflected._send("https://target.invalid/app", "q", "<script>1</script>")
-    assert reflected._limiter.waits and reflected._limiter.observed == [200]
+    assert len(reflected._limiter.waits) == 1
+    assert reflected._limiter.observed == [200]
+
+    # Counts, not truthiness: a missing pace at one request site of a phase
+    # with several of them would otherwise pass.
+    params = [
+        xss_framework.DiscoveredParam(name=f"p{index}", source="test",
+                                      url=f"https://target.invalid/app?p{index}=1", priority=5)
+        for index in range(4)
+    ]
+    screener = xss_framework.XSSScreener(session)
+    screener._limiter = _RecordingLimiter()
+    screener.screen("https://target.invalid/app", params)
+    # One baseline fetch plus one probe per parameter.
+    assert len(screener._limiter.waits) == len(params) + 1
+    assert len(screener._limiter.observed) == len(params) + 1
+
+    stored = xss_framework.StoredTester(session)
+    stored._limiter = _RecordingLimiter()
+    render_urls = ["https://target.invalid/feed", "https://target.invalid/wall"]
+    stored._find_render(render_urls, "TOKEN")
+    assert len(stored._limiter.waits) == len(render_urls)
+    assert len(stored._limiter.observed) == len(render_urls)
+
+
+def test_adaptive_bypass_paces_and_observes_every_probe(monkeypatch) -> None:
+    """This loop runs only once a WAF has already blocked something."""
+    framework = xss_framework.XSSFramework(
+        "https://target.invalid/app", program="adhoc", skip_scope=True
+    )
+    limiter = _RecordingLimiter()
+    framework._limiter = limiter
+
+    blocked = _Response("<html>Access Denied: request blocked</html>")
+    blocked.status_code = 403
+
+    class _BlockingSession:
+        def get(self, url: str, **kwargs):
+            return blocked
+
+    framework.session = _BlockingSession()
+    monkeypatch.setattr(framework, "_record_bypass_probe", lambda *a, **k: None)
+    candidate = xss_framework.ScreenResult(
+        param="q", url="https://target.invalid/app?q=1", reflected=True,
+        context="html_body", location="", near_sink=True, priority="HIGH",
+    )
+    framework._adaptive_bypass(candidate)
+    baselines = len(xss_framework.REFLECTED_PAYLOADS["standard"])
+    assert len(limiter.waits) >= baselines, "every baseline probe must pace"
+    assert len(limiter.observed) == len(limiter.waits), "a block must reach the backoff"
+
+
+def test_brave_transport_error_keeps_its_pages_and_records_the_gap(monkeypatch) -> None:
+    """A reset on page 1 used to discard page 0 and scrape with no record."""
+    full_page = [f"https://target.invalid/{index}" for index in range(google_dorker.BRAVE_PAGE_SIZE)]
+    session = _BraveSession([(200, full_page)], raise_on_offset=1)
+    dorker = _dorker_with_brave(monkeypatch, session)
+    results = dorker._search_google("site:target.invalid")
+    assert len(results) == google_dorker.BRAVE_PAGE_SIZE, "collected pages must survive"
+    assert session.scraped == []
+    assert dorker.provider_errors, "a transport failure must be recorded"
+    assert dorker.provider_errors[0]["partial"] is True
+    assert str(dorker.provider_errors[0]["status"]).startswith("error:")

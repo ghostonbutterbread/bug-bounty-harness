@@ -1004,8 +1004,7 @@ class DOMTester(_PacedPhase):
         self._pace(target)
         try:
             resp = self.session.get(target, timeout=15)
-            if self._limiter is not None:
-                self._limiter.adapt_to_response(resp)
+            self._observe(resp)
             resp.raise_for_status()
         except Exception:
             return findings
@@ -1017,8 +1016,7 @@ class DOMTester(_PacedPhase):
             self._pace(url)
             try:
                 js_resp = self.session.get(url, timeout=10)
-                if self._limiter is not None:
-                    self._limiter.adapt_to_response(js_resp)
+                self._observe(js_resp)
                 js_resp.raise_for_status()
                 js_contents.append((url, js_resp.text))
             except Exception:
@@ -1258,7 +1256,7 @@ def verify_with_browser(finding: XSSFinding) -> bool:
 # Orchestrator
 # ---------------------------------------------------------------------------
 
-class XSSFramework:
+class XSSFramework(_PacedPhase):
     """Integrated XSS testing pipeline orchestrator."""
 
     def __init__(
@@ -1285,6 +1283,10 @@ class XSSFramework:
             float(payload_rate) if payload_rate is not None
             else min(rate_limit, DEFAULT_PAYLOAD_RPS)
         )
+        # The framework's own payload loops (adaptive bypass, browser verify)
+        # pace like the phase classes: through the limiter, with 429 backoff.
+        self._init_pace(self.payload_rate)
+        self.rate_limit = rate_limit   # _init_pace sets it to the payload rate
         self.mode = mode
         self.stored_urls = stored_urls or []
         self.browser_verify = browser_verify
@@ -1476,8 +1478,10 @@ class XSSFramework:
 
         for base_payload in REFLECTED_PAYLOADS["standard"]:
             url = _inject_param(candidate.url, candidate.param, base_payload)
+            self._pace(url)
             try:
                 resp = self.session.get(url, timeout=12)
+                self._observe(resp)
             except Exception as exc:
                 self._record_bypass_probe(candidate, base_payload, url, "adaptive_baseline", error=str(exc))
                 continue
@@ -1492,9 +1496,10 @@ class XSSFramework:
 
             for variant in variants:
                 url = _inject_param(candidate.url, candidate.param, variant)
+                self._pace(url)
                 try:
                     resp = self.session.get(url, timeout=12)
-                    time.sleep(1.0 / max(self.payload_rate, 0.1))
+                    self._observe(resp)
                 except Exception as exc:
                     self._record_bypass_probe(candidate, variant, url, f"bypass:{block_type}", error=str(exc))
                     continue

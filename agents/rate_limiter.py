@@ -153,9 +153,17 @@ class RateLimiter:
         self._consecutive_429s: int = 0
 
     def _set_rate(self, new_rate: float) -> None:
-        """Keep the configured RPS and active global bucket in sync."""
+        """Keep the configured RPS and every active bucket in sync.
+
+        Per-host buckets are included: a 429 backoff that only reached the
+        global bucket would leave an already-created host bucket running at the
+        pre-backoff rate.
+        """
         self._rps = max(new_rate, 0.001)
         self._bucket.set_rate(self._rps)
+        with self._host_lock:
+            for bucket in self._host_buckets.values():
+                bucket.set_rate(self._rps)
 
     # ── Blocking sync ─────────────────────────────────────────────────────
 
@@ -166,8 +174,11 @@ class RateLimiter:
 
     def wait_for_host(self, host: str) -> None:
         """
-        Per-host rate limiting. Waits on both the global bucket and a
-        per-host bucket (capped at half the global rate to be safe).
+        Per-host rate limiting. Waits on the global bucket, which is the
+        aggregate ceiling across hosts, and on a per-host bucket at the
+        configured rate -- `bounty-tools` states the ceiling *per host or app
+        area*, so one host may use all of it. A run against several hosts is
+        still bounded in total by the global bucket.
         """
         self._wait_cooldown()
         self._bucket.consume()
@@ -299,14 +310,20 @@ class RateLimiter:
     # ── Per-host buckets ──────────────────────────────────────────────────
 
     def _host_bucket(self, host: str) -> _TokenBucket:
-        """Get or create a per-host bucket, capped at half the global rate."""
+        """Get or create a per-host bucket at the configured rate.
+
+        It used to be created at half the configured rate, which made a
+        single-host run -- the normal case for one program -- deliver half the
+        rate its config, help text and policy all advertised. The published
+        ceiling is per host or app area, so the per-host bucket carries it and
+        the global bucket bounds the total across hosts.
+        """
         host = host.lower().split(":")[0]  # strip port
         with self._host_lock:
             if host not in self._host_buckets:
-                host_rate = max(self._rps / 2.0, 0.5)
                 self._host_buckets[host] = _TokenBucket(
-                    rate=host_rate,
-                    capacity=max(self._burst // 2, 2),
+                    rate=self._rps,
+                    capacity=max(self._burst, 2),
                 )
             return self._host_buckets[host]
 

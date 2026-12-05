@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -133,14 +133,17 @@ class WebhookXSS:
             RateLimiter(requests_per_second=self.payload_rate) if RateLimiter else None
         )
 
+    def _host(self) -> str:
+        return urlsplit(self.base_url).netloc or self.base_url
+
     def _pace(self) -> None:
         if self.limiter:
-            self.limiter.wait()
+            self.limiter.wait_for_host(self._host())
 
     def _pace_payload(self) -> None:
         """Called before every payload-bearing request, not once per pair."""
         if self.payload_limiter:
-            self.payload_limiter.wait()
+            self.payload_limiter.wait_for_host(self._host())
 
     def scan(self, endpoints: list[WebhookEndpoint] | None = None) -> list[WebhookFinding]:
         """Inject payloads into webhook endpoints and trace notification delivery."""

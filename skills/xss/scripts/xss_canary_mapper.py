@@ -45,6 +45,13 @@ URL_ATTRS = {
     "srcset",
 }
 DEFAULT_MAX_BODY_BYTES = 1_000_000
+# Pace when the program publishes no rate: the `bounty-tools` ceiling, matching
+# agents/rate_limiter.DEFAULT_TARGET_RPS. A published program limit always wins.
+DEFAULT_TARGET_RPS = 15.0
+RATE_DELAY_HELP = (
+    "Delay between requests. Defaults to program policy when available, "
+    f"else 1/{DEFAULT_TARGET_RPS:g}s. Pace, not a request count, bounds volume."
+)
 LIVE_SNIPPET_WIDTH = 500
 PRIVATE_REPLAY_FILENAME = "private_replay_requests.jsonl"
 
@@ -81,6 +88,21 @@ def write_jsonl(path: Path, records: Iterable[dict[str, Any]]) -> int:
             handle.write(json_dump(record) + "\n")
             count += 1
     return count
+
+
+def write_pending_requests(out_dir: Path, pending: list[dict[str, Any]], reason: str) -> None:
+    """Record planned requests a budget stopped, so a later run can finish them.
+
+    The file is always written (empty when the run sent everything) so callers
+    can tell "nothing left" from "never checked".
+    """
+    write_jsonl(out_dir / "pending_requests.jsonl", pending)
+    if pending:
+        print(
+            f"{len(pending)} planned request(s) not sent ({reason}); "
+            f"see {out_dir / 'pending_requests.jsonl'}",
+            file=sys.stderr,
+        )
 
 
 def write_private_jsonl(path: Path, records: Iterable[dict[str, Any]]) -> int:
@@ -664,7 +686,7 @@ def effective_rate_delay(args: argparse.Namespace) -> float:
     rps = policy.get("max_requests_per_second")
     if isinstance(rps, (int, float)) and rps > 0:
         return 1.0 / float(rps)
-    return 0.5
+    return 1.0 / DEFAULT_TARGET_RPS
 
 
 def allowed_by_live_scope(url: str, allowed_hosts: set[str], scope_validator: Any | None) -> bool:
@@ -894,20 +916,25 @@ def fetch_planned_http(args: argparse.Namespace) -> list[dict[str, Any]]:
     if args.offline:
         out_dir = Path(args.out_dir)
         write_jsonl(out_dir / "responses.jsonl", [])
+        write_pending_requests(out_dir, [], "offline run")
         return []
     allowed_hosts, scope_validator = require_live_scope(args)
 
     planned = read_json_records(Path(args.planned))
     private_records = load_private_replay_records(args)
     canaries = [str(record.get("canary", "")) for record in planned if record.get("canary")]
+    ready = [
+        record for record in planned
+        if record.get("status") == "ready" and record.get("mutated_url")
+    ]
     responses: list[dict[str, Any]] = []
+    pending: list[dict[str, Any]] = []
     processed = 0
     rate_delay = effective_rate_delay(args)
     opener = build_opener(NoRedirectHandler)
-    for record in planned:
-        if record.get("status") != "ready" or not record.get("mutated_url"):
-            continue
-        if processed >= args.max_requests:
+    for index, record in enumerate(ready):
+        if args.max_requests > 0 and processed >= args.max_requests:
+            pending = ready[index:]
             break
         processed += 1
         url, blocked_reason = replay_url_for_record(record, private_records, args.allow_sensitive_replay)
@@ -970,6 +997,7 @@ def fetch_planned_http(args: argparse.Namespace) -> list[dict[str, Any]]:
             time.sleep(rate_delay)
     out_dir = Path(args.out_dir)
     write_jsonl(out_dir / "responses.jsonl", responses)
+    write_pending_requests(out_dir, pending, "--max-requests budget reached")
     return responses
 
 
@@ -977,6 +1005,7 @@ def browser_fetch_planned(args: argparse.Namespace) -> list[dict[str, Any]]:
     if args.offline:
         out_dir = Path(args.out_dir)
         write_jsonl(out_dir / "responses.jsonl", [])
+        write_pending_requests(out_dir, [], "offline run")
         return []
     allowed_hosts, scope_validator = require_live_scope(args)
     try:
@@ -987,7 +1016,12 @@ def browser_fetch_planned(args: argparse.Namespace) -> list[dict[str, Any]]:
     planned = read_json_records(Path(args.planned))
     private_records = load_private_replay_records(args)
     canaries = [str(record.get("canary", "")) for record in planned if record.get("canary")]
+    ready = [
+        record for record in planned
+        if record.get("status") == "ready" and record.get("mutated_url")
+    ]
     responses: list[dict[str, Any]] = []
+    pending: list[dict[str, Any]] = []
     rate_delay = effective_rate_delay(args)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=not args.headful)
@@ -1005,10 +1039,9 @@ def browser_fetch_planned(args: argparse.Namespace) -> list[dict[str, Any]]:
         context.route("**/*", route_handler)
         processed = 0
         try:
-            for record in planned:
-                if record.get("status") != "ready" or not record.get("mutated_url"):
-                    continue
-                if processed >= args.max_requests:
+            for index, record in enumerate(ready):
+                if args.max_requests > 0 and processed >= args.max_requests:
+                    pending = ready[index:]
                     break
                 processed += 1
                 url, blocked_reason = replay_url_for_record(
@@ -1078,6 +1111,7 @@ def browser_fetch_planned(args: argparse.Namespace) -> list[dict[str, Any]]:
             browser.close()
     out_dir = Path(args.out_dir)
     write_jsonl(out_dir / "responses.jsonl", responses)
+    write_pending_requests(out_dir, pending, "--max-requests budget reached")
     return responses
 
 
@@ -1190,8 +1224,10 @@ def parser() -> argparse.ArgumentParser:
     fetch.add_argument("--allow-host", action="append", help="Exact host allowed for live requests.")
     fetch.add_argument("--private-planned", help=f"Private replay artifact. Defaults to {PRIVATE_REPLAY_FILENAME} next to --planned.")
     fetch.add_argument("--allow-sensitive-replay", action="store_true", help="Use private replay URLs when public planned rows are redacted.")
-    fetch.add_argument("--max-requests", type=int, default=20)
-    fetch.add_argument("--rate-delay", type=float, default=None, help="Delay between requests. Defaults to program policy when available, else 0.5.")
+    fetch.add_argument("--max-requests", type=int, default=0,
+                       help="Optional request budget; 0 (default) sends every planned request. "
+                            "A reached budget writes the remainder to pending_requests.jsonl.")
+    fetch.add_argument("--rate-delay", type=float, default=None, help=RATE_DELAY_HELP)
     fetch.add_argument("--timeout", type=int, default=20)
     fetch.add_argument("--max-body-bytes", type=int, default=DEFAULT_MAX_BODY_BYTES)
     fetch.add_argument("--user-agent", default="Ghost-XSS-Canary-Mapper/0.1")
@@ -1209,8 +1245,10 @@ def parser() -> argparse.ArgumentParser:
     browser_fetch.add_argument("--allow-sensitive-replay", action="store_true", help="Use private replay URLs when public planned rows are redacted.")
     browser_fetch.add_argument("--storage-state", help="Optional Playwright storage state file.")
     browser_fetch.add_argument("--headful", action="store_true")
-    browser_fetch.add_argument("--max-requests", type=int, default=20)
-    browser_fetch.add_argument("--rate-delay", type=float, default=None, help="Delay between requests. Defaults to program policy when available, else 0.5.")
+    browser_fetch.add_argument("--max-requests", type=int, default=0,
+                               help="Optional request budget; 0 (default) sends every planned request. "
+                                    "A reached budget writes the remainder to pending_requests.jsonl.")
+    browser_fetch.add_argument("--rate-delay", type=float, default=None, help=RATE_DELAY_HELP)
     browser_fetch.add_argument("--timeout", type=int, default=30)
     browser_fetch.add_argument(
         "--wait-until",

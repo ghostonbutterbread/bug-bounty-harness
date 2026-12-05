@@ -14,6 +14,15 @@ try:
 except ImportError:  # pragma: no cover
     BeautifulSoup = None
 
+try:  # canonical pace owner
+    from agents.rate_limiter import RateLimiter, DEFAULT_TARGET_RPS
+except ImportError:  # pragma: no cover - standalone script path
+    try:
+        from rate_limiter import RateLimiter, DEFAULT_TARGET_RPS
+    except ImportError:
+        RateLimiter = None
+        DEFAULT_TARGET_RPS = 15.0
+
 
 # Payloads for webhook notification bodies
 WEBHOOK_PAYLOADS = [
@@ -93,13 +102,25 @@ class WebhookFinding:
 class WebhookXSS:
     """Tests XSS via webhook payload injection and notification delivery tracing."""
 
-    def __init__(self, base_url: str, session: httpx.Client | None = None):
+    def __init__(
+        self,
+        base_url: str,
+        session: httpx.Client | None = None,
+        rate_limit: float = DEFAULT_TARGET_RPS,
+    ):
         self.base_url = base_url.rstrip("/")
         self.session = session or httpx.Client(
             timeout=30,
             follow_redirects=True,
             headers={"User-Agent": "XSSHunter/2.0"},
         )
+        # Every hinted path is probed and every payload is injected; pace is
+        # what keeps the volume polite.
+        self.limiter = RateLimiter(requests_per_second=rate_limit) if RateLimiter else None
+
+    def _pace(self) -> None:
+        if self.limiter:
+            self.limiter.wait()
 
     def scan(self, endpoints: list[WebhookEndpoint] | None = None) -> list[WebhookFinding]:
         """Inject payloads into webhook endpoints and trace notification delivery."""
@@ -108,7 +129,8 @@ class WebhookXSS:
 
         findings: list[WebhookFinding] = []
         for endpoint in endpoints:
-            for payload in WEBHOOK_PAYLOADS[:6]:
+            for payload in WEBHOOK_PAYLOADS:
+                self._pace()
                 inject_ok = self._inject(endpoint, payload)
                 if not inject_ok:
                     continue
@@ -139,6 +161,7 @@ class WebhookXSS:
 
         service = self._detect_service(resp.text)
         for path in WEBHOOK_PATH_HINTS:
+            self._pace()
             url = urljoin(self.base_url, path)
             try:
                 probe = self.session.get(url)
@@ -154,7 +177,7 @@ class WebhookXSS:
                     ))
             except Exception:
                 continue
-        return endpoints[:5]
+        return endpoints
 
     def _inject(self, endpoint: WebhookEndpoint, payload: str) -> bool:
         """POST payload to webhook endpoint."""

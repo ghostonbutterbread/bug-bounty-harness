@@ -28,6 +28,12 @@ import json
 import os
 import re
 import subprocess
+
+# One Tavily page per query; the search API's page maximum, not a result budget.
+TAVILY_MAX_RESULTS = 20
+# How many examples the generated prompt quotes. The full set stays in the
+# loaded data and the count is always reported, so nothing is hidden.
+PROMPT_EXAMPLES = 5
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -79,7 +85,7 @@ def load_program_data(program: str) -> dict:
                 data["recon"]["dorking"] = {
                     "total_dorks": dork_data.get("total_dorks", 0),
                     "total_findings": dork_data.get("interesting_results", 0),
-                    "findings": dork_data.get("results", [])[:20],
+                    "findings": dork_data.get("results", []),
                 }
 
     # Load scope
@@ -119,12 +125,12 @@ def fetch_public_reports(program: str, domains: list[str]) -> dict:
 
     headers = {"Authorization": f"Bearer {TAVILY_KEY}", "Content-Type": "application/json"}
 
-    for query in queries[:4]:
+    for query in queries:
         try:
             resp = httpx.post(
                 "https://api.tavily.com/search",
                 headers=headers,
-                json={"query": query, "max_results": 5, "include_answer": True},
+                json={"query": query, "max_results": TAVILY_MAX_RESULTS, "include_answer": True},
                 timeout=15,
             )
             if resp.status_code == 200:
@@ -162,8 +168,11 @@ def build_claude_prompt(program: str, data: dict, reports: dict) -> str:
     dorking_summary = ""
     if data.get("recon", {}).get("dorking"):
         d = data["recon"]["dorking"]
+        dork_findings = d.get("findings", [])
         dorking_summary = f"\n## Dorking Results\n- {d['total_dorks']} dorks run, {d['total_findings']} findings\n"
-        for f in d.get("findings", [])[:5]:
+        if len(dork_findings) > PROMPT_EXAMPLES:
+            dorking_summary += f"- showing {PROMPT_EXAMPLES} of {len(dork_findings)} dork findings\n"
+        for f in dork_findings[:PROMPT_EXAMPLES]:
             dorking_summary += f"- [{f.get('type', '?')}] {f.get('url', '?')[:80]}\n"
 
     # Scope
@@ -179,7 +188,9 @@ def build_claude_prompt(program: str, data: dict, reports: dict) -> str:
         for source, items in reports.items():
             if items:
                 public_reports += f"\n### {source.title()} Reports\n"
-                for item in items[:3]:
+                if len(items) > PROMPT_EXAMPLES:
+                    public_reports += f"- showing {PROMPT_EXAMPLES} of {len(items)}\n"
+                for item in items[:PROMPT_EXAMPLES]:
                     public_reports += f"- [{item['title']}]({item['url']})\n"
                     if item.get("snippet"):
                         public_reports += f"  _{{item['snippet'][:200]}}..._\n"
@@ -281,7 +292,7 @@ def run_threat_map(program: str, use_claude: bool = True) -> dict:
     if data.get("scope", {}).get("markdown"):
         import re
         found_domains = re.findall(r'[\w\-\.]+\.(?:com|co\.uk|org|net|io)', data["scope"]["markdown"])
-        domains = list(set(found_domains))[:10]
+        domains = sorted(set(found_domains))
 
     print(f"  ✅ Found: {len(data.get('findings', []))} findings, "
           f"{len(data.get('recon', {}))} recon files, "

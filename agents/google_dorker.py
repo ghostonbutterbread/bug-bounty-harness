@@ -4,7 +4,7 @@ Google Dorking Agent — Search for exposed endpoints, admin panels, and sensiti
 Usage:
     from agents.google_dorker import GoogleDorker
     dorker = GoogleDorker("superdrug", ["superdrug.com", "api.superdrug.com"])
-    results = dorker.run(max_dorks=50)
+    results = dorker.run()            # every dork in every category
 
 Or via CLI:
     python3 -c "from agents.google_dorker import GoogleDorker; GoogleDorker('superdrug', ['superdrug.com']).run()"
@@ -40,6 +40,11 @@ from pathlib import Path
 from urllib.parse import quote_plus
 
 # ─── Google Dork Payloads ───────────────────────────────────────────────────────
+
+# Brave Search page size and highest page offset the API accepts. Dork sweeps
+# page through the whole result set rather than reading one short page.
+BRAVE_PAGE_SIZE = 20
+BRAVE_MAX_OFFSET = 9
 
 DORK_CATEGORIES = {
     "admin_panels": {
@@ -223,17 +228,25 @@ class GoogleDorker:
             return True
         return self.scope.is_in_scope(url)
 
-    def run(self, max_dorks: int = 50, delay: float = 3.0) -> dict:
+    def run(self, max_dorks: int | None = None, delay: float = 3.0) -> dict:
         """
         Run dorks against all domains. Returns summary dict.
 
         Args:
-            max_dorks: Max dorks to run per domain (None = all)
-            delay: Seconds between Google searches (be respectful)
+            max_dorks: Optional search budget for the whole run; None (default)
+                runs every dork in every category. When set and reached, the
+                run stops and reports `stopped_early` with `dorks_unrun`
+                instead of silently dropping the remaining dorks.
+            delay: Seconds between searches — this, not a result cap, is how
+                the run stays polite.
 
         Returns:
-            dict with keys: total_searches, interesting_results, by_category
+            dict with keys: total_searches, interesting_results, by_category,
+            stopped_early, dorks_unrun
         """
+        planned_searches = len(self.domains) * sum(
+            len(info["dorks"]) for info in DORK_CATEGORIES.values()
+        )
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         all_results = []
         stats = {
@@ -242,18 +255,25 @@ class GoogleDorker:
             "domains": self.domains,
             "started": timestamp,
             "by_category": {},
+            "planned_searches": planned_searches,
+            "stopped_early": False,
+            "dorks_unrun": 0,
         }
 
         for domain in self.domains:
+            if stats["stopped_early"]:
+                break
             print(f"🔍 Dorking: {domain}")
 
             for category, info in DORK_CATEGORIES.items():
                 if max_dorks and stats["total_searches"] >= max_dorks:
+                    stats["stopped_early"] = True
                     break
 
                 dorks = info["dorks"]
                 for dork_template in dorks:
                     if max_dorks and stats["total_searches"] >= max_dorks:
+                        stats["stopped_early"] = True
                         break
 
                     query = dork_template.format(domain=domain)
@@ -289,6 +309,10 @@ class GoogleDorker:
                         stats["by_category"][category] = {"searches": 0, "hits": 0}
                     stats["by_category"][category]["searches"] += 1
 
+        if stats["stopped_early"]:
+            stats["dorks_unrun"] = max(0, planned_searches - stats["total_searches"])
+            print(f"   ⚠️  stopped at the max_dorks budget: {stats['dorks_unrun']} dorks unrun")
+
         # Save results
         results_file = self.results_dir / f"dork_results_{timestamp}.json"
         findings_file = self.results_dir / f"dork_findings_{timestamp}.txt"
@@ -323,20 +347,34 @@ class GoogleDorker:
                 if self.limiter:
                     self.limiter.wait()
                 headers = {"Accept": "application/json", "X-Subscription-Token": api_key}
-                params = {"q": query, "count": 10}
-                resp = httpx.get(
-                    "https://api.search.brave.com/res/v1/web/search",
-                    headers=headers, params=params, timeout=15
-                )
-                if resp.status_code == 200:
-                    data = resp.json()
-                    results = []
-                    for item in data.get("web", {}).get("results", []):
+                results = []
+                seen_urls = set()
+                # Page through the whole result set at the API's maximum page
+                # size; stop when a page is short or the API runs out of pages.
+                for offset in range(BRAVE_MAX_OFFSET + 1):
+                    if offset and self.limiter:
+                        self.limiter.wait()
+                    params = {"q": query, "count": BRAVE_PAGE_SIZE, "offset": offset}
+                    resp = httpx.get(
+                        "https://api.search.brave.com/res/v1/web/search",
+                        headers=headers, params=params, timeout=15
+                    )
+                    if resp.status_code != 200:
+                        break
+                    page = resp.json().get("web", {}).get("results", [])
+                    for item in page:
+                        url = item.get("url", "")
+                        if url in seen_urls:
+                            continue
+                        seen_urls.add(url)
                         results.append({
                             "title": item.get("title", ""),
-                            "url": item.get("url", ""),
+                            "url": url,
                             "snippet": item.get("description", ""),
                         })
+                    if len(page) < BRAVE_PAGE_SIZE:
+                        break
+                if results:
                     return results
             except Exception:
                 pass
@@ -407,7 +445,7 @@ class GoogleDorker:
         # Fallback: just get any URLs from uddg params
         if not url_data:
             all_links = re.findall(r'href="//duckduckgo\.com/l/\?uddg=([^"]+)"', html)
-            for raw_url in all_links[:10]:
+            for raw_url in all_links:
                 try:
                     real_url = unquote(raw_url)
                     if real_url.startswith('http') and real_url not in url_data:
@@ -422,7 +460,7 @@ class GoogleDorker:
                 "snippet": data["snippet"],
             })
 
-        return results[:10]
+        return results
 
     def _parse_google_html(self, html: str) -> list[dict]:
         """Parse Google search results from HTML (legacy fallback)."""
@@ -432,7 +470,7 @@ class GoogleDorker:
             url = match.group(1)
             if url and not url.startswith("https://www.google") and not url.startswith("/"):
                 results.append({"title": match.group(2).strip(), "url": url, "snippet": ""})
-        return results[:10]
+        return results
 
     def _filter_results(self, results: list[dict], domain: str) -> list[dict]:
         """

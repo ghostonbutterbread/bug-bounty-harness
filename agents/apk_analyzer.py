@@ -181,8 +181,13 @@ def scan_manifest(apk_dir: Path, logger=None) -> None:
                output_bytes=0, success=True)
 
 
-def scan_smali(apk_dir: Path, logger=None, max_files: int = 500) -> None:
-    """Scan smali files for vulnerability patterns. Limit to max_files for speed."""
+def scan_smali(apk_dir: Path, logger=None, max_files: int = 0) -> None:
+    """Scan smali files for vulnerability patterns.
+
+    `max_files` is an optional budget for a quick look; 0 (default) scans every
+    smali file in the extracted APK. When a budget stops the scan, the result
+    records `truncated` and how many files were left unscanned.
+    """
     smali_dirs = list(apk_dir.glob("smali*/"))
     if not smali_dirs:
         return
@@ -303,38 +308,48 @@ def scan_smali(apk_dir: Path, logger=None, max_files: int = 500) -> None:
          "Use Context methods for data directory access instead of hardcoded paths."),
     ]
 
+    smali_files = [path for smali_dir in smali_dirs for path in smali_dir.rglob("*.smali")]
+    total_files = len(smali_files)
     file_count = 0
-    for smali_dir in smali_dirs:
-        for smali_file in smali_dir.rglob("*.smali"):
-            if file_count >= max_files:
-                break
-            try:
-                content = smali_file.read_text(encoding="utf-8", errors="replace")
-                total_bytes += len(content.encode())
-                rel_path = smali_file.relative_to(apk_dir).as_posix()
+    truncated = False
+    for smali_file in smali_files:
+        if max_files and file_count >= max_files:
+            truncated = True
+            break
+        try:
+            content = smali_file.read_text(encoding="utf-8", errors="replace")
+            total_bytes += len(content.encode())
+            rel_path = smali_file.relative_to(apk_dir).as_posix()
 
-                for pattern, severity, surface, title, evidence, remediation in PATTERNS:
-                    matches = list(re.finditer(pattern, content, re.IGNORECASE | re.DOTALL))
-                    if matches:
-                        for m in matches[:3]:  # cap per-pattern per-file
-                            line_num = content[:m.start()].count("\n") + 1
-                            snippet = content[max(0, m.start()-40):m.end()+40].strip().replace("\n", " ")
-                            add(severity, surface, title, f"{title} in {rel_path}",
-                                rel_path, line_num, snippet[:200], remediation)
-            except OSError:
-                continue
-            file_count += 1
-            if file_count >= max_files:
-                break
+            for pattern, severity, surface, title, evidence, remediation in PATTERNS:
+                matches = list(re.finditer(pattern, content, re.IGNORECASE | re.DOTALL))
+                if matches:
+                    for m in matches:
+                        line_num = content[:m.start()].count("\n") + 1
+                        snippet = content[max(0, m.start()-40):m.end()+40].strip().replace("\n", " ")
+                        add(severity, surface, title, f"{title} in {rel_path}",
+                            rel_path, line_num, snippet[:200], remediation)
+        except OSError:
+            continue
+        file_count += 1
 
     elapsed = int((time.time() - start) * 1000)
     new_findings = len(FINDINGS) - findings_at_start
 
     _safe_span(logger, span_type="tool", phase="scan", level="RESULT",
-               message=f"Smali scan: {new_findings} findings from {file_count} files",
+               message=(
+                   f"Smali scan: {new_findings} findings from {file_count} of {total_files} files"
+                   + (" (budget reached; remaining files unscanned)" if truncated else "")
+               ),
                tool_name="apk_surface_analyzer", tool_category="android",
                target=str(apk_dir),
-               params={"files_scanned": file_count, "max_files": max_files},
+               params={
+                   "files_scanned": file_count,
+                   "files_total": total_files,
+                   "files_unscanned": total_files - file_count,
+                   "truncated": truncated,
+                   "max_files": max_files,
+               },
                prompt_tokens=total_bytes // 4,
                completion_tokens=0,
                context_tokens_before=total_bytes // 4,
@@ -502,8 +517,8 @@ def main():
     parser.add_argument("program", help="Bug bounty program name")
     parser.add_argument("apk_dir", help="Path to extracted APK directory")
     parser.add_argument("--output-dir", help="Override output directory")
-    parser.add_argument("--max-smali", type=int, default=500,
-                        help="Max smali files to scan (default: 500)")
+    parser.add_argument("--max-smali", type=int, default=0,
+                        help="Optional smali file budget for a quick look (default: 0 = scan every file)")
     args = parser.parse_args()
 
     program = args.program

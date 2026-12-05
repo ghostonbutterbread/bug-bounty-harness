@@ -19,6 +19,13 @@ from uuid import uuid4
 
 import httpx
 try:
+    from agents.rate_limiter import DEFAULT_TARGET_RPS
+except ImportError:  # pragma: no cover - standalone script path
+    try:
+        from rate_limiter import DEFAULT_TARGET_RPS
+    except ImportError:
+        DEFAULT_TARGET_RPS = 15.0
+try:
     from subagent_logger import SubagentLogger, compute_pte_lite
 except ImportError:  # pragma: no cover
     SubagentLogger = None
@@ -86,11 +93,13 @@ class XSSFinding:
 class XSSHunter:
     """Main XSS testing harness."""
 
-    def __init__(self, target_url: str, params: dict | None = None, program: str | None = None, rate_limit: float = 5.0, scan_depth: str = "shallow"):
+    def __init__(self, target_url: str, params: dict | None = None, program: str | None = None, rate_limit: float = DEFAULT_TARGET_RPS, scan_depth: str = "shallow"):
         self.target_url = target_url
         self.params = self._normalize_params(params)
         self.program = program or "adhoc"
+        # Volume is bounded by pace, not by truncating what the hunt looks at.
         self.rate_limit = rate_limit
+        self._request_delay = 1.0 / max(rate_limit, 0.1)
         self.scan_depth = scan_depth
         self.session = httpx.Client(
             timeout=30,
@@ -282,8 +291,13 @@ class XSSHunter:
             reflected_fragment=reflected_fragment,
         )
 
+    def _pace(self) -> None:
+        """Sleep so requests honour the configured requests-per-second rate."""
+        time.sleep(self._request_delay)
+
     def _make_request(self, params: dict[str, str]) -> httpx.Response:
         start = time.time()
+        self._pace()
         response = self.session.get(self._base_url(), params=params)
         response.raise_for_status()
         try:
@@ -310,6 +324,7 @@ class XSSHunter:
         for script in self._extract_inline_scripts(response.text):
             sinks.extend(self.sink_detector.find_sinks(script))
         for script_url in self._extract_script_urls(response.text):
+            self._pace()
             try:
                 js_response = self.session.get(script_url)
                 js_response.raise_for_status()
@@ -340,11 +355,11 @@ class XSSHunter:
             urls = []
             for script in soup.find_all("script", src=True):
                 urls.append(urljoin(self.target_url, script["src"]))
-            return urls[:10]
+            return urls
         return [
             urljoin(self.target_url, match.group(1))
             for match in re.finditer(r'<script[^>]+src=["\']([^"\']+)["\']', html_text, re.IGNORECASE)
-        ][:10]
+        ]
 
     def _extract_inline_scripts(self, html_text: str) -> list[str]:
         if BeautifulSoup is not None:
@@ -601,7 +616,8 @@ def main():
     parser = argparse.ArgumentParser(description="XSS Hunter - Find XSS vulnerabilities")
     parser.add_argument("--target", required=True, help="Target URL")
     parser.add_argument("--program", default="test", help="Bug bounty program name")
-    parser.add_argument("--rate-limit", type=float, default=5, help="Requests per second")
+    parser.add_argument("--rate-limit", type=float, default=DEFAULT_TARGET_RPS,
+                        help=f"Requests per second (default: {DEFAULT_TARGET_RPS}; lower it to a program's published limit)")
     parser.add_argument("--depth", choices=["shallow", "deep"], default="shallow", help="Scan depth")
     parser.add_argument("--output", help="Output file for findings (JSON)")
     parser.add_argument("--verbose", action="store_true", help="Verbose output")

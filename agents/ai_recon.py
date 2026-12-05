@@ -70,6 +70,11 @@ TAVILY_API_KEY = os.getenv("TAVILY_KEY", "")
 PERPLEXITY_API_KEY = os.getenv("PERPLEXITY_API_KEY", "")
 PERPLEXITY_API_URL = "https://api.perplexity.ai/chat/completions"
 
+# Page size for one Tavily query and dorks per Perplexity prompt. These bound
+# one request, not the run: every generated dork is still executed.
+TAVILY_MAX_RESULTS = 20
+PERPLEXITY_DORKS_PER_PROMPT = 10
+
 
 def _estimate_tokens_from_text(text: str | bytes | None) -> int:
     if text is None:
@@ -212,7 +217,7 @@ class AIReconAgent:
                 return True
         return False
 
-    def run(self, max_dorks: int = 20) -> ReconReport:
+    def run(self, max_dorks: int | None = None) -> ReconReport:
         """Run the full AI recon workflow."""
         report = ReconReport(
             target=self.primary_domain,
@@ -380,15 +385,21 @@ Try running with PERPLEXITY_API_KEY set for full AI-powered recon.
 
         return unique
 
-    def _execute_dorks(self, dorks: list[str], max_dorks: int = 20) -> list[ReconFinding]:
-        """Execute dorks via Tavily Search API."""
+    def _execute_dorks(self, dorks: list[str], max_dorks: int | None = None) -> list[ReconFinding]:
+        """Execute dorks via Tavily Search API.
+
+        `max_dorks` is an optional budget; None (default) runs every generated
+        dork. Pace comes from the limiter and the per-dork sleep, not from
+        dropping dorks.
+        """
+        selected = dorks[:max_dorks] if max_dorks else dorks
         if not TAVILY_API_KEY:
-            return self._execute_dorks_via_perplexity(dorks[:max_dorks])
+            return self._execute_dorks_via_perplexity(selected)
 
         findings = []
         headers = {"Authorization": f"Bearer {TAVILY_API_KEY}", "Content-Type": "application/json"}
 
-        for dork in dorks[:max_dorks]:
+        for dork in selected:
             # Check if dork is for our domains
             if not self._dork_targets_configured_scope(dork):
                 continue
@@ -400,7 +411,7 @@ Try running with PERPLEXITY_API_KEY set for full AI-powered recon.
                 resp = httpx.post(
                     "https://api.tavily.com/search",
                     headers=headers,
-                    json={"query": dork, "max_results": 5, "include_answer": False},
+                    json={"query": dork, "max_results": TAVILY_MAX_RESULTS, "include_answer": False},
                     timeout=15,
                 )
                 _output_bytes = len(resp.text.encode("utf-8", errors="replace"))
@@ -460,7 +471,15 @@ Try running with PERPLEXITY_API_KEY set for full AI-powered recon.
         return unique
 
     def _execute_dorks_via_perplexity(self, dorks: list[str]) -> list[ReconFinding]:
-        """Fallback: use Perplexity to execute dorks directly."""
+        """Fallback: check every dork through Perplexity, a batch per prompt."""
+        findings: list[ReconFinding] = []
+        for start in range(0, len(dorks), PERPLEXITY_DORKS_PER_PROMPT):
+            batch = dorks[start:start + PERPLEXITY_DORKS_PER_PROMPT]
+            findings.extend(self._perplexity_dork_batch(batch))
+        return findings
+
+    def _perplexity_dork_batch(self, dorks: list[str]) -> list[ReconFinding]:
+        """Ask Perplexity about one prompt-sized batch of dorks."""
         if not PERPLEXITY_API_KEY:
             return []
 
@@ -468,7 +487,7 @@ Try running with PERPLEXITY_API_KEY set for full AI-powered recon.
         prompt = f"""For each of these dork queries, tell me if you find any relevant URLs from these domains: {', '.join(self.domains)}.
 
 Dorks to check:
-{chr(10).join(['- ' + d for d in dorks[:10]])}
+{chr(10).join(['- ' + d for d in dorks])}
 
 For each dork, if you find URLs in scope, list them with the domain they belong to.
 Format:
@@ -624,7 +643,7 @@ If no results, say NONE."""
             f"## Generated Dorks ({len(report.generated_dorks)})",
             f"",
         ]
-        for d in report.generated_dorks[:30]:
+        for d in report.generated_dorks:
             lines.append(f"- `{d}`")
 
         lines.extend([

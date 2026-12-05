@@ -7,6 +7,15 @@ from dataclasses import dataclass, field
 
 import httpx
 
+try:  # canonical pace owner
+    from agents.rate_limiter import RateLimiter, DEFAULT_TARGET_RPS
+except ImportError:  # pragma: no cover - standalone script path
+    try:
+        from rate_limiter import RateLimiter, DEFAULT_TARGET_RPS
+    except ImportError:
+        RateLimiter = None
+        DEFAULT_TARGET_RPS = 15.0
+
 
 # Patterns indicating unsafe postMessage handlers in JS source
 _UNSAFE_PATTERNS = [
@@ -81,8 +90,14 @@ class PostMessageFinding:
 class PostMessageBypass:
     """Analyses JS for unsafe postMessage handlers and generates PoC."""
 
-    def __init__(self, session: httpx.Client | None = None):
+    def __init__(
+        self,
+        session: httpx.Client | None = None,
+        rate_limit: float = DEFAULT_TARGET_RPS,
+    ):
         self.session = session or httpx.Client(timeout=20, follow_redirects=True)
+        # Every <script src> on the page is read; pace bounds the volume.
+        self.limiter = RateLimiter(requests_per_second=rate_limit) if RateLimiter else None
 
     def scan(self, url: str) -> list[PostMessageFinding]:
         try:
@@ -97,7 +112,7 @@ class PostMessageBypass:
                 if not handler.origin_check or not handler.origin_check_strict:
                     poc_payloads = [
                         p if isinstance(p, str) else str(p)
-                        for p in POSTMESSAGE_PAYLOADS[:4]
+                        for p in POSTMESSAGE_PAYLOADS
                     ]
                     poc_html = POC_TEMPLATE.format(
                         target_url=url,
@@ -141,7 +156,9 @@ class PostMessageBypass:
     def _collect_js(self, base_url: str, html: str) -> list[str]:
         js_blobs = [m.group(1) for m in re.finditer(r'<script[^>]*>(.*?)</script>', html, re.S | re.I)]
         src_urls = re.findall(r'<script[^>]+src=["\']([^"\']+)', html, re.I)
-        for src in src_urls[:5]:
+        for src in src_urls:
+            if self.limiter:
+                self.limiter.wait()
             full = src if src.startswith("http") else base_url.rstrip("/") + "/" + src.lstrip("/")
             try:
                 js_blobs.append(self.session.get(full, timeout=10).text)

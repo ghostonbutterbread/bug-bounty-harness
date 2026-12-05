@@ -26,7 +26,6 @@ CLAIM_FENCE_RE = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 MAX_FIELD_CHARS = 2000
-MAX_ROWS_PER_AGENT = 100
 SENSITIVE_PATTERNS = (
     re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"),
     re.compile(r"(?i)\b(cookie|authorization|x-api-key|api[_-]?key|token|secret|password)\s*[:=]\s*[^,\s;]+"),
@@ -109,7 +108,9 @@ def harvest_hunter_memory_from_log(log_path: Path, ref: HunterMemoryRef | None) 
     written_attempts = 0
     written_claims = 0
 
-    for row in attempts[:MAX_ROWS_PER_AGENT]:
+    # Every recorded attempt and claim is ingested: a row dropped here is a
+    # hunt step the next agent never learns about.
+    for row in attempts:
         if not isinstance(row, dict):
             continue
         try:
@@ -130,7 +131,7 @@ def harvest_hunter_memory_from_log(log_path: Path, ref: HunterMemoryRef | None) 
     if ref.run_path is not None and claims:
         try:
             run = _run_from_path(ref.run_path, "codex")
-            for row in claims[:MAX_ROWS_PER_AGENT]:
+            for row in claims:
                 if not isinstance(row, dict):
                     continue
                 run.append_claim(

@@ -138,9 +138,15 @@ bbh skills/xss/scripts/xss_canary_mapper.py fetch \
   --planned /tmp/xss-map/planned_requests.jsonl \
   --out-dir /tmp/xss-map \
   --program target \
-  --max-requests 20 \
-  --rate-delay 0.5
+  --rate-delay 0.067
 ```
+
+`fetch` sends every ready planned request; `--rate-delay` (or the program's
+saved policy) is what bounds the volume. `--max-requests` is an optional budget
+and defaults to `0`, meaning no budget. When a budget stops a run, the requests
+it did not send are written to `pending_requests.jsonl` in the out-dir so a
+later run can finish the plan; that file is always written, empty when the run
+sent everything.
 
 Use `--offline` to make `fetch` write an empty `responses.jsonl` without sending
 requests.
@@ -165,7 +171,7 @@ Safety rules enforced by the script:
 - Live modes require saved `--program` scope or one or more `--allow-host` values.
 - `--program` loads saved scope from `~/Shared/scopes/<program>/` with legacy
   bounty recon fallback; `--rate-delay` defaults to normalized policy fields
-  when present, otherwise `0.5` seconds.
+  when present, otherwise `1/15` second (the `bounty-tools` pace ceiling).
 - Secret-looking query parameters are redacted in artifacts.
 - Private replay URLs are stored only in `private_replay_requests.jsonl` with
   owner-only file permissions.

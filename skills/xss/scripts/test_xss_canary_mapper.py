@@ -349,6 +349,82 @@ def test_fetch_blocked_hosts_count_against_max_requests(tmp_path: Path) -> None:
     assert responses[0]["blocked_reason"] == "host_not_allowlisted"
 
 
+def test_fetch_budget_preserves_unsent_planned_requests(tmp_path: Path) -> None:
+    planned = tmp_path / "planned_requests.jsonl"
+    rows = []
+    for index in range(4):
+        rows.append(
+            {
+                "source_id": f"src{index}",
+                "run_id": "unit",
+                "method": "GET",
+                "url": f"https://blocked{index}.test/?q=x",
+                "mutated_url": f"https://blocked{index}.test/?q=GHOST_XSS_unit_src{index}",
+                "vector": "query",
+                "field": "q",
+                "canary": f"GHOST_XSS_unit_src{index}",
+                "status": "ready",
+            }
+        )
+    planned.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+
+    run_mapper(
+        "fetch",
+        "--planned",
+        str(planned),
+        "--out-dir",
+        str(out_dir),
+        "--allow-host",
+        "allowed.test",
+        "--max-requests",
+        "1",
+        "--rate-delay",
+        "0",
+    )
+
+    # A budget stops the run; it never silently drops the rest of the plan.
+    pending = read_jsonl(out_dir / "pending_requests.jsonl")
+    assert [row["source_id"] for row in pending] == ["src1", "src2", "src3"]
+
+
+def test_fetch_without_budget_sends_every_planned_request(tmp_path: Path) -> None:
+    planned = tmp_path / "planned_requests.jsonl"
+    rows = []
+    for index in range(4):
+        rows.append(
+            {
+                "source_id": f"src{index}",
+                "run_id": "unit",
+                "method": "GET",
+                "url": f"https://blocked{index}.test/?q=x",
+                "mutated_url": f"https://blocked{index}.test/?q=GHOST_XSS_unit_src{index}",
+                "vector": "query",
+                "field": "q",
+                "canary": f"GHOST_XSS_unit_src{index}",
+                "status": "ready",
+            }
+        )
+    planned.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+
+    run_mapper(
+        "fetch",
+        "--planned",
+        str(planned),
+        "--out-dir",
+        str(out_dir),
+        "--allow-host",
+        "allowed.test",
+        "--rate-delay",
+        "0",
+    )
+
+    responses = read_jsonl(out_dir / "responses.jsonl")
+    assert len(responses) == 4
+    assert read_jsonl(out_dir / "pending_requests.jsonl") == []
+
+
 def test_rate_delay_reads_saved_program_policy(tmp_path: Path, monkeypatch) -> None:
     module = load_module()
     scope_dir = tmp_path / "Shared" / "scopes" / "demo"

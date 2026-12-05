@@ -44,7 +44,7 @@ if __package__ in (None, ""):
 import httpx
 try:
     from agents.scope_validator import ScopeValidator
-    from agents.rate_limiter import RateLimiter
+    from agents.rate_limiter import RateLimiter, DEFAULT_TARGET_RPS
     from agents.attempts import (
         append_attempt,
         new_attempt_run_id,
@@ -54,9 +54,10 @@ try:
 except ImportError:
     from scope_validator import ScopeValidator
     try:
-        from rate_limiter import RateLimiter
+        from rate_limiter import RateLimiter, DEFAULT_TARGET_RPS
     except ImportError:
         RateLimiter = None
+        DEFAULT_TARGET_RPS = 15.0
     from attempts import (
         append_attempt,
         new_attempt_run_id,
@@ -211,9 +212,21 @@ WAYBACK_API = "https://web.archive.org/cdx/search/cdx"
 class ParameterDiscovery:
     """Phase 1: Discover all injectable parameters for a target."""
 
-    def __init__(self, session: httpx.Client, verbose: bool = False):
+    def __init__(
+        self,
+        session: httpx.Client,
+        verbose: bool = False,
+        rate_limit: float = DEFAULT_TARGET_RPS,
+    ):
         self.session = session
         self.verbose = verbose
+        # Discovery is paced, not truncated: every discovered script and every
+        # wordlist entry is requested, one request per 1/rate_limit seconds.
+        self.rate_limit = rate_limit
+        self._delay = 1.0 / max(rate_limit, 0.1)
+
+    def _pace(self) -> None:
+        time.sleep(self._delay)
 
     def run(self, target: str) -> list[DiscoveredParam]:
         params: list[DiscoveredParam] = []
@@ -257,7 +270,8 @@ class ParameterDiscovery:
         script_urls = self._get_script_urls(resp.text, target)
         js_contents = [resp.text]  # Also scan inline scripts in HTML
 
-        for url in script_urls[:15]:
+        for url in script_urls:
+            self._pace()
             try:
                 js_resp = self.session.get(url, timeout=10)
                 js_resp.raise_for_status()
@@ -293,7 +307,8 @@ class ParameterDiscovery:
                     "output": "json",
                     "fl": "original",
                     "collapse": "urlkey",
-                    "limit": "500",
+                    # No "limit": the archive index is the discovery surface;
+                    # truncating it hides parameters this phase exists to find.
                     "filter": "statuscode:200",
                 },
                 timeout=20,
@@ -326,6 +341,7 @@ class ParameterDiscovery:
         base = _strip_query(target)
 
         for word in COMMON_PARAMS_WORDLIST:
+            self._pace()
             try:
                 url = f"{base}?{word}={marker}"
                 resp = self.session.get(url, timeout=8)
@@ -384,7 +400,7 @@ DANGEROUS_SINKS = [
 class XSSScreener:
     """Phase 2: Fast screening to find parameters worth testing."""
 
-    def __init__(self, session: httpx.Client, rate_limit: float = 1.0):
+    def __init__(self, session: httpx.Client, rate_limit: float = DEFAULT_TARGET_RPS):
         self.session = session
         self._delay = 1.0 / max(rate_limit, 0.1)
 
@@ -565,7 +581,7 @@ class ReflectedTester:
     def __init__(
         self,
         session: httpx.Client,
-        rate_limit: float = 1.0,
+        rate_limit: float = DEFAULT_TARGET_RPS,
         attempt_recorder: Callable[[dict[str, Any]], None] | None = None,
     ):
         self.session = session
@@ -690,7 +706,7 @@ STORED_PAYLOADS = [
 class StoredTester:
     """Phase 3B: Two-phase stored XSS test — submit then find render location."""
 
-    def __init__(self, session: httpx.Client, rate_limit: float = 1.0):
+    def __init__(self, session: httpx.Client, rate_limit: float = DEFAULT_TARGET_RPS):
         self.session = session
         self._delay = 1.0 / max(rate_limit, 0.1)
 
@@ -825,10 +841,11 @@ DOM_PAYLOADS_BY_SINK = {
 class DOMTester:
     """Phase 3C: Analyze JS source-to-sink chains and test DOM XSS."""
 
-    def __init__(self, session: httpx.Client):
+    def __init__(self, session: httpx.Client, rate_limit: float = DEFAULT_TARGET_RPS):
         self.session = session
         self._source_re = [re.compile(p) for p in DOM_SOURCES]
         self._sink_re = [re.compile(p) for p in DOM_SINKS]
+        self._delay = 1.0 / max(rate_limit, 0.1)
 
     def analyze(self, target: str) -> list[XSSFinding]:
         findings: list[XSSFinding] = []
@@ -842,7 +859,8 @@ class DOMTester:
         js_files = self._collect_js(resp.text, target)
         js_contents: list[tuple[str, str]] = [("inline", resp.text)]
 
-        for url in js_files[:20]:
+        for url in js_files:
+            time.sleep(self._delay)
             try:
                 js_resp = self.session.get(url, timeout=10)
                 js_resp.raise_for_status()
@@ -1040,7 +1058,7 @@ class BypassEngine:
                 # Flatten and add interesting ones
                 for category, payloads in bypass_payloads.items():
                     if category in ('hpp', 'mutation_xss', 'encoding', 'waf_specific'):
-                        variants.extend(payloads[:5])  # Limit to first 5 per category
+                        variants.extend(payloads)
             except Exception:
                 pass
         
@@ -1091,7 +1109,7 @@ class XSSFramework:
         self,
         target: str,
         program: str = "adhoc",
-        rate_limit: float = 2.0,
+        rate_limit: float = DEFAULT_TARGET_RPS,
         mode: str = "full",           # "full" | "reflected" | "dom" | "stored"
         stored_urls: list[str] | None = None,
         browser_verify: bool = False,
@@ -1133,7 +1151,7 @@ class XSSFramework:
                 },
             )
 
-        self.discovery = ParameterDiscovery(self.session, verbose)
+        self.discovery = ParameterDiscovery(self.session, verbose, rate_limit)
         self.screener = XSSScreener(self.session, rate_limit)
         self.reflected_tester = ReflectedTester(
             self.session,
@@ -1141,7 +1159,7 @@ class XSSFramework:
             attempt_recorder=self._record_reflected_attempt,
         )
         self.stored_tester = StoredTester(self.session, rate_limit)
-        self.dom_tester = DOMTester(self.session)
+        self.dom_tester = DOMTester(self.session, rate_limit)
         self.bypass_engine = BypassEngine()
 
         self.findings: list[XSSFinding] = []
@@ -1633,8 +1651,8 @@ Examples:
         "--rate",
         dest="rate_limit",
         type=float,
-        default=2.0,
-        help="Requests per second (default: 2.0)",
+        default=DEFAULT_TARGET_RPS,
+        help=f"Requests per second (default: {DEFAULT_TARGET_RPS}; use the program's limit when it publishes a lower one)",
     )
     parser.add_argument("--browser-verify", action="store_true", help="Browser-verify findings with Playwright")
     parser.add_argument(

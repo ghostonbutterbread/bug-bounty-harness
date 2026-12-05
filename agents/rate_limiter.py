@@ -335,9 +335,19 @@ class RateLimiter:
 # Factory: per-program HTTP limiter
 # ---------------------------------------------------------------------------
 
-# Default conservative limits — adjust per program rules
+# Canonical per-target request pace for BBH scripts.
+#
+# `bounty-tools` sets the live ceiling at `min(program_rate_limit, 15 rps)` per
+# host or app area, so 15 rps is the default when a program publishes no limit.
+# Pace is how BBH bounds volume; it never bounds how many items a run may find.
+# A program that publishes a lower limit always wins — pass that rate in.
+DEFAULT_TARGET_RPS = 15.0
+DEFAULT_TARGET_BURST = 30
+
+# Default limits per program. `hackerone`/`bugcrowd` here are the platform APIs,
+# not target traffic, so they keep their own conservative pace.
 _PROGRAM_DEFAULTS: dict[str, dict] = {
-    "default": {"rps": 5.0,  "burst": 10},
+    "default": {"rps": DEFAULT_TARGET_RPS, "burst": DEFAULT_TARGET_BURST},
     "hackerone": {"rps": 2.0,  "burst": 5},
     "bugcrowd":  {"rps": 2.0,  "burst": 5},
 }

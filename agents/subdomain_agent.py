@@ -47,9 +47,10 @@ except ImportError as exc:
 else:
     _scope_import_error = None
 try:
-    from rate_limiter import RateLimiter
+    from rate_limiter import RateLimiter, DEFAULT_TARGET_RPS
 except ImportError:
     RateLimiter = None
+    DEFAULT_TARGET_RPS = 15.0
 try:
     from recon_store import record_recon_artifacts
 except ImportError:
@@ -168,8 +169,15 @@ class SubdomainCollector:
         else:
             self.scope = None
 
-        # Setup rate limiter
-        self.limiter = RateLimiter(requests_per_second=int(os.getenv("SUBAGENT_RPS", "5"))) if RateLimiter else None
+        # Third-party recon providers (crt.sh, OTX, urlscan...) stay deliberately
+        # slow: their published quotas, not the program's rate, govern them.
+        self.limiter = RateLimiter(requests_per_second=float(os.getenv("SUBAGENT_RPS", "5"))) if RateLimiter else None
+        # In-scope target traffic runs at the program pace instead.
+        self.target_limiter = (
+            RateLimiter(requests_per_second=float(os.getenv("SUBAGENT_TARGET_RPS", str(DEFAULT_TARGET_RPS))))
+            if RateLimiter
+            else None
+        )
 
     def is_in_scope(self, url: str) -> bool:
         """Honor exclusions even if no allow entries are available."""
@@ -413,10 +421,14 @@ class SubdomainCollector:
             )
             with open(js_list) as f:
                 js_urls = [line.strip() for line in f if line.strip()]
-            for js_url in js_urls[:100]:  # cap: fetch only first 100
+            # Every collected JS file is parsed: the list is the discovery
+            # surface, so a count cap would silently drop in-scope subdomains.
+            for js_url in js_urls:
                 host = _extract_host(js_url)
                 if not is_safe_url(js_url) or not is_target_host(host, self.target) or not self.is_in_scope(js_url):
                     continue
+                if self.target_limiter:
+                    self.target_limiter.wait_for_host(host or self.target)
                 try:
                     r = self.session.get(js_url, timeout=10, allow_redirects=False)
                     for m in pattern.finditer(r.text):

@@ -699,3 +699,18 @@ Shortening them to the skill-relative `references/<file>.md` was attempted on
 Fix direction: audit the 49 per skill rather than sweeping. Where the skill does
 not declare a repo-root working context, the skill-relative form is correct;
 where it does, keep the repo-root path and name `bbh --print-command` beside it.
+
+## test_proxy_reconcile_regressions: 3 failures on the beta tip
+
+`agents/test_proxy_reconcile_regressions.py` fails 3 of 4 cases on the beta tip
+(`465c55dd`), independent of any pending change:
+`test_shared_index_preserves_explicit_empty_transport` and
+`test_shared_index_defaults_to_browser_when_transport_is_absent` get
+`index_store(...)['status'] == 'index-failed'` instead of `'indexed'`, and
+`test_raw_search_resolves_logical_and_generated_lanes` fails with them.
+
+Observed while verifying `fix/coverage-caps`, which touches none of
+`skills/chromium-test/scripts/proxy_store.py`, the raw-history search, or their
+fixtures. Fix direction: run the one failing case with `-x` and read the
+`index-failed` reason the store returns; the status is swallowed into the
+assertion rather than reported.

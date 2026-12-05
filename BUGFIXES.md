@@ -699,3 +699,65 @@ Shortening them to the skill-relative `references/<file>.md` was attempted on
 Fix direction: audit the 49 per skill rather than sweeping. Where the skill does
 not declare a repo-root working context, the skill-relative form is correct;
 where it does, keep the repo-root path and name `bbh --print-command` beside it.
+
+## Compiled-framework and minified blind spots left in the XSS site rules
+
+**Location:** `agents/xss_sink_sites.py` (`_sites`) and
+`agents/js_analyzer.py` (`SINK_KEYWORDS`).
+
+**Evidence:** audited on `fix/xss-site-minified-coverage` (2026-12-04) against
+`/mnt/bounty/sumsub-mbb-og/web/recon/js/_library/` — 1989 Vite/esbuild Vue
+bundles plus one Next.js app — after that branch fixed the backtick literal
+class, the compiled vnode prop-key form, and the per-rule cap ordering. Each
+item below is confirmed by a literal corpus search, not assumed:
+
+- **Source-text-only directive rules cannot fire on a built bundle.**
+  `Vue.v-html` (`\bv-html\s*=`), `Alpine.x-html`, `Astro.set:html` and
+  `Svelte.@html` (`\{@html\s+`) scored 0 hits across the corpus. The one
+  `v-html` literal present is Vue's compiler error-message table
+  (`cockpit.sumsub.com/checkus/assets/chunk-i3el5lu7.js` @4101177). Vue and JSX
+  are now covered by `CompiledVNode.innerHTML`; Svelte 4 compiles `{@html x}` to
+  `.innerHTML =` (covered), but Svelte 5 compiles it to a `$.html(node, …)`
+  runtime call that no rule matches. Alpine and Astro directives live in server
+  HTML, not in a JS bundle. Fix direction: add the Svelte 5 compiled form, and
+  re-scope or retire the attribute-text rules so a zero is not read as absence.
+- **`Angular.Renderer2.setProperty(innerHTML)` requires a receiver literally
+  named `renderer`/`renderer2`,** which a bundler renames. 13 corpus files
+  contain `setProperty(`; every one is `CSSStyleDeclaration.setProperty` for a
+  CSS custom property, and 0 are Angular. (`$compile`, `$sce` and
+  `bypassSecurityTrust*` keep their names through minification, so those rules
+  are fine; they scored 0 only because this corpus has no Angular.)
+- **A computed member write through a variable holding the property name is
+  unmatched.** Vue's runtime patchProp is
+  `if(t===`innerHTML`||t===`textContent`){…e[t]=…}` —
+  `chunk-kmcj13ib.js` @109856 and `websdk2/static/2FU9adyvt.js` @111669. Not
+  fixed because the only cheap seed (`t===`innerHTML``) fires on every Vue
+  runtime bundle and names the framework rather than the application; it needs
+  one-hop constant propagation to be worth a pointer.
+- **`document.implementation.createHTMLDocument()` has no rule.** 7 corpus
+  files; 5 are DOMPurify's own feature detection and 2 are real inert-parse
+  construction (`entry-d4v1qda6.js` @228390, `chunk-c0hhlxfd.js` @155021).
+  Worth an `html_parse` / `candidate` signature beside
+  `DOMParser.parseFromString`: low volume and a reliable fingerprint of an
+  in-bundle HTML sanitizer worth reviewing.
+- **`document.write` through an iframe handle is unmatched**
+  (`document.write`/`writeln` require the literal receiver `document`, so
+  `frame.contentDocument.write(x)` is missed). No corpus evidence: 2 files read
+  `.contentDocument` for iframe traversal and neither calls `.write` on it, so
+  this is recorded rather than fixed.
+
+**Ruled out, do not add:** `insertAdjacentElement` (1 file,
+`websdk2/static/2FU9adyvt.js` @1197906 — it takes an Element, parses no markup,
+and is not an HTML-injection sink); `XSLTProcessor` (0 files);
+`shadowRoot.innerHTML` (already covered, since `Element.innerHTML` matches
+`.innerHTML=` on any receiver; 11 files mention `shadowRoot`, none assign to its
+`innerHTML`); object-key URL props `href:` / `src:` / `action:` /
+`formaction:` as a `url`-tier rule (measured 269/103/96/0 files and
+1715/391/421/0 sites, dominated by `({href:t})=>` router-slot destructuring
+reads, `<img src>` and the domain word "action" — a rule that noisy would bury
+the 8-file `innerHTML:` signal).
+
+**Impact:** a zero sink-site count on a built bundle of these frameworks is not
+evidence of absence, and the four directive-text rules make the catalog look
+broader than it behaves. Fix each as its own task; sequence the Svelte 5 and
+`createHTMLDocument` additions first, since both are cheap and corpus-bounded.

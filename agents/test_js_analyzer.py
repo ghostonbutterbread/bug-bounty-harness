@@ -786,6 +786,45 @@ def test_xss_sink_inventory_recognizes_distinct_families(snippet: str, bucket: s
     assert bucket in J.extract_signals(snippet, "https://app.example/static/app.js")["sinks"]
 
 
+# The coarse category list is computed over the whole artifact, so the same
+# minifier normalizations that hide individual sites also hide whole families.
+@pytest.mark.parametrize(
+    ("snippet", "bucket"),
+    [
+        ("document[`write`](value)", "dom_write"),
+        ("el[`innerHTML`] = value", "dom_write"),
+        ("el[`insertAdjacentHTML`](`beforeend`, value)", "dom_write"),
+        ("document.execCommand(`insertHTML`, false, value)", "html_parse"),
+        ("iframe[`srcdoc`] = value", "iframe_srcdoc"),
+        ("iframe.setAttribute(`srcdoc`, value)", "iframe_srcdoc"),
+        ("el.setAttribute(`onerror`, value)", "event_handler"),
+        ("document.createElement(`script`)", "script_create"),
+        ("script[`src`] = url", "script_content"),
+        ("$(el).prop(`innerHTML`, value)", "jquery_html_property"),
+        ("$(el).attr(`href`, value)", "jquery_attribute"),
+        ("el.setAttribute(`href`, value)", "url_attribute"),
+        ("location[`href`] = value", "navigation"),
+        ("$.ajax({url, dataType: `script`})", "script_import_candidate"),
+        # build-compiled Vue/JSX vnode props, where no `=` assignment exists
+        ("createVNode(`div`, {innerHTML: o.content})", "framework_raw_html"),
+        ("f(`div`, {class: `t`, outerHTML: raw}, null)", "framework_raw_html"),
+        ("createVNode(`iframe`, {srcdoc: raw})", "iframe_srcdoc"),
+    ],
+)
+def test_xss_sink_inventory_recognizes_minified_and_compiled_families(snippet: str, bucket: str):
+    assert bucket in J.extract_signals(snippet, "https://app.example/static/app.js")["sinks"]
+
+
+def test_sink_keyword_patterns_accept_every_string_delimiter():
+    """Guard against a new coarse pattern re-introducing the quote-only class.
+
+    ``SOURCE_KEYWORDS`` is listed too: it matches bare identifiers only, so it
+    needs no delimiter and must not grow one by accident.
+    """
+    assert [name for name, pattern in J.SINK_KEYWORDS.items() if "['\\\"]" in pattern.pattern] == []
+    assert [name for name, pattern in J.SOURCE_KEYWORDS.items() if "'" in pattern.pattern] == []
+
+
 @pytest.mark.parametrize(
     ("snippet", "absent_bucket"),
     [

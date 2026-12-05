@@ -164,10 +164,15 @@ of 300 JS files reports success in the same words as one that scanned all 300.
   in a retryable artifact and reports the counts and stop reason, so "nothing
   left" is distinguishable from "never looked".
 - Bound request volume with pace. Any high-volume request loop must be paced
-  through `agents/rate_limiter.py`, whose `DEFAULT_TARGET_RPS` carries the
-  `bounty-tools` ceiling of `min(program_rate_limit, 15 rps)` per host or app
-  area; a published program limit always wins. Pacing a loop is not optional
-  once its cap is removed.
+  through `agents/rate_limiter.py`, not a bare `sleep`, so the loop carries
+  429/`Retry-After` backoff and a per-host bucket. `DEFAULT_TARGET_RPS` (15)
+  carries the `bounty-tools` ceiling of `min(program_rate_limit, 15 rps)` per
+  host or app area for reading a target; `DEFAULT_PAYLOAD_RPS` (3) is for
+  payload-bearing, state-changing and authenticated flows, which `bounty-tools`
+  keeps at 1-3 rps whatever the host ceiling is. A published program limit
+  always wins over both. Pacing a loop is not optional once its cap is removed,
+  and a third-party API is paced by its own published quota
+  (`create_api_limiter`), not by the target pace.
 - These are not item caps and remain correct: a byte or character cap on one
   response body or stored field, a concurrency cap, a timeout, a loud refusal
   for an input too large to process, and a documented crawl stop condition for

@@ -154,6 +154,12 @@ Focused run (worktree): `tests/test_coverage_cap_contracts.py`,
 `skills/xss/scripts/test_xss_canary_mapper.py` — 98 passed.
 `py_compile` on every touched module; `git diff --check` clean.
 
+Touched-area sweep, run on this worktree and on the untouched base checkout
+with the same selection and `-p no:randomly`: 2851 passed, identical failure
+sets (8 cases) apart from one worktree-only `agents/test_report_source_cli.py`
+failure, which is the missing `.venv` in a fresh worktree. No regression is
+attributable to this change.
+
 Pre-existing failures on the base, not caused by this change:
 `tests/test_skill_hygiene.py::test_skill_size_does_not_regress` (already in
 `BUGFIXES.md`) and `agents/test_proxy_reconcile_regressions.py` (3 cases, added

@@ -77,3 +77,54 @@ def test_rate_changes_while_host_paced_threads_are_consuming() -> None:
     assert not errors, f"consumer raised: {errors}"
     assert limiter.current_rate() == 81.0
     assert all(bucket.rate == 81.0 for bucket in limiter._host_buckets.values())
+
+
+class _Headers:
+    """Minimal response stand-in: adaptation reads only status and headers."""
+
+    def __init__(self, status: int, headers: dict[str, str]) -> None:
+        self.status_code = status
+        self.headers = headers
+
+
+def test_a_response_cannot_raise_the_rate_above_the_configured_ceiling() -> None:
+    """The headers adaptation reads come from the target.
+
+    Unclamped, one `X-RateLimit-Limit: 999999` took a 15 rps limiter to over
+    13,000 rps on both buckets. A program's published limit has to win over
+    anything a response claims.
+    """
+    limiter = RateLimiter(requests_per_second=15, burst=30)
+    limiter.wait_for_host("target.example")          # create the host bucket
+
+    limiter.adapt_to_response(_Headers(200, {"x-ratelimit-limit": "999999"}))
+
+    assert limiter.current_rate() == 15
+    assert limiter._host_bucket("target.example").rate == 15
+
+
+def test_a_program_published_limit_is_not_raised_by_a_generous_header() -> None:
+    limiter = RateLimiter(requests_per_second=2, burst=5)
+    limiter.wait_for_host("target.example")
+
+    limiter.adapt_to_response(_Headers(200, {"x-ratelimit-limit": "6000"}))
+
+    assert limiter.current_rate() == 2
+    assert limiter._host_bucket("target.example").rate == 2
+
+
+def test_adaptation_can_still_lower_the_rate() -> None:
+    """The clamp is one-directional: slowing down must still work."""
+    limiter = RateLimiter(requests_per_second=60, burst=10)
+    limiter.wait_for_host("target.example")
+
+    limiter.adapt_to_response(_Headers(200, {"x-ratelimit-limit": "1200"}))
+
+    assert limiter.current_rate() == 16.0   # 1200 * 0.8 / 60
+    assert limiter._host_bucket("target.example").rate == 16.0
+
+
+def test_host_burst_stays_narrower_than_the_global_burst() -> None:
+    """An opening burst of the full global size can trip a per-second limit."""
+    limiter = RateLimiter(requests_per_second=15, burst=30)
+    assert limiter._host_bucket("target.example")._capacity == 15

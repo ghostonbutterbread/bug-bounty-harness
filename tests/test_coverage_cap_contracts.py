@@ -684,3 +684,41 @@ def test_brave_transport_error_keeps_its_pages_and_records_the_gap(monkeypatch) 
     assert dorker.provider_errors, "a transport failure must be recorded"
     assert dorker.provider_errors[0]["partial"] is True
     assert str(dorker.provider_errors[0]["status"]).startswith("error:")
+
+
+def test_subdomain_js_sweep_reads_every_file_and_observes_throttling(tmp_path, monkeypatch) -> None:
+    """The JS list is the discovery surface: read all of it, but back off."""
+    from agents import subdomain_agent as sa
+
+    program = "pacetest"
+    js_dir = tmp_path / program / "ghost" / "recon"
+    js_dir.mkdir(parents=True)
+    urls = [f"https://a{index}.target.invalid/app.js" for index in range(25)]
+    (js_dir / "js_files.txt").write_text("\n".join(urls) + "\n", encoding="utf-8")
+    monkeypatch.setattr(sa, "RECON_BASE", tmp_path)
+    # is_safe_url resolves each host; the point here is coverage and pace, and
+    # a resolver call per fake host makes the case slow rather than stricter.
+    monkeypatch.setattr(sa, "is_safe_url", lambda url: True)
+
+    agent = sa.SubdomainCollector.__new__(sa.SubdomainCollector)
+    agent.target = "target.invalid"
+    agent.program = program
+    agent.verbose = False
+    agent.log = lambda *a, **k: None
+    agent.is_in_scope = lambda url: True
+    agent.target_limiter = _RecordingLimiter()
+
+    fetched: list[str] = []
+
+    class _Session:
+        def get(self, url: str, **kwargs):
+            fetched.append(url)
+            return _Response("x = 'https://found.target.invalid/'")
+
+    agent.session = _Session()
+    subs = agent.from_js_files()
+
+    assert len(fetched) == len(urls), "every collected JS file must be read"
+    assert "found.target.invalid" in subs
+    assert len(agent.target_limiter.waits) == len(urls)
+    assert len(agent.target_limiter.observed) == len(urls), "a 429 must reach the backoff"

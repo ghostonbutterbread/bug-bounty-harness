@@ -431,6 +431,10 @@ class SubdomainCollector:
                     self.target_limiter.wait_for_host(host or self.target)
                 try:
                     r = self.session.get(js_url, timeout=10, allow_redirects=False)
+                    if self.target_limiter:
+                        # Pace alone has no backoff: a 429 or Retry-After from
+                        # the target must slow this loop, not just meter it.
+                        self.target_limiter.adapt_to_response(r)
                     for m in pattern.finditer(r.text):
                         subs.add(m.group(1).lower())
                 except Exception:

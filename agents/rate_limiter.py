@@ -140,6 +140,11 @@ class RateLimiter:
 
     def __init__(self, requests_per_second: float = 10, burst: int = 20):
         self._rps = requests_per_second
+        # The ceiling the caller asked for. Adaptation may only ever go below
+        # it: the headers adaptation reads come from the target, so an
+        # unclamped raise would let a target -- or anything on the path -- set
+        # our outbound rate. A published program limit always wins.
+        self._configured_rps = max(requests_per_second, 0.001)
         self._burst = burst
         self._bucket = _TokenBucket(rate=requests_per_second, capacity=burst)
 
@@ -159,8 +164,10 @@ class RateLimiter:
         global bucket would leave an already-created host bucket running at the
         pre-backoff rate.
         """
-        self._rps = max(new_rate, 0.001)
+        # Never above the configured ceiling, whatever a response claims.
+        self._rps = min(max(new_rate, 0.001), self._configured_rps)
         self._bucket.set_rate(self._rps)
+        # Never call this while holding _host_lock: it takes that lock itself.
         with self._host_lock:
             for bucket in self._host_buckets.values():
                 bucket.set_rate(self._rps)
@@ -323,7 +330,11 @@ class RateLimiter:
             if host not in self._host_buckets:
                 self._host_buckets[host] = _TokenBucket(
                     rate=self._rps,
-                    capacity=max(self._burst, 2),
+                    # Rate matches the ceiling, but the burst stays narrower
+                    # than the global one: an opening burst of the full global
+                    # size can trip a strict per-second limit that the same
+                    # sustained rate would not.
+                    capacity=max(self._burst // 2, 2),
                 )
             return self._host_buckets[host]
 

@@ -259,7 +259,9 @@ class _PacedPhase:
     """
 
     def _init_pace(self, rate_limit: float) -> None:
-        self.rate_limit = rate_limit
+        """Set this phase's pace. Only private attributes: a public one here
+        would be a base initializer assigning a name its subclass overwrites."""
+        self._pace_rate = rate_limit
         self._delay = 1.0 / max(rate_limit, 0.1)
         self._limiter = _build_pacer(rate_limit)
 
@@ -291,6 +293,7 @@ class ParameterDiscovery(_PacedPhase):
         self.verbose = verbose
         # Discovery is paced, not truncated: every discovered script and every
         # wordlist entry is requested, at the configured requests per second.
+        self.rate_limit = rate_limit
         self._init_pace(rate_limit)
         # Set when a discovery source could not be read in full, so the caller
         # can tell a thin result from an exhausted one.
@@ -1286,7 +1289,6 @@ class XSSFramework(_PacedPhase):
         # The framework's own payload loops (adaptive bypass, browser verify)
         # pace like the phase classes: through the limiter, with 429 backoff.
         self._init_pace(self.payload_rate)
-        self.rate_limit = rate_limit   # _init_pace sets it to the payload rate
         self.mode = mode
         self.stored_urls = stored_urls or []
         self.browser_verify = browser_verify

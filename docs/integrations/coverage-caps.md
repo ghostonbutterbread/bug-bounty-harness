@@ -164,7 +164,7 @@ Focused run (worktree): `tests/test_coverage_cap_contracts.py`,
 `tests/test_script_policy.py`, `agents/test_xss_framework.py`,
 `agents/test_rate_limiter.py`, `agents/test_ai_recon.py`,
 `agents/test_xss_hunter_signal.py`,
-`skills/xss/scripts/test_xss_canary_mapper.py` — 119 passed.
+`skills/xss/scripts/test_xss_canary_mapper.py` — 125 passed.
 `py_compile` on every touched module; `git diff --check` clean.
 
 Touched-area sweep, run on this worktree and on the untouched base checkout
@@ -267,12 +267,39 @@ measurement note turned up the branch's own worst self-throttle:
   bucket now carries the configured rate and the global bucket bounds the total
   across hosts. **This raises outbound rate against a single host from 7.5 to 15
   rps** (and payload phases from 1.5 to 3), which is what the config always
-  said; a program publishing less still wins through `_PROGRAM_DEFAULTS`. One
-  line in `_host_bucket` reverts it.
+  said. One line in `_host_bucket` reverts it.
+  How a published limit actually wins, stated precisely because the first
+  version of this paragraph got it wrong: a caller has to thread it in
+  (`--rate-limit`, `ProgramConfig.rate_limit_rps`). `_PROGRAM_DEFAULTS` holds
+  only `default`, `hackerone` and `bugcrowd`, so `create_http_limiter("krisp")`
+  returns 15 even though krisp publishes 5 — and `create_http_limiter` has no
+  production caller at all, so both its 10→15 default and this per-host change
+  are inert through it. Every live pace comes from a tool's own
+  `RateLimiter(...)`. `agents/subdomain_agent.py` is the one host-paced caller
+  that never consults a published limit; it reads `SUBAGENT_TARGET_RPS`.
   While there: `_set_rate` now propagates to existing host buckets. Before, a
   429 backoff reached only the global bucket, so an already-created host bucket
-  kept its pre-backoff rate (the global bucket still bound the result, so this
-  was latent rather than live).
+  kept its pre-backoff rate; for a *lowering* the global bucket still bound the
+  result, so that half was latent.
+- **Adaptation can only lower the rate now.** `adapt_to_response` sets the rate
+  from `X-RateLimit-Limit`, which is a *target-supplied* header, and nothing
+  clamped it: measured on the previous commit, one `X-RateLimit-Limit: 999999`
+  took a 15 rps limiter to **13,333 rps**, and a program publishing 2 rps to 80.
+  The halved, un-propagated host bucket had been the only thing holding that
+  back, and the fix above removed both halves of that accidental clamp at once —
+  so an in-scope target, or anything on the path, could have made BBH speed up
+  without limit, against the clause this branch itself added. `_set_rate` now
+  takes `min(new_rate, self._configured_rps)`. Backoff still works: three
+  consecutive 429s take 10 rps to 5 on both buckets. The root cause predates
+  this branch; what is new is that per-host traffic would have followed it.
+- **The per-host burst stays narrower than the global burst.** The first version
+  of the fix set host capacity to the full `burst`, which both doubled the
+  opening burst (15→30 reads, 3→6 payloads) and left the host bucket imposing no
+  constraint at all on a single-host run. Capacity is `burst // 2` again: the
+  rate carries the ceiling, the burst does not widen with it.
+- **`subdomain_agent`'s JS loop had pace but no backoff** — it is not one of the
+  files that call `adapt_to_response`, so a 429 only metered it. It observes its
+  responses now.
 - **A Brave transport error mid-pagination discarded the pages that had
   succeeded** and fell back with nothing recorded — the same shape as the 429
   case fixed in round 3, left open for a reset or read timeout, which is likelier
@@ -291,6 +318,14 @@ measurement note turned up the branch's own worst self-throttle:
 - Minor, from the same round: `webhook` paces with `wait_for_host` like the rest
   instead of `wait()`, and `DOMTester` uses the inherited `_observe` instead of
   an inline `adapt_to_response`.
+
+Round 5 was reviewed in turn; its one blocking finding — the unclamped
+target-driven rate raise — is the second bullet above, and the burst and
+`subdomain_agent` points are the ones after it. Verified for this round: focused
+set 125 passed; the clamp holds at 15 and at a program's 2 rps while three
+consecutive 429s still lower both buckets; 6 mutation reverts of round 5's
+fixes, all caught; a 4-thread concurrency test (now in the suite) and an
+18-thread stress run by the reviewer over 130k adapt calls, neither deadlocking.
 
 Measured again on the local server, with enough requests to pass the burst:
 121 read requests in 6.07s and 31 payload requests in 8.34s. Those averages

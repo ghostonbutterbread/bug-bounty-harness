@@ -148,6 +148,41 @@ cleanup, and evidence rules. A resource pause or failed request must leave a
 retryable checkpoint; no batch limit or whole-run speed deadline should silently
 remove a scoped item from the run.
 
+### Pace bounds volume; item counts do not
+
+This is an explicit behavioral requirement because it is mechanically checkable
+and because the loss it prevents is invisible at runtime: a run that scanned 15
+of 300 JS files reports success in the same words as one that scanned all 300.
+
+- A BBH script must not ship a built-in cap on how many items it discovers,
+  requests, tests, reports, or ingests. That includes a `[:N]` slice of a
+  discovered list, a default `--limit`/`--max-*` that drops work, a payload or
+  wordlist truncated to its first few entries, and an API page size left below
+  what the API will return. Page through the whole result set instead.
+- A count budget is allowed only as an opt-in flag that defaults to off (`0` or
+  `None`). When a budget stops a run, the script records the unprocessed items
+  in a retryable artifact and reports the counts and stop reason, so "nothing
+  left" is distinguishable from "never looked".
+- Bound request volume with pace. Any high-volume request loop must be paced
+  through `agents/rate_limiter.py`, not a bare `sleep`, so the loop carries
+  429/`Retry-After` backoff and a per-host bucket. `DEFAULT_TARGET_RPS` (15)
+  carries the `bounty-tools` ceiling of `min(program_rate_limit, 15 rps)` per
+  host or app area for reading a target -- per host means per host: a limiter's
+  per-host bucket carries the whole configured rate, and its global bucket
+  bounds the total across hosts. `DEFAULT_PAYLOAD_RPS` (3) is for
+  payload-bearing, state-changing and authenticated flows, which `bounty-tools`
+  keeps at 1-3 rps whatever the host ceiling is. A published program limit
+  always wins over both. Pacing a loop is not optional once its cap is removed,
+  and a third-party API is paced by its own published quota
+  (`create_api_limiter`), not by the target pace.
+- These are not item caps and remain correct: a byte or character cap on one
+  response body or stored field, a concurrency cap, a timeout, a loud refusal
+  for an input too large to process, and a documented crawl stop condition for
+  generated or infinite paths. A prompt or display sample is also fine when the
+  full set stays in the artifact and the text says `showing N of M`.
+- A query or paging default must expose the total, an offset, or a next-page
+  cursor, so a caller can reach every row.
+
 ## Manager and Other-Agent Maintenance Boundary
 
 Hermes is the repository manager and may edit code, skills, and policies within

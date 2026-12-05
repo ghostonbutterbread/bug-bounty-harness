@@ -75,6 +75,10 @@ class Finding:
 
 FINDINGS: list[Finding] = []
 FINDING_COUNTER = 0
+# One smali file over this size is refused and reported rather than scanned: a
+# single generated class can cost minutes of regex. This bounds one input, not
+# how many files the scan covers.
+MAX_SMALI_FILE_BYTES = 4 * 1024 * 1024
 
 
 def add(severity: str, surface: str, title: str, description: str,
@@ -181,8 +185,136 @@ def scan_manifest(apk_dir: Path, logger=None) -> None:
                output_bytes=0, success=True)
 
 
-def scan_smali(apk_dir: Path, logger=None, max_files: int = 500) -> None:
-    """Scan smali files for vulnerability patterns. Limit to max_files for speed."""
+# WebView/intent/crypto rules applied to every smali file. Module level so a
+# test can assert their shape -- in particular that the paired WebView rule
+# keeps a bounded gap instead of a quadratic `.*`.
+SMALI_PATTERNS = [
+    # (regex, severity, surface, title, evidence_template, remediation)
+    # The gap is bounded: an unbounded `.*` with re.DOTALL is quadratic in
+    # file size. The window approximates "in the same method" -- far more
+    # than one method of smali -- rather than verifying it.
+    (r"setJavaScriptEnabled\(Z\)V.{0,4000}?addJavascriptInterface",
+     "CRITICAL", "webview-rce",
+     "WebView with JavaScript enabled + addJavascriptInterface",
+     "setJavaScriptEnabled + addJavascriptInterface within 4000 chars",
+     "Remove addJavascriptInterface or ensure injected objects are safe."),
+
+    (r"addJavascriptInterface",
+     "HIGH", "webview-rce",
+     "addJavascriptInterface detected — check injected objects",
+     "addJavascriptInterface called — verify injected object methods are safe",
+     "Audit injected Java objects. Remove if not required."),
+
+    (r"Runtime\.getRuntime\(\)\.exec",
+     "HIGH", "command-injection",
+     "Runtime.exec() call — possible command injection",
+     "Runtime.getRuntime().exec() found",
+     "Validate and sanitize all inputs to exec(). Use ProcessBuilder instead."),
+
+    (r"ProcessBuilder",
+     "MEDIUM", "command-injection",
+     "ProcessBuilder usage — verify input sanitization",
+     "ProcessBuilder detected",
+     "Ensure all process arguments come from trusted sources."),
+
+    (r"loadClass\(.*\.class\)",
+     "HIGH", "code-execution",
+     "Dynamic class loading — potential code execution",
+     "loadClass() call detected",
+     "Verify class names come from trusted sources only."),
+
+    (r"DexClassLoader|PathClassLoader|InMemoryDexClassLoader",
+     "HIGH", "code-execution",
+     "Dynamic dex/code loading — potential RCE",
+     "DexClassLoader or equivalent found",
+     "Ensure loaded DEX comes from app's own assets, not external source."),
+
+    (r'android\.intent\.action\.VIEW.*setData',
+     "MEDIUM", "intent-redirect",
+     "Intent with VIEW action and setData — possible open redirect",
+     "Intent.setData() with VIEW action",
+     "Validate URI scheme and host before dispatching."),
+
+    (r"openFile\(.*ParcelFileDescriptor",
+     "HIGH", "file-provider",
+     "ContentProvider openFile() — verify URI validation",
+     "openFile() method in ContentProvider",
+     "Validate URI parameters. Don't trust user-controlled path components."),
+
+    (r"startActivity\(.*Intent",
+     "MEDIUM", "intent-hijacking",
+     "Programmatic startActivity — verify intent destination",
+     "startActivity() call found",
+     "Use explicit intents with component names where possible."),
+
+    (r"PendingIntent\.getBroadcast|PendingIntent\.getActivity",
+     "HIGH", "pendingintent-hijacking",
+     "PendingIntent without setComponent — hijackable",
+     "PendingIntent.getBroadcast/Activity without setComponent",
+     "Always use setComponent() or setPackage() on PendingIntents."),
+
+    (r"MODE_WORLD_READABLE|MODE_WORLD_WRITEABLE",
+     "HIGH", "file-permission",
+     "World-readable/writable file modes — data leakage",
+     "MODE_WORLD_READABLE or MODE_WORLD_WRITEABLE detected",
+     "Use MODE_PRIVATE. For cross-app sharing, use ContentProvider with permissions."),
+
+    (r"SharedPreferences.*MODE_WORLD",
+     "HIGH", "file-permission",
+     "SharedPreferences with world access — sensitive data at risk",
+     "SharedPreferences with MODE_WORLD_*",
+     "Use encryptedSharedPreferences or ContentProvider with permissions."),
+
+    (r"WebView.*evaluateJavascript",
+     "MEDIUM", "webview-rce",
+     "WebView evaluateJavascript — verify JS source",
+     "evaluateJavascript() call",
+     "Only evaluate JS from trusted, app-controlled sources."),
+
+    (r"sqliteDatabase.*rawQuery",
+     "MEDIUM", "sql-injection",
+     "rawQuery with dynamic SQL — potential SQL injection",
+     "SQLiteDatabase.rawQuery() with concatenated input",
+     "Use parameterized queries instead of string concatenation."),
+
+    (r"Jackson.*ObjectMapper.*readValue",
+     "MEDIUM", "deserialization",
+     "Jackson deserialization — verify input source",
+     "Jackson ObjectMapper.readValue() detected",
+     "Don't deserialize untrusted JSON from network or Intent extras."),
+
+    (r"kotlin\.反射|kotlin\.runtime\.reflect",
+     "LOW", "reflection",
+     "Kotlin reflection — increased attack surface",
+     "Kotlin reflection APIs detected",
+     "Minimize use of reflection. If needed, validate class names."),
+
+    (r"content://.*\.\./",
+     "HIGH", "path-traversal",
+     "URI path traversal attempt — content provider may be exploitable",
+     "Content URI with ../ path traversal",
+     "Canonicalize and validate all URI paths before use."),
+
+    (r"file:///data/data/|file:///data/user/",
+     "MEDIUM", "file-access",
+     "Direct access to app data directory — verify necessity",
+     "Hardcoded path to /data/data/",
+     "Use Context methods for data directory access instead of hardcoded paths."),
+]
+
+
+def scan_smali(apk_dir: Path, logger=None, max_files: int = 0,
+               max_file_bytes: int = MAX_SMALI_FILE_BYTES) -> None:
+    """Scan smali files for vulnerability patterns.
+
+    `max_files` is an optional budget for a quick look; 0 (default) scans every
+    smali file in the extracted APK. When a budget stops the scan, the result
+    records `truncated` and how many files were left unscanned.
+
+    `max_file_bytes` refuses one pathologically large file instead of stalling
+    the whole scan on it; refused files are named in the result as `oversized`.
+    Both are reported, never silently applied.
+    """
     smali_dirs = list(apk_dir.glob("smali*/"))
     if not smali_dirs:
         return
@@ -191,150 +323,68 @@ def scan_smali(apk_dir: Path, logger=None, max_files: int = 500) -> None:
     total_bytes = 0
     findings_at_start = len(FINDINGS)
 
-    # Critical patterns
-    PATTERNS = [
-        # (regex, severity, surface, title, evidence_template, remediation)
-        (r"setJavaScriptEnabled\(Z\)V.*addJavascriptInterface",
-         "CRITICAL", "webview-rce",
-         "WebView with JavaScript enabled + addJavascriptInterface",
-         "setJavaScriptEnabled + addJavascriptInterface in same method",
-         "Remove addJavascriptInterface or ensure injected objects are safe."),
+    # Critical patterns: module-level, so a test can pin their shape.
+    PATTERNS = SMALI_PATTERNS
 
-        (r"addJavascriptInterface",
-         "HIGH", "webview-rce",
-         "addJavascriptInterface detected — check injected objects",
-         "addJavascriptInterface called — verify injected object methods are safe",
-         "Audit injected Java objects. Remove if not required."),
 
-        (r"Runtime\.getRuntime\(\)\.exec",
-         "HIGH", "command-injection",
-         "Runtime.exec() call — possible command injection",
-         "Runtime.getRuntime().exec() found",
-         "Validate and sanitize all inputs to exec(). Use ProcessBuilder instead."),
-
-        (r"ProcessBuilder",
-         "MEDIUM", "command-injection",
-         "ProcessBuilder usage — verify input sanitization",
-         "ProcessBuilder detected",
-         "Ensure all process arguments come from trusted sources."),
-
-        (r"loadClass\(.*\.class\)",
-         "HIGH", "code-execution",
-         "Dynamic class loading — potential code execution",
-         "loadClass() call detected",
-         "Verify class names come from trusted sources only."),
-
-        (r"DexClassLoader|PathClassLoader|InMemoryDexClassLoader",
-         "HIGH", "code-execution",
-         "Dynamic dex/code loading — potential RCE",
-         "DexClassLoader or equivalent found",
-         "Ensure loaded DEX comes from app's own assets, not external source."),
-
-        (r'android\.intent\.action\.VIEW.*setData',
-         "MEDIUM", "intent-redirect",
-         "Intent with VIEW action and setData — possible open redirect",
-         "Intent.setData() with VIEW action",
-         "Validate URI scheme and host before dispatching."),
-
-        (r"openFile\(.*ParcelFileDescriptor",
-         "HIGH", "file-provider",
-         "ContentProvider openFile() — verify URI validation",
-         "openFile() method in ContentProvider",
-         "Validate URI parameters. Don't trust user-controlled path components."),
-
-        (r"startActivity\(.*Intent",
-         "MEDIUM", "intent-hijacking",
-         "Programmatic startActivity — verify intent destination",
-         "startActivity() call found",
-         "Use explicit intents with component names where possible."),
-
-        (r"PendingIntent\.getBroadcast|PendingIntent\.getActivity",
-         "HIGH", "pendingintent-hijacking",
-         "PendingIntent without setComponent — hijackable",
-         "PendingIntent.getBroadcast/Activity without setComponent",
-         "Always use setComponent() or setPackage() on PendingIntents."),
-
-        (r"MODE_WORLD_READABLE|MODE_WORLD_WRITEABLE",
-         "HIGH", "file-permission",
-         "World-readable/writable file modes — data leakage",
-         "MODE_WORLD_READABLE or MODE_WORLD_WRITEABLE detected",
-         "Use MODE_PRIVATE. For cross-app sharing, use ContentProvider with permissions."),
-
-        (r"SharedPreferences.*MODE_WORLD",
-         "HIGH", "file-permission",
-         "SharedPreferences with world access — sensitive data at risk",
-         "SharedPreferences with MODE_WORLD_*",
-         "Use encryptedSharedPreferences or ContentProvider with permissions."),
-
-        (r"WebView.*evaluateJavascript",
-         "MEDIUM", "webview-rce",
-         "WebView evaluateJavascript — verify JS source",
-         "evaluateJavascript() call",
-         "Only evaluate JS from trusted, app-controlled sources."),
-
-        (r"sqliteDatabase.*rawQuery",
-         "MEDIUM", "sql-injection",
-         "rawQuery with dynamic SQL — potential SQL injection",
-         "SQLiteDatabase.rawQuery() with concatenated input",
-         "Use parameterized queries instead of string concatenation."),
-
-        (r"Jackson.*ObjectMapper.*readValue",
-         "MEDIUM", "deserialization",
-         "Jackson deserialization — verify input source",
-         "Jackson ObjectMapper.readValue() detected",
-         "Don't deserialize untrusted JSON from network or Intent extras."),
-
-        (r"kotlin\.反射|kotlin\.runtime\.reflect",
-         "LOW", "reflection",
-         "Kotlin reflection — increased attack surface",
-         "Kotlin reflection APIs detected",
-         "Minimize use of reflection. If needed, validate class names."),
-
-        (r"content://.*\.\./",
-         "HIGH", "path-traversal",
-         "URI path traversal attempt — content provider may be exploitable",
-         "Content URI with ../ path traversal",
-         "Canonicalize and validate all URI paths before use."),
-
-        (r"file:///data/data/|file:///data/user/",
-         "MEDIUM", "file-access",
-         "Direct access to app data directory — verify necessity",
-         "Hardcoded path to /data/data/",
-         "Use Context methods for data directory access instead of hardcoded paths."),
-    ]
-
+    smali_files = [path for smali_dir in smali_dirs for path in smali_dir.rglob("*.smali")]
+    total_files = len(smali_files)
     file_count = 0
-    for smali_dir in smali_dirs:
-        for smali_file in smali_dir.rglob("*.smali"):
-            if file_count >= max_files:
-                break
-            try:
-                content = smali_file.read_text(encoding="utf-8", errors="replace")
-                total_bytes += len(content.encode())
-                rel_path = smali_file.relative_to(apk_dir).as_posix()
-
-                for pattern, severity, surface, title, evidence, remediation in PATTERNS:
-                    matches = list(re.finditer(pattern, content, re.IGNORECASE | re.DOTALL))
-                    if matches:
-                        for m in matches[:3]:  # cap per-pattern per-file
-                            line_num = content[:m.start()].count("\n") + 1
-                            snippet = content[max(0, m.start()-40):m.end()+40].strip().replace("\n", " ")
-                            add(severity, surface, title, f"{title} in {rel_path}",
-                                rel_path, line_num, snippet[:200], remediation)
-            except OSError:
+    truncated = False
+    oversized: list[str] = []
+    seen_hits: set[tuple] = set()
+    for smali_file in smali_files:
+        if max_files and file_count >= max_files:
+            truncated = True
+            break
+        try:
+            rel_path = smali_file.relative_to(apk_dir).as_posix()
+            if max_file_bytes and smali_file.stat().st_size > max_file_bytes:
+                # Refuse loudly rather than spend minutes of regex on one
+                # generated class; the file is named so it can be run alone.
+                oversized.append(rel_path)
+                print(f"  [apk] SKIPPED {rel_path}: larger than --max-file-bytes "
+                      f"({smali_file.stat().st_size} > {max_file_bytes})")
                 continue
-            file_count += 1
-            if file_count >= max_files:
-                break
+            content = smali_file.read_text(encoding="utf-8", errors="replace")
+            total_bytes += len(content.encode())
+
+            for pattern, severity, surface, title, evidence, remediation in PATTERNS:
+                matches = list(re.finditer(pattern, content, re.IGNORECASE | re.DOTALL))
+                if matches:
+                    for m in matches:
+                        line_num = content[:m.start()].count("\n") + 1
+                        hit = (rel_path, line_num, title)
+                        if hit in seen_hits:
+                            continue  # same line, same rule: one finding
+                        seen_hits.add(hit)
+                        snippet = content[max(0, m.start()-40):m.end()+40].strip().replace("\n", " ")
+                        add(severity, surface, title, f"{title} in {rel_path}",
+                            rel_path, line_num, snippet[:200], remediation)
+        except OSError:
+            continue
+        file_count += 1
 
     elapsed = int((time.time() - start) * 1000)
     new_findings = len(FINDINGS) - findings_at_start
 
     _safe_span(logger, span_type="tool", phase="scan", level="RESULT",
-               message=f"Smali scan: {new_findings} findings from {file_count} files",
+               message=(
+                   f"Smali scan: {new_findings} findings from {file_count} of {total_files} files"
+                   + (" (budget reached; remaining files unscanned)" if truncated else "")
+                   + (f"; {len(oversized)} file(s) over the size limit were skipped" if oversized else "")
+               ),
                tool_name="apk_surface_analyzer", tool_category="android",
                target=str(apk_dir),
-               params={"files_scanned": file_count, "max_files": max_files},
+               params={
+                   "files_scanned": file_count,
+                   "files_total": total_files,
+                   "files_unscanned": total_files - file_count,
+                   "truncated": truncated,
+                   "max_files": max_files,
+                   "oversized_skipped": oversized,
+                   "max_file_bytes": max_file_bytes,
+               },
                prompt_tokens=total_bytes // 4,
                completion_tokens=0,
                context_tokens_before=total_bytes // 4,
@@ -502,8 +552,10 @@ def main():
     parser.add_argument("program", help="Bug bounty program name")
     parser.add_argument("apk_dir", help="Path to extracted APK directory")
     parser.add_argument("--output-dir", help="Override output directory")
-    parser.add_argument("--max-smali", type=int, default=500,
-                        help="Max smali files to scan (default: 500)")
+    parser.add_argument("--max-smali", type=int, default=0,
+                        help="Optional smali file budget for a quick look (default: 0 = scan every file)")
+    parser.add_argument("--max-file-bytes", type=int, default=MAX_SMALI_FILE_BYTES,
+                        help=f"Skip (and report) one smali file larger than this (default: {MAX_SMALI_FILE_BYTES}; 0 = no limit)")
     args = parser.parse_args()
 
     program = args.program
@@ -531,7 +583,7 @@ def main():
     print(f"[apk_surface_analyzer] Output: {output_dir}")
 
     scan_manifest(apk_dir, log)
-    scan_smali(apk_dir, log, max_files=args.max_smali)
+    scan_smali(apk_dir, log, max_files=args.max_smali, max_file_bytes=args.max_file_bytes)
     scan_assets(apk_dir, log)
 
     results = write_report(program, apk_dir, output_dir, log)

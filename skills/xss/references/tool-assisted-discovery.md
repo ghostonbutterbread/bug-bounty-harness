@@ -216,11 +216,19 @@ Good packet shape:
 
 Use `agents/xss_framework.py` for a broad reflected/stored/DOM pass, or
 `agents/xss_hunter.py` for a narrower parameter-focused pass. Verify their
-current CLI flags in the selected checkout; keep scope and rate bounded.
+current CLI flags in the selected checkout; keep scope bounded. Neither
+harness caps how many parameters, scripts or payloads it covers — pace is the
+bound, and both default to the right one: `xss_framework` reads at 15 rps
+(`--rate-limit`) and sends payloads at 3 (`--payload-rate`), and `xss_hunter`,
+which injects on every request, defaults to 3. Lower a rate for a program that
+publishes a smaller limit; raising one above a published limit is out of scope.
 
 ```bash
+bbh agents/xss_framework.py --target 'https://target.example/search?q=test' --program target --mode full
+bbh agents/xss_hunter.py --target 'https://target.example/search?q=test' --program target --depth deep
+
+# A program that publishes 2 rps:
 bbh agents/xss_framework.py --target 'https://target.example/search?q=test' --program target --mode full --rate-limit 2
-bbh agents/xss_hunter.py --target 'https://target.example/search?q=test' --program target --depth deep --rate-limit 5
 ```
 
 A harness result from an HTTP response is a reflection/candidate signal, not

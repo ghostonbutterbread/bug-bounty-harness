@@ -287,7 +287,8 @@ def fts_match_query(terms: str) -> str:
     return " AND ".join(f'"{token}"' for token in tokens)
 
 
-def query_cards(root: Path, *, terms: str = "", classes: list[str] | None = None, tags: list[str] | None = None, limit: int = 8) -> list[QueryMatch]:
+def query_cards(root: Path, *, terms: str = "", classes: list[str] | None = None, tags: list[str] | None = None, limit: int = 0) -> list[QueryMatch]:
+    """Query research cards. `limit` 0 (default) returns every match."""
     database = index_path(root)
     if not database.exists():
         build_index(root)
@@ -314,7 +315,8 @@ def query_cards(root: Path, *, terms: str = "", classes: list[str] | None = None
                WHERE {where}
                ORDER BY score, c.title
                LIMIT ?"""
-    parameters.append(limit)
+    # SQLite treats a negative LIMIT as "no limit".
+    parameters.append(limit if limit and limit > 0 else -1)
     matches: list[QueryMatch] = []
     with sqlite3.connect(database) as connection:
         for row in connection.execute(sql, parameters):
@@ -377,7 +379,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     query.add_argument("--terms", default="", help="FTS search terms")
     query.add_argument("--class", dest="classes", action="append", default=[], help="Class filter; repeatable")
     query.add_argument("--tag", dest="tags", action="append", default=[], help="Tag filter; repeatable")
-    query.add_argument("--limit", type=int, default=8, help="Maximum cards to return")
+    query.add_argument("--limit", type=int, default=0, help="Maximum cards to return (0 = all matches)")
     return parser.parse_args(argv)
 
 
@@ -404,8 +406,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Indexed {count} card(s): {index_path(root)}")
         return 0
     if args.command == "query":
-        if args.limit < 1:
-            print("--limit must be at least 1", file=sys.stderr)
+        if args.limit < 0:
+            print("--limit must be 0 (all matches) or a positive count", file=sys.stderr)
             return 2
         try:
             matches = query_cards(root, terms=args.terms, classes=args.classes, tags=args.tags, limit=args.limit)

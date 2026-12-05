@@ -8,8 +8,8 @@ Reads:
 Usage:
     from program_config import ProgramConfig
     cfg = ProgramConfig("superdrug")
-    cfg.rate_limit_rps    # 5.0
-    cfg.rate_limit_rpm    # 300
+    cfg.rate_limit_rps    # 15.0 unless the program publishes a lower limit
+    cfg.rate_limit_rpm    # 900
     cfg.credentials_path   # Path to credentials dir
     cfg.is_rate_limit_bypass_in_scope  # False (superdrug excludes it)
 """
@@ -20,6 +20,11 @@ from pathlib import Path
 from dataclasses import dataclass
 from typing import Optional
 
+try:  # canonical pace owner; falls back when imported outside the repo root
+    from agents.rate_limiter import DEFAULT_TARGET_RPS
+except ImportError:  # pragma: no cover - standalone import path
+    DEFAULT_TARGET_RPS = 15.0
+
 BASE_DIR = Path.home() / "Shared" / "web_bounty"
 SCOPES_DIR = Path.home() / "Shared" / "scopes"
 
@@ -29,8 +34,8 @@ class ProgramConfig:
     """Loaded configuration for a bug bounty program."""
 
     program: str
-    rate_limit_rps: float = 5.0       # requests per second
-    rate_limit_rpm: int = 300         # requests per minute (derived)
+    rate_limit_rps: float = DEFAULT_TARGET_RPS  # requests per second
+    rate_limit_rpm: int = 900         # requests per minute (derived in __post_init__)
     timeout_per_request: float = 10.0  # seconds
     is_rate_limit_bypass_in_scope: bool = False
     is_csrf_in_scope: bool = True
@@ -164,7 +169,8 @@ def _parse_scope_md(path: Path, cfg: "ProgramConfig") -> "ProgramConfig":
             d = d.strip("`").lower().lstrip(".")
             if d not in seen and len(d) > 4:
                 seen.add(d)
-        cfg.scope_domains = sorted(seen)[:20]  # cap at 20
+        # Every parsed in-scope domain is kept: a cap here would hide scope.
+        cfg.scope_domains = sorted(seen)
 
     # Extract notes (useful metadata)
     notes_lines = []

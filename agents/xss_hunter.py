@@ -19,6 +19,15 @@ from uuid import uuid4
 
 import httpx
 try:
+    from agents.rate_limiter import RateLimiter, DEFAULT_TARGET_RPS, DEFAULT_PAYLOAD_RPS
+except ImportError:  # pragma: no cover - standalone script path
+    try:
+        from rate_limiter import RateLimiter, DEFAULT_TARGET_RPS, DEFAULT_PAYLOAD_RPS
+    except ImportError:
+        RateLimiter = None
+        DEFAULT_TARGET_RPS = 15.0
+        DEFAULT_PAYLOAD_RPS = 3.0
+try:
     from subagent_logger import SubagentLogger, compute_pte_lite
 except ImportError:  # pragma: no cover
     SubagentLogger = None
@@ -86,11 +95,22 @@ class XSSFinding:
 class XSSHunter:
     """Main XSS testing harness."""
 
-    def __init__(self, target_url: str, params: dict | None = None, program: str | None = None, rate_limit: float = 5.0, scan_depth: str = "shallow"):
+    def __init__(self, target_url: str, params: dict | None = None, program: str | None = None, rate_limit: float = DEFAULT_PAYLOAD_RPS, scan_depth: str = "shallow"):
         self.target_url = target_url
         self.params = self._normalize_params(params)
         self.program = program or "adhoc"
+        # Volume is bounded by pace, not by truncating what the hunt looks at.
+        # The limiter carries 429/Retry-After backoff; the sleep is the fallback
+        # when rate_limiter cannot be imported from a standalone script path.
+        # Every request here carries a payload, so the default is the
+        # fragile-flow pace (DEFAULT_PAYLOAD_RPS), not the read ceiling.
         self.rate_limit = rate_limit
+        self._request_delay = 1.0 / max(rate_limit, 0.1)
+        self._limiter = (
+            RateLimiter(requests_per_second=rate_limit, burst=max(2, int(rate_limit * 2)))
+            if RateLimiter is not None
+            else None
+        )
         self.scan_depth = scan_depth
         self.session = httpx.Client(
             timeout=30,
@@ -282,9 +302,23 @@ class XSSHunter:
             reflected_fragment=reflected_fragment,
         )
 
+    def _pace(self) -> None:
+        """Block until the configured requests-per-second rate allows a request."""
+        if self._limiter is not None:
+            self._limiter.wait_for_host(urlsplit(self.target_url).netloc or self.target_url)
+            return
+        time.sleep(self._request_delay)
+
+    def _observe(self, response) -> None:
+        """Let a 429/Retry-After slow the hunt instead of hammering on."""
+        if self._limiter is not None:
+            self._limiter.adapt_to_response(response)
+
     def _make_request(self, params: dict[str, str]) -> httpx.Response:
         start = time.time()
+        self._pace()
         response = self.session.get(self._base_url(), params=params)
+        self._observe(response)
         response.raise_for_status()
         try:
             output_bytes = len(response.text.encode("utf-8", errors="replace"))
@@ -310,8 +344,10 @@ class XSSHunter:
         for script in self._extract_inline_scripts(response.text):
             sinks.extend(self.sink_detector.find_sinks(script))
         for script_url in self._extract_script_urls(response.text):
+            self._pace()
             try:
                 js_response = self.session.get(script_url)
+                self._observe(js_response)
                 js_response.raise_for_status()
             except Exception:
                 continue
@@ -340,11 +376,11 @@ class XSSHunter:
             urls = []
             for script in soup.find_all("script", src=True):
                 urls.append(urljoin(self.target_url, script["src"]))
-            return urls[:10]
+            return urls
         return [
             urljoin(self.target_url, match.group(1))
             for match in re.finditer(r'<script[^>]+src=["\']([^"\']+)["\']', html_text, re.IGNORECASE)
-        ][:10]
+        ]
 
     def _extract_inline_scripts(self, html_text: str) -> list[str]:
         if BeautifulSoup is not None:
@@ -594,19 +630,27 @@ class XSSHunter:
         return deduped
 
 
-def main():
-    """CLI entry point for XSS harness."""
+def build_parser():
+    """The CLI's arguments, separate from main() so a test can read its defaults."""
     import argparse
-    
+
     parser = argparse.ArgumentParser(description="XSS Hunter - Find XSS vulnerabilities")
     parser.add_argument("--target", required=True, help="Target URL")
     parser.add_argument("--program", default="test", help="Bug bounty program name")
-    parser.add_argument("--rate-limit", type=float, default=5, help="Requests per second")
+    parser.add_argument("--rate-limit", type=float, default=DEFAULT_PAYLOAD_RPS,
+                        help=f"Requests per second (default: {DEFAULT_PAYLOAD_RPS}). This tool injects "
+                             f"payloads on every request, so it paces at the fragile-flow rate rather "
+                             f"than the {DEFAULT_TARGET_RPS} rps read ceiling; lower it again for a "
+                             f"program that publishes less.")
     parser.add_argument("--depth", choices=["shallow", "deep"], default="shallow", help="Scan depth")
     parser.add_argument("--output", help="Output file for findings (JSON)")
     parser.add_argument("--verbose", action="store_true", help="Verbose output")
-    
-    args = parser.parse_args()
+    return parser
+
+
+def main():
+    """CLI entry point for XSS harness."""
+    args = build_parser().parse_args()
     
     # Handle URL format
     target = args.target

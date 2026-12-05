@@ -26,7 +26,10 @@ CLAIM_FENCE_RE = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 MAX_FIELD_CHARS = 2000
-MAX_ROWS_PER_AGENT = 100
+# Distinct error strings returned to the caller. Every row is still ingested;
+# this bounds the message list so one systemic failure cannot return thousands
+# of identical strings.
+MAX_REPORTED_ERRORS = 20
 SENSITIVE_PATTERNS = (
     re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"),
     re.compile(r"(?i)\b(cookie|authorization|x-api-key|api[_-]?key|token|secret|password)\s*[:=]\s*[^,\s;]+"),
@@ -106,10 +109,19 @@ def harvest_hunter_memory_from_log(log_path: Path, ref: HunterMemoryRef | None) 
     attempts = _parse_fenced_jsonl(text, ATTEMPT_FENCE_RE)
     claims = _parse_fenced_jsonl(text, CLAIM_FENCE_RE)
     errors: list[str] = []
+    skipped_errors = [0]
     written_attempts = 0
+
+    def _record_error(bucket: list[str], message: str) -> None:
+        if len(bucket) < MAX_REPORTED_ERRORS:
+            bucket.append(message)
+        else:
+            skipped_errors[0] += 1
     written_claims = 0
 
-    for row in attempts[:MAX_ROWS_PER_AGENT]:
+    # Every recorded attempt and claim is ingested: a row dropped here is a
+    # hunt step the next agent never learns about.
+    for row in attempts:
         if not isinstance(row, dict):
             continue
         try:
@@ -125,12 +137,12 @@ def harvest_hunter_memory_from_log(log_path: Path, ref: HunterMemoryRef | None) 
             )
             written_attempts += 1
         except Exception as exc:
-            errors.append(f"attempt row skipped: {exc}")
+            _record_error(errors, f"attempt row skipped: {exc}")
 
     if ref.run_path is not None and claims:
         try:
             run = _run_from_path(ref.run_path, "codex")
-            for row in claims[:MAX_ROWS_PER_AGENT]:
+            for row in claims:
                 if not isinstance(row, dict):
                     continue
                 run.append_claim(
@@ -141,7 +153,10 @@ def harvest_hunter_memory_from_log(log_path: Path, ref: HunterMemoryRef | None) 
                 )
                 written_claims += 1
         except Exception as exc:
-            errors.append(f"claim rows skipped: {exc}")
+            _record_error(errors, f"claim rows skipped: {exc}")
+
+    if skipped_errors[0]:
+        errors.append(f"{skipped_errors[0]} further row error(s) not listed")
 
     return {"enabled": True, "attempts": written_attempts, "claims": written_claims, "errors": errors}
 

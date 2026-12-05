@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
+from uuid import uuid4
 
 import httpx
 
@@ -13,6 +14,16 @@ try:
     from bs4 import BeautifulSoup
 except ImportError:  # pragma: no cover
     BeautifulSoup = None
+
+try:  # canonical pace owner
+    from agents.rate_limiter import RateLimiter, DEFAULT_TARGET_RPS, DEFAULT_PAYLOAD_RPS
+except ImportError:  # pragma: no cover - standalone script path
+    try:
+        from rate_limiter import RateLimiter, DEFAULT_TARGET_RPS, DEFAULT_PAYLOAD_RPS
+    except ImportError:
+        RateLimiter = None
+        DEFAULT_TARGET_RPS = 15.0
+        DEFAULT_PAYLOAD_RPS = 3.0
 
 
 # Payloads for webhook notification bodies
@@ -93,13 +104,46 @@ class WebhookFinding:
 class WebhookXSS:
     """Tests XSS via webhook payload injection and notification delivery tracing."""
 
-    def __init__(self, base_url: str, session: httpx.Client | None = None):
+    def __init__(
+        self,
+        base_url: str,
+        session: httpx.Client | None = None,
+        rate_limit: float = DEFAULT_TARGET_RPS,
+        payload_rate: float | None = None,
+    ):
         self.base_url = base_url.rstrip("/")
         self.session = session or httpx.Client(
             timeout=30,
             follow_redirects=True,
             headers={"User-Agent": "XSSHunter/2.0"},
         )
+        # Every hinted path is probed and every payload is injected; pace is
+        # what keeps the volume polite. Read probes run at the host pace;
+        # payload POSTs and their delivery reads stay at the fragile-flow pace.
+        self.rate_limit = rate_limit
+        self.payload_rate = (
+            float(payload_rate) if payload_rate is not None
+            else min(rate_limit, DEFAULT_PAYLOAD_RPS)
+        )
+        self.limiter = RateLimiter(requests_per_second=rate_limit) if RateLimiter else None
+        # Path hints that matched the host's catch-all response, so a caller can
+        # tell "no endpoints" from "the host answers everything".
+        self.suppressed_paths = 0
+        self.payload_limiter = (
+            RateLimiter(requests_per_second=self.payload_rate) if RateLimiter else None
+        )
+
+    def _host(self) -> str:
+        return urlsplit(self.base_url).netloc or self.base_url
+
+    def _pace(self) -> None:
+        if self.limiter:
+            self.limiter.wait_for_host(self._host())
+
+    def _pace_payload(self) -> None:
+        """Called before every payload-bearing request, not once per pair."""
+        if self.payload_limiter:
+            self.payload_limiter.wait_for_host(self._host())
 
     def scan(self, endpoints: list[WebhookEndpoint] | None = None) -> list[WebhookFinding]:
         """Inject payloads into webhook endpoints and trace notification delivery."""
@@ -108,7 +152,7 @@ class WebhookXSS:
 
         findings: list[WebhookFinding] = []
         for endpoint in endpoints:
-            for payload in WEBHOOK_PAYLOADS[:6]:
+            for payload in WEBHOOK_PAYLOADS:
                 inject_ok = self._inject(endpoint, payload)
                 if not inject_ok:
                     continue
@@ -138,26 +182,70 @@ class WebhookXSS:
             return endpoints
 
         service = self._detect_service(resp.text)
+        baseline = self._catch_all_baseline()
+        suppressed = 0
         for path in WEBHOOK_PATH_HINTS:
+            self._pace()
             url = urljoin(self.base_url, path)
             try:
                 probe = self.session.get(url)
-                if probe.status_code not in (404, 410):
-                    notification_url = self._infer_notification_url()
-                    endpoints.append(WebhookEndpoint(
-                        url=url,
-                        method="POST",
-                        payload_format="json",
-                        service=service,
-                        fields={"text": "string", "message": "string"},
-                        notification_url=notification_url,
-                    ))
+                if not self._looks_like_endpoint(probe, baseline):
+                    if probe.status_code not in (404, 410):
+                        suppressed += 1
+                    continue
+                endpoints.append(WebhookEndpoint(
+                    url=url,
+                    method="POST",
+                    payload_format="json",
+                    service=service,
+                    fields={"text": "string", "message": "string"},
+                    notification_url=self._infer_notification_url(),
+                ))
             except Exception:
                 continue
-        return endpoints[:5]
+        if suppressed:
+            # "No endpoints found" must not hide "every hint matched the
+            # catch-all response", which is a different fact about the host.
+            self.suppressed_paths = suppressed
+            print(
+                f"[webhook] {suppressed} path hint(s) matched the host's catch-all "
+                "response and were not treated as endpoints"
+            )
+        return endpoints
+
+    def _catch_all_baseline(self) -> tuple[int, int] | None:
+        """Probe a path that cannot exist, to recognise a catch-all responder.
+
+        An SPA that answers 200 for every path would otherwise make all of
+        WEBHOOK_PATH_HINTS look like webhook endpoints, and this scanner would
+        POST payloads at pages that are not webhooks at all.
+        """
+        self._pace()
+        probe_path = f"xss-webhook-probe-{uuid4().hex[:12]}"
+        try:
+            probe = self.session.get(urljoin(self.base_url, probe_path))
+        except Exception:
+            return None
+        if probe.status_code in (404, 410):
+            return None  # the host distinguishes missing paths; trust its 404s
+        return (probe.status_code, len(probe.text or ""))
+
+    @staticmethod
+    def _looks_like_endpoint(probe, baseline: tuple[int, int] | None) -> bool:
+        if probe.status_code in (404, 410):
+            return False
+        if baseline is None:
+            return True
+        status, length = baseline
+        if probe.status_code != status:
+            return True
+        # Same status as the impossible path: only a materially different body
+        # is evidence of a real endpoint rather than the catch-all response.
+        return abs(len(probe.text or "") - length) > max(64, length // 10)
 
     def _inject(self, endpoint: WebhookEndpoint, payload: str) -> bool:
         """POST payload to webhook endpoint."""
+        self._pace_payload()
         body_field = next(iter(endpoint.fields), "text")
         if endpoint.payload_format == "json":
             data = json.dumps({body_field: payload})
@@ -176,6 +264,7 @@ class WebhookXSS:
 
     def _trace_delivery(self, endpoint: WebhookEndpoint, payload: str) -> DeliveryTrace:
         """Check notification views for payload presence."""
+        self._pace_payload()
         notification_url = endpoint.notification_url or self._infer_notification_url()
         try:
             resp = self.session.get(notification_url)

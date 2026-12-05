@@ -140,6 +140,11 @@ class RateLimiter:
 
     def __init__(self, requests_per_second: float = 10, burst: int = 20):
         self._rps = requests_per_second
+        # The ceiling the caller asked for. Adaptation may only ever go below
+        # it: the headers adaptation reads come from the target, so an
+        # unclamped raise would let a target -- or anything on the path -- set
+        # our outbound rate. A published program limit always wins.
+        self._configured_rps = max(requests_per_second, 0.001)
         self._burst = burst
         self._bucket = _TokenBucket(rate=requests_per_second, capacity=burst)
 
@@ -153,9 +158,19 @@ class RateLimiter:
         self._consecutive_429s: int = 0
 
     def _set_rate(self, new_rate: float) -> None:
-        """Keep the configured RPS and active global bucket in sync."""
-        self._rps = max(new_rate, 0.001)
+        """Keep the configured RPS and every active bucket in sync.
+
+        Per-host buckets are included: a 429 backoff that only reached the
+        global bucket would leave an already-created host bucket running at the
+        pre-backoff rate.
+        """
+        # Never above the configured ceiling, whatever a response claims.
+        self._rps = min(max(new_rate, 0.001), self._configured_rps)
         self._bucket.set_rate(self._rps)
+        # Never call this while holding _host_lock: it takes that lock itself.
+        with self._host_lock:
+            for bucket in self._host_buckets.values():
+                bucket.set_rate(self._rps)
 
     # ── Blocking sync ─────────────────────────────────────────────────────
 
@@ -166,8 +181,11 @@ class RateLimiter:
 
     def wait_for_host(self, host: str) -> None:
         """
-        Per-host rate limiting. Waits on both the global bucket and a
-        per-host bucket (capped at half the global rate to be safe).
+        Per-host rate limiting. Waits on the global bucket, which is the
+        aggregate ceiling across hosts, and on a per-host bucket at the
+        configured rate -- `bounty-tools` states the ceiling *per host or app
+        area*, so one host may use all of it. A run against several hosts is
+        still bounded in total by the global bucket.
         """
         self._wait_cooldown()
         self._bucket.consume()
@@ -299,13 +317,23 @@ class RateLimiter:
     # ── Per-host buckets ──────────────────────────────────────────────────
 
     def _host_bucket(self, host: str) -> _TokenBucket:
-        """Get or create a per-host bucket, capped at half the global rate."""
+        """Get or create a per-host bucket at the configured rate.
+
+        It used to be created at half the configured rate, which made a
+        single-host run -- the normal case for one program -- deliver half the
+        rate its config, help text and policy all advertised. The published
+        ceiling is per host or app area, so the per-host bucket carries it and
+        the global bucket bounds the total across hosts.
+        """
         host = host.lower().split(":")[0]  # strip port
         with self._host_lock:
             if host not in self._host_buckets:
-                host_rate = max(self._rps / 2.0, 0.5)
                 self._host_buckets[host] = _TokenBucket(
-                    rate=host_rate,
+                    rate=self._rps,
+                    # Rate matches the ceiling, but the burst stays narrower
+                    # than the global one: an opening burst of the full global
+                    # size can trip a strict per-second limit that the same
+                    # sustained rate would not.
                     capacity=max(self._burst // 2, 2),
                 )
             return self._host_buckets[host]
@@ -335,9 +363,26 @@ class RateLimiter:
 # Factory: per-program HTTP limiter
 # ---------------------------------------------------------------------------
 
-# Default conservative limits — adjust per program rules
+# Canonical per-target request pace for BBH scripts.
+#
+# `bounty-tools` sets the live ceiling at `min(program_rate_limit, 15 rps)` per
+# host or app area, so 15 rps is the default when a program publishes no limit.
+# Pace is how BBH bounds volume; it never bounds how many items a run may find.
+# A program that publishes a lower limit always wins — pass that rate in.
+DEFAULT_TARGET_RPS = 15.0
+DEFAULT_TARGET_BURST = 30
+
+# Pace for payload-bearing and state-changing requests. `bounty-tools` keeps
+# authenticated or fragile flows at 1-3 rps even when the host ceiling is
+# higher, so injection and submission loops default here, not to the ceiling.
+# This is a pace, never a cap on how many payloads a run may try.
+DEFAULT_PAYLOAD_RPS = 3.0
+DEFAULT_PAYLOAD_BURST = 6
+
+# Default limits per program. `hackerone`/`bugcrowd` here are the platform APIs,
+# not target traffic, so they keep their own conservative pace.
 _PROGRAM_DEFAULTS: dict[str, dict] = {
-    "default": {"rps": 5.0,  "burst": 10},
+    "default": {"rps": DEFAULT_TARGET_RPS, "burst": DEFAULT_TARGET_BURST},
     "hackerone": {"rps": 2.0,  "burst": 5},
     "bugcrowd":  {"rps": 2.0,  "burst": 5},
 }
@@ -370,6 +415,8 @@ def create_http_limiter(program: str = "default", target: str = "") -> RateLimit
 
 # Known API rate limits (requests/second)
 _API_LIMITS: dict[str, dict] = {
+    "brave":               {"rps": 1.0,   "burst": 2},   # free tier: 1 q/s
+    "api.search.brave.com": {"rps": 1.0,  "burst": 2},
     "crt.sh":              {"rps": 10.0,  "burst": 20},
     "crtsh":               {"rps": 10.0,  "burst": 20},
     "urlscan.io":          {"rps": 5.0,   "burst": 10},
@@ -388,6 +435,10 @@ _API_LIMITS: dict[str, dict] = {
     "virustotal":          {"rps": 0.25,  "burst": 4},   # 4 req/min free tier
     "virustotal.com":      {"rps": 0.25,  "burst": 4},
     "securitytrails":      {"rps": 2.0,   "burst": 5},
+    "tavily":              {"rps": 2.0,   "burst": 5},   # varies by plan
+    "api.tavily.com":      {"rps": 2.0,   "burst": 5},
+    "perplexity":          {"rps": 1.0,   "burst": 3},   # varies by plan
+    "api.perplexity.ai":   {"rps": 1.0,   "burst": 3},
     "wayback":             {"rps": 5.0,   "burst": 10},
     "web.archive.org":     {"rps": 5.0,   "burst": 10},
     "rdap":                {"rps": 10.0,  "burst": 20},

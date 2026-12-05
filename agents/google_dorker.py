@@ -4,7 +4,7 @@ Google Dorking Agent — Search for exposed endpoints, admin panels, and sensiti
 Usage:
     from agents.google_dorker import GoogleDorker
     dorker = GoogleDorker("superdrug", ["superdrug.com", "api.superdrug.com"])
-    results = dorker.run(max_dorks=50)
+    results = dorker.run()            # every dork in every category
 
 Or via CLI:
     python3 -c "from agents.google_dorker import GoogleDorker; GoogleDorker('superdrug', ['superdrug.com']).run()"
@@ -31,15 +31,21 @@ except ImportError as exc:
 else:
     _scope_import_error = None
 try:
-    from rate_limiter import RateLimiter
+    from rate_limiter import RateLimiter, create_api_limiter
 except ImportError:
     RateLimiter = None
+    create_api_limiter = None
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote_plus
 
 # ─── Google Dork Payloads ───────────────────────────────────────────────────────
+
+# Brave Search page size and highest page offset the API accepts. Dork sweeps
+# page through the whole result set rather than reading one short page.
+BRAVE_PAGE_SIZE = 20
+BRAVE_MAX_OFFSET = 9
 
 DORK_CATEGORIES = {
     "admin_panels": {
@@ -214,8 +220,31 @@ class GoogleDorker:
         else:
             self.scope = None
 
-        # Setup rate limiter
+        # Search-engine HTML scraping pace.
         self.limiter = RateLimiter(requests_per_second=5) if RateLimiter else None
+        # The Brave API is quota-metered, so it gets the provider's own pace
+        # from the rate_limiter provider table rather than a target pace.
+        self._brave = None
+        # Non-200 provider answers, so a fallback is reported, not hidden.
+        self.provider_errors: list[dict] = []
+
+    def _brave_limiter(self):
+        """Lazily built Brave limiter; a no-op stand-in when unavailable."""
+        if self._brave is None:
+            if create_api_limiter is not None:
+                self._brave = create_api_limiter("brave")
+            elif RateLimiter is not None:
+                self._brave = RateLimiter(requests_per_second=1, burst=2)
+            else:
+                class _NoPace:
+                    def wait(self):
+                        time.sleep(1.0)
+
+                    def adapt_to_response(self, response):
+                        return None
+
+                self._brave = _NoPace()
+        return self._brave
 
     def is_in_scope(self, url: str) -> bool:
         """Check if URL is in scope. Skip if no scope loaded."""
@@ -223,17 +252,25 @@ class GoogleDorker:
             return True
         return self.scope.is_in_scope(url)
 
-    def run(self, max_dorks: int = 50, delay: float = 3.0) -> dict:
+    def run(self, max_dorks: int | None = None, delay: float = 3.0) -> dict:
         """
         Run dorks against all domains. Returns summary dict.
 
         Args:
-            max_dorks: Max dorks to run per domain (None = all)
-            delay: Seconds between Google searches (be respectful)
+            max_dorks: Optional search budget for the whole run; None (default)
+                runs every dork in every category. When set and reached, the
+                run stops and reports `stopped_early` with `dorks_unrun`
+                instead of silently dropping the remaining dorks.
+            delay: Seconds between searches — this, not a result cap, is how
+                the run stays polite.
 
         Returns:
-            dict with keys: total_searches, interesting_results, by_category
+            dict with keys: total_searches, interesting_results, by_category,
+            stopped_early, dorks_unrun
         """
+        planned_searches = len(self.domains) * sum(
+            len(info["dorks"]) for info in DORK_CATEGORIES.values()
+        )
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         all_results = []
         stats = {
@@ -242,18 +279,26 @@ class GoogleDorker:
             "domains": self.domains,
             "started": timestamp,
             "by_category": {},
+            "planned_searches": planned_searches,
+            "stopped_early": False,
+            "dorks_unrun": 0,
+            "provider_errors": self.provider_errors,
         }
 
         for domain in self.domains:
+            if stats["stopped_early"]:
+                break
             print(f"🔍 Dorking: {domain}")
 
             for category, info in DORK_CATEGORIES.items():
                 if max_dorks and stats["total_searches"] >= max_dorks:
+                    stats["stopped_early"] = True
                     break
 
                 dorks = info["dorks"]
                 for dork_template in dorks:
                     if max_dorks and stats["total_searches"] >= max_dorks:
+                        stats["stopped_early"] = True
                         break
 
                     query = dork_template.format(domain=domain)
@@ -289,6 +334,10 @@ class GoogleDorker:
                         stats["by_category"][category] = {"searches": 0, "hits": 0}
                     stats["by_category"][category]["searches"] += 1
 
+        if stats["stopped_early"]:
+            stats["dorks_unrun"] = max(0, planned_searches - stats["total_searches"])
+            print(f"   ⚠️  stopped at the max_dorks budget: {stats['dorks_unrun']} dorks unrun")
+
         # Save results
         results_file = self.results_dir / f"dork_results_{timestamp}.json"
         findings_file = self.results_dir / f"dork_findings_{timestamp}.txt"
@@ -320,23 +369,66 @@ class GoogleDorker:
             # Use Brave Search API — best for this use case
             try:
                 import httpx
-                if self.limiter:
-                    self.limiter.wait()
+                # The API path paces on the Brave provider bucket only; the
+                # scraping limiter below belongs to the HTML fallback.
                 headers = {"Accept": "application/json", "X-Subscription-Token": api_key}
-                params = {"q": query, "count": 10}
-                resp = httpx.get(
-                    "https://api.search.brave.com/res/v1/web/search",
-                    headers=headers, params=params, timeout=15
-                )
-                if resp.status_code == 200:
-                    data = resp.json()
-                    results = []
-                    for item in data.get("web", {}).get("results", []):
+                results = []
+                seen_urls = set()
+                answered = False
+                refused = None
+                # Page through the whole result set at the API's maximum page
+                # size; stop when a page is short or the API runs out of pages.
+                for offset in range(BRAVE_MAX_OFFSET + 1):
+                    self._brave_limiter().wait()
+                    params = {"q": query, "count": BRAVE_PAGE_SIZE, "offset": offset}
+                    try:
+                        resp = httpx.get(
+                            "https://api.search.brave.com/res/v1/web/search",
+                            headers=headers, params=params, timeout=15
+                        )
+                    except Exception as exc:
+                        # A reset or read timeout on a later page is the same
+                        # situation as a 429: keep the pages that succeeded and
+                        # report the gap rather than discarding both.
+                        refused = f"error:{type(exc).__name__}"
+                        break
+                    self._brave_limiter().adapt_to_response(resp)
+                    if resp.status_code != 200:
+                        refused = resp.status_code
+                        break
+                    answered = True
+                    page = resp.json().get("web", {}).get("results", [])
+                    for item in page:
+                        url = item.get("url", "")
+                        if url in seen_urls:
+                            continue
+                        seen_urls.add(url)
                         results.append({
                             "title": item.get("title", ""),
-                            "url": item.get("url", ""),
+                            "url": url,
                             "snippet": item.get("description", ""),
                         })
+                    if len(page) < BRAVE_PAGE_SIZE:
+                        break
+                if refused is not None:
+                    # Quota or auth refusal. Recorded whether or not earlier
+                    # pages succeeded: a mid-pagination 429 leaves a truncated
+                    # result set, and returning it unlabelled would report a
+                    # clean run over partial coverage.
+                    self.provider_errors.append({
+                        "provider": "brave",
+                        "status": refused,
+                        "query": query,
+                        "partial": answered,
+                        "results_before_refusal": len(results) if answered else 0,
+                    })
+                    if len(self.provider_errors) == 1:
+                        print(f"   ⚠️  Brave Search did not complete a query ({refused}); "
+                              f"{'results for it are partial' if answered else 'this run falls back to HTML search'}")
+                if answered:
+                    # A successful empty page means "no hits for this dork", not
+                    # "try somewhere else": returning here keeps the run from
+                    # scraping an HTML search engine once per dork.
                     return results
             except Exception:
                 pass
@@ -407,7 +499,7 @@ class GoogleDorker:
         # Fallback: just get any URLs from uddg params
         if not url_data:
             all_links = re.findall(r'href="//duckduckgo\.com/l/\?uddg=([^"]+)"', html)
-            for raw_url in all_links[:10]:
+            for raw_url in all_links:
                 try:
                     real_url = unquote(raw_url)
                     if real_url.startswith('http') and real_url not in url_data:
@@ -422,7 +514,7 @@ class GoogleDorker:
                 "snippet": data["snippet"],
             })
 
-        return results[:10]
+        return results
 
     def _parse_google_html(self, html: str) -> list[dict]:
         """Parse Google search results from HTML (legacy fallback)."""
@@ -432,7 +524,7 @@ class GoogleDorker:
             url = match.group(1)
             if url and not url.startswith("https://www.google") and not url.startswith("/"):
                 results.append({"title": match.group(2).strip(), "url": url, "snippet": ""})
-        return results[:10]
+        return results
 
     def _filter_results(self, results: list[dict], domain: str) -> list[dict]:
         """

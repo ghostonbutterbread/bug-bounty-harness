@@ -60,15 +60,21 @@ except ImportError as exc:
 else:
     _scope_import_error = None
 try:
-    from rate_limiter import RateLimiter
+    from rate_limiter import RateLimiter, create_api_limiter
 except ImportError:
     RateLimiter = None
+    create_api_limiter = None
 
 TAVILY_API_KEY = os.getenv("TAVILY_KEY", "")
 
 # Perplexity API (sonar model — cheap and fast)
 PERPLEXITY_API_KEY = os.getenv("PERPLEXITY_API_KEY", "")
 PERPLEXITY_API_URL = "https://api.perplexity.ai/chat/completions"
+
+# Page size for one Tavily query and dorks per Perplexity prompt. These bound
+# one request, not the run: every generated dork is still executed.
+TAVILY_MAX_RESULTS = 20
+PERPLEXITY_DORKS_PER_PROMPT = 10
 
 
 def _estimate_tokens_from_text(text: str | bytes | None) -> int:
@@ -108,6 +114,8 @@ class ReconReport:
     domains: list = field(default_factory=list)
     perplexity_intel: str = ""
     generated_dorks: list = field(default_factory=list)
+    # Dorks a caller-supplied budget left unrun; empty on a complete sweep.
+    dorks_unrun: list = field(default_factory=list)
     tavily_results: int = 0
     errors: list = field(default_factory=list)
 
@@ -117,6 +125,7 @@ class ReconReport:
             "domains": self.domains,
             "perplexity_intel": self.perplexity_intel,
             "generated_dorks": self.generated_dorks,
+            "dorks_unrun": self.dorks_unrun,
             "tavily_results": self.tavily_results,
             "findings": [
                 {
@@ -147,6 +156,8 @@ class AIReconAgent:
     """
 
     def __init__(self, program: str, domains: list[str], results_dir: str = None):
+        # Dorks a budget left unrun on the last sweep; empty when complete.
+        self.dorks_unrun: list[str] = []
         self.program = program
         self.domains = [self._normalize_scope_domain(domain) for domain in domains if self._normalize_scope_domain(domain)]
         self.primary_domain = domains[0] if domains else ""
@@ -166,7 +177,13 @@ class AIReconAgent:
             self.scope = None
 
         # Setup rate limiter
+        # Each provider is paced by its own published quota, not by one shared
+        # bucket: Tavily and Perplexity meter separately.
         self.limiter = RateLimiter(requests_per_second=5) if RateLimiter else None
+        self.tavily_limiter = create_api_limiter("tavily") if create_api_limiter else self.limiter
+        self.perplexity_limiter = (
+            create_api_limiter("perplexity") if create_api_limiter else self.limiter
+        )
         self.log = None
         if SubagentLogger is not None:
             try:
@@ -212,7 +229,7 @@ class AIReconAgent:
                 return True
         return False
 
-    def run(self, max_dorks: int = 20) -> ReconReport:
+    def run(self, max_dorks: int | None = None) -> ReconReport:
         """Run the full AI recon workflow."""
         report = ReconReport(
             target=self.primary_domain,
@@ -232,7 +249,9 @@ class AIReconAgent:
         print(f"  ✅ Generated {len(dorks)} targeted dorks")
 
         # Step 3: Execute dorks via Tavily
+        self.dorks_unrun = []
         findings = self._execute_dorks(dorks, max_dorks)
+        report.dorks_unrun = list(self.dorks_unrun)
         report.findings = findings
         report.tavily_results = len(findings)
         print(f"  ✅ Tavily returned {len(findings)} findings")
@@ -269,6 +288,8 @@ Format your dork suggestions as a simple list, one dork per line, starting with 
 
         try:
             import httpx
+            if self.perplexity_limiter:
+                self.perplexity_limiter.wait()
             _context_tokens_before = _estimate_tokens_from_text(prompt)
             _start = time.time()
             resp = httpx.post(
@@ -380,27 +401,37 @@ Try running with PERPLEXITY_API_KEY set for full AI-powered recon.
 
         return unique
 
-    def _execute_dorks(self, dorks: list[str], max_dorks: int = 20) -> list[ReconFinding]:
-        """Execute dorks via Tavily Search API."""
+    def _execute_dorks(self, dorks: list[str], max_dorks: int | None = None) -> list[ReconFinding]:
+        """Execute dorks via Tavily Search API.
+
+        `max_dorks` is an optional budget; None (default) runs every generated
+        dork. Pace comes from the limiter and the per-dork sleep, not from
+        dropping dorks.
+        """
+        selected = dorks[:max_dorks] if max_dorks else dorks
+        if len(selected) < len(dorks):
+            # A budget stops the sweep; it never drops dorks without a record.
+            self.dorks_unrun = dorks[len(selected):]
+            print(f"  ⚠️  max_dorks budget reached: {len(self.dorks_unrun)} dork(s) unrun")
         if not TAVILY_API_KEY:
-            return self._execute_dorks_via_perplexity(dorks[:max_dorks])
+            return self._execute_dorks_via_perplexity(selected)
 
         findings = []
         headers = {"Authorization": f"Bearer {TAVILY_API_KEY}", "Content-Type": "application/json"}
 
-        for dork in dorks[:max_dorks]:
+        for dork in selected:
             # Check if dork is for our domains
             if not self._dork_targets_configured_scope(dork):
                 continue
 
             try:
-                if self.limiter:
-                    self.limiter.wait()
+                if self.tavily_limiter:
+                    self.tavily_limiter.wait()
                 _start = time.time()
                 resp = httpx.post(
                     "https://api.tavily.com/search",
                     headers=headers,
-                    json={"query": dork, "max_results": 5, "include_answer": False},
+                    json={"query": dork, "max_results": TAVILY_MAX_RESULTS, "include_answer": False},
                     timeout=15,
                 )
                 _output_bytes = len(resp.text.encode("utf-8", errors="replace"))
@@ -460,7 +491,17 @@ Try running with PERPLEXITY_API_KEY set for full AI-powered recon.
         return unique
 
     def _execute_dorks_via_perplexity(self, dorks: list[str]) -> list[ReconFinding]:
-        """Fallback: use Perplexity to execute dorks directly."""
+        """Fallback: check every dork through Perplexity, a batch per prompt."""
+        findings: list[ReconFinding] = []
+        for start in range(0, len(dorks), PERPLEXITY_DORKS_PER_PROMPT):
+            batch = dorks[start:start + PERPLEXITY_DORKS_PER_PROMPT]
+            if start and not self.perplexity_limiter:
+                time.sleep(1)   # fallback when rate_limiter is unavailable
+            findings.extend(self._perplexity_dork_batch(batch))
+        return findings
+
+    def _perplexity_dork_batch(self, dorks: list[str]) -> list[ReconFinding]:
+        """Ask Perplexity about one prompt-sized batch of dorks."""
         if not PERPLEXITY_API_KEY:
             return []
 
@@ -468,7 +509,7 @@ Try running with PERPLEXITY_API_KEY set for full AI-powered recon.
         prompt = f"""For each of these dork queries, tell me if you find any relevant URLs from these domains: {', '.join(self.domains)}.
 
 Dorks to check:
-{chr(10).join(['- ' + d for d in dorks[:10]])}
+{chr(10).join(['- ' + d for d in dorks])}
 
 For each dork, if you find URLs in scope, list them with the domain they belong to.
 Format:
@@ -480,6 +521,8 @@ If no results, say NONE."""
 
         try:
             import httpx
+            if self.perplexity_limiter:
+                self.perplexity_limiter.wait()
             _context_tokens_before = _estimate_tokens_from_text(prompt)
             _start = time.time()
             resp = httpx.post(
@@ -624,7 +667,7 @@ If no results, say NONE."""
             f"## Generated Dorks ({len(report.generated_dorks)})",
             f"",
         ]
-        for d in report.generated_dorks[:30]:
+        for d in report.generated_dorks:
             lines.append(f"- `{d}`")
 
         lines.extend([

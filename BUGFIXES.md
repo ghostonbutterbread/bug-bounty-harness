@@ -761,3 +761,74 @@ the 8-file `innerHTML:` signal).
 evidence of absence, and the four directive-text rules make the catalog look
 broader than it behaves. Fix each as its own task; sequence the Svelte 5 and
 `createHTMLDocument` additions first, since both are cheap and corpus-bounded.
+
+## test_proxy_reconcile_regressions: 3 failures on the beta tip
+
+`agents/test_proxy_reconcile_regressions.py` fails 3 of 4 cases on the beta tip
+(`465c55dd`), independent of any pending change:
+`test_shared_index_preserves_explicit_empty_transport` and
+`test_shared_index_defaults_to_browser_when_transport_is_absent` get
+`index_store(...)['status'] == 'index-failed'` instead of `'indexed'`, and
+`test_raw_search_resolves_logical_and_generated_lanes` fails with them.
+
+Observed while verifying `fix/coverage-caps`, which touches none of
+`skills/chromium-test/scripts/proxy_store.py`, the raw-history search, or their
+fixtures. Fix direction: run the one failing case with `-x` and read the
+`index-failed` reason the store returns; the status is swallowed into the
+assertion rather than reported.
+
+## threat_map.py ships a live-format Tavily API key as a committed default
+
+**Location:** `threat_map.py:43` — `TAVILY_KEY = os.getenv("TAVILY_KEY", "<58-char tvly-dev-... literal>")`.
+
+**Evidence:** the fallback value has Tavily's live key shape (`tvly-dev-` prefix,
+58 characters) and is tracked in Git, so it is in the history of `beta` and
+`main`, not only the working tree. Found while auditing that file for item caps
+on 2026-12-04; the value is not reproduced here.
+
+**Impact:** anyone with repository read access can use the key, and `fix/coverage-caps`
+raises this file's Tavily `max_results` 5 → 20 and runs every public-report query,
+so it is now exercised harder. **Rotate the key at Tavily first** — removing the
+literal does not revoke it. Then drop the default to `""`, require the env var,
+and check the same file's other `os.getenv` defaults. A history rewrite is a
+separate decision; rotation makes the committed value worthless either way.
+
+## hunter_memory_adapter aborts the remaining claim rows on one bad row
+
+**Location:** `agents/hunter_memory_adapter.py` — in the claims branch the
+`except Exception` sits outside the `for` loop, unlike the attempts branch,
+where it is inside.
+
+**Evidence:** found during review of `fix/coverage-caps` on 2026-12-04; present
+on the base commit too, so it predates that branch. The attempts loop records
+one error per bad row and continues; the claims loop records one error and stops.
+
+**Impact:** a single malformed claim row silently drops every later claim of that
+run, and the returned `errors` list shows one message, so the loss looks like one
+skipped row. Fix by moving the `try` inside the loop to match the attempts path.
+
+## agents/test_js_analyzer.py spends ~2 minutes blocked, not computing
+
+**Location:** `agents/test_js_analyzer.py` (347 cases).
+
+**Evidence:** observed while verifying `fix/coverage-caps` on 2026-12-04: the
+file alone takes ~117s, around 43% of a 273s touched-area run, while every file
+that exercises the rate limiters takes 2-4s. CPU use during it is near zero
+(~3s of CPU at ~5%), so it is blocked on I/O or a sleep rather than working.
+~0.34s per test points at a per-test subprocess spawn or an unmocked wait.
+
+**Impact:** pre-existing CI cost, not caused by that branch — the same file on a
+clean base checkout ran past 540s without finishing. Likely a cheap fix once the
+blocking call is identified; worth its own task.
+
+## Smali pattern tuples carry an `evidence` field nothing reads
+
+**Location:** `agents/apk_analyzer.py` — `SMALI_PATTERNS` tuples' fifth element.
+
+**Evidence:** the loop unpacks `evidence` but `add()` is passed
+`snippet[:200]` instead, so the per-rule evidence string never reaches output.
+Found on 2026-12-04 when correcting one of those strings, which revealed the
+correction can have no visible effect.
+
+**Impact:** cosmetic but misleading: the strings read like output and are
+maintained as if they were. Either pass them to `add()` or delete the field.

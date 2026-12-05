@@ -1829,14 +1829,16 @@ def summarize_provenance(rows: list[dict]) -> dict:
     related_requests: list[str] = []
     for row in rows:
         related_requests.extend(str(item) for item in row.get("related_requests") or [] if str(item))
+    # Provenance is evidence: every deduplicated pointer is kept so a later
+    # agent can trace any row back to the request that produced it.
     return {
         "row_count": len(rows),
-        "page_urls": page_urls[:50],
-        "document_urls": document_urls[:50],
-        "page_contexts": page_contexts[:50],
-        "sources": sources[:50],
-        "proxy_request_ids": proxy_request_ids[:50],
-        "related_requests": dedupe(related_requests)[:100],
+        "page_urls": page_urls,
+        "document_urls": document_urls,
+        "page_contexts": page_contexts,
+        "sources": sources,
+        "proxy_request_ids": proxy_request_ids,
+        "related_requests": dedupe(related_requests),
     }
 
 

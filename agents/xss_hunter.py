@@ -19,13 +19,14 @@ from uuid import uuid4
 
 import httpx
 try:
-    from agents.rate_limiter import RateLimiter, DEFAULT_TARGET_RPS
+    from agents.rate_limiter import RateLimiter, DEFAULT_TARGET_RPS, DEFAULT_PAYLOAD_RPS
 except ImportError:  # pragma: no cover - standalone script path
     try:
-        from rate_limiter import RateLimiter, DEFAULT_TARGET_RPS
+        from rate_limiter import RateLimiter, DEFAULT_TARGET_RPS, DEFAULT_PAYLOAD_RPS
     except ImportError:
         RateLimiter = None
         DEFAULT_TARGET_RPS = 15.0
+        DEFAULT_PAYLOAD_RPS = 3.0
 try:
     from subagent_logger import SubagentLogger, compute_pte_lite
 except ImportError:  # pragma: no cover
@@ -94,13 +95,15 @@ class XSSFinding:
 class XSSHunter:
     """Main XSS testing harness."""
 
-    def __init__(self, target_url: str, params: dict | None = None, program: str | None = None, rate_limit: float = DEFAULT_TARGET_RPS, scan_depth: str = "shallow"):
+    def __init__(self, target_url: str, params: dict | None = None, program: str | None = None, rate_limit: float = DEFAULT_PAYLOAD_RPS, scan_depth: str = "shallow"):
         self.target_url = target_url
         self.params = self._normalize_params(params)
         self.program = program or "adhoc"
         # Volume is bounded by pace, not by truncating what the hunt looks at.
         # The limiter carries 429/Retry-After backoff; the sleep is the fallback
         # when rate_limiter cannot be imported from a standalone script path.
+        # Every request here carries a payload, so the default is the
+        # fragile-flow pace (DEFAULT_PAYLOAD_RPS), not the read ceiling.
         self.rate_limit = rate_limit
         self._request_delay = 1.0 / max(rate_limit, 0.1)
         self._limiter = (
@@ -627,20 +630,27 @@ class XSSHunter:
         return deduped
 
 
-def main():
-    """CLI entry point for XSS harness."""
+def build_parser():
+    """The CLI's arguments, separate from main() so a test can read its defaults."""
     import argparse
-    
+
     parser = argparse.ArgumentParser(description="XSS Hunter - Find XSS vulnerabilities")
     parser.add_argument("--target", required=True, help="Target URL")
     parser.add_argument("--program", default="test", help="Bug bounty program name")
-    parser.add_argument("--rate-limit", type=float, default=DEFAULT_TARGET_RPS,
-                        help=f"Requests per second (default: {DEFAULT_TARGET_RPS}; lower it to a program's published limit)")
+    parser.add_argument("--rate-limit", type=float, default=DEFAULT_PAYLOAD_RPS,
+                        help=f"Requests per second (default: {DEFAULT_PAYLOAD_RPS}). This tool injects "
+                             f"payloads on every request, so it paces at the fragile-flow rate rather "
+                             f"than the {DEFAULT_TARGET_RPS} rps read ceiling; lower it again for a "
+                             f"program that publishes less.")
     parser.add_argument("--depth", choices=["shallow", "deep"], default="shallow", help="Scan depth")
     parser.add_argument("--output", help="Output file for findings (JSON)")
     parser.add_argument("--verbose", action="store_true", help="Verbose output")
-    
-    args = parser.parse_args()
+    return parser
+
+
+def main():
+    """CLI entry point for XSS harness."""
+    args = build_parser().parse_args()
     
     # Handle URL format
     target = args.target

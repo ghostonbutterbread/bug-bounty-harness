@@ -102,7 +102,8 @@ blocking on. Fixes, in its ranking:
    per-host bucket. They now use the limiter (sleep stays as the fallback when
    `rate_limiter` is not importable) and call `adapt_to_response`.
 4. **`scan_smali` could stall on one file** — `setJavaScriptEnabled\(Z\)V.*addJavascriptInterface`
-   with `re.DOTALL` is quadratic: measured 2.11s at 200KB and 8.28s at 400KB.
+   with `re.DOTALL` is quadratic: I measured 2.11s at 200KB and 8.28s at 400KB,
+   the reviewer 1.41s and 5.59s rising to 92.13s at 1.6MB.
    The gap is now bounded (`.{0,4000}?`, which also matches the rule's "same
    method" intent): 0.14s at 200KB, 2.58s at 4MB, linear. A file over
    `--max-file-bytes` (4MB default) is refused loudly and named in
@@ -147,6 +148,18 @@ honest truncation record, every-dork sweeps with budget reporting, and the full
 scope-domain list. Extended `skills/xss/scripts/test_xss_canary_mapper.py` with
 the pending-plan and no-budget cases.
 
+Round 3 verification. Focused set: **115 passed** (was 98). Mutation checks I
+ran myself on 11 reverts of the fixed behaviour — the pagination call, the
+zero-page branch, the Brave `answered` flag, the smali gap bound, the webhook
+baseline, webhook payload pacing, the saved `partial_sources`, the hunter's
+injection default, the payload phases' class defaults, the hunter's `_observe`,
+and a drifted pace literal: **all 11 caught**. Before the new cases, the first
+seven of those reverted with the suite still green, which is how the reviewer
+found them. End to end on a real local HTTP server: discovery read 31 of 31
+requests at 14.5 rps and DOM analysis the same, while `XSSScreener` at its
+default sent 7 requests at 2.6 rps — the read/payload split working on live
+sockets, not in a mock. `--help` is clean on all five changed CLIs.
+
 Focused run (worktree): `tests/test_coverage_cap_contracts.py`,
 `tests/test_script_policy.py`, `agents/test_xss_framework.py`,
 `agents/test_rate_limiter.py`, `agents/test_ai_recon.py`,
@@ -155,10 +168,12 @@ Focused run (worktree): `tests/test_coverage_cap_contracts.py`,
 `py_compile` on every touched module; `git diff --check` clean.
 
 Touched-area sweep, run on this worktree and on the untouched base checkout
-with the same selection and `-p no:randomly`: 2851 passed, identical failure
-sets (8 cases) apart from one worktree-only `agents/test_report_source_cli.py`
-failure, which is the missing `.venv` in a fresh worktree. No regression is
-attributable to this change.
+with the same selection and `-p no:randomly`: 2988 passed, 10 failed. The
+failure sets match the base's except two, both checked individually on the base
+checkout and failing there too: `agents/test_manual_places_to_hunt_skill.py`
+(pre-existing, and only selected once the sweep's filter widened) and
+`agents/test_report_source_cli.py`, which fails because a fresh worktree has no
+`.venv`. No regression is attributable to this change.
 
 Pre-existing failures on the base, not caused by this change:
 `tests/test_skill_hygiene.py::test_skill_size_does_not_regress` (already in
@@ -190,13 +205,62 @@ real `~/Shared/web_bounty` tree: unpublished programs resolve to 15 rps, and
 CLI shows the new defaults. Not exercised live: Wayback CDX paging, Brave,
 Tavily and Perplexity (no external calls were made from this task).
 
+## Review round 3 (re-review of the corrections)
+
+The same reviewer re-read `8f585d89..ccfdd2eb` and confirmed all five blocking
+findings resolved, nothing newly broken, and the four mutations it had asked for
+now caught. It then listed six residuals, one of them live-traffic safety. All
+six are fixed here:
+
+1. **`xss_hunter` was still injecting at 15 rps.** It is a pure injection tool —
+   every request it sends carries a payload — so `--rate-limit` now defaults to
+   `DEFAULT_PAYLOAD_RPS`. Two of three payload-bearing tools had the split; this
+   was the third.
+2. **A Brave quota refusal mid-pagination returned a truncated set unlabelled.**
+   `provider_errors` is now appended before the `answered` return, with
+   `partial` and `results_before_refusal`, so a 429 on page 1 is reported
+   instead of reading as a clean run.
+3. **`pages == 0` from the CDX pagination API returned nothing silently.** Zero
+   is not evidence of an empty archive, so it takes the same bounded fallback as
+   an unavailable count and records `wayback:zero-pages`.
+4. **`partial_sources` never reached an artifact.** The saved report now carries
+   it, so a later agent reading the JSON can tell "nothing there" from "we could
+   not see all of it".
+5. **The payload phases had pace but no backoff.** `XSSScreener`,
+   `ReflectedTester` and `StoredTester` now pace through the limiter and call
+   `adapt_to_response`, like the read loops. Pacing also moved from the loop to
+   each request site, so a phase that sends two requests per iteration paces
+   twice. One `_PacedPhase` base class now owns pace and 429 adaptation for all
+   five phases instead of three near-copies.
+6. **The fixes were undefended.** See Tests.
+
+Also from that round: the landing-page fetch in discovery and DOM analysis is
+paced and observed (it is the response most likely to carry the first
+`Retry-After`); Wayback paces on `create_api_limiter("web.archive.org")` and
+Tavily/Perplexity on their own new provider entries, rather than on a target
+pace; the scraping limiter no longer double-paces the Brave API path; webhook
+reports how many path hints its catch-all baseline suppressed; the smali rule's
+evidence line says "within 4000 chars" rather than claiming "same method", which
+the regex approximates; and the pace-literal test no longer breaks on a trailing
+comment, counts a second literal in the same file, and asserts its own sweep
+found at least 8.
+
+Two reviewer notes recorded rather than acted on: `WEBHOOK_PAYLOADS`'
+`WebhookXSS` and `PostMessageBypass` still have no caller anywhere in the repo,
+so their behaviour is pinned only by the new tests; and `hunter_memory_adapter`'s
+claim loop has its `except` outside the `for`, so one bad claim row still aborts
+the rest — pre-existing, now in `BUGFIXES.md`.
+
 ## Review
 
-Independent review: one round completed against `8f585d89`; verdict "accept with
-fixes", five blocking findings, all fixed above plus the lower-ranked ones. The
-reviewer's own evidence included a base-checkout run proving all 11 new cases
-failed pre-change, and mutation tests on the test suite. Re-review of the
-corrections: pending.
+Independent review: three rounds with the same reviewer. Round 1 against
+`8f585d89` returned "accept with fixes" (five blocking findings). Round 2 against
+`ccfdd2eb` confirmed those fixed, nothing newly broken, 1344 tests passing, and
+listed six residuals. Round 3 is this branch tip. The reviewer's evidence
+included a base-checkout run proving the new cases failed pre-change, and 11
+mutation tests; its figures for the old quadratic smali pattern were 1.41s at
+200KB, 5.59s at 400KB, 23.45s at 800KB and 92.13s at 1.6MB (the numbers quoted
+earlier in this file as the reviewer's were mine).
 
 ## Next
 

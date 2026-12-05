@@ -185,6 +185,124 @@ def scan_manifest(apk_dir: Path, logger=None) -> None:
                output_bytes=0, success=True)
 
 
+# WebView/intent/crypto rules applied to every smali file. Module level so a
+# test can assert their shape -- in particular that the paired WebView rule
+# keeps a bounded gap instead of a quadratic `.*`.
+SMALI_PATTERNS = [
+    # (regex, severity, surface, title, evidence_template, remediation)
+    # The gap is bounded: an unbounded `.*` with re.DOTALL is quadratic in
+    # file size. The window approximates "in the same method" -- far more
+    # than one method of smali -- rather than verifying it.
+    (r"setJavaScriptEnabled\(Z\)V.{0,4000}?addJavascriptInterface",
+     "CRITICAL", "webview-rce",
+     "WebView with JavaScript enabled + addJavascriptInterface",
+     "setJavaScriptEnabled + addJavascriptInterface within 4000 chars",
+     "Remove addJavascriptInterface or ensure injected objects are safe."),
+
+    (r"addJavascriptInterface",
+     "HIGH", "webview-rce",
+     "addJavascriptInterface detected — check injected objects",
+     "addJavascriptInterface called — verify injected object methods are safe",
+     "Audit injected Java objects. Remove if not required."),
+
+    (r"Runtime\.getRuntime\(\)\.exec",
+     "HIGH", "command-injection",
+     "Runtime.exec() call — possible command injection",
+     "Runtime.getRuntime().exec() found",
+     "Validate and sanitize all inputs to exec(). Use ProcessBuilder instead."),
+
+    (r"ProcessBuilder",
+     "MEDIUM", "command-injection",
+     "ProcessBuilder usage — verify input sanitization",
+     "ProcessBuilder detected",
+     "Ensure all process arguments come from trusted sources."),
+
+    (r"loadClass\(.*\.class\)",
+     "HIGH", "code-execution",
+     "Dynamic class loading — potential code execution",
+     "loadClass() call detected",
+     "Verify class names come from trusted sources only."),
+
+    (r"DexClassLoader|PathClassLoader|InMemoryDexClassLoader",
+     "HIGH", "code-execution",
+     "Dynamic dex/code loading — potential RCE",
+     "DexClassLoader or equivalent found",
+     "Ensure loaded DEX comes from app's own assets, not external source."),
+
+    (r'android\.intent\.action\.VIEW.*setData',
+     "MEDIUM", "intent-redirect",
+     "Intent with VIEW action and setData — possible open redirect",
+     "Intent.setData() with VIEW action",
+     "Validate URI scheme and host before dispatching."),
+
+    (r"openFile\(.*ParcelFileDescriptor",
+     "HIGH", "file-provider",
+     "ContentProvider openFile() — verify URI validation",
+     "openFile() method in ContentProvider",
+     "Validate URI parameters. Don't trust user-controlled path components."),
+
+    (r"startActivity\(.*Intent",
+     "MEDIUM", "intent-hijacking",
+     "Programmatic startActivity — verify intent destination",
+     "startActivity() call found",
+     "Use explicit intents with component names where possible."),
+
+    (r"PendingIntent\.getBroadcast|PendingIntent\.getActivity",
+     "HIGH", "pendingintent-hijacking",
+     "PendingIntent without setComponent — hijackable",
+     "PendingIntent.getBroadcast/Activity without setComponent",
+     "Always use setComponent() or setPackage() on PendingIntents."),
+
+    (r"MODE_WORLD_READABLE|MODE_WORLD_WRITEABLE",
+     "HIGH", "file-permission",
+     "World-readable/writable file modes — data leakage",
+     "MODE_WORLD_READABLE or MODE_WORLD_WRITEABLE detected",
+     "Use MODE_PRIVATE. For cross-app sharing, use ContentProvider with permissions."),
+
+    (r"SharedPreferences.*MODE_WORLD",
+     "HIGH", "file-permission",
+     "SharedPreferences with world access — sensitive data at risk",
+     "SharedPreferences with MODE_WORLD_*",
+     "Use encryptedSharedPreferences or ContentProvider with permissions."),
+
+    (r"WebView.*evaluateJavascript",
+     "MEDIUM", "webview-rce",
+     "WebView evaluateJavascript — verify JS source",
+     "evaluateJavascript() call",
+     "Only evaluate JS from trusted, app-controlled sources."),
+
+    (r"sqliteDatabase.*rawQuery",
+     "MEDIUM", "sql-injection",
+     "rawQuery with dynamic SQL — potential SQL injection",
+     "SQLiteDatabase.rawQuery() with concatenated input",
+     "Use parameterized queries instead of string concatenation."),
+
+    (r"Jackson.*ObjectMapper.*readValue",
+     "MEDIUM", "deserialization",
+     "Jackson deserialization — verify input source",
+     "Jackson ObjectMapper.readValue() detected",
+     "Don't deserialize untrusted JSON from network or Intent extras."),
+
+    (r"kotlin\.反射|kotlin\.runtime\.reflect",
+     "LOW", "reflection",
+     "Kotlin reflection — increased attack surface",
+     "Kotlin reflection APIs detected",
+     "Minimize use of reflection. If needed, validate class names."),
+
+    (r"content://.*\.\./",
+     "HIGH", "path-traversal",
+     "URI path traversal attempt — content provider may be exploitable",
+     "Content URI with ../ path traversal",
+     "Canonicalize and validate all URI paths before use."),
+
+    (r"file:///data/data/|file:///data/user/",
+     "MEDIUM", "file-access",
+     "Direct access to app data directory — verify necessity",
+     "Hardcoded path to /data/data/",
+     "Use Context methods for data directory access instead of hardcoded paths."),
+]
+
+
 def scan_smali(apk_dir: Path, logger=None, max_files: int = 0,
                max_file_bytes: int = MAX_SMALI_FILE_BYTES) -> None:
     """Scan smali files for vulnerability patterns.
@@ -205,119 +323,9 @@ def scan_smali(apk_dir: Path, logger=None, max_files: int = 0,
     total_bytes = 0
     findings_at_start = len(FINDINGS)
 
-    # Critical patterns
-    PATTERNS = [
-        # (regex, severity, surface, title, evidence_template, remediation)
-        # The gap is bounded: an unbounded `.*` with re.DOTALL is quadratic in
-        # file size, and the finding means "in the same method" anyway.
-        (r"setJavaScriptEnabled\(Z\)V.{0,4000}?addJavascriptInterface",
-         "CRITICAL", "webview-rce",
-         "WebView with JavaScript enabled + addJavascriptInterface",
-         "setJavaScriptEnabled + addJavascriptInterface in same method",
-         "Remove addJavascriptInterface or ensure injected objects are safe."),
+    # Critical patterns: module-level, so a test can pin their shape.
+    PATTERNS = SMALI_PATTERNS
 
-        (r"addJavascriptInterface",
-         "HIGH", "webview-rce",
-         "addJavascriptInterface detected — check injected objects",
-         "addJavascriptInterface called — verify injected object methods are safe",
-         "Audit injected Java objects. Remove if not required."),
-
-        (r"Runtime\.getRuntime\(\)\.exec",
-         "HIGH", "command-injection",
-         "Runtime.exec() call — possible command injection",
-         "Runtime.getRuntime().exec() found",
-         "Validate and sanitize all inputs to exec(). Use ProcessBuilder instead."),
-
-        (r"ProcessBuilder",
-         "MEDIUM", "command-injection",
-         "ProcessBuilder usage — verify input sanitization",
-         "ProcessBuilder detected",
-         "Ensure all process arguments come from trusted sources."),
-
-        (r"loadClass\(.*\.class\)",
-         "HIGH", "code-execution",
-         "Dynamic class loading — potential code execution",
-         "loadClass() call detected",
-         "Verify class names come from trusted sources only."),
-
-        (r"DexClassLoader|PathClassLoader|InMemoryDexClassLoader",
-         "HIGH", "code-execution",
-         "Dynamic dex/code loading — potential RCE",
-         "DexClassLoader or equivalent found",
-         "Ensure loaded DEX comes from app's own assets, not external source."),
-
-        (r'android\.intent\.action\.VIEW.*setData',
-         "MEDIUM", "intent-redirect",
-         "Intent with VIEW action and setData — possible open redirect",
-         "Intent.setData() with VIEW action",
-         "Validate URI scheme and host before dispatching."),
-
-        (r"openFile\(.*ParcelFileDescriptor",
-         "HIGH", "file-provider",
-         "ContentProvider openFile() — verify URI validation",
-         "openFile() method in ContentProvider",
-         "Validate URI parameters. Don't trust user-controlled path components."),
-
-        (r"startActivity\(.*Intent",
-         "MEDIUM", "intent-hijacking",
-         "Programmatic startActivity — verify intent destination",
-         "startActivity() call found",
-         "Use explicit intents with component names where possible."),
-
-        (r"PendingIntent\.getBroadcast|PendingIntent\.getActivity",
-         "HIGH", "pendingintent-hijacking",
-         "PendingIntent without setComponent — hijackable",
-         "PendingIntent.getBroadcast/Activity without setComponent",
-         "Always use setComponent() or setPackage() on PendingIntents."),
-
-        (r"MODE_WORLD_READABLE|MODE_WORLD_WRITEABLE",
-         "HIGH", "file-permission",
-         "World-readable/writable file modes — data leakage",
-         "MODE_WORLD_READABLE or MODE_WORLD_WRITEABLE detected",
-         "Use MODE_PRIVATE. For cross-app sharing, use ContentProvider with permissions."),
-
-        (r"SharedPreferences.*MODE_WORLD",
-         "HIGH", "file-permission",
-         "SharedPreferences with world access — sensitive data at risk",
-         "SharedPreferences with MODE_WORLD_*",
-         "Use encryptedSharedPreferences or ContentProvider with permissions."),
-
-        (r"WebView.*evaluateJavascript",
-         "MEDIUM", "webview-rce",
-         "WebView evaluateJavascript — verify JS source",
-         "evaluateJavascript() call",
-         "Only evaluate JS from trusted, app-controlled sources."),
-
-        (r"sqliteDatabase.*rawQuery",
-         "MEDIUM", "sql-injection",
-         "rawQuery with dynamic SQL — potential SQL injection",
-         "SQLiteDatabase.rawQuery() with concatenated input",
-         "Use parameterized queries instead of string concatenation."),
-
-        (r"Jackson.*ObjectMapper.*readValue",
-         "MEDIUM", "deserialization",
-         "Jackson deserialization — verify input source",
-         "Jackson ObjectMapper.readValue() detected",
-         "Don't deserialize untrusted JSON from network or Intent extras."),
-
-        (r"kotlin\.反射|kotlin\.runtime\.reflect",
-         "LOW", "reflection",
-         "Kotlin reflection — increased attack surface",
-         "Kotlin reflection APIs detected",
-         "Minimize use of reflection. If needed, validate class names."),
-
-        (r"content://.*\.\./",
-         "HIGH", "path-traversal",
-         "URI path traversal attempt — content provider may be exploitable",
-         "Content URI with ../ path traversal",
-         "Canonicalize and validate all URI paths before use."),
-
-        (r"file:///data/data/|file:///data/user/",
-         "MEDIUM", "file-access",
-         "Direct access to app data directory — verify necessity",
-         "Hardcoded path to /data/data/",
-         "Use Context methods for data directory access instead of hardcoded paths."),
-    ]
 
     smali_files = [path for smali_dir in smali_dirs for path in smali_dir.rglob("*.smali")]
     total_files = len(smali_files)

@@ -369,8 +369,8 @@ class GoogleDorker:
             # Use Brave Search API — best for this use case
             try:
                 import httpx
-                if self.limiter:
-                    self.limiter.wait()
+                # The API path paces on the Brave provider bucket only; the
+                # scraping limiter below belongs to the HTML fallback.
                 headers = {"Accept": "application/json", "X-Subscription-Token": api_key}
                 results = []
                 seen_urls = set()
@@ -403,18 +403,26 @@ class GoogleDorker:
                         })
                     if len(page) < BRAVE_PAGE_SIZE:
                         break
+                if refused is not None:
+                    # Quota or auth refusal. Recorded whether or not earlier
+                    # pages succeeded: a mid-pagination 429 leaves a truncated
+                    # result set, and returning it unlabelled would report a
+                    # clean run over partial coverage.
+                    self.provider_errors.append({
+                        "provider": "brave",
+                        "status": refused,
+                        "query": query,
+                        "partial": answered,
+                        "results_before_refusal": len(results) if answered else 0,
+                    })
+                    if len(self.provider_errors) == 1:
+                        print(f"   ⚠️  Brave Search refused a query (HTTP {refused}); "
+                              f"{'results for it are partial' if answered else 'this run falls back to HTML search'}")
                 if answered:
                     # A successful empty page means "no hits for this dork", not
                     # "try somewhere else": returning here keeps the run from
                     # scraping an HTML search engine once per dork.
                     return results
-                if refused is not None:
-                    # Quota or auth refusal: record it once so the run reports
-                    # why it fell back instead of hiding hundreds of scrapes.
-                    self.provider_errors.append({"provider": "brave", "status": refused, "query": query})
-                    if len(self.provider_errors) == 1:
-                        print(f"   ⚠️  Brave Search refused a query (HTTP {refused}); "
-                              "this run falls back to HTML search")
             except Exception:
                 pass
 

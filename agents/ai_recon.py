@@ -60,9 +60,10 @@ except ImportError as exc:
 else:
     _scope_import_error = None
 try:
-    from rate_limiter import RateLimiter
+    from rate_limiter import RateLimiter, create_api_limiter
 except ImportError:
     RateLimiter = None
+    create_api_limiter = None
 
 TAVILY_API_KEY = os.getenv("TAVILY_KEY", "")
 
@@ -176,7 +177,13 @@ class AIReconAgent:
             self.scope = None
 
         # Setup rate limiter
+        # Each provider is paced by its own published quota, not by one shared
+        # bucket: Tavily and Perplexity meter separately.
         self.limiter = RateLimiter(requests_per_second=5) if RateLimiter else None
+        self.tavily_limiter = create_api_limiter("tavily") if create_api_limiter else self.limiter
+        self.perplexity_limiter = (
+            create_api_limiter("perplexity") if create_api_limiter else self.limiter
+        )
         self.log = None
         if SubagentLogger is not None:
             try:
@@ -281,6 +288,8 @@ Format your dork suggestions as a simple list, one dork per line, starting with 
 
         try:
             import httpx
+            if self.perplexity_limiter:
+                self.perplexity_limiter.wait()
             _context_tokens_before = _estimate_tokens_from_text(prompt)
             _start = time.time()
             resp = httpx.post(
@@ -416,8 +425,8 @@ Try running with PERPLEXITY_API_KEY set for full AI-powered recon.
                 continue
 
             try:
-                if self.limiter:
-                    self.limiter.wait()
+                if self.tavily_limiter:
+                    self.tavily_limiter.wait()
                 _start = time.time()
                 resp = httpx.post(
                     "https://api.tavily.com/search",
@@ -486,10 +495,8 @@ Try running with PERPLEXITY_API_KEY set for full AI-powered recon.
         findings: list[ReconFinding] = []
         for start in range(0, len(dorks), PERPLEXITY_DORKS_PER_PROMPT):
             batch = dorks[start:start + PERPLEXITY_DORKS_PER_PROMPT]
-            if start and self.limiter:
-                self.limiter.wait()   # same pace the Tavily path uses
-            elif start:
-                time.sleep(1)
+            if start and not self.perplexity_limiter:
+                time.sleep(1)   # fallback when rate_limiter is unavailable
             findings.extend(self._perplexity_dork_batch(batch))
         return findings
 
@@ -514,6 +521,8 @@ If no results, say NONE."""
 
         try:
             import httpx
+            if self.perplexity_limiter:
+                self.perplexity_limiter.wait()
             _context_tokens_before = _estimate_tokens_from_text(prompt)
             _start = time.time()
             resp = httpx.post(

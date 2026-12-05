@@ -407,6 +407,10 @@ _API_LIMITS: dict[str, dict] = {
     "virustotal":          {"rps": 0.25,  "burst": 4},   # 4 req/min free tier
     "virustotal.com":      {"rps": 0.25,  "burst": 4},
     "securitytrails":      {"rps": 2.0,   "burst": 5},
+    "tavily":              {"rps": 2.0,   "burst": 5},   # varies by plan
+    "api.tavily.com":      {"rps": 2.0,   "burst": 5},
+    "perplexity":          {"rps": 1.0,   "burst": 3},   # varies by plan
+    "api.perplexity.ai":   {"rps": 1.0,   "burst": 3},
     "wayback":             {"rps": 5.0,   "burst": 10},
     "web.archive.org":     {"rps": 5.0,   "burst": 10},
     "rdap":                {"rps": 10.0,  "burst": 20},

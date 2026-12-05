@@ -126,6 +126,9 @@ class WebhookXSS:
             else min(rate_limit, DEFAULT_PAYLOAD_RPS)
         )
         self.limiter = RateLimiter(requests_per_second=rate_limit) if RateLimiter else None
+        # Path hints that matched the host's catch-all response, so a caller can
+        # tell "no endpoints" from "the host answers everything".
+        self.suppressed_paths = 0
         self.payload_limiter = (
             RateLimiter(requests_per_second=self.payload_rate) if RateLimiter else None
         )
@@ -177,23 +180,34 @@ class WebhookXSS:
 
         service = self._detect_service(resp.text)
         baseline = self._catch_all_baseline()
+        suppressed = 0
         for path in WEBHOOK_PATH_HINTS:
             self._pace()
             url = urljoin(self.base_url, path)
             try:
                 probe = self.session.get(url)
-                if self._looks_like_endpoint(probe, baseline):
-                    notification_url = self._infer_notification_url()
-                    endpoints.append(WebhookEndpoint(
-                        url=url,
-                        method="POST",
-                        payload_format="json",
-                        service=service,
-                        fields={"text": "string", "message": "string"},
-                        notification_url=notification_url,
-                    ))
+                if not self._looks_like_endpoint(probe, baseline):
+                    if probe.status_code not in (404, 410):
+                        suppressed += 1
+                    continue
+                endpoints.append(WebhookEndpoint(
+                    url=url,
+                    method="POST",
+                    payload_format="json",
+                    service=service,
+                    fields={"text": "string", "message": "string"},
+                    notification_url=self._infer_notification_url(),
+                ))
             except Exception:
                 continue
+        if suppressed:
+            # "No endpoints found" must not hide "every hint matched the
+            # catch-all response", which is a different fact about the host.
+            self.suppressed_paths = suppressed
+            print(
+                f"[webhook] {suppressed} path hint(s) matched the host's catch-all "
+                "response and were not treated as endpoints"
+            )
         return endpoints
 
     def _catch_all_baseline(self) -> tuple[int, int] | None:

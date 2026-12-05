@@ -730,3 +730,17 @@ so it is now exercised harder. **Rotate the key at Tavily first** — removing t
 literal does not revoke it. Then drop the default to `""`, require the env var,
 and check the same file's other `os.getenv` defaults. A history rewrite is a
 separate decision; rotation makes the committed value worthless either way.
+
+## hunter_memory_adapter aborts the remaining claim rows on one bad row
+
+**Location:** `agents/hunter_memory_adapter.py` — in the claims branch the
+`except Exception` sits outside the `for` loop, unlike the attempts branch,
+where it is inside.
+
+**Evidence:** found during review of `fix/coverage-caps` on 2026-12-04; present
+on the base commit too, so it predates that branch. The attempts loop records
+one error per bad row and continues; the claims loop records one error and stops.
+
+**Impact:** a single malformed claim row silently drops every later claim of that
+run, and the returned `errors` list shows one message, so the loss looks like one
+skipped row. Fix by moving the `try` inside the loop to match the attempts path.

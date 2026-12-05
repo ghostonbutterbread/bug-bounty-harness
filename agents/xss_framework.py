@@ -44,7 +44,12 @@ if __package__ in (None, ""):
 import httpx
 try:
     from agents.scope_validator import ScopeValidator
-    from agents.rate_limiter import RateLimiter, DEFAULT_TARGET_RPS, DEFAULT_PAYLOAD_RPS
+    from agents.rate_limiter import (
+        RateLimiter,
+        DEFAULT_TARGET_RPS,
+        DEFAULT_PAYLOAD_RPS,
+        create_api_limiter,
+    )
     from agents.attempts import (
         append_attempt,
         new_attempt_run_id,
@@ -54,9 +59,15 @@ try:
 except ImportError:
     from scope_validator import ScopeValidator
     try:
-        from rate_limiter import RateLimiter, DEFAULT_TARGET_RPS, DEFAULT_PAYLOAD_RPS
+        from rate_limiter import (
+            RateLimiter,
+            DEFAULT_TARGET_RPS,
+            DEFAULT_PAYLOAD_RPS,
+            create_api_limiter,
+        )
     except ImportError:
         RateLimiter = None
+        create_api_limiter = None
         DEFAULT_TARGET_RPS = 15.0
         DEFAULT_PAYLOAD_RPS = 3.0
     from attempts import (
@@ -238,25 +249,19 @@ def _host_of(url: str) -> str:
         return url
 
 
-class ParameterDiscovery:
-    """Phase 1: Discover all injectable parameters for a target."""
+class _PacedPhase:
+    """Pace and 429 adaptation for a phase that sends requests.
 
-    def __init__(
-        self,
-        session: httpx.Client,
-        verbose: bool = False,
-        rate_limit: float = DEFAULT_TARGET_RPS,
-    ):
-        self.session = session
-        self.verbose = verbose
-        # Discovery is paced, not truncated: every discovered script and every
-        # wordlist entry is requested, at the configured requests per second.
+    Every phase paces at its own rate: reading the app at the host ceiling,
+    payload-bearing phases at the slower `DEFAULT_PAYLOAD_RPS`. The limiter is
+    what carries the backoff, so a phase that throttles slows down instead of
+    continuing into a block.
+    """
+
+    def _init_pace(self, rate_limit: float) -> None:
         self.rate_limit = rate_limit
         self._delay = 1.0 / max(rate_limit, 0.1)
         self._limiter = _build_pacer(rate_limit)
-        # Set when a discovery source could not be read in full, so the caller
-        # can tell a thin result from an exhausted one.
-        self.partial_sources: list[str] = []
 
     def _pace(self, url: str = "") -> None:
         if self._limiter is None:
@@ -271,6 +276,40 @@ class ParameterDiscovery:
         """Let a 429/Retry-After slow the loop instead of hammering on."""
         if self._limiter is not None:
             self._limiter.adapt_to_response(response)
+
+
+class ParameterDiscovery(_PacedPhase):
+    """Phase 1: Discover all injectable parameters for a target."""
+
+    def __init__(
+        self,
+        session: httpx.Client,
+        verbose: bool = False,
+        rate_limit: float = DEFAULT_TARGET_RPS,
+    ):
+        self.session = session
+        self.verbose = verbose
+        # Discovery is paced, not truncated: every discovered script and every
+        # wordlist entry is requested, at the configured requests per second.
+        self._init_pace(rate_limit)
+        # Set when a discovery source could not be read in full, so the caller
+        # can tell a thin result from an exhausted one.
+        self.partial_sources: list[str] = []
+        # web.archive.org is a third-party API with its own published rate, so
+        # it is paced by the provider table and not by the target's ceiling.
+        self._archive_limiter = (
+            create_api_limiter("web.archive.org") if create_api_limiter is not None else None
+        )
+
+    def _pace_archive(self) -> None:
+        if self._archive_limiter is not None:
+            self._archive_limiter.wait()
+            return
+        self._pace(WAYBACK_API)
+
+    def _observe_archive(self, response) -> None:
+        if self._archive_limiter is not None:
+            self._archive_limiter.adapt_to_response(response)
 
     def run(self, target: str) -> list[DiscoveredParam]:
         params: list[DiscoveredParam] = []
@@ -305,8 +344,10 @@ class ParameterDiscovery:
 
     def _extract_from_js(self, target: str) -> list[DiscoveredParam]:
         found: list[DiscoveredParam] = []
+        self._pace(target)
         try:
             resp = self.session.get(target, timeout=15)
+            self._observe(resp)
             resp.raise_for_status()
         except Exception:
             return found
@@ -349,7 +390,7 @@ class ParameterDiscovery:
     def _wayback_page_count(self, domain: str) -> int | None:
         """Page count from the CDX pagination API, or None when unavailable."""
         try:
-            self._pace(WAYBACK_API)
+            self._pace_archive()
             resp = self.session.get(
                 WAYBACK_API,
                 params=self._wayback_query(domain) | {
@@ -358,16 +399,16 @@ class ParameterDiscovery:
                 },
                 timeout=20,
             )
-            self._observe(resp)
+            self._observe_archive(resp)
             resp.raise_for_status()
             return max(0, int(resp.text.strip()))
         except Exception:
             return None
 
     def _wayback_rows(self, domain: str, params: dict[str, str]) -> list:
-        self._pace(WAYBACK_API)
+        self._pace_archive()
         resp = self.session.get(WAYBACK_API, params=params, timeout=20)
-        self._observe(resp)
+        self._observe_archive(resp)
         resp.raise_for_status()
         data = resp.json()
         return data[1:] if data else []  # row 0 is the header
@@ -386,13 +427,16 @@ class ParameterDiscovery:
             return found
 
         pages = self._wayback_page_count(domain)
-        if pages is None:
-            # The pagination API did not answer. Take one bounded request and
-            # say plainly that the archive view is partial.
+        if not pages:
+            # Either the pagination API did not answer, or it answered zero.
+            # Zero is not evidence of an empty archive -- CDX computes the page
+            # count off a secondary index that can lag or be unavailable -- so
+            # both cases take one bounded request and say the view is partial.
             requests = [self._wayback_query(domain) | {"limit": str(WAYBACK_FALLBACK_ROWS)}]
-            self.partial_sources.append("wayback:pagination-unavailable")
+            reason = "zero-pages" if pages == 0 else "pagination-unavailable"
+            self.partial_sources.append(f"wayback:{reason}")
             print(
-                "  [wayback] WARNING: CDX pagination unavailable; reading at most "
+                f"  [wayback] WARNING: CDX pagination {reason}; reading at most "
                 f"{WAYBACK_FALLBACK_ROWS} rows — archive view is partial"
             )
         else:
@@ -490,12 +534,12 @@ DANGEROUS_SINKS = [
 ]
 
 
-class XSSScreener:
+class XSSScreener(_PacedPhase):
     """Phase 2: Fast screening to find parameters worth testing."""
 
     def __init__(self, session: httpx.Client, rate_limit: float = DEFAULT_PAYLOAD_RPS):
         self.session = session
-        self._delay = 1.0 / max(rate_limit, 0.1)
+        self._init_pace(rate_limit)
 
     def screen(self, target: str, params: list[DiscoveredParam]) -> list[ScreenResult]:
         candidates: list[ScreenResult] = []
@@ -506,7 +550,6 @@ class XSSScreener:
             result = self._test_reflection(param.url or target, param.name, marker, baseline_html)
             if result:
                 candidates.append(result)
-            time.sleep(self._delay)
 
         return sorted(candidates, key=lambda r: (r.priority == "HIGH", r.near_sink), reverse=True)
 
@@ -518,8 +561,10 @@ class XSSScreener:
         baseline_html: str,
     ) -> Optional[ScreenResult]:
         url = _inject_param(target, param, marker)
+        self._pace(url)
         try:
             resp = self.session.get(url, timeout=12)
+            self._observe(resp)
         except Exception:
             return None
 
@@ -584,8 +629,11 @@ class XSSScreener:
         return body[max(0, idx - 60):idx + len(marker) + 60].replace("\n", " ").strip()
 
     def _fetch(self, url: str) -> str:
+        self._pace(url)
         try:
-            return self.session.get(url, timeout=12).text
+            resp = self.session.get(url, timeout=12)
+            self._observe(resp)
+            return resp.text
         except Exception:
             return ""
 
@@ -665,7 +713,7 @@ REFLECTED_PAYLOADS: dict[str, list[str]] = {
 }
 
 
-class ReflectedTester:
+class ReflectedTester(_PacedPhase):
     """Phase 3A: Test for Reflected XSS."""
 
     TIERS = ["standard", "encoding", "alternative_tags", "attribute_break",
@@ -678,7 +726,7 @@ class ReflectedTester:
         attempt_recorder: Callable[[dict[str, Any]], None] | None = None,
     ):
         self.session = session
-        self._delay = 1.0 / max(rate_limit, 0.1)
+        self._init_pace(rate_limit)
         self._attempt_recorder = attempt_recorder
 
     def test(self, target: str, screen_result: ScreenResult) -> list[XSSFinding]:
@@ -687,7 +735,6 @@ class ReflectedTester:
             for payload in REFLECTED_PAYLOADS.get(tier, []):
                 result = self._send(screen_result.url or target, screen_result.param, payload)
                 self._record_probe(tier, payload, screen_result, result)
-                time.sleep(self._delay)
 
                 if result["reflected_intact"] and not result["blocked"] and not result["inert_echo"]:
                     findings.append(XSSFinding(
@@ -739,8 +786,10 @@ class ReflectedTester:
 
     def _send(self, target: str, param: str, payload: str) -> dict:
         url = _inject_param(target, param, payload)
+        self._pace(url)
         try:
             resp = self.session.get(url, timeout=12)
+            self._observe(resp)
         except Exception as exc:
             return _empty_result(url, str(exc))
 
@@ -796,12 +845,12 @@ STORED_PAYLOADS = [
 ]
 
 
-class StoredTester:
+class StoredTester(_PacedPhase):
     """Phase 3B: Two-phase stored XSS test — submit then find render location."""
 
     def __init__(self, session: httpx.Client, rate_limit: float = DEFAULT_PAYLOAD_RPS):
         self.session = session
-        self._delay = 1.0 / max(rate_limit, 0.1)
+        self._init_pace(rate_limit)
 
     def test(
         self,
@@ -845,14 +894,15 @@ class StoredTester:
                             confirmed=result["executed"],
                         ))
                         return findings
-            time.sleep(self._delay)
 
         return findings
 
     def _submit(self, url: str, param: str, value: str) -> bool:
+        test_url = _inject_param(url, param, value)
+        self._pace(test_url)
         try:
-            test_url = _inject_param(url, param, value)
             resp = self.session.get(test_url, timeout=12)
+            self._observe(resp)
             return resp.status_code < 500
         except Exception:
             return False
@@ -860,8 +910,10 @@ class StoredTester:
     def _find_render(self, render_urls: list[str], token: str) -> list[str]:
         found = []
         for url in render_urls:
+            self._pace(url)
             try:
                 resp = self.session.get(url, timeout=12)
+                self._observe(resp)
                 if token in resp.text:
                     found.append(url)
             except Exception:
@@ -869,8 +921,10 @@ class StoredTester:
         return found
 
     def _check_execution(self, url: str, payload: str, token: str) -> dict:
+        self._pace(url)
         try:
             resp = self.session.get(url, timeout=12)
+            self._observe(resp)
             body = resp.text
             reflected = payload in body
             executed = False  # Raw HTTP response is not browser execution.
@@ -931,27 +985,27 @@ DOM_PAYLOADS_BY_SINK = {
 }
 
 
-class DOMTester:
-    """Phase 3C: Analyze JS source-to-sink chains and test DOM XSS."""
+class DOMTester(_PacedPhase):
+    """Phase 3C: Analyze JS source-to-sink chains and test DOM XSS.
+
+    Read-only: it fetches the page and its JS and builds PoC strings, so it
+    paces at the host ceiling rather than the payload rate.
+    """
 
     def __init__(self, session: httpx.Client, rate_limit: float = DEFAULT_TARGET_RPS):
         self.session = session
         self._source_re = [re.compile(p) for p in DOM_SOURCES]
         self._sink_re = [re.compile(p) for p in DOM_SINKS]
-        self._delay = 1.0 / max(rate_limit, 0.1)
-        self._limiter = _build_pacer(rate_limit)
-
-    def _pace(self, url: str) -> None:
-        if self._limiter is not None:
-            self._limiter.wait_for_host(_host_of(url))
-            return
-        time.sleep(self._delay)
+        self._init_pace(rate_limit)
 
     def analyze(self, target: str) -> list[XSSFinding]:
         findings: list[XSSFinding] = []
 
+        self._pace(target)
         try:
             resp = self.session.get(target, timeout=15)
+            if self._limiter is not None:
+                self._limiter.adapt_to_response(resp)
             resp.raise_for_status()
         except Exception:
             return findings
@@ -1534,6 +1588,10 @@ class XSSFramework:
             "timestamp": ts,
             "total_findings": len(self.findings),
             "confirmed_count": sum(1 for f in self.findings if f.confirmed),
+            # Sources that answered incompletely. Empty means every source this
+            # run consulted answered in full; a later reader must be able to
+            # tell "nothing there" from "we could not see all of it".
+            "partial_sources": list(getattr(self.discovery, "partial_sources", [])),
             "findings": [asdict(f) for f in self.findings],
         }
         json_path = out_dir / f"xss_framework_{ts}.json"

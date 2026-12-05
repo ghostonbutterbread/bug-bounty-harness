@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from agents import js_analyzer as J
+from agents.js_literal_forms import QUOTE
 from agents.xss_sink_sites import SITE_RULES, scan_sink_sites
 
 
@@ -98,6 +99,78 @@ def test_individual_site_signatures(snippet: str, site: str):
     assert site in {hit["signature"] for hit in hits}, (site, hits)
     assert all(hit["start"] >= 0 and hit["end"] > hit["start"] for hit in hits)
     assert site in {hit["signature"] for hit in J.extract_signals(snippet, "https://app.example/app.js")["sink_sites"]}
+
+
+# esbuild and Vite rewrite string literals to backticks, which is the form most
+# of a real bundle corpus ships. A rule that only accepts ' and " misses it.
+@pytest.mark.parametrize(
+    ("snippet", "site"),
+    [
+        ("document[`writeln`](value)", "document.writeln"),
+        ("el[`innerHTML`] = value", "Element.innerHTML"),
+        ("el[`outerHTML`] += value", "Element.outerHTML"),
+        ("el[`insertAdjacentHTML`](`beforeend`, html)", "Element.insertAdjacentHTML"),
+        ("document.execCommand(`insertHTML`, false, html)", "Document.execCommand(insertHTML)"),
+        ("new DOMParser().parseFromString(html, `text/html`)", "DOMParser.parseFromString(text/html)"),
+        ("iframe.setAttribute(`srcdoc`, html)", "HTMLIFrameElement.setAttribute(srcdoc)"),
+        ("iframe[`srcdoc`] = html", "HTMLIFrameElement[srcdoc]"),
+        ("document.querySelector(`iframe`).attributes.srcdoc.value = html", "HTMLIFrameElement.attributes.srcdoc.value"),
+        ("el[`onerror`] = code", "Element.onerror"),
+        ("el.setAttribute(`onload`, code)", "Element.setAttribute(onload)"),
+        ("el.setAttributeNS(ns, `onclick`, code)", "Element.setAttributeNS(onclick)"),
+        ("script[`src`] = url", "HTMLScriptElement.src"),
+        ("const s = document.createElement(`script`); s.textContent = code;", "HTMLScriptElement.alias.textContent"),
+        ("const s = document.createElement(`script`); s.appendChild(document.createTextNode(code));", "HTMLScriptElement.appendChild(textNode)"),
+        ("$.ajax({url, dataType: `script`})", "jQuery.ajax(script)"),
+        ("location[`href`] = url", "Location.href"),
+        ("window[`location`][`href`] = url", "Window[location][href]"),
+        ("a.setAttribute(`href`, url)", "Element.setAttribute(href)"),
+        ("el.setAttributeNS(ns, `xlink:href`, url)", "Element.setAttributeNS(xlink:href)"),
+        ("iframe[`src`] = url", "HTMLIFrameElement.src"),
+        ("$(el).prop(`innerHTML`, html)", "jQuery.prop(innerHTML)"),
+        ("$(el).attr(`href`, url)", "jQuery.attr(href)"),
+        ("renderer.setProperty(node, `innerHTML`, value)", "Angular.Renderer2.setProperty(innerHTML)"),
+        # the compiled object-key form, which is what a built Vue or JSX app ships
+        ("createVNode(`div`, {innerHTML: o.content})", "CompiledVNode.innerHTML"),
+        ("f(`div`, {class: `title`, innerHTML: t.title}, null)", "CompiledVNode.innerHTML"),
+        ('h("div", {"innerHTML": raw})', "CompiledVNode.innerHTML"),
+        ("createVNode(`div`, {outerHTML: raw})", "CompiledVNode.outerHTML"),
+        ("createVNode(`iframe`, {srcdoc: raw})", "CompiledVNode.srcdoc"),
+    ],
+)
+def test_minified_backtick_and_compiled_site_signatures(snippet: str, site: str):
+    hits = scan_sink_sites(snippet)["hits"]
+    assert site in {hit["signature"] for hit in hits}, (site, hits)
+    assert site in {hit["signature"] for hit in J.extract_signals(snippet, "https://app.example/app.js")["sink_sites"]}
+
+
+@pytest.mark.parametrize(
+    ("snippet", "absent"),
+    [
+        # a ternary reading the property is not a prop write; every `outerHTML:`
+        # in the validation corpus was this shape
+        ("const h = isRoot ? node.outerHTML : node.innerHTML;", "CompiledVNode.outerHTML"),
+        ("buf += node.nodeType === 1 ? node.outerHTML : node.data;", "CompiledVNode.outerHTML"),
+        ("const html = cond ? innerHTML : fallback;", "CompiledVNode.innerHTML"),
+        ("el.innerHTML = value", "CompiledVNode.innerHTML"),
+        ("const n = el.innerHTML.length;", "CompiledVNode.innerHTML"),
+        ("render(iframe.srcdoc)", "CompiledVNode.srcdoc"),
+    ],
+)
+def test_compiled_object_key_sites_reject_reads(snippet: str, absent: str):
+    assert absent not in {hit["signature"] for hit in scan_sink_sites(snippet)["hits"]}
+
+
+def test_literal_matching_rules_accept_every_string_delimiter():
+    """Guard against a new rule re-introducing the quote-only class.
+
+    A rule that spells out ``['\\"]`` instead of using the shared
+    :data:`agents.js_literal_forms.QUOTE` silently misses the backtick form that
+    dominates esbuild/Vite output, and nothing else in the suite would notice.
+    """
+    offenders = [item.signature for item in SITE_RULES if "['\\\"]" in item.pattern.pattern]
+    assert offenders == []
+    assert "`" in QUOTE
 
 
 @pytest.mark.parametrize(
@@ -288,6 +361,57 @@ def test_site_output_is_bounded_and_deterministic():
     assert all(h["tier"] in {"html", "code", "url", "candidate"} for h in first["hits"])
 
 
+def test_sites_within_budget_are_all_kept_and_not_reported_capped():
+    """Dedupe is budget allocation, not filtering: with slots to spare, nothing goes."""
+    text = ";".join(f"el{index}.innerHTML = value" for index in range(8))
+    scan = scan_sink_sites(text, per_rule=8)
+    assert len([h for h in scan["hits"] if h["signature"] == "Element.innerHTML"]) == 8
+    assert scan["truncated"] is False
+
+
+def test_over_budget_near_identical_writes_share_one_slot():
+    vendor = ";".join(f"bar.button{index}.innerHTML = label{index}" for index in range(12))
+    app = ';o.value.innerHTML = Array.isArray(e) ? e.join(", ") : ""'
+    scan = scan_sink_sites(vendor + app, per_rule=4, region_size=1_000_000)
+    kept = [h for h in scan["hits"] if h["signature"] == "Element.innerHTML"]
+    # Twelve `I.I.I=I` writes collapse into one slot, so the differently shaped
+    # application write is not starved out of the remaining three.
+    assert len(kept) == 2
+    assert kept[-1]["start"] == (vendor + app).index(".innerHTML", len(vendor))
+    assert scan["truncated"] is True
+
+
+# Five distinct write shapes, so folding cannot collapse them and the test
+# measures the spread rather than the dedupe.
+_SHAPES = ("= value", "= `static`", "= render(user)", "= prefix + user", "= flag ? a : b")
+
+
+def test_retained_sites_spread_across_regions_instead_of_the_first_one():
+    region = 600
+    head = ";".join(f"node{index}.innerHTML {shape}" for index, shape in enumerate(_SHAPES))
+    filler = "/*" + "x" * (region - len(head) - 4) + "*/"
+    later = ";".join(f"late{index}.innerHTML {shape}" for index, shape in enumerate(_SHAPES[:2]))
+    text = head + filler + later
+    assert len(head + filler) == region
+
+    spread = scan_sink_sites(text, per_rule=4, region_size=region)
+    kept = [hit["start"] for hit in spread["hits"] if hit["signature"] == "Element.innerHTML"]
+    assert len(kept) == 4
+    # One hit per region per pass, so the later region keeps pointers instead of
+    # every slot going to the chatty head.
+    assert len([start for start in kept if start >= region]) == 2
+    assert spread["truncated"] is True
+
+    # Treating the whole artifact as one region is the starvation this replaces.
+    single = scan_sink_sites(text, per_rule=4, region_size=len(text) + 1)
+    assert all(hit["start"] < region for hit in single["hits"] if hit["signature"] == "Element.innerHTML")
+
+
+def test_sink_site_region_size_must_be_positive():
+    with pytest.raises(ValueError):
+        scan_sink_sites("el.innerHTML = value", region_size=0)
+
+
 def test_site_offsets_reference_original_text():
     snippet = "before\ndocument.write(value)\nafter"
     hits = scan_sink_sites(snippet)["hits"]
@@ -306,6 +430,50 @@ def test_source_map_packet_rows_carry_individual_sites(tmp_path: Path):
     packet = Path(rows[0]["packet_paths"][0]).read_text()
     assert "document.write [html] at char 0" in packet
     assert json.loads(json.dumps(rows))[0]["module_path"].endswith(".js")
+
+
+def _run_offline_inventory(tmp_path: Path, body: bytes, *extra: str) -> dict:
+    url = "https://app.example.com/static/app.js"
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    js_list = tmp_path / "jsfiles.txt"
+    js_list.write_text(url + "\n", encoding="utf-8")
+    with patch.object(J, "http_get", return_value=(body, 200, "application/javascript")):
+        assert J.main([
+            "inventory", "demo", "--source-map-wayback", "off", "--input", str(js_list),
+            "--target-host", "example.com", "--output-root", str(tmp_path / "out"),
+            "--library-root", str(tmp_path / "library"), "--run-id", "site-cap",
+            "--chunk-size", "200", "--chunk-overlap", "0", *extra,
+        ]) == 0
+    return json.loads((tmp_path / "out" / "metadata.jsonl").read_text().splitlines()[0])
+
+
+def test_inventory_sink_site_limits_are_tunable_from_the_cli(tmp_path: Path):
+    # Distinct write shapes, so this measures the limits rather than the dedupe.
+    body = ";".join(f"node{index}.innerHTML {shape}"
+                    for index, shape in enumerate(_SHAPES + ("= o.k",))).encode()
+
+    default = _run_offline_inventory(tmp_path / "default", body)
+    assert len([s for s in default["sink_sites"] if s["signature"] == "Element.innerHTML"]) == 6
+    assert default["sink_sites_truncated"] is False
+
+    tightened = _run_offline_inventory(tmp_path / "tight", body, "--sink-per-rule", "2")
+    assert len([s for s in tightened["sink_sites"] if s["signature"] == "Element.innerHTML"]) == 2
+    assert tightened["sink_sites_truncated"] is True
+
+    capped = _run_offline_inventory(tmp_path / "capped", body, "--sink-max-hits", "1")
+    assert len(capped["sink_sites"]) == 1
+    assert capped["sink_sites_truncated"] is True
+
+
+def test_inventory_rejects_non_positive_sink_site_limits(tmp_path: Path):
+    js_list = tmp_path / "jsfiles.txt"
+    js_list.write_text("https://app.example.com/static/app.js\n", encoding="utf-8")
+    for flag in ("--sink-per-rule", "--sink-max-hits"):
+        with pytest.raises(SystemExit) as caught:
+            J.main(["inventory", "demo", "--input", str(js_list), "--target-host", "example.com",
+                    "--output-root", str(tmp_path / "out"), "--library-root", str(tmp_path / "library"),
+                    flag, "0"])
+        assert "sink-site limits must be positive" in str(caught.value)
 
 
 def test_offline_inventory_persists_site_offsets_and_packet_route(tmp_path: Path):

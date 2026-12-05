@@ -15,6 +15,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
+if __package__:
+    from .js_literal_forms import QUOTE
+else:
+    from js_literal_forms import QUOTE
+
 
 @dataclass(frozen=True, slots=True)
 class SiteRule:
@@ -38,19 +43,19 @@ _QS_RECV = r"(?:searchParams|queryParams|urlParams|urlSearchParams|params|usp|qs
 SOURCE_RULES: tuple[SiteRule, ...] = tuple([
     # -- URL query parameters -------------------------------------------------
     rule("URLSearchParams-receiver.get(NAME)", "url_param", "url",
-         rf"(?<![A-Za-z0-9_$]){ _QS_RECV }\s*\.\s*(?:get|getAll|has)\(\s*['\"]({_NAME})['\"]\s*\)",
+         rf"(?<![A-Za-z0-9_$]){ _QS_RECV }\s*\.\s*(?:get|getAll|has)\(\s*{QUOTE}({_NAME}){QUOTE}\s*\)",
          ".get(", name_group=1),
     rule("new URLSearchParams(...).get(NAME)", "url_param", "url",
-         rf"new\s+URLSearchParams\s*\([^)]{{0,160}}\)\s*\.\s*(?:get|getAll|has)\(\s*['\"]({_NAME})['\"]\s*\)",
+         rf"new\s+URLSearchParams\s*\([^)]{{0,160}}\)\s*\.\s*(?:get|getAll|has)\(\s*{QUOTE}({_NAME}){QUOTE}\s*\)",
          "new URLSearchParams", name_group=1),
     rule("legacy-getQueryString(NAME)", "url_param", "url",
-         rf"\b(?:getQueryString|getQueryParam|getParameter|getUrlParam|getParam)\(\s*['\"]({_NAME})['\"]\s*\)",
+         rf"\b(?:getQueryString|getQueryParam|getParameter|getUrlParam|getParam)\(\s*{QUOTE}({_NAME}){QUOTE}\s*\)",
          "get", name_group=1, flags=re.IGNORECASE),
     rule("router-query.NAME", "url_param", "url",
-         rf"\b(?:route|router|req)\s*\.\s*query\s*(?:\.\s*|\[\s*['\"])({_NAME})(?:['\"]\s*\])?",
+         rf"\b(?:route|router|req)\s*\.\s*query\s*(?:\.\s*|\[\s*{QUOTE})({_NAME})(?:{QUOTE}\s*\])?",
          "query", name_group=1),
     rule("useSearchParams().get(NAME)", "url_param", "url",
-         rf"\buseSearchParams\s*\(\s*\)\s*\.\s*(?:get|getAll|has)\(\s*['\"]({_NAME})['\"]\s*\)",
+         rf"\buseSearchParams\s*\(\s*\)\s*\.\s*(?:get|getAll|has)\(\s*{QUOTE}({_NAME}){QUOTE}\s*\)",
          "useSearchParams", name_group=1),
 
     # -- URL fragment ----------------------------------------------------------
@@ -60,18 +65,18 @@ SOURCE_RULES: tuple[SiteRule, ...] = tuple([
 
     # -- cookies ----------------------------------------------------------------
     rule("Cookies.get(NAME)", "cookie", "cookie",
-         rf"\b(?:Cookies|cookies|jsCookie|cookieStore)\s*\.\s*(?:get|read)\(\s*['\"]({_NAME})['\"]\s*\)",
+         rf"\b(?:Cookies|cookies|jsCookie|cookieStore)\s*\.\s*(?:get|read)\(\s*{QUOTE}({_NAME}){QUOTE}\s*\)",
          "ookie", name_group=1),
     rule("getCookie(NAME)", "cookie", "cookie",
-         rf"\b(?:getCookie|readCookie|get_cookie)\(\s*['\"]({_NAME})['\"]\s*\)",
+         rf"\b(?:getCookie|readCookie|get_cookie)\(\s*{QUOTE}({_NAME}){QUOTE}\s*\)",
          "ookie", name_group=1, flags=re.IGNORECASE),
 
     # -- web storage --------------------------------------------------------------
     rule("sessionStorage.getItem(KEY)", "web_storage", "storage",
-         rf"sessionStorage\s*\.\s*getItem\s*\(\s*['\"]([A-Za-z0-9_.\-]{{2,80}})['\"]\s*\)",
+         rf"sessionStorage\s*\.\s*getItem\s*\(\s*{QUOTE}([A-Za-z0-9_.\-]{{2,80}}){QUOTE}\s*\)",
          "sessionStorage", name_group=1),
     rule("localStorage.getItem(KEY)", "web_storage", "storage",
-         rf"localStorage\s*\.\s*getItem\s*\(\s*['\"]([A-Za-z0-9_.\-]{{2,80}})['\"]\s*\)",
+         rf"localStorage\s*\.\s*getItem\s*\(\s*{QUOTE}([A-Za-z0-9_.\-]{{2,80}}){QUOTE}\s*\)",
          "localStorage", name_group=1),
 
     # -- DOM data attributes -------------------------------------------------------
@@ -79,7 +84,7 @@ SOURCE_RULES: tuple[SiteRule, ...] = tuple([
          r"\.\s*dataset\s*\.\s*([A-Za-z][A-Za-z0-9_]{2,48})\b(?!\s*=)",
          "dataset", name_group=1),
     rule("getAttribute(data-NAME)", "dom_data", "dom-data",
-         rf"\.\s*getAttribute\s*\(\s*['\"]data-([a-z0-9\-]{{2,48}})['\"]\s*\)",
+         rf"\.\s*getAttribute\s*\(\s*{QUOTE}data-([a-z0-9\-]{{2,48}}){QUOTE}\s*\)",
          "data-", name_group=1),
 
     # -- router / route params --------------------------------------------------------
@@ -89,12 +94,12 @@ SOURCE_RULES: tuple[SiteRule, ...] = tuple([
 
     # -- form data -----------------------------------------------------------------
     rule("FormData.get(NAME)", "form_field", "form",
-         rf"(?:\b(?:formData|fd)|new\s+FormData\s*\([^)]{{0,120}}\))\s*\.\s*(?:get|getAll|has)\(\s*['\"]({_NAME})['\"]\s*\)",
+         rf"(?:\b(?:formData|fd)|new\s+FormData\s*\([^)]{{0,120}}\))\s*\.\s*(?:get|getAll|has)\(\s*{QUOTE}({_NAME}){QUOTE}\s*\)",
          "FormData", name_group=1),
 
     # -- postMessage ------------------------------------------------------------------
     rule("message-listener", "postmessage", "postmessage",
-         r"addEventListener\s*\(\s*['\"]message['\"]",
+         rf"addEventListener\s*\(\s*{QUOTE}message{QUOTE}",
          "addEventListener", "message", name_group=0),
 
     # -- window.name --------------------------------------------------------------

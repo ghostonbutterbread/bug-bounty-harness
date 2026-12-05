@@ -155,3 +155,34 @@ def test_rule_table_shape():
     for item in SOURCE_RULES:
         assert item.tier in ("url", "cookie", "storage", "dom-data", "form", "route", "postmessage")
         assert isinstance(item.needles, tuple)
+
+
+# esbuild and Vite rewrite string literals to backticks. The message listener is
+# the single most security-relevant source family and the form a built bundle
+# ships, so a quote-only rule misses almost all of them.
+@pytest.mark.parametrize(
+    ("snippet", "signature", "name"),
+    [
+        ("window.addEventListener(`message`, handler)", "message-listener", "message-listener"),
+        ("const q = searchParams.get(`searchTerm`)", "URLSearchParams-receiver.get(NAME)", "searchTerm"),
+        ("new URLSearchParams(location.search).get(`email`)", "new URLSearchParams(...).get(NAME)", "email"),
+        ("useSearchParams().get(`previewTitle`)", "useSearchParams().get(NAME)", "previewTitle"),
+        ("id = getQueryString(`orderId`)", "legacy-getQueryString(NAME)", "orderId"),
+        ("route.query[`giftMessage`]", "router-query.NAME", "giftMessage"),
+        ("Cookies.get(`selectedStore`)", "Cookies.get(NAME)", "selectedStore"),
+        ("v = getCookie(`mboxEdgeCluster`)", "getCookie(NAME)", "mboxEdgeCluster"),
+        ("sessionStorage.getItem(`orderDetailsParams`)", "sessionStorage.getItem(KEY)", "orderDetailsParams"),
+        ("localStorage.getItem(`recentSearches`)", "localStorage.getItem(KEY)", "recentSearches"),
+        ("v = el.getAttribute(`data-cat-identifier`)", "getAttribute(data-NAME)", "cat-identifier"),
+        ("formData.get(`productCaption`)", "FormData.get(NAME)", "productCaption"),
+    ],
+)
+def test_minified_backtick_source_sites(snippet, signature, name):
+    hits = [h for h in scan_source_sites(snippet)["hits"] if h["signature"] == signature]
+    assert hits, f"missing {signature} in: {snippet}"
+    assert any(h["name"] == name for h in hits)
+
+
+def test_literal_matching_rules_accept_every_string_delimiter():
+    """Guard against a new rule re-introducing the quote-only class."""
+    assert [item.signature for item in SOURCE_RULES if "['\\\"]" in item.pattern.pattern] == []

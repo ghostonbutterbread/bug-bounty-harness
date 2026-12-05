@@ -8,6 +8,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
+if __package__:
+    from .js_literal_forms import QUOTE, object_key
+else:
+    from js_literal_forms import QUOTE, object_key
+
 
 @dataclass(frozen=True, slots=True)
 class SiteRule:
@@ -47,37 +52,44 @@ _JQ_HTML_METHODS = (
 def _sites() -> tuple[SiteRule, ...]:
     rules = [
         rule(f"document.{method}", "dom_write", "html",
-             rf"\bdocument\s*(?:\.\s*{method}|\[\s*['\"]{method}['\"]\s*\])\s*\(", "document", method)
+             rf"\bdocument\s*(?:\.\s*{method}|\[\s*{QUOTE}{method}{QUOTE}\s*\])\s*\(", "document", method)
         for method in ("write", "writeln")
     ]
     for name in _HTML_PROPS:
         rules.append(rule(f"Element.{name}", "dom_write", "html",
-                          rf"(?:\.\s*{name}\b|\[\s*['\"]{name}['\"]\s*\]){_ASSIGN}", name))
+                          rf"(?:\.\s*{name}\b|\[\s*{QUOTE}{name}{QUOTE}\s*\]){_ASSIGN}", name))
+        # A build-compiled Vue or JSX template emits a raw-HTML write as a vnode
+        # prop key, never as an assignment, so `Vue.v-html` below (which needs the
+        # literal `v-html=` of a runtime-compiled template) sees nothing at all in
+        # a bundler-built app. This is the same write, one compile step later.
+        rules.append(rule(f"CompiledVNode.{name}", "framework_raw_html", "html",
+                          object_key(name), name))
     rules.extend([
-        rule("Element.insertAdjacentHTML", "dom_write", "html", r"(?:\.\s*insertAdjacentHTML|\[\s*['\"]insertAdjacentHTML['\"]\s*\])\s*\(", "insertAdjacentHTML"),
-        rule("Document.execCommand(insertHTML)", "html_parse", "html", r"\bdocument\s*\.\s*execCommand\s*\(\s*['\"]insertHTML['\"]\s*,", "document", "execCommand", "insertHTML"),
-        rule("DOMParser.parseFromString(text/html)", "html_parse", "candidate", r"\.\s*parseFromString\s*\(\s*[^,)]{1,160},\s*['\"]text/html['\"]", "parseFromString", "text/html"),
+        rule("CompiledVNode.srcdoc", "iframe_srcdoc", "html", object_key("srcdoc"), "srcdoc"),
+        rule("Element.insertAdjacentHTML", "dom_write", "html", rf"(?:\.\s*insertAdjacentHTML|\[\s*{QUOTE}insertAdjacentHTML{QUOTE}\s*\])\s*\(", "insertAdjacentHTML"),
+        rule("Document.execCommand(insertHTML)", "html_parse", "html", rf"\bdocument\s*\.\s*execCommand\s*\(\s*{QUOTE}insertHTML{QUOTE}\s*,", "document", "execCommand", "insertHTML"),
+        rule("DOMParser.parseFromString(text/html)", "html_parse", "candidate", rf"\.\s*parseFromString\s*\(\s*[^,)]{{1,160}},\s*{QUOTE}text/html{QUOTE}", "parseFromString", "text/html"),
         rule("Document.parseHTMLUnsafe", "html_parse", "candidate", r"\b(?:document|Document)\s*\.\s*parseHTMLUnsafe\s*\(", "parseHTMLUnsafe"),
         rule("Element.setHTMLUnsafe", "html_parse", "html", r"\.\s*setHTMLUnsafe\s*\(", "setHTMLUnsafe"),
         rule("Range.createContextualFragment", "html_parse", "candidate", r"\.\s*createContextualFragment\s*\(", "createContextualFragment"),
         rule("fbjs.createNodesFromMarkup", "html_parse", "candidate", r"\bcreateNodesFromMarkup\s*\(\s*(?=[^\s'\"`)])", "createNodesFromMarkup"),
         rule("HTMLIFrameElement.srcdoc", "iframe_srcdoc", "html", rf"\.\s*srcdoc\b{_ASSIGN}", "srcdoc"),
-        rule("HTMLIFrameElement.setAttribute(srcdoc)", "iframe_srcdoc", "html", r"\.\s*setAttribute\s*\(\s*['\"]srcdoc['\"]\s*,", "setAttribute", "srcdoc"),
+        rule("HTMLIFrameElement.setAttribute(srcdoc)", "iframe_srcdoc", "html", rf"\.\s*setAttribute\s*\(\s*{QUOTE}srcdoc{QUOTE}\s*,", "setAttribute", "srcdoc"),
     ])
-    frame = r"(?:\b(?:iframe|frame)\b|\bdocument\s*\.\s*querySelector\s*\(\s*['\"]iframe['\"]\s*\))"
+    frame = rf"(?:\b(?:iframe|frame)\b|\bdocument\s*\.\s*querySelector\s*\(\s*{QUOTE}iframe{QUOTE}\s*\))"
     for name in ("nodeValue", "value", "textContent"):
         rules.append(rule(f"HTMLIFrameElement.attributes.srcdoc.{name}", "iframe_srcdoc", "html",
-                          rf"{frame}\s*\.\s*attributes\s*(?:\.\s*srcdoc|\[\s*['\"]srcdoc['\"]\s*\])\s*\.\s*{name}{_ASSIGN}",
+                          rf"{frame}\s*\.\s*attributes\s*(?:\.\s*srcdoc|\[\s*{QUOTE}srcdoc{QUOTE}\s*\])\s*\.\s*{name}{_ASSIGN}",
                           "attributes", "srcdoc", name))
     for event in _EVENT_NAMES:
         rules.append(rule(f"Element.on{event}", "event_handler", "candidate",
-                          rf"(?:\.\s*on{event}\b|\[\s*['\"]on{event}['\"]\s*\]){_ASSIGN}", f"on{event}"))
+                          rf"(?:\.\s*on{event}\b|\[\s*{QUOTE}on{event}{QUOTE}\s*\]){_ASSIGN}", f"on{event}"))
         rules.append(rule(f"Element.setAttribute(on{event})", "event_handler", "candidate",
-                          rf"\.\s*setAttribute(?:NS)?\s*\(\s*['\"]on{event}['\"]\s*,", "setAttribute", f"on{event}"))
+                          rf"\.\s*setAttribute(?:NS)?\s*\(\s*{QUOTE}on{event}{QUOTE}\s*,", "setAttribute", f"on{event}"))
     for name in _SCRIPT_PROPS:
         tier = "url" if name == "src" else "code"
         rules.append(rule(f"HTMLScriptElement.{name}", "script_content", tier,
-                          rf"\b(?:script|scriptElement|scriptTag)\s*(?:\.\s*{name}\b|\[\s*['\"]{name}['\"]\s*\]){_ASSIGN}", name))
+                          rf"\b(?:script|scriptElement|scriptTag)\s*(?:\.\s*{name}\b|\[\s*{QUOTE}{name}{QUOTE}\s*\]){_ASSIGN}", name))
     rules.extend([
         rule("eval", "eval", "code", r"(?<![\w$.])eval\s*\(", "eval"),
         rule("window.eval", "eval", "code", r"\b(?:window|globalThis|self)\s*\.\s*eval\s*\(", "eval"),
@@ -95,10 +107,10 @@ def _sites() -> tuple[SiteRule, ...]:
         rule("import(dynamic)", "script_import", "url", r"(?<![\w$.])import\s*\(\s*(?!['\"`])", "import"),
         rule("Worker(url)", "script_import", "url", r"\bnew\s+Worker\s*\(\s*(?!['\"`])[^\s)]", "Worker"),
         rule("jQuery.getScript", "script_import", "url", r"(?:\bjQuery|(?<![\w$])\$)\s*\.\s*getScript\s*\(", "getScript"),
-        rule("jQuery.ajax(script)", "script_import_candidate", "candidate", r"(?:\bjQuery|(?<![\w$])\$)\s*\.\s*ajax\s*\(\s*\{[^}]{0,200}\bdataType\s*:\s*['\"]script['\"]", "ajax", "dataType", "script"),
+        rule("jQuery.ajax(script)", "script_import_candidate", "candidate", r"(?:\bjQuery|(?<![\w$])\$)\s*\.\s*ajax\s*\(\s*\{[^}]{0,200}\bdataType\s*:\s*" + QUOTE + "script" + QUOTE, "ajax", "dataType", "script"),
         rule("window.open", "navigation", "url", r"\bwindow\s*\.\s*open\s*\(", "window", "open"),
         rule("Navigation.navigate", "navigation", "url", r"\bnavigation\s*\.\s*navigate\s*\(", "navigation", "navigate"),
-        rule("Location.href", "navigation", "url", rf"\b(?:location|window\.location|document\.location)\s*(?:\.\s*href|\[\s*['\"]href['\"]\s*\]){_ASSIGN}", "location", "href"),
+        rule("Location.href", "navigation", "url", rf"\b(?:location|window\.location|document\.location)\s*(?:\.\s*href|\[\s*{QUOTE}href{QUOTE}\s*\]){_ASSIGN}", "location", "href"),
         rule("HTMLObjectElement.data", "url_attribute", "url", rf"\b(?:object|objectElement)\s*\.\s*data{_ASSIGN}", "data"),
         rule("jQuery.parseHTML", "jquery_parse", "candidate", r"(?:\bjQuery|(?<![\w$])\$)\s*\.\s*parseHTML\s*\(", "parseHTML"),
         rule("jQuery.constructor(candidate)", "jquery_selector_candidate", "candidate",
@@ -116,7 +128,7 @@ def _sites() -> tuple[SiteRule, ...]:
         rule("Alpine.x-html", "framework_raw_html", "html", r"\bx-html\s*=", "x-html"),
         rule("Svelte.@html", "framework_raw_html", "html", r"\{@html\s+", "@html"),
         rule("Astro.set:html", "framework_raw_html", "html", r"\bset:html\s*=", "set:html"),
-        rule("Angular.Renderer2.setProperty(innerHTML)", "framework_raw_html", "html", r"\b(?:renderer|renderer2)\.setProperty\s*\(\s*[^,()]{1,100},\s*['\"]innerHTML['\"]\s*,", "setProperty", "innerHTML"),
+        rule("Angular.Renderer2.setProperty(innerHTML)", "framework_raw_html", "html", rf"\b(?:renderer|renderer2)\.setProperty\s*\(\s*[^,()]{{1,100}},\s*{QUOTE}innerHTML{QUOTE}\s*,", "setProperty", "innerHTML"),
         rule("AngularJS.$sce.trustAsHtml", "framework_trust_bypass", "candidate", r"\$sce\s*\.\s*trustAsHtml\s*\(", "$sce", "trustAsHtml"),
         rule("Object.assign(innerHTML,candidate)", "dom_write", "candidate", r"\bObject\.assign\s*\(\s*(?:el|element|node|iframe|script|document\.querySelector\([^)]{1,80}\))\s*,\s*\{\s*innerHTML\s*:\s*", "Object.assign", "innerHTML"),
         rule("Object.assign(location,href)", "navigation", "url", r"\bObject\.assign\s*\(\s*(?:window\s*\.\s*)?location\s*,\s*\{\s*href\s*:\s*", "Object.assign", "location", "href"),
@@ -127,7 +139,7 @@ def _sites() -> tuple[SiteRule, ...]:
                           rf"\b(?:window\.)?location\s*\.\s*{method}\s*\(", "location", method))
     for name in ("href", "src", "action", "formaction"):
         rules.append(rule(f"Element.setAttribute({name})", "url_attribute", "url",
-                          rf"\.\s*setAttribute\s*\(\s*['\"]{name}['\"]\s*,", "setAttribute", name))
+                          rf"\.\s*setAttribute\s*\(\s*{QUOTE}{name}{QUOTE}\s*,", "setAttribute", name))
     for signature, receiver, prop in (
         ("HTMLAnchorElement.href", "(?:anchor|a)", "href"),
         ("HTMLIFrameElement.src", "(?:iframe|frame)", "src"),
@@ -136,17 +148,17 @@ def _sites() -> tuple[SiteRule, ...]:
         ("HTMLEmbedElement.src", "embed", "src"),
     ):
         rules.append(rule(signature, "url_attribute", "url",
-                          rf"\b{receiver}\s*(?:\.\s*{prop}\b|\[\s*['\"]{prop}['\"]\s*\]){_ASSIGN}", prop))
+                          rf"\b{receiver}\s*(?:\.\s*{prop}\b|\[\s*{QUOTE}{prop}{QUOTE}\s*\]){_ASSIGN}", prop))
     for name in _JQ_HTML_METHODS:
         rules.append(rule(f"jQuery.{name}", "jquery_html", "html",
                           _JQ + rf"{name}{_ARG}", name))
     for name in _HTML_PROPS:
         rules.append(rule(f"jQuery.prop({name})", "jquery_html_property", "html",
-                          _JQ + rf"prop\s*\(\s*['\"]{name}['\"]\s*,", "prop", name))
+                          _JQ + rf"prop\s*\(\s*{QUOTE}{name}{QUOTE}\s*,", "prop", name))
     rules.extend([
-        rule("HTMLIFrameElement[srcdoc]", "iframe_srcdoc", "html", rf"(?:\b(?:iframe|frame)\b|\bdocument\s*\.\s*querySelector\s*\(\s*['\"]iframe['\"]\s*\))\s*\[\s*['\"]srcdoc['\"]\s*\]{_ASSIGN}", "srcdoc"),
-        rule("Window[location][href]", "navigation", "url", rf"\bwindow\s*\[\s*['\"]location['\"]\s*\]\s*\[\s*['\"]href['\"]\s*\]{_ASSIGN}", "window", "location", "href"),
-        rule("Element.setAttributeNS(xlink:href)", "url_attribute", "url", r"\.\s*setAttributeNS\s*\(\s*[^,)]{1,100},\s*['\"]xlink:href['\"]\s*,", "setAttributeNS", "xlink:href"),
+        rule("HTMLIFrameElement[srcdoc]", "iframe_srcdoc", "html", rf"(?:\b(?:iframe|frame)\b|\bdocument\s*\.\s*querySelector\s*\(\s*{QUOTE}iframe{QUOTE}\s*\))\s*\[\s*{QUOTE}srcdoc{QUOTE}\s*\]{_ASSIGN}", "srcdoc"),
+        rule("Window[location][href]", "navigation", "url", rf"\bwindow\s*\[\s*{QUOTE}location{QUOTE}\s*\]\s*\[\s*{QUOTE}href{QUOTE}\s*\]{_ASSIGN}", "window", "location", "href"),
+        rule("Element.setAttributeNS(xlink:href)", "url_attribute", "url", rf"\.\s*setAttributeNS\s*\(\s*[^,)]{{1,100}},\s*{QUOTE}xlink:href{QUOTE}\s*,", "setAttributeNS", "xlink:href"),
         rule("Handlebars.SafeString", "framework_trust_bypass", "candidate", r"\b(?:new\s+)?Handlebars\s*\.\s*SafeString\s*\(", "Handlebars", "SafeString"),
         rule("TrustedTypes.createPolicy", "trusted_types_policy_candidate", "candidate", r"\btrustedTypes\s*\.\s*createPolicy\s*\(", "trustedTypes", "createPolicy"),
         rule("TrustedTypes.createHTML", "trusted_types_policy_candidate", "candidate", r"\.\s*createHTML\s*\(", "createHTML"),
@@ -158,16 +170,117 @@ def _sites() -> tuple[SiteRule, ...]:
     for name in ("href", "src", "action", "formaction", "onerror", "onload"):
         for method in ("attr", "prop"):
             rules.append(rule(f"jQuery.{method}({name})", "jquery_attribute", "url" if not name.startswith("on") else "candidate",
-                              _JQ + rf"{method}\s*\(\s*['\"]{name}['\"]\s*,", method, name))
+                              _JQ + rf"{method}\s*\(\s*{QUOTE}{name}{QUOTE}\s*,", method, name))
     for event in _EVENT_NAMES:
         rules.append(rule(f"Element.setAttributeNS(on{event})", "event_handler", "candidate",
-                          rf"\.\s*setAttributeNS\s*\(\s*[^,)]{{1,100}},\s*['\"]on{event}['\"]\s*,", "setAttributeNS", f"on{event}"))
+                          rf"\.\s*setAttributeNS\s*\(\s*[^,)]{{1,100}},\s*{QUOTE}on{event}{QUOTE}\s*,", "setAttributeNS", f"on{event}"))
     return tuple(rules)
 
 
 SITE_RULES = _sites()
-_SCRIPT_CREATE = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*document\s*\.\s*createElement\s*\(\s*['\"]script['\"]\s*\)\s*;")
+_SCRIPT_CREATE = re.compile(rf"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*document\s*\.\s*createElement\s*\(\s*{QUOTE}script{QUOTE}\s*\)\s*;")
 _RAW_INTERPOLATION_HEAD = re.compile(r"\+\s*\(\s*null\s*!=\s*\(\s*([A-Za-z_$][\w$]*)\s*=")
+
+DEFAULT_SINK_MAX_HITS = 200
+DEFAULT_SINK_PER_RULE = 8
+# Retained pointers are spread across text regions this wide. The default equals
+# js_analyzer's default chunk size, because one region is what one review packet
+# prints: a vendor library repeating a write early in a bundle must not consume
+# the whole per-rule budget and leave later chunks reading as clean.
+DEFAULT_SINK_REGION = 60_000
+# Candidates held per rule before selection. Bounds memory and CPU while still
+# letting the scan reach the end of a large bundle instead of stopping at the
+# first few matches.
+_CANDIDATES_PER_RULE = 512
+# Folded into a dedupe key with the match itself: enough of the value being
+# written to tell an application write from a vendor one.
+_DEDUPE_TAIL = 64
+_DEDUPE_TOKEN = re.compile(
+    rf"({QUOTE})(?:\\.|(?!\1)[\s\S])*?\1"  # string literal, however delimited
+    r"|[A-Za-z_$][\w$]*"                   # identifier or keyword
+    r"|\d[\w.]*"                           # numeric literal
+    r"|\s+"                                # layout
+)
+
+
+def _fold_token(match: re.Match[str]) -> str:
+    token = match.group(0)
+    if token[0] in "'\"`":
+        return "S"
+    if token[0].isspace():
+        return ""
+    if token[0].isdigit():
+        return "N"
+    return "I"
+
+
+def _dedupe_key(text: str, start: int, end: int) -> str:
+    """Normalize a site and the value it writes so repeats of one shape collapse.
+
+    Identifier, string and number *names* are folded away and the window is cut
+    at the end of the written expression, because minified code puts the next
+    statements inside any fixed-width window and that would make every repeat
+    look unique. So a vendor library's `a.nextButton.innerHTML=x` and
+    `a.prevButton.innerHTML=y` share one key (`.I=I`), while
+    `o.value.innerHTML=Array.isArray(e)?e.join(", "):""` keeps its own.
+
+    Folding runs first, which is what makes the cut safe: a literal has already
+    become ``S``, so no punctuation inside a string is read as structure.
+    """
+    folded = _DEDUPE_TOKEN.sub(_fold_token, text[start:min(len(text), end + _DEDUPE_TAIL)])
+    depth = 0
+    for index, char in enumerate(folded):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            if depth == 0:
+                return folded[:index]
+            depth -= 1
+        elif depth == 0 and char in ",;":
+            return folded[:index]
+    return folded
+
+
+def _select_sites(text: str, candidates: list[dict], per_rule: int,
+                  region_size: int) -> tuple[list[dict], bool]:
+    """Choose which of one rule's hits to keep, in file order.
+
+    Within budget nothing is dropped, because there is no budget to allocate.
+    Over budget, near-identical sites inside one region collapse to a single
+    slot and the surviving slots go round-robin across regions: taking the
+    first N in file order instead lets one chatty vendor region consume the
+    whole budget and leave every later chunk reporting zero pointers.
+    """
+    if len(candidates) <= per_rule:
+        return candidates, False
+    by_region: dict[int, list[dict]] = {}
+    folded: set[tuple[int, str]] = set()
+    for hit in candidates:
+        region = hit["start"] // region_size
+        key = (region, _dedupe_key(text, hit["start"], hit["end"]))
+        if key in folded:
+            continue
+        folded.add(key)
+        by_region.setdefault(region, []).append(hit)
+    regions = sorted(by_region)
+    retained: list[dict] = []
+    depth = 0
+    while len(retained) < per_rule:
+        progressed = False
+        for region in regions:
+            bucket = by_region[region]
+            if depth >= len(bucket):
+                continue
+            retained.append(bucket[depth])
+            progressed = True
+            if len(retained) == per_rule:
+                break
+        if not progressed:
+            break
+        depth += 1
+    retained.sort(key=lambda hit: hit["start"])
+    return retained, True
+
 
 def _js_code_chars(text: str, start: int, limit: int):
     """Yield code positions, skipping quoted strings and JS comments conservatively."""
@@ -314,7 +427,7 @@ def _compiled_raw_interpolations(text: str, per_rule: int) -> tuple[list[dict], 
         expression = text[start + head.end():assignment_close]
         if "invokePartial" in expression or ".call(" in expression:
             continue
-        suffix = re.match(r"\s*\?\s*" + re.escape(alias) + r"\s*:\s*(['\"])\1\s*\)", text[assignment_close + 1:assignment_close + 40])
+        suffix = re.match(r"\s*\?\s*" + re.escape(alias) + rf"\s*:\s*({QUOTE})\1\s*\)", text[assignment_close + 1:assignment_close + 40])
         if not suffix:
             continue
         end = assignment_close + 1 + suffix.end()
@@ -335,9 +448,17 @@ def _compiled_raw_interpolations(text: str, per_rule: int) -> tuple[list[dict], 
     return hits, False
 
 
-def scan_sink_sites(text: str, *, max_hits: int = 200, per_rule: int = 8) -> dict:
-    """Find bounded site offsets in one artifact. Offsets are Unicode character indices."""
-    if max_hits < 1 or per_rule < 1:
+def scan_sink_sites(text: str, *, max_hits: int = DEFAULT_SINK_MAX_HITS,
+                    per_rule: int = DEFAULT_SINK_PER_RULE,
+                    region_size: int = DEFAULT_SINK_REGION) -> dict:
+    """Find bounded site offsets in one artifact. Offsets are Unicode character indices.
+
+    ``per_rule`` retained hits are chosen by folding near-identical sites inside
+    one ``region_size`` region and then spreading the rest across regions, so a
+    pointer survives in every region that has one rather than only the first.
+    ``truncated`` stays true whenever any site the scan found was left out.
+    """
+    if max_hits < 1 or per_rule < 1 or region_size < 1:
         raise ValueError("sink-site limits must be positive")
     hits: list[dict] = []
     truncated = False
@@ -350,7 +471,8 @@ def scan_sink_sites(text: str, *, max_hits: int = 200, per_rule: int = 8) -> dic
             if not all(needle in text for needle in item.needles):
                 continue
             anchors = (max(item.needles, key=len),)
-        seen: set[tuple[int, int]] = set()
+        candidates: list[dict] = []
+        spans: set[tuple[int, int]] = set()
         windows = 0
         for anchor in anchors:
             position = 0
@@ -363,19 +485,21 @@ def scan_sink_sites(text: str, *, max_hits: int = 200, per_rule: int = 8) -> dic
                 fragment = text[begin:min(len(text), position + 400)]
                 for match in item.pattern.finditer(fragment):
                     start, end = begin + match.start(), begin + match.end()
-                    if not (start <= position < end) or (start, end) in seen:
+                    if not (start <= position < end) or (start, end) in spans:
                         continue
-                    seen.add((start, end))
-                    hits.append({"signature": item.signature, "family": item.family, "tier": item.tier,
-                                 "start": start, "end": end})
-                if len(seen) > per_rule:
+                    spans.add((start, end))
+                    candidates.append({"signature": item.signature, "family": item.family, "tier": item.tier,
+                                       "start": start, "end": end})
+                if len(candidates) >= _CANDIDATES_PER_RULE:
                     truncated = True
                     break
                 position += len(anchor)
-            if windows > 10_000 or len(seen) > per_rule:
+            if windows > 10_000 or len(candidates) >= _CANDIDATES_PER_RULE:
                 break
-        if len(seen) > per_rule:
-            del hits[-(len(seen) - per_rule):]
+        candidates.sort(key=lambda hit: hit["start"])
+        retained, capped = _select_sites(text, candidates, per_rule, region_size)
+        truncated = truncated or capped
+        hits.extend(retained)
     raw_sites, raw_truncated = _compiled_raw_interpolations(text, per_rule)
     hits.extend(raw_sites)
     truncated |= raw_truncated

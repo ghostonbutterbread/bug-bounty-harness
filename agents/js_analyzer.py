@@ -36,11 +36,15 @@ from typing import Iterable, Iterator
 
 if __package__:
     from .artifact_root import preflight_artifact_paths, resolve_artifact_root
-    from .xss_sink_sites import scan_sink_sites
+    from .js_literal_forms import NOT_QUOTE, QUOTE, object_key
+    from .xss_sink_sites import (
+        DEFAULT_SINK_MAX_HITS, DEFAULT_SINK_PER_RULE, DEFAULT_SINK_REGION, scan_sink_sites)
     from .xss_source_sites import scan_source_sites
 else:
     from artifact_root import preflight_artifact_paths, resolve_artifact_root
-    from xss_sink_sites import scan_sink_sites
+    from js_literal_forms import NOT_QUOTE, QUOTE, object_key
+    from xss_sink_sites import (
+        DEFAULT_SINK_MAX_HITS, DEFAULT_SINK_PER_RULE, DEFAULT_SINK_REGION, scan_sink_sites)
     from xss_source_sites import scan_source_sites
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG_PATHS = (
@@ -49,34 +53,34 @@ DEFAULT_CONFIG_PATHS = (
 )
 
 URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
-PATH_RE = re.compile(r"['\"](?P<path>/(?:api|v\d|graphql|gql|rest|backend|auth|oauth|login|admin|user|account|billing|checkout)[^'\"<>\s]{0,180})['\"]", re.IGNORECASE)
+PATH_RE = re.compile(rf"{QUOTE}(?P<path>/(?:api|v\d|graphql|gql|rest|backend|auth|oauth|login|admin|user|account|billing|checkout)[^'\"`<>\s]{{0,180}}){QUOTE}", re.IGNORECASE)
 PARAM_RE = re.compile(r"[?&]([A-Za-z0-9_.:-]{2,80})=")
 SOURCE_MAP_RE = re.compile(r"[@#]\s*sourceMappingURL=(?P<url>\S+)")
-IMPORT_RE = re.compile(r"\bimport\s*(?:\(|[^;\n]+from\s*)['\"]([^'\"]+)['\"]")
+IMPORT_RE = re.compile(rf"\bimport\s*(?:\(|[^;\n]+from\s*){QUOTE}({NOT_QUOTE}+){QUOTE}")
 SECRET_HINT_RE = re.compile(r"\b(api[_-]?key|secret|token|bearer|authorization|password|client[_-]?secret|private[_-]?key)\b", re.IGNORECASE)
 PARAM_NAME_RE = re.compile(
     # Anchor at a token boundary. The greedy prefix class also matches base64, so an
     # unanchored start backtracks catastrophically inside inline data: source maps
     # (one 157KB run turned a 0.15s scan into 26+ minutes of CPU).
     r"(?<![A-Za-z0-9_.:-])"
-    r"['\"]?([A-Za-z0-9_.:-]*(?:"
+    rf"{QUOTE}?([A-Za-z0-9_.:-]*(?:"
     r"id|uuid|slug|token|csrf|state|nonce|redirect|return|next|url|uri|callback|"
     r"role|admin|permission|scope|tenant|team|org|workspace|project|design|owner|"
     r"invoice|coupon|plan|subscription|entitlement|price|billing|checkout|"
     r"file|path|template|webhook|import|export|upload|download|preview"
-    r")[A-Za-z0-9_.:-]*)['\"]?\s*[:=]",
+    rf")[A-Za-z0-9_.:-]*){QUOTE}?\s*[:=]",
     re.IGNORECASE,
 )
 OUTBOUND_FIELD_RE = re.compile(
     r"\b(?:formData|fd|searchParams|queryParams|urlParams|urlSearchParams|usp|qs|sp)"
-    r"\s*\.\s*(?:append|set)\s*\(\s*['\"]([A-Za-z0-9_.\-\[\]]{1,64})['\"]\s*,"
+    rf"\s*\.\s*(?:append|set)\s*\(\s*{QUOTE}([A-Za-z0-9_.\-\[\]]{{1,64}}){QUOTE}\s*,"
 )
 GRAPHQL_RE = re.compile(r"\b(?:query|mutation|subscription)\s+([A-Za-z_][A-Za-z0-9_]*)")
-ROUTE_RE = re.compile(r"\b(?:path|route|url|href|to)\s*[:=]\s*['\"]([^'\"]{2,180})['\"]", re.IGNORECASE)
+ROUTE_RE = re.compile(rf"\b(?:path|route|url|href|to)\s*[:=]\s*{QUOTE}({NOT_QUOTE}{{2,180}}){QUOTE}", re.IGNORECASE)
 PATH_PARAM_RE = re.compile(r":([A-Za-z_][A-Za-z0-9_]*)")
 HIDDEN_STATE_RE = re.compile(
     r"(?:\b(?:"
-    r"hidden|type\s*[:=]\s*['\"]hidden|data-[A-Za-z0-9_-]+|dataset|"
+    rf"hidden|type\s*[:=]\s*{QUOTE}hidden|data-[A-Za-z0-9_-]+|dataset|"
     r"__NEXT_DATA__|__APOLLO_STATE__|__INITIAL_STATE__|__PRELOADED_STATE__|"
     r"bootstrap|hydration|hydrate|initialData|initialState|"
     r"document\.getElementById"
@@ -119,29 +123,31 @@ _JQUERY_CHAIN = (
 SINK_KEYWORDS = {
     "dom_write": re.compile(
         r"(?:\.\s*(?:innerHTML|outerHTML)\s*(?:\+=|=(?!=|>))|"
-        r"\[\s*['\"](?:innerHTML|outerHTML)['\"]\s*\]\s*(?:\+=|=(?!=|>))|"
+        rf"\[\s*{QUOTE}(?:innerHTML|outerHTML){QUOTE}\s*\]\s*(?:\+=|=(?!=|>))|"
         r"\.\s*insertAdjacentHTML\s*\(|"
-        r"\[\s*['\"]insertAdjacentHTML['\"]\s*\]\s*\(|"
+        rf"\[\s*{QUOTE}insertAdjacentHTML{QUOTE}\s*\]\s*\(|"
         r"\bdocument\s*\.\s*(?:write|writeln)\s*\(|"
-        r"\bdocument\s*\[\s*['\"](?:write|writeln)['\"]\s*\]\s*\()"
+        rf"\bdocument\s*\[\s*{QUOTE}(?:write|writeln){QUOTE}\s*\]\s*\()"
     ),
     "html_parse": re.compile(
         r"\b(?:DOMParser\s*\(\s*\)\s*\.|[\w$]+\s*\.)parseFromString\s*\(|"
         r"\b(?:document|Document)\.parseHTMLUnsafe\s*\(|"
         r"\.\s*(?:createContextualFragment|setHTMLUnsafe)\s*\(|"
-        r"\.\s*execCommand\s*\(\s*['\"]insertHTML['\"]|"
+        rf"\.\s*execCommand\s*\(\s*{QUOTE}insertHTML{QUOTE}|"
         r"\bcreateNodesFromMarkup\s*\(\s*(?=[^\s'\"`)])"
     ),
     "iframe_srcdoc": re.compile(
-        r"\.\s*srcdoc\s*=(?!=|>)|\[\s*['\"]srcdoc['\"]\s*\]\s*=(?!=|>)|"
-        r"\.\s*setAttribute\s*\(\s*['\"]srcdoc['\"]|"
-        r"\b(?:iframe|frame)\s*\.\s*attributes\s*(?:\.\s*srcdoc|\[\s*['\"]srcdoc['\"]\s*\])"
+        rf"\.\s*srcdoc\s*=(?!=|>)|\[\s*{QUOTE}srcdoc{QUOTE}\s*\]\s*=(?!=|>)|"
+        rf"\.\s*setAttribute\s*\(\s*{QUOTE}srcdoc{QUOTE}|"
+        # Build-compiled vnode props carry srcdoc as an object key, never an assignment.
+        rf"{object_key('srcdoc')}|"
+        rf"\b(?:iframe|frame)\s*\.\s*attributes\s*(?:\.\s*srcdoc|\[\s*{QUOTE}srcdoc{QUOTE}\s*\])"
         r"\s*\.\s*(?:nodeValue|value|textContent)\s*=(?!=|>)"
     ),
     "event_handler": re.compile(
         rf"\.\s*on{_DOM_EVENT_NAME}\s*=(?!=|>)|"
-        rf"\.\s*setAttribute\s*\(\s*['\"]on{_DOM_EVENT_NAME}['\"]|"
-        rf"\.\s*setAttributeNS\s*\(\s*[^,]{{0,120}},\s*['\"]on{_DOM_EVENT_NAME}['\"]",
+        rf"\.\s*setAttribute\s*\(\s*{QUOTE}on{_DOM_EVENT_NAME}{QUOTE}|"
+        rf"\.\s*setAttributeNS\s*\(\s*[^,]{{0,120}},\s*{QUOTE}on{_DOM_EVENT_NAME}{QUOTE}",
         re.I,
     ),
     "event_handler_candidate": re.compile(
@@ -155,7 +161,7 @@ SINK_KEYWORDS = {
         r"insertAfter|insertBefore|appendTo|prependTo|wrap|wrapAll|wrapInner|add)\s*\(\s*(?=[^\s)])"
     ),
     "jquery_html_property": re.compile(
-        _JQUERY_CHAIN + r"prop\s*\(\s*['\"](?:innerHTML|outerHTML)['\"]\s*,",
+        _JQUERY_CHAIN + rf"prop\s*\(\s*{QUOTE}(?:innerHTML|outerHTML){QUOTE}\s*,",
         re.I,
     ),
     "jquery_parse": re.compile(r"(?:\bjQuery|\$)\.parseHTML\s*\("),
@@ -173,17 +179,19 @@ SINK_KEYWORDS = {
     "jquery_legacy_candidate": re.compile(r"(?:\$|\bjQuery)\s*\([^)]{0,120}\)\s*\.\s*(?:animate|has|constructor|init|index)\s*\("),
     "jquery_attribute": re.compile(
         _JQUERY_CHAIN
-        + r"(?:attr|prop)\s*\(\s*['\"](?:href|src|action|formaction|on[a-z]+)['\"]\s*,",
+        + rf"(?:attr|prop)\s*\(\s*{QUOTE}(?:href|src|action|formaction|on[a-z]+){QUOTE}\s*,",
         re.I,
     ),
     "framework_raw_html": re.compile(
         r"\bdangerouslySetInnerHTML\b|\b(?:v-html|ng-bind-html|x-html|set:html)\s*=|"
         r"\[innerHTML\]\s*=|\binnerHTML\s*=\s*\{|\{@html\s+|\bunsafe(?:HTML|SVG)\s*\(|"
-        r"\b(?:renderer|renderer2)\s*\.\s*setProperty\s*\(\s*[^,()]{1,100},\s*['\"](?:innerHTML|outerHTML)['\"]\s*,"
+        rf"\b(?:renderer|renderer2)\s*\.\s*setProperty\s*\(\s*[^,()]{{1,100}},\s*{QUOTE}(?:innerHTML|outerHTML){QUOTE}\s*,|"
+        # Build-compiled Vue/JSX emit the raw-HTML property as a vnode prop key.
+        + object_key("innerHTML|outerHTML")
     ),
     "framework_template_candidate": re.compile(
         r"\b(?:Vue\s*\.\s*(?:createApp|component)|new\s+Vue)\s*\(\s*"
-        r"(?:['\"][^'\"]{1,80}['\"]\s*,\s*)?\{[^}]{0,300}\btemplate\s*:\s*"
+        + rf"(?:{QUOTE}{NOT_QUOTE}{{1,80}}{QUOTE}\s*,\s*)?\{{[^}}]{{0,300}}\btemplate\s*:\s*"
         + _VUE_TEMPLATE_PREFIX + _VUE_DYNAMIC_TEMPLATE_VALUE + r"|"
         + r"\bVue\s*\.\s*compile\s*\(\s*"
         + _VUE_TEMPLATE_PREFIX + _VUE_DYNAMIC_TEMPLATE_VALUE
@@ -195,34 +203,34 @@ SINK_KEYWORDS = {
         r"\b(?:new\s+)?Handlebars\.SafeString\s*\("
     ),
     "trusted_types_policy_candidate": re.compile(r"\btrustedTypes\.createPolicy\s*\(|\.\s*createHTML\s*\("),
-    "script_create": re.compile(r"\.\s*createElement\s*\(\s*['\"]script['\"]"),
+    "script_create": re.compile(rf"\.\s*createElement\s*\(\s*{QUOTE}script{QUOTE}"),
     "script_content": re.compile(
         r"\b(?:script|scriptElement|scriptTag)\s*(?:\.\s*(?:text|textContent|innerText|innerHTML|src)|"
-        r"\[\s*['\"](?:text|textContent|innerText|innerHTML|src)['\"]\s*\])\s*=(?!=|>)"
+        rf"\[\s*{QUOTE}(?:text|textContent|innerText|innerHTML|src){QUOTE}\s*\])\s*=(?!=|>)"
     ),
     "script_import": re.compile(
         r"\bimportScripts\s*\(|\bimport\s*\(\s*(?!['\"`])|"
         r"(?:\bjQuery|(?<![\w$])\$)\s*\.\s*getScript\s*\("
     ),
     "script_import_candidate": re.compile(
-        r"(?:\bjQuery|(?<![\w$])\$)\s*\.\s*ajax\s*\(\s*\{[^}]{0,300}\bdataType\s*:\s*['\"]script['\"]"
+        r"(?:\bjQuery|(?<![\w$])\$)\s*\.\s*ajax\s*\(\s*\{[^}]{0,300}\bdataType\s*:\s*" + QUOTE + "script" + QUOTE
     ),
     "script_alias_candidate": re.compile(
-        r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*document\s*\.\s*createElement\s*\(\s*['\"]script['\"]\s*\)\s*;"
+        rf"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*document\s*\.\s*createElement\s*\(\s*{QUOTE}script{QUOTE}\s*\)\s*;"
         r"[\s\S]{0,300}?(?<![\w$])\1(?![\w$])\s*\.\s*(?:(?:text|textContent|innerText|innerHTML)\s*=(?!=|>)|(?:append|appendChild)\s*\()"
     ),
     "url_attribute": re.compile(
         r"\.\s*(?:href|src|action|formAction)\s*=(?!=|>)|"
         r"\b(?:object|objectElement)\s*\.\s*(?:data|codeBase)\s*=(?!=|>)|"
-        r"\.\s*setAttribute\s*\(\s*['\"](?:href|src|action|formaction|xlink:href|data)['\"]|"
-        r"\.\s*setAttributeNS\s*\(\s*[^,]{0,120},\s*['\"](?:href|src|action|formaction|xlink:href|data)['\"]",
+        rf"\.\s*setAttribute\s*\(\s*{QUOTE}(?:href|src|action|formaction|xlink:href|data){QUOTE}|"
+        rf"\.\s*setAttributeNS\s*\(\s*[^,]{{0,120}},\s*{QUOTE}(?:href|src|action|formaction|xlink:href|data){QUOTE}",
         re.I,
     ),
     "navigation": re.compile(
         r"\b(?:(?:window|document)\.)?location\s*(?:\.\s*(?:href\s*=(?!=|>)|(?:assign|replace)\s*\()|=(?!=|>))|"
-        r"\b(?:(?:window|document)\.)?location\s*\[\s*['\"]href['\"]\s*\]\s*=(?!=|>)|"
-        r"\b(?:window|document)\s*\[\s*['\"]location['\"]\s*\]"
-        r"\s*(?:\[\s*['\"]href['\"]\s*\]\s*)?=(?!=|>)|"
+        rf"\b(?:(?:window|document)\.)?location\s*\[\s*{QUOTE}href{QUOTE}\s*\]\s*=(?!=|>)|"
+        rf"\b(?:window|document)\s*\[\s*{QUOTE}location{QUOTE}\s*\]"
+        rf"\s*(?:\[\s*{QUOTE}href{QUOTE}\s*\]\s*)?=(?!=|>)|"
         r"\b(?:window\.open|navigation\.navigate)\s*\("
     ),
     "unqualified_open_candidate": re.compile(r"(?<![\w$.])open\s*\("),
@@ -995,6 +1003,9 @@ def extract_signals(
     source_map_header: tuple[str, str] = ("", ""),
     source_map_parse_max_bytes: int = SOURCE_MAP_PARSE_MAX_BYTES,
     endpoint_base: str | None = None,
+    sink_max_hits: int = DEFAULT_SINK_MAX_HITS,
+    sink_per_rule: int = DEFAULT_SINK_PER_RULE,
+    sink_region_size: int = DEFAULT_SINK_REGION,
 ) -> dict:
     # Request paths resolve against the executing document (endpoint_base for a
     # vendor script); source-map references still resolve against the script URL.
@@ -1033,7 +1044,8 @@ def extract_signals(
 
     secret_hints = sorted(set(m.group(1).lower() for m in SECRET_HINT_RE.finditer(text)))[:50]
     sources = sorted(name for name, pattern in SOURCE_KEYWORDS.items() if pattern.search(text))
-    site_scan = scan_sink_sites(text)
+    site_scan = scan_sink_sites(text, max_hits=sink_max_hits, per_rule=sink_per_rule,
+                                region_size=sink_region_size)
     source_site_scan = scan_source_sites(text)
     sinks = sorted({name for name, pattern in SINK_KEYWORDS.items() if pattern.search(text)} |
                    {site["family"] for site in site_scan["hits"] if site["signature"] == "Handlebars.compiledRawInterpolation(candidate)"})
@@ -1375,6 +1387,8 @@ def write_source_map_modules(
     module_limit: int,
     max_packets: int,
     max_expanded_bytes: int,
+    sink_max_hits: int = DEFAULT_SINK_MAX_HITS,
+    sink_per_rule: int = DEFAULT_SINK_PER_RULE,
 ) -> tuple[list[dict], list[dict], dict]:
     """Persist module names and bounded embedded-source packets."""
     rows: list[dict] = []
@@ -1403,7 +1417,9 @@ def write_source_map_modules(
                 write_text_atomic(module_path, module["content"])
                 row["module_path"] = str(module_path)
                 row["packet_status"] = "packetized"
-                module_site_scan = scan_sink_sites(module["content"])
+                module_site_scan = scan_sink_sites(
+                    module["content"], max_hits=sink_max_hits, per_rule=sink_per_rule,
+                    region_size=chunk_size)
                 row["sink_sites"] = module_site_scan["hits"]
                 row["sink_sites_truncated"] = module_site_scan["truncated"]
                 module_source_scan = scan_source_sites(module["content"])
@@ -2591,6 +2607,8 @@ def _validate_inventory_args(args: argparse.Namespace) -> None:
         raise SystemExit("chunk overlap must be non-negative and smaller than chunk size")
     if args.source_map_max_packets < 0 or args.source_map_max_expanded_bytes < 0:
         raise SystemExit("source-map packet and expanded-byte limits must be non-negative")
+    if args.sink_per_rule < 1 or args.sink_max_hits < 1:
+        raise SystemExit("sink-site limits must be positive")
     try:
         set_extra_http_headers(getattr(args, "header", None))
     except ValueError as exc:
@@ -2850,7 +2868,10 @@ def _command_inventory(args: argparse.Namespace) -> int:
             text = body.decode("utf-8", errors="ignore")
             signals = extract_signals(text, url, scope_hosts, source_map_header=map_header,
                                       endpoint_base=vendor_script_urls.get(url),
-                                      source_map_parse_max_bytes=args.source_map_parse_max_bytes)
+                                      source_map_parse_max_bytes=args.source_map_parse_max_bytes,
+                                      sink_max_hits=args.sink_max_hits,
+                                      sink_per_rule=args.sink_per_rule,
+                                      sink_region_size=args.chunk_size)
             source_map_discovery = signals["source_map_discovery"]
             scan_reason = signals["source_map_scan_reason"]
             if scan_reason:
@@ -2997,6 +3018,8 @@ def _command_inventory(args: argparse.Namespace) -> int:
                     module_limit=args.source_map_module_limit,
                     max_packets=args.source_map_max_packets,
                     max_expanded_bytes=args.source_map_max_expanded_bytes,
+                    sink_max_hits=args.sink_max_hits,
+                    sink_per_rule=args.sink_per_rule,
                 )
                 source_map_module_rows.extend(module_rows)
                 packet_rows.extend(source_map_packets)
@@ -3020,7 +3043,8 @@ def _command_inventory(args: argparse.Namespace) -> int:
                     source_map_sha256=historical_sha, modules=historical_modules,
                     chunk_size=args.chunk_size, chunk_overlap=args.chunk_overlap,
                     module_limit=args.source_map_module_limit, max_packets=args.source_map_max_packets,
-                    max_expanded_bytes=args.source_map_max_expanded_bytes)
+                    max_expanded_bytes=args.source_map_max_expanded_bytes,
+                    sink_max_hits=args.sink_max_hits, sink_per_rule=args.sink_per_rule)
                 history["packet_count"] = len(historical_packets)
                 ledger.setdefault("historical_source_maps", {})[wayback.cache_key(record)] = history
                 source_map_module_rows.extend(module_rows)
@@ -3422,6 +3446,10 @@ def build_parser() -> argparse.ArgumentParser:
     inv.add_argument("--source-map-max-expanded-bytes", type=int, default=64 * 1024 * 1024, help="Maximum embedded source bytes materialized per bundle")
     inv.add_argument("--chunk-size", type=int, default=60000)
     inv.add_argument("--chunk-overlap", type=int, default=500)
+    inv.add_argument("--sink-per-rule", type=int, default=DEFAULT_SINK_PER_RULE,
+                     help=f"Individual sink-site pointers kept per signature per artifact (default: {DEFAULT_SINK_PER_RULE}); near-identical sites in one chunk-sized region share a slot and the rest are spread across regions")
+    inv.add_argument("--sink-max-hits", type=int, default=DEFAULT_SINK_MAX_HITS,
+                     help=f"Individual sink-site pointers kept per artifact across all signatures (default: {DEFAULT_SINK_MAX_HITS})")
     inv.set_defaults(func=command_inventory)
 
     observe = sub.add_parser("observe", help="Append reviewed JS observations and index them in js_info.sqlite")

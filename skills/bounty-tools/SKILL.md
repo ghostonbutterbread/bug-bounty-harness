@@ -34,9 +34,9 @@ this skill's published rate ceiling and live stop rules still govern runs.
 3. Check program scope, auth state, and interpreted rate limits before live
    traffic.
 4. Pick a bounded tool goal, target, and stop condition.
-5. For tools that emit reusable URL-like recon data, use `tool-run <program> --
-   <command>` so the run root, manifest, and promotion are handled
-   consistently.
+5. For tools emitting reusable URL-like recon data, use `tool-run <program> --
+   <command>`: run root, manifest, and promotion are handled consistently.
+6. A missing tool is an install step, not a blocker: `references/tool-install.md`.
 
 ## Long-running startup qualification
 

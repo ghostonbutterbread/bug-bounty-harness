@@ -15,90 +15,18 @@ Before running either tool, load `/bounty-tools` for the shared output directory
 manifest, raw/parsed/normalized artifact, rate-limit, stop-condition, and ingest
 contract.
 
-## Install Check
-
-Check whether the tools are available before using them:
+## Before the first run
 
 ```bash
 command -v dalfox || echo "dalfox missing"
 command -v dursgo || echo "dursgo missing"
-go version
-chromium --version 2>/dev/null || google-chrome --version 2>/dev/null || true
 ```
 
-If a tool is missing and the user asked for tool-assisted XSS discovery, install
-or build it before the run. Do not let install work consume the hunt; record the
-tool version, install method, and any blocker in the lane notes.
-
-## Dalfox Install
-
-Dalfox v3 is Rust-based. Upstream-supported install paths include:
-
-```bash
-# Homebrew on Linux/macOS
-brew install dalfox
-
-# Ubuntu Snap
-sudo snap install dalfox
-
-# Arch AUR
-yay -S dalfox
-# or
-paru -S dalfox
-
-# Nix
-nix-shell -p dalfox
-nix profile install github:hahwul/dalfox
-```
-
-If package installs are unavailable, use the latest prebuilt binary from:
-
-```text
-https://github.com/hahwul/dalfox/releases
-```
-
-Verify:
-
-```bash
-dalfox --version
-dalfox --help
-```
-
-## Dursgo Install
-
-Dursgo requires Go 1.23 or newer. Build from source:
-
-```bash
-git clone https://github.com/roomkangali/dursgo.git
-cd dursgo
-go build -o dursgo ./cmd/dursgo
-```
-
-Optional PATH install:
-
-```bash
-sudo cp dursgo /usr/local/bin/
-```
-
-JavaScript rendering and DOM XSS mode require Chrome or Chromium:
-
-```bash
-# Debian/Ubuntu
-sudo apt-get update && sudo apt-get install -y chromium-browser
-
-# RHEL/CentOS
-sudo yum install -y chromium
-
-# macOS
-brew install --cask google-chrome
-```
-
-Verify:
-
-```bash
-dursgo -h
-dursgo -u http://example.com -s none -c 2 -d 1 -output-json /tmp/dursgo-map.json
-```
+Either missing is an install step, not a blocker: `bounty-tools`'
+`references/tool-install.md` has the packaged installs, the Go build, the
+Chrome/Chromium prerequisite for DOM mode, and the verify commands. Record the
+tool version and install method in the lane notes; do not let install work
+consume the hunt.
 
 ## When To Use Dalfox
 

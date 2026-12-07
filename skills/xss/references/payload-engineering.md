@@ -20,11 +20,20 @@ encoding/decode and browser-reparse stages
 framework, renderer, sanitizer/trust boundary, and CSP
 edge/WAF versus origin behavior
 raw HTTP versus browser result
+delivered content type/disposition and the representation it selects
 current consumer and any later-consumer branch
 ```
 
 Use the profile to answer: **what language can this input still speak, and
 which executable consumer could interpret it?**
+
+If the honest answer is that no consumer parses this representation as a
+document—the response is JSON, plain text, an image, or a download—stop
+composing families. None of them fire against a parser that never ran, and the
+inert result is not sanitizer evidence. Read
+`references/content-type-coercion.md` for which component chose the type and
+whether it can choose another, then re-derive this profile against the new
+representation: a view that switches to HTML usually brings its own escaping.
 
 When a sanitizer, URL check, browser reparse, assembled field, or large inert
 matrix leaves the next idea unclear, read `references/payload-engineering/mechanism-ideation.md`.

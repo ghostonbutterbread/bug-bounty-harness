@@ -145,6 +145,51 @@ def test_reference_paths_resolve():
     assert not bad, "unresolvable reference paths:\n  " + "\n  ".join(bad)
 
 
+# A reference nothing points at is invisible in practice: agents reach one only by
+# following a pointer from SKILL.md, or from another reference they already loaded.
+# test_reference_paths_resolve checks that a cited path exists; this checks the
+# other direction, that an existing file is cited from somewhere reachable.
+UNLINKED_BY_DESIGN = {
+    # Deprecated redirect stub, deliberately unreferenced so nothing routes back to it.
+    "huge-ingest/references/bounty-storage-lanes.md",
+}
+
+
+def test_every_reference_is_reachable_from_its_skill():
+    """Walk SKILL.md -> references -> their references; nothing may be stranded.
+
+    The corpus uses a two-tier shape on purpose (SKILL.md names a topic
+    reference, the topic reference names its leaves), so reachability is
+    transitive rather than a flat "must appear in SKILL.md" rule.
+    """
+    stranded = []
+    for skill in sorted(SKILLS.iterdir()):
+        entry = skill / "SKILL.md"
+        if not entry.is_file():
+            continue
+        refs = {p.relative_to(skill).as_posix(): p
+                for p in skill.rglob("references/**/*.md")}
+        if not refs:
+            continue
+        seen: set[str] = set()
+        frontier = [entry]
+        while frontier:
+            text = frontier.pop().read_text(encoding="utf-8", errors="replace")
+            for rel, path in refs.items():
+                if rel in seen:
+                    continue
+                leaf = Path(rel).name
+                if rel in text or f"/{leaf}" in text or f"`{leaf}`" in text:
+                    seen.add(rel)
+                    frontier.append(path)
+        stranded += [f"{skill.name}/{rel}" for rel in sorted(set(refs) - seen)
+                     if f"{skill.name}/{rel}" not in UNLINKED_BY_DESIGN]
+    assert not stranded, (
+        "reference files no loaded path points at, so no agent will open them; "
+        "cite each from its SKILL.md or from a reference that is itself "
+        "reachable:\n  " + "\n  ".join(stranded))
+
+
 def test_playbook_citations_carry_the_resolver():
     """A repo-root `prompts/x.md` does not resolve from an agent's cwd, which is a
     target lane -- the read fails and the agent proceeds without the playbook.

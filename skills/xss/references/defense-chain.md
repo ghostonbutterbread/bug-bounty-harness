@@ -49,6 +49,16 @@ bypass candidate guarantees XSS.
   measured representation/control loop. Passing the filter only advances the
   input to downstream validation, sanitization, CSP, and browser proof. Do not
   apply a WAF playbook to a DOM-only source that never crosses it.
+- **Delivered content type or disposition:** The value can survive every filter
+  and still be inert because the response is not interpreted as a document: a
+  JSON or text API response, an object served as an image, or a download. That
+  is a distinct layer, not a sanitizer result, and no payload family fixes it.
+  Load `references/content-type-coercion.md` to identify which component
+  chooses the type—route negotiator, storage metadata, or browser sniffer—and
+  whether it can be made to choose differently. A changed `Content-Type` is a
+  step, not a result: re-observe the reflected bytes in the new representation,
+  because a framework that switches to an HTML view often switches to an
+  HTML-escaping template at the same time.
 - **Missing or changed consumer:** Use `references/lifecycle.md` to follow the same value
   through storage, preview, feed, export, notification, embedded view, or
   framework re-render. A safe first render does not settle a distinct later

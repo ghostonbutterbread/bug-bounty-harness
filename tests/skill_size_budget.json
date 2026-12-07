@@ -127,7 +127,7 @@
   "use-wordlists": 30,
   "vulnerability-patch-research": 158,
   "waf": 97,
-  "xss": 309,
+  "xss": 310,
   "xss-escalation": 18,
   "xss-gtm": 49
 }

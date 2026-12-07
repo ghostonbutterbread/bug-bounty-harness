@@ -16,7 +16,7 @@ Prefer local wordlists here:
 Other useful roots:
 
 ```text
-~/wordlists
+$HARNESS_WORDLISTS  # default /usr/share/wordlists
 ~/projects/ghost-wordlists/wordlists
 ~/Shared/web_bounty/<program>/web/recon/wordlists/generated
 ```

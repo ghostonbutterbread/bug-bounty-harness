@@ -11,7 +11,7 @@ Phases:
 Usage:
     python3 subdomain_agent.py --target example.com --program example
     python3 subdomain_agent.py --target example.com --program example \\
-        --wordlist ~/wordlists/commonspeak2/subdomains.txt \\
+        --wordlist "$HARNESS_WORDLISTS/commonspeak2/subdomains.txt" \\
         --use-apis crtsh,otx,bufferover,urlscan,rdap,whoxy
 """
 

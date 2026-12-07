@@ -28,7 +28,7 @@ agent.run(max_requests=500)  # runs until budget or completion; empty saved scop
 {
   "fuzz_state": {
     "wordlist_idx": 0,
-    "wordlist_paths": ["~/wordlists/SecLists/Discovery/Web-Content/common.txt"],
+    "wordlist_paths": ["/usr/share/wordlists/Seclists/Discovery/Web-Content/common.txt"],
     "paths_tested": ["/admin", "/api"],
     "targets_tested": ["https://api.example.com"],
     "findings_interesting": 0,

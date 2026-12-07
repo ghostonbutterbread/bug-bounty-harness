@@ -16,7 +16,7 @@ Skills use paths from `config.env` or environment variables.
 |----------|-------------|---------|
 | `HARNESS_ROOT` | Compatibility setting; setup always derives the BBH repository root from its own location | Auto-detected |
 | `HARNESS_SHARED_BASE` | Base for bounty recon data | `~/Shared/web_bounty` |
-| `HARNESS_WORDLISTS` | Wordlists directory | `~/Shared/word_lists` |
+| `HARNESS_WORDLISTS` | Wordlists directory | `/usr/share/wordlists` |
 
 | `KAIDO_MCP_PROXY_URL` | Caido MCP control endpoint for permitted read-only source-history lookup (not a browser/curl HTTP proxy) | `http://127.0.0.1:3333/mcp` |
 

@@ -120,7 +120,7 @@ dalfox scan urls.txt --format jsonl --output dalfox.jsonl
 cat urls.txt | dalfox scan --headers "Cookie: session=REDACTED" --format jsonl --output dalfox.jsonl
 
 # Custom payload corpus for a focused route family
-dalfox scan urls.txt --custom-payload "$HARNESS_WORDLISTS/xss/payloads.txt" --format jsonl --output dalfox.jsonl
+dalfox scan urls.txt --custom-payload ~/Shared/word_lists/xss/payloads.txt --format jsonl --output dalfox.jsonl
 ```
 
 Store output using the `/bounty-tools` run contract:

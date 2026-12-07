@@ -34,6 +34,7 @@ from pathlib import Path
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from harness_core import CampaignState, HarnessConstraints, HarnessViolation
+from storage_resolver import HARNESS_WORDLISTS, wordlists_root
 
 try:
     from subagent_logger import SubagentLogger
@@ -42,7 +43,16 @@ except ImportError:  # pragma: no cover
 
 
 FFUF_PATH = "/home/linuxbrew/.linuxbrew/bin/ffuf"
-WORDLIST_ROOT = Path("~/wordlists/SecLists/Discovery/Web-Content/").expanduser()
+# Wordlists come from the documented HARNESS_WORDLISTS contract (README), not a
+# hardcoded root. A SecLists checkout keeps these names under
+# Discovery/Web-Content while a flat curated root keeps them at the top, so look
+# in both rather than making the operator reshape their tree.
+WORDLIST_SUBDIRS = (
+    "",
+    "SecLists/Discovery/Web-Content",
+    "Seclists/Discovery/Web-Content",  # the spelling installed on this host
+    "Discovery/Web-Content",
+)
 DEFAULT_WORDLISTS = [
     "common.txt",
     "raft-small-words.txt",
@@ -168,8 +178,14 @@ class FuzzAgent:
 
                 wordlists = self._resolve_wordlists()
                 if not wordlists:
+                    root = wordlists_root()
                     raise FileNotFoundError(
-                        f"No wordlists found under {WORDLIST_ROOT}"
+                        f"No wordlists found. Looked for {', '.join(DEFAULT_WORDLISTS)} "
+                        f"under {root} and its "
+                        f"{', '.join(s for s in WORDLIST_SUBDIRS if s)} subdirectories. "
+                        f"Set {HARNESS_WORDLISTS} to the directory holding them "
+                        f"(print the current value with "
+                        f"'bbh agents/storage_resolver.py --wordlists')."
                     )
 
                 fuzz_state["wordlist_paths"] = [str(path) for path in wordlists]
@@ -247,11 +263,14 @@ class FuzzAgent:
         return time.time() < float(backoff_until)
 
     def _resolve_wordlists(self) -> list[Path]:
+        root = wordlists_root()
         resolved = []
         for name in DEFAULT_WORDLISTS:
-            candidate = WORDLIST_ROOT / name
-            if candidate.exists():
-                resolved.append(candidate)
+            for subdir in WORDLIST_SUBDIRS:
+                candidate = root / subdir / name if subdir else root / name
+                if candidate.exists():
+                    resolved.append(candidate)
+                    break
         return resolved
 
     def _resolve_targets(self, campaign: dict) -> list[str]:

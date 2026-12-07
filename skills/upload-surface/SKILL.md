@@ -39,6 +39,14 @@ Include original versus derived artifacts (thumbnail, crop, OCR, transcript, ext
 - **XML documents and active exports:** if SVG, PDF/XFA, Office or other XML-derived bytes reach an entity-capable parser, route the actual outbound/file-read effect to `ssrf`/`information-disclosure-policy`; if CSV/spreadsheet cells later become formulas in a client export, route the import/export consumer through `injection-testing-policy`/`business-logic`. Treat accepted content without a reachable consumer as a lead. Upload/init/finalize requests authorized by ambient browser credentials may also raise a distinct `csrf` question.
 - **Untrusted text fed into an AI processor:** OCR/transcription/document text or metadata may become model context rather than browser HTML. Route to `indirect-injection`/`ai-tester`; if the model may issue tool actions or publish results, add `agent-tool-abuse`/`ai-tester`. A prompt-injection hypothesis is separate from XSS in the same file.
 
+## When a candidate is refused
+
+A rejection is evidence about the validator, not the end of the lane. Record which input the control appears to have read — client filename, declared part type, byte signature, the fully decoded object, a content scan, or a re-encoder's output — and which input the storage, serving layer, and eventual consumer read instead. Those are frequently not the same input, and that disagreement is the mechanism worth testing. A next probe that varies only what the control already rejected teaches nothing; a probe that varies something it does not read, while keeping a reachable consumer, is the one that discriminates.
+
+Before choosing between candidates, enumerate what you can actually reach: every ingest route into the same storage (UI, documented and undocumented API, chunked/resumable, presigned, URL import, email-in, anonymous inbox or share upload, archive extraction) and every origin that serves the result, with its cookies, CSP, and disposition. Routes into one store often validate differently, and the serving origin decides whether any of it has impact. An unblocked route or an already-permitted type can remove the need for a bypass.
+
+Technique families stay with their owners rather than being restated here: type-decision edges in `xss`'s `references/content-type-coercion.md`; name, path, and encoding normalization in `bypass` and `injection-testing-policy`; an acting edge or payload filter in `waf` with `waf-live-policy`; handler and parser selection in `rce-technology-research`. Route to the owner with the observed control fingerprint, not with a generic request for bypasses.
+
 ## Discriminating questions
 
 1. What precise attacker-controlled bytes or fields survive, and in what representation? Does server-side rename/re-encode remove them? Are originals retained separately?
@@ -49,6 +57,6 @@ Include original versus derived artifacts (thumbnail, crop, OCR, transcript, ext
 
 ## Evidence and closure
 
-Report a packet of `(normal upload, controlled field and marker, original→stored/derived transformation, exact consumer/trigger, raw response or browser observation, ownership, impact prerequisite, cleanup, next specialist)`. Separate observed fact from suspected path. When a class route takes over, do not duplicate its payload playbook here. A surface is covered only when material upload paths and discovered consumers have an observation, an explicit inapplicability reason, or an evidence gap/reopening condition. Keep unresolved candidates in the hypothesis ledger, not as findings.
+Report a packet of `(normal upload, controlled field and marker, original→stored/derived transformation, exact consumer/trigger, raw response or browser observation, ownership, impact prerequisite, cleanup, next specialist)`. Separate observed fact from suspected path. When a class route takes over, do not duplicate its payload playbook here. A surface is covered only when material upload paths and discovered consumers have an observation, an explicit inapplicability reason, or an evidence gap/reopening condition. One refused candidate is not that coverage: name the ingest routes and consumers still unobserved, and record the control fingerprint you measured so the next run extends it instead of repeating it. Keep unresolved candidates in the hypothesis ledger, not as findings.
 
 The citations used here resolve in [Public upload cases](references/public-cases.md). Read that appendix only when a matched stack or mechanism needs an example; the case is not proof of a flaw in the current target.

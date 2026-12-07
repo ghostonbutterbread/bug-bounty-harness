@@ -63,7 +63,7 @@ load_config() {
     HARNESS_ROOT="$SCRIPT_DIR"
     
     : "${HARNESS_SHARED_BASE:=${HOME}/Shared/web_bounty}"
-    : "${HARNESS_WORDLISTS:=${HOME}/Shared/word_lists}"
+    : "${HARNESS_WORDLISTS:=/usr/share/wordlists}"
 
     : "${LOCAL_BIN_DIR:=${HOME}/.local/bin}"
     : "${RECON_RY_HOME:=${HOME}/tools/recon-ry}"
@@ -96,8 +96,12 @@ create_directories() {
     
     for dir in "${dirs[@]}"; do
         if [ ! -d "$dir" ]; then
-            mkdir -p "$dir"
-            echo "  ✓ $dir"
+            if mkdir -p "$dir" 2>/dev/null; then
+                echo "  ✓ $dir"
+            else
+                echo "  ! $dir (cannot create; set its variable to a writable path)"
+                continue
+            fi
         else
             echo "  - $dir (exists)"
         fi

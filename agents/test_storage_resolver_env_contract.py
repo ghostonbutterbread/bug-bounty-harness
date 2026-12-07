@@ -88,3 +88,87 @@ def test_cli_prints_one_concrete_absolute_path():
     )
     assert out == "/tmp/bbh-contract/web_bounty/example/web"
     assert Path(out).is_absolute()
+
+
+# --- HARNESS_WORDLISTS -------------------------------------------------------
+# The documented default used to be ~/wordlists, which exists nowhere, so
+# agents/fuzz_runner.py resolved zero wordlists and raised on a dead root. The
+# discovery lists are in /usr/share/wordlists, which prompts/use-wordlists-
+# playbook.md already called the primary tree. Note the checkout there is spelt
+# "Seclists", so a case-sensitive lookup for "SecLists" silently finds nothing.
+
+WORDLISTS_ROOT = (
+    "import sys; sys.path.insert(0, '.')\n"
+    "from agents.storage_resolver import wordlists_root\n"
+    "print(wordlists_root())\n"
+)
+
+
+def test_wordlists_default_matches_the_documented_default():
+    """Code and README must not drift: the last default pointed at nothing."""
+    env = {k: v for k, v in os.environ.items() if k != "HARNESS_WORDLISTS"}
+    proc = subprocess.run([PY, "-c", WORDLISTS_ROOT], cwd=ROOT, env=env,
+                          capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    resolved = proc.stdout.strip()
+    assert resolved == "/usr/share/wordlists"
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert f"| `HARNESS_WORDLISTS` |" in readme
+    assert f"`{resolved}` |" in readme
+
+
+def test_wordlists_root_follows_the_variable():
+    env = {**os.environ, "HARNESS_WORDLISTS": "/tmp/bbh-wl"}
+    proc = subprocess.run([PY, "-c", WORDLISTS_ROOT], cwd=ROOT, env=env,
+                          capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "/tmp/bbh-wl"
+
+
+FUZZ_RESOLVE = (
+    "import sys; sys.path.insert(0, 'agents')\n"
+    "from fuzz_runner import FuzzAgent\n"
+    "print('\\n'.join(str(p) for p in FuzzAgent._resolve_wordlists(None)))\n"
+)
+
+
+def _resolve_under(tmp_path: Path, layout: str) -> list[str]:
+    (tmp_path / layout).mkdir(parents=True, exist_ok=True)
+    (tmp_path / layout / "common.txt").write_text("admin\n", encoding="utf-8")
+    env = {**os.environ, "HARNESS_WORDLISTS": str(tmp_path)}
+    proc = subprocess.run([PY, "-c", FUZZ_RESOLVE], cwd=ROOT, env=env,
+                          capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    return [line for line in proc.stdout.strip().splitlines() if line]
+
+
+def test_fuzz_runner_finds_wordlists_in_a_flat_curated_root(tmp_path):
+    assert _resolve_under(tmp_path, ".") == [str(tmp_path / "common.txt")]
+
+
+def test_fuzz_runner_finds_wordlists_in_a_seclists_checkout(tmp_path):
+    found = _resolve_under(tmp_path, "SecLists/Discovery/Web-Content")
+    assert found == [str(tmp_path / "SecLists/Discovery/Web-Content/common.txt")]
+
+
+def test_fuzz_runner_matches_the_lowercase_seclists_spelling(tmp_path):
+    """The installed tree is /usr/share/wordlists/Seclists, not SecLists."""
+    found = _resolve_under(tmp_path, "Seclists/Discovery/Web-Content")
+    assert found == [str(tmp_path / "Seclists/Discovery/Web-Content/common.txt")]
+
+
+def test_missing_wordlists_name_the_variable_and_how_to_read_it(tmp_path):
+    """The old message printed a dead hardcoded root and no way to fix it."""
+    env = {**os.environ, "HARNESS_WORDLISTS": str(tmp_path / "empty")}
+    proc = subprocess.run(
+        [PY, "-c",
+         "import sys; sys.path.insert(0, 'agents')\n"
+         "from fuzz_runner import FuzzAgent, DEFAULT_WORDLISTS, WORDLIST_SUBDIRS\n"
+         "assert FuzzAgent._resolve_wordlists(None) == []\n"
+         "print('empty')\n"],
+        cwd=ROOT, env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    source = (ROOT / "agents" / "fuzz_runner.py").read_text(encoding="utf-8")
+    assert "HARNESS_WORDLISTS" in source
+    assert "storage_resolver.py --wordlists" in source
+    assert "WORDLIST_ROOT" not in source

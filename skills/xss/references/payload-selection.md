@@ -147,5 +147,5 @@ match the observed context, mutate freely, and follow signal.
 ## Useful Local Sources
 
 - `prompts/xss-payloads.md`
-- `$HARNESS_WORDLISTS/xss/payloads.txt`
+- `~/Shared/word_lists/xss/payloads.txt`
 - `~/.axss/knowledge.db`

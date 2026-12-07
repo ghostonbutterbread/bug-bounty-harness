@@ -51,6 +51,16 @@ def shared_base() -> Path:
     return Path(os.environ.get(HARNESS_SHARED_BASE) or SHARED_BASE_DEFAULT).expanduser()
 
 
+#: Documented in README.md -- wordlists directory.
+HARNESS_WORDLISTS = "HARNESS_WORDLISTS"
+WORDLISTS_DEFAULT = "/usr/share/wordlists"
+
+
+def wordlists_root() -> Path:
+    """The configured wordlists directory, or the documented default."""
+    return Path(os.environ.get(HARNESS_WORDLISTS) or WORDLISTS_DEFAULT).expanduser()
+
+
 def resolve(
     program: str,
     *,
@@ -86,10 +96,15 @@ def _main(argv: list[str] | None = None) -> int:
     parser.add_argument("--create", action="store_true", help="create the directories")
     parser.add_argument("--shared-base", action="store_true",
                         help="print the resolved shared root and exit")
+    parser.add_argument("--wordlists", action="store_true",
+                        help="print the resolved wordlists root and exit")
     args = parser.parse_args(argv)
 
     if args.shared_base:
         print(shared_base())
+        return 0
+    if args.wordlists:
+        print(wordlists_root())
         return 0
     if not args.program or not args.lane:
         parser.error("program and --lane are required unless --shared-base is used")
@@ -149,7 +164,9 @@ def write_context_files(
 __all__ = [
     "BINARIES_FAMILY",
     "HARNESS_SHARED_BASE",
+    "HARNESS_WORDLISTS",
     "SHARED_BASE_DEFAULT",
+    "WORDLISTS_DEFAULT",
     "DEFAULT_LANES",
     "NOTE_BUCKETS",
     "REPORT_STATES",
@@ -168,6 +185,7 @@ __all__ = [
     "resolve_family_lane",
     "resolve_storage",
     "shared_base",
+    "wordlists_root",
     "resolve_target_identity",
     "write_context_files",
 ]

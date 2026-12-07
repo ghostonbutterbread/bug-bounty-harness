@@ -190,6 +190,32 @@ def test_every_reference_is_reachable_from_its_skill():
         "reachable:\n  " + "\n  ".join(stranded))
 
 
+# Guidance that hardcodes one machine's home breaks on every other host, and
+# policy-authoring makes portable paths an explicit authoring boundary. Cite a
+# documented variable (HARNESS_SHARED_BASE, HARNESS_WORDLISTS), a home-anchored
+# path, or the command that prints a concrete root -- for storage that is
+# `bbh agents/storage_resolver.py <program> --lane <lane>`.
+MACHINE_HOME = re.compile(r"/home/[a-z][a-z0-9_-]*/")
+# Empty on purpose: the corpus is clean. A remote host's own layout is written
+# as "<hoster-home>/..." (a placeholder the agent substitutes), "~" where a
+# remote shell expands it, or "$HOME" inside a command that runs there.
+MACHINE_HOME_ALLOWED: set[str] = set()
+
+
+def test_skill_docs_do_not_hardcode_one_machines_home():
+    offenders = []
+    for p in sorted(SKILLS.rglob("*.md")):
+        rel = p.relative_to(SKILLS).as_posix()
+        if rel in MACHINE_HOME_ALLOWED:
+            continue
+        for number, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            if MACHINE_HOME.search(line):
+                offenders.append(f"{rel}:{number}: {line.strip()[:90]}")
+    assert not offenders, (
+        "skill docs pin one machine's home; use a documented variable, a "
+        "home-anchored path, or the resolver command:\n  " + "\n  ".join(offenders))
+
+
 def test_playbook_citations_carry_the_resolver():
     """A repo-root `prompts/x.md` does not resolve from an agent's cwd, which is a
     target lane -- the read fails and the agent proceeds without the playbook.

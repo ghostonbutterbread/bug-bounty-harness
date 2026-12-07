@@ -63,7 +63,7 @@ load_config() {
     HARNESS_ROOT="$SCRIPT_DIR"
     
     : "${HARNESS_SHARED_BASE:=${HOME}/Shared/web_bounty}"
-    : "${HARNESS_WORDLISTS:=${HOME}/wordlists}"
+    : "${HARNESS_WORDLISTS:=${HOME}/Shared/word_lists}"
 
     : "${LOCAL_BIN_DIR:=${HOME}/.local/bin}"
     : "${RECON_RY_HOME:=${HOME}/tools/recon-ry}"

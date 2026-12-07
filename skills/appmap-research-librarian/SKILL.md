@@ -19,7 +19,7 @@ Examples:
 ```text
 /appmap-research-librarian init canva --category electron-ipc --research-query electron rce --target-kind electron-exe
 /appmap-research-librarian validate ~/Shared/appmap/canva/research-librarian/<run_id>
-/appmap-research-librarian plan-appmap ~/Shared/appmap/canva/research-librarian/<run_id> /home/ryushe/Shared/binaries/canva/exe/input/app_asar --write-specs --output-mode canonical --family binaries --lane exe
+/appmap-research-librarian plan-appmap ~/Shared/appmap/canva/research-librarian/<run_id> ~/Shared/binaries/canva/exe/input/app_asar --write-specs --output-mode canonical --family binaries --lane exe
 ```
 
 ## Required Preflight

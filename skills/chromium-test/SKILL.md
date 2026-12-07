@@ -180,7 +180,7 @@ The remote browser and the agent navigation client are separate processes:
    From Ghost, create one tracked SSH local-forward for the active navigation
    period, mapping `127.0.0.1:<local-cdp-port>` to that remote endpoint:
    ```bash
-   ssh -i /home/ryushe/.ssh/hoster -N -T \
+   ssh -i ~/.ssh/hoster -N -T \
      -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=no \
      -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
      -L 127.0.0.1:<local-cdp-port>:127.0.0.1:<remote-cdp-port> \
@@ -202,7 +202,7 @@ The remote browser and the agent navigation client are separate processes:
 Example preflight (read-only; never inspect or terminate unrelated browsers):
 
 ```bash
-ssh -i /home/ryushe/.ssh/hoster -o BatchMode=yes -o ConnectTimeout=10 \
+ssh -i ~/.ssh/hoster -o BatchMode=yes -o ConnectTimeout=10 \
   -o ControlMaster=no -T ryushe@hoster \
   'eglinfo -B | grep -E "renderer|NV134"; fuser -v /dev/dri/renderD128'
 ```
@@ -435,7 +435,7 @@ lease/browser metadata only; use the owner-recorded local control path rather
 than printing or sharing CDP endpoints:
 
 ```bash
-ssh -i /home/ryushe/.ssh/hoster -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=no -T \
+ssh -i ~/.ssh/hoster -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=no -T \
   ryushe@hoster "export XDG_RUNTIME_DIR=/run/user/\$(id -u); export DBUS_SESSION_BUS_ADDRESS=unix:path=\$XDG_RUNTIME_DIR/bus; journalctl --user -u '$unit' --no-pager -n 40"
 ```
 

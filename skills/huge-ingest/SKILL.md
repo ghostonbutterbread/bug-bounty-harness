@@ -163,7 +163,7 @@ Required fields:
   "created_at": "2026-06-22T19:00:00Z",
   "updated_at": "2026-06-22T19:00:00Z",
   "input_sources": [],
-  "shared_root": "/home/ryushe/Shared/web_bounty/example/web",
+  "shared_root": "~/Shared/web_bounty/example/web",
   "heavy_artifact_root": "/mnt/bounty/example/web/recon/ingest/20260622T190000Z-example",
   "scratch_root": "",
   "caps": {

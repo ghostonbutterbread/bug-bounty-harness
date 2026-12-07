@@ -7,7 +7,7 @@ Last reviewed: 2026-06-22
 
 > Deprecated: This file is retained only as a redirect stub.
 > Canonical replacement: load `/bounty-storage`, then read
-> `/home/ryushe/projects/ai-policies/policies/bug-bounty/bounty-storage.md`.
+> `policies/bug-bounty/bounty-storage.md` in the AI Policies repository.
 > Do not add new behavior here.
 
 For large-ingest manifests, load `/huge-ingest` and use its

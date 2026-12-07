@@ -21,8 +21,8 @@ app.
 Examples:
 
 ```text
-/electron canva /home/ryushe/Shared/binaries/canva/exe/input/app_asar --dry-run-prompts
-/electron canva /home/ryushe/Shared/binaries/canva/exe/input/app_asar --profile electron-preload-bridge-hunter --research-context ~/Shared/binaries/canva/exe/appmap --prepare-prompts
+/electron canva ~/Shared/binaries/canva/exe/input/app_asar --dry-run-prompts
+/electron canva ~/Shared/binaries/canva/exe/input/app_asar --profile electron-preload-bridge-hunter --research-context ~/Shared/binaries/canva/exe/appmap --prepare-prompts
 ```
 
 ## Required Preflight

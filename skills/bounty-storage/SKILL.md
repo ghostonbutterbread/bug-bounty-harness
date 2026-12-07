@@ -15,7 +15,9 @@ restricted-local vs scratch placement, not the store-ownership map.
 
 Canonical policy:
 
-`/home/ryushe/projects/ai-policies/policies/bug-bounty/bounty-storage.md`
+`policies/bug-bounty/bounty-storage.md` in the AI Policies repository. For a
+concrete lane root on this host, run `bbh agents/storage_resolver.py <program>
+--lane <lane>`; `--key canonical_root` prints just the lane path.
 
 ## Hot Rules
 

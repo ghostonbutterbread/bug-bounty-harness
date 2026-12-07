@@ -143,7 +143,7 @@ Preferred scratch:
 Accept existing host conventions:
 
 ```text
-/home/ryushe/artifacts/<program>/<run_id>/
+~/artifacts/<program>/<run_id>/
 /tmp/<throwaway-task>/
 ```
 

@@ -21,7 +21,7 @@ Examples:
 /brainstorm-spec canva --family binaries --lane exe --target-kind electron-exe
 /brainstorm-spec canva --add-hypothesis
 /brainstorm-spec canva --summarize-gaps
-/brainstorm-spec canva --from-report /home/ryushe/Shared/binaries/canva/exe/reports/dormant/index.md
+/brainstorm-spec canva --from-report ~/Shared/binaries/canva/exe/reports/dormant/index.md
 ```
 
 ## Required Preflight

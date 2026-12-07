@@ -1,11 +1,20 @@
-"""Compatibility facade over :mod:`bounty_core.storage`."""
+"""Compatibility facade over :mod:`bounty_core.storage`.
+
+This module also owns BBH's side of the ``HARNESS_SHARED_BASE`` contract.
+``bounty_core`` is a pinned library that takes an explicit root and reads no
+environment; the variable is documented in this repository's README, so the
+root is resolved here and passed down. Without that, ``resolve_storage()`` and
+the env-reading callers (``agents/recon/bus.py``, ``agents/live_map.py``,
+``agents/hybrid_runner.py``) would disagree whenever the variable is set.
+"""
 
 from __future__ import annotations
 
+import argparse
 import json
+import os
+import sys
 from pathlib import Path
-
-
 
 from bounty_core.storage import (  # noqa: E402
     BINARIES_FAMILY,
@@ -29,6 +38,77 @@ from bounty_core.target_identity import (  # noqa: E402
     TargetIdentityEvidence,
     resolve_target_identity,
 )
+
+
+#: Documented in README.md -- canonical shared bounty root. The default is a
+#: portable home-derived anchor, never one machine's absolute path.
+HARNESS_SHARED_BASE = "HARNESS_SHARED_BASE"
+SHARED_BASE_DEFAULT = "~/Shared/web_bounty"
+
+
+def shared_base() -> Path:
+    """The configured shared bounty root, or the documented default."""
+    return Path(os.environ.get(HARNESS_SHARED_BASE) or SHARED_BASE_DEFAULT).expanduser()
+
+
+def resolve(
+    program: str,
+    *,
+    lane: str,
+    family: str | None = None,
+    create: bool = False,
+) -> StorageLayout:
+    """``resolve_storage()`` under this repository's documented env contract.
+
+    ``HARNESS_SHARED_BASE`` names the root *including* its family segment
+    (default ``~/Shared/web_bounty``), while ``resolve_storage`` wants the base
+    above the family and appends the family itself. Strip a trailing known
+    family so a configured root is not doubled into ``.../web_bounty/web_bounty``.
+    """
+    base = shared_base()
+    override = base.parent if base.name in VALID_FAMILIES else base
+    return resolve_storage(
+        program, family=family, lane=lane, root_override=override, create=create
+    )
+
+
+def _main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="bbh agents/storage_resolver.py",
+        description="Print the concrete canonical paths for a program lane, so "
+        "guidance can cite this command instead of one machine's absolute path.",
+    )
+    parser.add_argument("program", nargs="?", help="program slug")
+    parser.add_argument("--lane", help="lane, e.g. web, api, apk, exe, mac")
+    parser.add_argument("--family", help="override the family inferred from the lane")
+    parser.add_argument("--key", help="print only this path, e.g. lane_root, recon_root")
+    parser.add_argument("--json", action="store_true", help="emit the full layout as JSON")
+    parser.add_argument("--create", action="store_true", help="create the directories")
+    parser.add_argument("--shared-base", action="store_true",
+                        help="print the resolved shared root and exit")
+    args = parser.parse_args(argv)
+
+    if args.shared_base:
+        print(shared_base())
+        return 0
+    if not args.program or not args.lane:
+        parser.error("program and --lane are required unless --shared-base is used")
+
+    layout = resolve(args.program, lane=args.lane, family=args.family, create=args.create)
+    payload = {k: v for k, v in layout.to_dict().items() if v is not None}
+    if args.key:
+        if args.key not in payload:
+            parser.error(f"unknown key {args.key!r}; available: {', '.join(sorted(payload))}")
+        print(payload[args.key])
+        return 0
+    if args.json:
+        print(json.dumps(payload, indent=2, default=str))
+        return 0
+    for key in sorted(payload):
+        value = payload[key]
+        if isinstance(value, (str, Path)) and str(value).startswith("/"):
+            print(f"{key}\t{value}")
+    return 0
 
 
 def write_context_files(
@@ -68,6 +148,8 @@ def write_context_files(
 
 __all__ = [
     "BINARIES_FAMILY",
+    "HARNESS_SHARED_BASE",
+    "SHARED_BASE_DEFAULT",
     "DEFAULT_LANES",
     "NOTE_BUCKETS",
     "REPORT_STATES",
@@ -82,8 +164,14 @@ __all__ = [
     "normalize_family",
     "normalize_lane",
     "normalize_program",
+    "resolve",
     "resolve_family_lane",
     "resolve_storage",
+    "shared_base",
     "resolve_target_identity",
     "write_context_files",
 ]
+
+
+if __name__ == "__main__":  # pragma: no cover - thin CLI wrapper
+    sys.exit(_main())

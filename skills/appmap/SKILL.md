@@ -21,10 +21,10 @@ Map a local application and forge focused brainstorm specs from source/boundary/
 Examples:
 
 ```text
-/appmap canva /home/ryushe/Shared/binaries/canva/exe/input/app_asar --target-kind electron-exe --focus rce --write-specs
-/appmap canva /home/ryushe/Shared/binaries/canva/exe/input/app_asar --target-kind electron-exe --mode baseline
+/appmap canva ~/Shared/binaries/canva/exe/input/app_asar --target-kind electron-exe --focus rce --write-specs
+/appmap canva ~/Shared/binaries/canva/exe/input/app_asar --target-kind electron-exe --mode baseline
 /appmap canva --from-baseline ~/Shared/binaries/canva/exe/appmap/<baseline-run> --focus renderer-content-trust --write-specs
-/appmap canva /home/ryushe/Shared/binaries/canva/exe/input/app_asar --target-kind electron-exe --focus rce --write-specs --output-mode canonical --family binaries --lane exe
+/appmap canva ~/Shared/binaries/canva/exe/input/app_asar --target-kind electron-exe --focus rce --write-specs --output-mode canonical --family binaries --lane exe
 /appmap demo /path/to/source --focus rce
 ```
 

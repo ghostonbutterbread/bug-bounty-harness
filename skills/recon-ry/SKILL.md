@@ -17,7 +17,7 @@ project location and artifact map instead of copying bulk output.
 
 1. Read `prompts/recon-ry-playbook.md` — resolve with `bbh --print-command`.
 2. Confirm target scope/rate policy from program notes or `/pullscope` artifacts.
-3. Use Hoster via `ryushe@hoster` and `/home/ryushe/.ssh/hoster`.
+3. Use Hoster via `ryushe@hoster` and `~/.ssh/hoster`.
 4. Use `agents/recon_ry.py` for start/status/ingest actions.
 5. Treat recon-ry project directories as durable recon storage; do not write high-volume output into the findings ledger.
 
@@ -42,7 +42,7 @@ Use `--rate-limit-rps` only after checking program policy; use
 Authenticated runs are opt-in:
 
 ```bash
-bbh agents/recon_ry.py start <program> --url <host-wide-approved-url> --profile exact-urls --auth blue --remote-project /home/ryushe/bounties/<program>/exact/<host-key>
+bbh agents/recon_ry.py start <program> --url <host-wide-approved-url> --profile exact-urls --auth blue --remote-project <hoster-home>/bounties/<program>/exact/<host-key>
 ```
 
 `--auth <alias-or-color>` resolves through `/account-management` and PwnFox
@@ -57,7 +57,7 @@ request-level egress guarantee. Raw values must not be pasted into chat or
 committed. Dry-run output is redacted.
 
 Before launch, the wrapper stages recon seed files into the selected remote
-project (`/home/ryushe/bounties/{program}/` by default, or the explicit
+project (`<hoster-home>/bounties/{program}/` by default, or the explicit
 `--remote-project` for a permitted exact-host run):
 
 - `<remote-project>/urls.txt`
@@ -86,31 +86,38 @@ nested `exact/` directories from the program root.
 
 ```bash
 bbh agents/recon_ry.py ingest <program> \
-  --source ryushe@hoster:/home/ryushe/bounties/<program>/exact/<host-key> \
+  --source ryushe@hoster:~/bounties/<program>/exact/<host-key> \
   --target <approved-host>
 ```
 
 For a broad program-root run, use
-`--source ryushe@hoster:/home/ryushe/bounties/<program>` and a separate
+`--source ryushe@hoster:~/bounties/<program>` and a separate
 program-root target. Never ingest the root as a substitute for a completed
 exact-host project; follow `prompts/recon-ry-playbook.md` for the per-host
 completion sequence.
 
 ## Recon-Ry Project Location
 
-Active and durable recon-ry project directories use:
+Two different roots; keep them apart. The **canonical artifact store** is the
+ingested copy under the program's recon root, which is what other skills read:
 
 ```text
-/home/ryushe/bounties/{program}/
-/home/ryushe/bounties/{program}/exact/{host-key}/  # separate approved exact-host run
+<recon_root>/recon-ry/
 ```
 
-Legacy local examples may also exist at:
+Print `<recon_root>` with
+`bbh agents/storage_resolver.py <program> --lane <lane> --key recon_root`.
+
+The **remote working project** on Hoster is where a run executes and stages its
+seeds; it is scratch for the run, not the durable location:
 
 ```text
-~/Shared/bounty_recon/{program}/
-~/projects/bounties/{program}/
+<hoster-home>/bounties/{program}/
+<hoster-home>/bounties/{program}/exact/{host-key}/  # approved exact-host run
 ```
+
+Ingest copies the completed remote project into the canonical store. Legacy
+local data may still exist at `~/Shared/bounty_recon/{program}/`.
 
 Use the completed run's `project=` path before reading data: the program root
 for a broad run, or the recorded `exact/` project for each approved host. Use
@@ -150,11 +157,11 @@ On Hoster, select the `project=` path recorded by the completed run. For an
 exact-host example:
 
 ```bash
-PROJECT=/home/ryushe/bounties/<program>/exact/<host-key>
+PROJECT=$HOME/bounties/<program>/exact/<host-key>
 ls -1t "$PROJECT/history" | head -1
 ```
 
-For a broad run, set `PROJECT=/home/ryushe/bounties/<program>` instead.
+For a broad run, set `PROJECT=$HOME/bounties/<program>` instead.
 
 For legacy local data:
 

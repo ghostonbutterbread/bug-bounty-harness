@@ -125,7 +125,7 @@ Paths are configured via `config.env` or environment variables.
 |----------|-------------|---------|
 | `HARNESS_ROOT` | Compatibility setting; setup always derives the BBH repository root from its own location | Auto-detected |
 | `HARNESS_SHARED_BASE` | Canonical shared bounty root, including Recon Bus aggregate reads and writes | `~/Shared/web_bounty` |
-| `HARNESS_WORDLISTS` | Wordlists | `~/wordlists` |
+| `HARNESS_WORDLISTS` | Wordlists | `~/Shared/word_lists` |
 
 
 ### Setup (First Time)

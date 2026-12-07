@@ -49,26 +49,12 @@ Only `in-scope.txt`/`out-of-scope.txt` feed the scope checker; inventory `enforc
 app/exe (iTunes lookup, Play page, download HEAD); `--no-release-check` skips them. Contract and kinds:
 `references/scope-inventory.md`.
 
-For Bugcrowd, public `/engagements/<program>` scraping is the default. Intigriti uses public rendered program pages (normally `owner/program` or a full program URL), not an authenticated API.
-
-An Intigriti program may group its assets into **category cards** whose name is a
-product label ("Elvenar", "Backend/Non-Game") and whose hosts live in the card
-description, one bullet per host. Those descriptions are rendered client-side, so
-a plain fetch of such a program sees the labels and no hosts, and the pull fails
-naming this requirement. Render the program page in the task browser, expand the
-assets, save the DOM, then pull with `--html-file <saved.html>` and the program
-URL. The bullets' "what it does" text is written to `asset-descriptions.md`;
-`in-scope.txt` stays hosts-only. A `host-a / host-b` bullet records both hosts,
-and an `xs(1-3).example.com` bullet expands to the hosts it names; anything that
-does not resolve to a host is listed in the pull's `needs_review` for manual
-reading instead of being added to scope. Use `--api` only when an authenticated API path is intentionally implemented and configured.
+Bugcrowd/Intigriti specifics, and pulls failing on a rendering or asset-shape
+requirement: `references/platform-notes.md` (category cards need `--html-file`).
 
 ## Manual duplicate intelligence
 
-When the operator supplies competition, known-issue, duplicate, accepted-report, or disclosure information, record it in `duplicate-intelligence.md` under the canonical scope directory reported by the puller. The puller uses the final handle as the directory slug (for example, `owner/demo` uses `~/Shared/scopes/demo/`); verify the program identity before using an existing directory. The puller initializes this file only if absent and never replaces it on refresh. For an existing scope without it, create it when needed. Remove the initial no-observations sentence once facts are recorded. Recording supplied observations is local only: do not fetch a platform, call an API, or start a scope refresh just to enter them.
-
-Keep program totals separate from exact target or wildcard and vulnerability-category observations. For each entry preserve the supplied asset, count and its exact meaning, category when known, source or operator attribution, observation date if known, and any limitations; use `unknown` for missing fields. Keep distinct snapshots rather than silently replacing historical numbers. Add relevant disclosed-report links and an explicitly labeled risk assessment with its reason if supported. Do not manufacture data, a rate, or a low-risk rating from missing observations. Do not infer a subdomain-specific count from a wildcard or equate accepted, unique, total, and duplicate counts. Apply program confidentiality and storage rules; never store credentials, session material, or unapproved private report content here.
-
-For a pair Ryu identifies as accepted and total submissions, use the chart's labels when visible: labels override layout. Ryu may present accepted first (left or top) and total second (right or bottom). If labels are missing and both counts cover the same target and period, the larger count is a useful clue for total submissions (for example, `5 1000` suggests 5 accepted and 1000 total); record that mapping as inferred, not confirmed. If the pair, cohort, or mapping is ambiguous, preserve the raw values and ask for clarification. Total minus accepted is not the duplicate count: submissions can have other outcomes.
-
-Use this record to inform target selection and report triage, not as scope authorization or proof that a finding is a duplicate. Do not abandon a strong signal solely because a target is crowded; compare functionality and root cause. Pass relevant observations and provenance to hunting children.
+When the operator supplies competition, known-issue, duplicate, accepted-report
+or disclosure information, record it under the program's scope directory as
+`references/duplicate-intelligence.md` describes. Local record only: never fetch
+a platform or refresh to enter it, and it is never scope authorization.

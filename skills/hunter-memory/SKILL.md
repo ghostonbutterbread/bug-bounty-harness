@@ -20,8 +20,9 @@ directly.
 
 1. Read scope, account context, and the active live-testing policy.
 2. Read `prompts/hunter-memory-playbook.md` — resolve with `bbh --print-command`.
-3. If an application map exists, read the relevant packet or summary from
-   `$HARNESS_SHARED_BASE/{program}/agent_shared/application-map/`.
+3. If an application map exists, read the relevant packet or summary from the
+   program's `/live-map` runtime map (`bbh agents/live_map.py init <program>`
+   prints its root).
 4. Start a memory run for the exact surface/idea being tested.
 5. Let the selected live-testing skill own any target-directed probe and its
    canonical Attempt record.

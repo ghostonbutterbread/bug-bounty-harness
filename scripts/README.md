@@ -142,7 +142,11 @@ checkout-local interpreter.
   host and paths into run-bound packets rather than rereading a refreshed plan.
   `--mode basic` is the default. `--mode full|js|api|params` requires platform,
   non-empty saved scope and a web/api lane. All non-basic modes ensure `/recon`;
-  full runs JS/API/docs/params, while focused modes ensure their prerequisites.
+  full runs the authenticated app drive (`app-drive`, owned by `/live-map`) plus
+  JS/API/docs/params, while focused modes ensure their prerequisites.
+  `--auth <alias>` records the approved owned-account alias for the drive; it
+  refuses `basic`, and a missing alias emits the ask-Ryushe-once login step
+  instead. It is an alias, never a credential.
   Docs discovery defaults on in full/api/params (`--include-docs` adds it to JS).
   Non-basic platform pulls reject custom `--shared-root` because scope reads
   use `~/Shared/scopes`; basic retains its custom-root behavior.

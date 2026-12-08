@@ -74,25 +74,38 @@ its artifacts are available.
 
 ## Two Horizons: Baseline Then Continuous Enrichment
 
-`full` establishes one thorough, durable **surface baseline**. Its goal is to
-maximize authorized knowledge of hosts, DNS/IP/certificate relationships,
-eligible services, virtual hosts, current and historical URLs, JavaScript, and
-search/dork-derived candidates—not to deeply understand every application flow
-or bundle before work can proceed.
+`full` establishes one thorough, durable **surface baseline** in two halves that
+are both required:
 
-The baseline is complete when all selected collection lanes have preserved raw
-evidence and manifests, every promoted record is scope-checked and attributed,
-the canonical aggregate is merged, and the remaining coverage gaps are named.
-It is not complete merely because a tool ran, and it is not held open until
-every route or JavaScript chunk receives deep review.
+- **Artifact horizon** — hosts, DNS/IP/certificate relationships, eligible
+  services, virtual hosts, current and historical URLs, JavaScript, and
+  search/dork-derived candidates.
+- **Application horizon** — the authenticated runtime surface of the principal
+  application hosts: routes, flows, roles, state transitions, and hidden API
+  traffic reachable only through normal authorized browser use. An
+  unauthenticated crawl cannot reach it, so a baseline that skips it maps the
+  marketing shell and calls the app covered.
+
+Neither half alone is a baseline. The artifact horizon is complete when all
+selected collection lanes have preserved raw evidence and manifests, every
+promoted record is scope-checked and attributed, the canonical aggregate is
+merged, and the remaining coverage gaps are named. The application horizon is
+complete under [Authenticated App Drive](#authenticated-app-drive); `full` does
+**not** require deep review of every flow or bundle.
+
+Both halves are bounded by the drive scope below, not by the size of the saved
+scope: principal application hosts get driven, the remainder is a named queue
+with reopening conditions. Do not hold the baseline open indefinitely, and do
+not silently narrow it to one host.
 
 Subsequent browsing and scoped testing are **continuous enrichment**: new
 browser routes, task-scoped agent-proxy observations, loaded JavaScript hashes,
 parameters, redirects, service facts, and observed request shapes update their
 normal stores (`/live-map`, `/js`, Recon Bus, `/url-ingest`, and `/map-store`).
-They do not restart the full baseline. Re-run a Recon-Ry delta or a selected
-collection lane only after a material deployment/scope change, a new coverage
-gap, or freshness uncertainty.
+They do not restart the full baseline; a queued app host's drive is the
+enrichment for that host, not a second full pass. Re-run a Recon-Ry delta or a
+selected collection lane only after a material deployment/scope change, a new
+coverage gap, or freshness uncertainty.
 
 Ordinary `/recon` does not fetch program/vendor documentation or public code
 without a concrete mapping question. Program initialization `--mode full|api|params`
@@ -101,6 +114,25 @@ by default; `--mode js --include-docs` also opts in. This is not a license to
 fetch vendor code or treat linked assets as target scope. `/recon-docs` owns
 source-attributed candidate collection; `/docs` reviews only justified Program
 Doc topics.
+
+## Authenticated App Drive
+
+Authenticated mapping is the **default posture** of a `full` pass, not an
+opt-in extra. `/live-map` owns the drive procedure and its
+`references/app-drive.md`; load it with `browser-session-policy` now. Account
+selection, login, keep-alive, burn, and operator handoff stay with
+`account-testing-policy`, `account-management`, and the program's
+`auth-contract.md`; never invent an account or borrow personal state.
+
+`full` is complete only when each **principal host** has an authenticated drive
+receipt or a recorded reason it could not be driven (blocked login, disabled
+account, program prohibition, no owned account, host dead), and every other app
+host is in the named drive queue. Principal hosts are the saved exact
+URL/page seeds plus the main application origin serving authenticated user
+functionality for each in-scope domain or subdomain family; recon/JS/API
+evidence adds any host carrying real app routes. Marketing, docs, blog, status,
+and static-asset hosts do not need a role drive. An unauthenticated crawl maps
+the marketing shell, not the app; a lone dashboard load is not a drive receipt.
 
 ## Full-recon lane plan
 
@@ -119,9 +151,14 @@ A baseline/full plan contains these focused lanes:
    GAU/Wayback/archive URL collection and promotion of its outputs into the
    canonical aggregate; do not duplicate those producers or that promotion from
    `/recon`.
-2. `/live-map` — an approved browser/proxy collector records normal navigation,
-   routes, loaded JS chunks, and observed API/GraphQL shapes. It maps before
-   direct replay and does not blindly invoke state-changing operations.
+2. `/live-map` — the **authenticated app drive** under
+   [Authenticated App Drive](#authenticated-app-drive): an approved task
+   browser, on an approved owned account, drives each principal host's real
+   navigation plus normal stateful flows, and records routes, flows, inputs,
+   objects, auth boundaries, and observed API/GraphQL shapes. Unauthenticated
+   collection starts now; authenticated coverage is arranged rather than
+   skipped. It maps before direct replay and does not blindly invoke
+   state-changing operations.
 3. `/js` — inventory broadly available JS from aggregate and runtime provenance;
    prioritize coverage and provenance before deep static review.
 4. Optional bounded proxy-history intake via `/caido` or `/pwnfox` and
@@ -137,8 +174,8 @@ resolving request is within the program rate, owned, in scope, and non-destructi
 this run (AI Policies `general-security-testing-policy`,
 `references/testing-posture.md`, *Live-first validation*); record the outcome,
 not the question. Scheduled fuzzing, parameter mining, and permitted
-service discovery remain a separate maintenance lane; full browser/docs
-collection is user-invoked. Documentation is retrieved later only for a
+service discovery remain a separate maintenance lane. Documentation is
+retrieved later only for a
 concrete evidence-backed comparison question.
 
 ## Phase 0 — Scope, Seed, and Freshness Receipt
@@ -358,13 +395,17 @@ A full or delta pass ends with one compact, evidence-backed brief containing:
   rationale, already-covered work, **one next owning skill**, and the result of
   any resolving request already sent;
 - promoted MapStore facts, URL-ingest coverage state, and any quarantined
-  evidence; and
+  evidence;
+- the **app-drive receipt**: principal hosts with their account/role, mapped
+  flow counts and auth states, blockers with reasons, and the ranked queue of
+  undriven hosts with triggers; and
 - explicit blockers, stop conditions, and the exact event that should trigger a
   delta rerun.
 
 Do not call recon complete when broad collection is still running, archive
 comparison was skipped without a policy/availability reason, raw provenance was
-not preserved, no bounded next-lane packets were produced, or a live-observed
+not preserved, no bounded next-lane packets were produced, no principal host has
+a drive receipt or recorded reason, or a live-observed
 lead was parked without its resolving request, a named operator-only
 prerequisite, or a recorded pause.
 
@@ -389,8 +430,9 @@ silently downgrade to basic when collection is blocked. Do not dispatch on a
 failed/partial initializer; report bootstrap and collection separately.
 
 Basic creates directories, scope and front-door metadata only. Every non-basic
-mode ensures a comparable `/recon` baseline: **full** adds scoped JS, API,
-docs and parameters; **js** adds scoped JS; **api** ensures JS then maps API;
+mode ensures a comparable `/recon` baseline: **full** adds the authenticated app
+drive (principal hosts, at least one approved role), scoped JS, API, docs and
+parameters; **js** adds scoped JS; **api** ensures JS then maps API;
 **params** ensures JS and API before `/parameter-mining`. Reuse verified current
 producer receipts; refresh missing, incomplete or materially stale evidence.
 The CLI writes a deterministic **pending plan**, not a completed run, at the
@@ -419,11 +461,16 @@ execute the following after a named program and published rules are available:
    at request time, block the broad active producer; post-filtering is not a
    substitute. No budget or scope approval means stop with a blocker, not an
    offline handoff called complete.
-2. For **full**, dispatch two bounded independent workers with `delegate_task`:
-   `full-recon` loads `/recon` and checks comparable baseline freshness first;
-   `js-url-acquisition` loads `/js-pull` and `/live-map` on approved initial
-   seeds. Start them together only when the shared rate/destination budget can
-   contain both. The parent feeds newly scope-validated recon page/subdomain
+2. For **full**, dispatch the app drive plus two bounded independent workers with
+   `delegate_task`: `live-app-drive` loads `/live-map` and its
+   `references/app-drive.md`, selects the approved account/`auth-contract.md`,
+   and drives each principal host; `full-recon` loads `/recon` and checks
+   comparable baseline freshness first; `js-url-acquisition` loads `/js-pull` on
+   approved initial seeds. Start them together only when the shared
+   rate/destination budget can contain them. With no usable owned authenticated
+   state yet, start the unauthenticated part and ask Ryushe once for the login
+   step; never drop the drive silently. The parent feeds newly scope-validated
+   recon page/subdomain
    URLs into incremental JS acquisition; a newly found URL is not automatically
    an authorized request destination. For a focused mode, ensure the `/recon`
    receipt first, then ensure JS. Reuse current hash-addressed JS evidence,

@@ -457,9 +457,15 @@ def test_full_handoff_is_deterministic_and_pending(tmp_path: Path) -> None:
     assert second["refreshed"] == []
     data = json.loads(original)
     stages = {stage["id"]: stage for stage in data["stages"]}
-    assert list(stages) == ["full-recon", "js-url-acquisition", "katana-endpoints", "public-docs",
+    assert list(stages) == ["full-recon", "app-drive", "js-url-acquisition", "katana-endpoints", "public-docs",
                             "api-mapping", "api-reconciliation", "parameter-mining", "recon-bus-promotion", "url-ingest-review"]
     assert stages["js-url-acquisition"]["depends_on"] == []
+    assert stages["app-drive"]["depends_on"] == []
+    assert stages["app-drive"]["owner"] == "/live-map + browser-session-policy"
+    assert "app-drive.md" in stages["app-drive"]["task"]
+    assert "ranked per-host drive queue" in stages["app-drive"]["task"]
+    assert "ask Ryushe once for the login step" in stages["app-drive"]["task"]
+    assert data["auth_alias"] is None
     assert data["storage"]["js_library_root"] == str(artifacts / "demo" / "web" / "recon" / "js" / "_library")
     assert data["storage"]["js_run_parent"] == str(artifacts / "demo" / "web" / "recon" / "js")
     assert data["storage"]["js_integration_index_root"] == str(artifacts / "demo" / "web" / "intel" / "integrations")
@@ -481,11 +487,36 @@ def test_full_handoff_is_deterministic_and_pending(tmp_path: Path) -> None:
     assert data["schema_version"] == 2
 
 
+def test_app_drive_stage_names_the_approved_account_alias(tmp_path: Path) -> None:
+    with patch.object(program_init, "_read_scope", return_value=({"*.demo.test"}, set())):
+        result = program_init.initialize_program(
+            "demo", lanes=["web"], shared_root=tmp_path / "Shared", artifact_root=tmp_path / "artifacts",
+            platform="bugcrowd", skip_scope=False, dry_run=True, mode="full", auth_alias="blue")
+    handoff = result["handoff"]
+    assert isinstance(handoff, dict)
+    stages = {stage["id"]: stage for stage in handoff["stages"]}
+    assert handoff["auth_alias"] == "blue"
+    assert "Approved owned account alias: blue." in stages["app-drive"]["task"]
+    assert "ask Ryushe once" not in stages["app-drive"]["task"]
+    assert program_init.build_parser().parse_args(
+        ["demo", "--platform", "bugcrowd", "--mode", "full", "--auth", "blue"]).auth_alias == "blue"
+
+
+@pytest.mark.parametrize("changes", [{"mode": "basic", "auth_alias": "blue"}, {"mode": "full", "auth_alias": "  "}])
+def test_auth_alias_requires_a_non_basic_mode_and_a_real_alias(tmp_path: Path, changes: dict[str, Any]) -> None:
+    kwargs: dict[str, Any] = dict(lanes=["web"], shared_root=tmp_path / "Shared",
+                                  artifact_root=tmp_path / "artifacts", platform="bugcrowd",
+                                  skip_scope=False, dry_run=True, mode="full")
+    with patch.object(program_init, "_read_scope", return_value=({"demo.test"}, set())):
+        with pytest.raises(ValueError, match="non-basic mode and a non-empty account alias"):
+            program_init.initialize_program("demo", **(kwargs | changes))
+
+
 @pytest.mark.parametrize("mode,expected,docs", [
     ("js", ["full-recon", "js-url-acquisition", "recon-bus-promotion", "url-ingest-review"], False),
-    ("api", ["full-recon", "js-url-acquisition", "katana-endpoints", "public-docs", "api-mapping",
+    ("api", ["full-recon", "app-drive", "js-url-acquisition", "katana-endpoints", "public-docs", "api-mapping",
              "recon-bus-promotion", "url-ingest-review"], True),
-    ("params", ["full-recon", "js-url-acquisition", "katana-endpoints", "public-docs", "api-mapping",
+    ("params", ["full-recon", "app-drive", "js-url-acquisition", "katana-endpoints", "public-docs", "api-mapping",
                 "parameter-mining", "recon-bus-promotion", "url-ingest-review"], True),
 ])
 def test_focused_mode_dependency_handoff(tmp_path: Path, mode: str, expected: list[str], docs: bool) -> None:

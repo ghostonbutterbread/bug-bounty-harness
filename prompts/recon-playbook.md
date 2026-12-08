@@ -10,6 +10,7 @@ specialist lanes.
 ```text
 scope + cold current pass + freshness decision
   -> Recon-Ry/supplemental collection + archive comparison
+  -> authenticated app drive (principal hosts, one approved role)
   -> Recon Bus aggregate + focused map + coverage state
   -> ranked, bounded handoffs
 ```
@@ -46,6 +47,24 @@ app areas, and visible auth boundaries. Stay within policy rate and stop for
 scope ambiguity, challenge, repeated 429, or instability.
 
 This is a mapping pass, not an invitation to fuzz or validate vulnerabilities.
+It is also not the application horizon: an unauthenticated pass reaches only the
+public shell.
+
+## 2B. Drive the Application Authenticated
+
+A `full` pass includes the authenticated app drive. Load `browser-session-policy`,
+`account-testing-policy`, and `account-management`, then follow
+`skills/live-map/references/app-drive.md` for principal-host selection, role
+depth, the undriven-host queue, and per-host receipts.
+
+Start unauthenticated work now; when no usable owned authenticated state exists,
+ask Ryushe once for the login step rather than claiming the application horizon
+complete. On a large scope drive each principal application host (saved exact
+seeds plus the main authenticated origin per in-scope domain) and queue the rest
+with a named trigger — do not drive hundreds of hosts serially and do not skip
+the drive because the scope is wide. The drive records only observed routes,
+flows, objects, and auth boundaries through `/live-map`; class testing stays
+with its specialist lane.
 
 ## 3. Run or Reuse Broad Collection
 

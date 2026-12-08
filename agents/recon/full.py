@@ -78,11 +78,11 @@ def build_plan(config: FullReconConfig) -> dict[str, Any]:
         ReconLane(
             key="runtime-live-collection",
             owner="/live-map",
-            purpose="Collect browser/proxy-observed routes, loaded JS, API and GraphQL shapes through normal workflows.",
+            purpose="Authenticated app drive: drive each principal host's real navigation and stateful flows and collect its routes, flows, loaded JS, and API/GraphQL shapes (skills/live-map/references/app-drive.md).",
             trigger="baseline/full" if full else "changed authenticated/runtime question",
             status="planned" if full else "deferred",
-            writes=("application-map observations", "source-attributed Recon Bus proposals"),
-            account_required=bool(auth),
+            writes=("application-map observations", "per-host drive receipts", "ranked undriven-host queue", "source-attributed Recon Bus proposals"),
+            account_required=full,
         ),
         ReconLane(
             key="js-inventory",

@@ -254,7 +254,11 @@ against hostile same-UID processes.
 
 Use provisioner `touch --work-state awaiting-input --awaiting-seconds N` for a
 bounded manual wait (default 1800 seconds, maximum 3600). Repeated waiting
-touches do not extend the absolute deadline. Explicit release still supports
+touches do not extend the absolute deadline. A manually driven browser whose
+owner is still live keeps it for one further hold ceiling (3600 s) past that
+deadline, so the owner can still resume with `touch --work-state active`; after
+that window the hold is expired and the browser is reclaimable like any other
+expired owner. Staying parked does not hold a profile slot indefinitely. Explicit release still supports
 early task completion; persistent profile state survives browser cleanup.
 
 ## Invocation

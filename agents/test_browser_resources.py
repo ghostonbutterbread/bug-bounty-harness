@@ -98,7 +98,7 @@ def test_untracked_hold_blocks_terminal_takeover_and_rejects_expiry(monkeypatch,
     assert m.metadata(c, row)["awaiting_until"] == 130
 
 
-def test_live_manual_owner_survives_expired_hold(monkeypatch, tmp_path, capsys):
+def test_live_manual_owner_resumes_inside_bounded_grace(monkeypatch, tmp_path, capsys):
     m = provisioner(monkeypatch, tmp_path)
     owner = process_identity(os.getpid())
     c, row = record(m, tmp_path, owner)
@@ -119,6 +119,29 @@ def test_live_manual_owner_survives_expired_hold(monkeypatch, tmp_path, capsys):
         m.touch(request)
     assert json.loads(capsys.readouterr().out)["status"] == "touched"
     assert "awaiting_until" not in m.metadata(c, row)
+
+
+def test_live_manual_owner_expires_after_resume_grace(monkeypatch, tmp_path):
+    """The resume window is bounded: an unclaimed handoff stops holding its slot."""
+    m = provisioner(monkeypatch, tmp_path)
+    owner = process_identity(os.getpid())
+    c, row = record(m, tmp_path, owner)
+    canonical_record(m, row)
+    info = m.record_info(row)
+    info.update(driving_mode="manual", activity_tracking=False, command=["chromium"])
+    Path(row["launch_file"]).write_text(json.dumps(info))
+    m.save_metadata(c, row["lease_id"], {"owner": owner, "awaiting_until": 130})
+    monkeypatch.setattr(m, "now", lambda: 130 + m.MANUAL_RESUME_GRACE - 1)
+    assert m.lifecycle_state(c, row) == "active"
+    monkeypatch.setattr(m, "now", lambda: 130 + m.MANUAL_RESUME_GRACE)
+    assert m.lifecycle_state(c, row) == "expired-awaiting-input"
+    retired = []
+    monkeypatch.setattr(m, "unit_active", lambda *_: True)
+    monkeypatch.setattr(m, "retire", lambda _c, r: retired.append(r["browser_id"]) or True)
+    monkeypatch.setattr(m, "lease", lambda *_: {"status": "renewed"})
+    m.maintain(argparse.Namespace(browser_id=row["browser_id"]))
+    assert retired == [row["browser_id"]]
+    assert "lifecycle_error" not in m.metadata(c, row)
 
 
 def test_automatic_fresh_selection_is_stable_and_owner_isolated(monkeypatch, tmp_path):

@@ -1375,6 +1375,11 @@ def meminfo():
 PSI_SOME_AVG10_MAX, PSI_FULL_AVG10_MAX = 10.0, 1.0
 MEMORY_PRESSURE = Path("/proc/pressure/memory")
 
+# A live manual owner may resume with `touch active`, so its hold lapsing must
+# not retire the browser immediately. Bound that window by the documented hold
+# ceiling: past it, an unclaimed handoff is reclaimable like any expired owner.
+MANUAL_RESUME_GRACE = 3600
+
 
 def memory_pressure():
     """Current memory PSI averages, or None when the kernel interface is unreadable."""
@@ -3443,9 +3448,10 @@ def lifecycle_state(c, row):
         return "idle" if activity["idle_seconds"] >= meta.get("idle_claim_seconds", DEFAULT_IDLE) else "active"
     owner = owner_state(meta.get("owner"))
     if meta.get("awaiting_until"):
+        deadline = meta["awaiting_until"]
         if owner == "active" and record_info(row).get("driving_mode") == "manual":
-            return "active"
-        return "expired-awaiting-input" if now() >= meta["awaiting_until"] else "active"
+            deadline += MANUAL_RESUME_GRACE
+        return "expired-awaiting-input" if now() >= deadline else "active"
     return owner
 
 

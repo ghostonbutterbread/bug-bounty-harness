@@ -832,3 +832,21 @@ correction can have no visible effect.
 
 **Impact:** cosmetic but misleading: the strings read like output and are
 maintained as if they were. Either pass them to `add()` or delete the field.
+
+## Browser provisioner/resource fixtures fail on a clean beta checkout
+
+**Location:** `agents/test_browser_provisioner.py` (task-proxy, system-mitmdump
+and lane-reindex cases) and `agents/test_browser_resources.py`
+(reservation/freeze-race cases, `test_explicit_driving_mismatch_precedes_cleanup`).
+
+**Evidence:** 21 failures, 207 passed, on an unmodified `beta` tree
+(`agents/test_browser_resources.py agents/test_browser_lease_recovery.py
+agents/test_browser_provisioner.py agents/test_browser_profile_lease.py`),
+confirmed by stashing unrelated work and re-running. The driving-mismatch case
+fails with `KeyError: 'reason'`, i.e. `start` no longer emits the
+`driving-mode-mismatch` reason the fixture asserts.
+
+**Impact:** the browser lifecycle batch cannot be used as a release gate while
+these fail, and a real regression in task-proxy or reservation handling would be
+indistinguishable from the standing noise. Found on 2026-12-07 while fixing the
+manual-handoff hold expiry; unrelated to that change.

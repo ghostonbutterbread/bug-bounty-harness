@@ -77,6 +77,7 @@
       "situational": {
         "csp-bypass": "a CSP blocks an injection that otherwise reaches a browser consumer",
         "cloudflare-xss": "Cloudflare blocks or rewrites the payload",
+        "css-injection": "styles reach the page but script does not: CSS exfiltration, hotwiring, keylogging",
         "xss-gtm": "a preconfigured GTM container can serve as the proof fixture"
       },
       "escalation": ["impact-escalation", "xss-escalation"]

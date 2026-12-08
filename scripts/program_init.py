@@ -140,8 +140,20 @@ def _seed_recon_files(recon_root: Path, domains: set[str], urls: set[str], *, dr
         _write_once(recon_root / name, body, dry_run=dry_run)
     return seeds
 
-def _collection_handoff(program: str, domains: set[str], urls: set[str], *, mode: str, include_docs: bool, artifact_root: Path, artifact_host: str) -> dict[str, object]:
+def _collection_handoff(
+    program: str,
+    domains: set[str],
+    urls: set[str],
+    *,
+    mode: str,
+    include_docs: bool,
+    artifact_root: Path,
+    artifact_host: str,
+    auth_alias: str | None = None,
+) -> dict[str, object]:
     """Stable dependency packets for an agent coordinator, not scanner commands."""
+    # The authenticated app drive is part of the full baseline, so it is a full
+    # stage rather than an implicit extra inside JS acquisition.
     seeds, wildcards = recon_seed_lines(domains, urls)
     scope = {"source": "saved platform scope", "domains": sorted(domains),
              "urls": sorted(urls), "url_seeds": seeds, "wildcard_seeds": wildcards}
@@ -154,7 +166,16 @@ def _collection_handoff(program: str, domains: set[str], urls: set[str], *, mode
     stages = [packet("full-recon", "/recon", [],
                      "Inspect comparable baseline freshness and scope first. Reuse a verified current baseline, run a targeted delta for a named gap, or run all eligible /recon baseline lanes if missing or stale. For explicit full, do not silently downgrade collection. Assess request-level destinations and aggregate rate across workers; Recon-Ry owns archive promotion. Publish scope-checked new page/host discoveries to the JS worker without waiting for the entire broad run.",
                      "Completed comparable baseline/reuse or delta receipt with manifests, scope/rate decision, gaps and completed Recon-Ry receipt when launched")]
-    stages.append(packet("js-url-acquisition", "/js-pull + /live-map", [] if mode == "full" else ["full-recon"],
+    if mode in {"full", "api", "params"}:
+        account = f" Approved owned account alias: {auth_alias}." if auth_alias else (
+            " No approved owned account alias is recorded yet: start the unauthenticated drive, then ask Ryushe once for the login step.")
+        stages.append(packet(
+            "app-drive", "/live-map + browser-session-policy", [],
+            "Read skills/live-map/references/app-drive.md, then start the authenticated app drive on this host: unauthenticated exploration first, then the approved owned account. Drive normal navigation and stateful flows (auth, account, profile, settings, search, cart/checkout, upload/import/export, invite/member, notifications, admin surfaces reachable to the account) so the client builds its own routes, lazy chunks and API/GraphQL calls, and record routes, flows, inputs, objects and auth boundaries through /live-map. Do not blindly invoke state-changing operations, and do not run class tests here."
+            + account +
+            " Principal hosts are the saved exact URL/page seeds plus the main authenticated origin of each in-scope domain; add any host recon/JS/API evidence shows carrying real app routes, and record remaining hosts as a ranked per-host drive queue with named triggers. Record each principal host's drive receipt or the reason it could not be driven; a dashboard load is not a receipt.",
+            "Per-host drive receipt: host, account alias/role, auth states, mapped flows with request sequences, observed API/GraphQL shapes, blockers, and the ranked undriven-host queue"))
+    stages.append(packet("js-url-acquisition", "/js-pull", [] if mode == "full" else ["full-recon"],
                          "For full, start beside /recon on approved seeds within a shared rate budget and consume newly validated scoped page/host URLs as they arrive; for focused modes, first ensure a usable /recon receipt. Use the existing JS inventory with --library-root set to storage.js_library_root, --integration-index-root to storage.js_integration_index_root, and --output-root to a run directory under storage.js_run_parent; keep bodies and run output out of Shared. Reuse current content-addressed JS or fetch missing/stale scoped scripts, including runtime chunks and bounded source maps. A page/flow with no JS is an explicit negative coverage receipt, not a blocker to mapping other evidence. Do not mistake URL inventory for downloaded or reviewed JS.",
                          "JS URL/content-hash and page/flow provenance, failures, no-JS surfaces and bounded collection checkpoint/coverage gaps"))
     if mode in {"full", "api", "params"}:
@@ -194,7 +215,7 @@ def _collection_handoff(program: str, domains: set[str], urls: set[str], *, mode
                "Review promoted URL sets and prior per-lane coverage; hand off bounded next packets without marking collection as testing.",
                "URL Ingest queue/coverage receipt and remaining gaps"),
     ])
-    return {"schema_version": 2, "program": program, "mode": mode,
+    return {"schema_version": 2, "program": program, "mode": mode, "auth_alias": auth_alias,
             "execution_boundary": "plan-only; this CLI does not spawn Hermes subagents or make target requests",
             "scope": scope,
             "storage": {"artifact_root": str(artifact_root / program),
@@ -221,6 +242,7 @@ def initialize_program(
     dry_run: bool,
     mode: str = "basic",
     include_docs: bool | None = None,
+    auth_alias: str | None = None,
 ) -> dict[str, object]:
     slug = canonical_program_slug(program) if platform else normalize_program(program)
     artifact_root = artifact_root.expanduser().absolute()
@@ -235,6 +257,9 @@ def initialize_program(
         raise ValueError("--include-docs requires a non-basic mode")
     if include_docs is None:
         include_docs = mode in {"full", "api", "params"}
+    if auth_alias is not None and (mode == "basic" or not (auth_alias or "").strip()):
+        raise ValueError("--auth requires a non-basic mode and a non-empty account alias")
+    auth_alias = auth_alias.strip() if isinstance(auth_alias, str) else None
     if mode != "basic" and (skip_scope or not platform):
         raise ValueError(f"{mode} mode requires --platform and saved scope; --skip-scope is not eligible")
     if mode != "basic" and not any(lane in {"web", "api"} for lane in lanes):
@@ -288,7 +313,7 @@ def initialize_program(
         domains, urls = _read_scope(slug)
     if mode != "basic" and not (domains or urls):
         raise ValueError(f"{mode} mode requires non-empty saved scope; no layout or handoff created")
-    handoff = _collection_handoff(slug, domains, urls, mode=mode, include_docs=include_docs, artifact_root=artifact_root, artifact_host=artifact_host) if mode != "basic" else None
+    handoff = _collection_handoff(slug, domains, urls, mode=mode, include_docs=include_docs, artifact_root=artifact_root, artifact_host=artifact_host, auth_alias=auth_alias) if mode != "basic" else None
     created: list[str] = []
     refreshed: list[str] = []
     shared_lanes: dict[str, str] = {}
@@ -409,6 +434,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lane", dest="lanes", choices=sorted(LANE_FAMILIES), action="append", help="Initialize a surface lane (repeatable; defaults to web)")
     parser.add_argument("--mode", choices=["basic", "full", "js", "api", "params"], default="basic", help="Basic bootstrap (default), or an agent-facing recon + discovery handoff (CLI does not dispatch)")
     parser.add_argument("--include-docs", action="store_true", default=None, help="Bounded public docs; included by default in full, api and params")
+    parser.add_argument("--auth", dest="auth_alias", help="Approved owned-account alias for the authenticated app drive (never a raw credential)")
     parser.add_argument("--shared-root", type=Path, default=Path.home() / "Shared", help="Shared base root (default: ~/Shared)")
     parser.add_argument("--artifact-root", type=Path, default=None, help="Non-secret artifact root (default: BOUNTY_ARTIFACT_ROOT or /mnt/bounty)")
     parser.add_argument("--dry-run", action="store_true", help="Show the initialization plan without creating files")
@@ -429,6 +455,7 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
             mode=args.mode,
             include_docs=args.include_docs,
+            auth_alias=args.auth_alias,
         )
     except (RuntimeError, ValueError) as exc:
         print(f"error: {exc}")

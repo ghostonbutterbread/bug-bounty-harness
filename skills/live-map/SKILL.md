@@ -14,6 +14,11 @@ Order applies when building that universal runtime map.
 **Policy:** load `browser-session-policy` now, before exploring in the browser;
 it owns browser-first mapping, profile leases, and cleanup.
 
+**Authenticated app drive:** for the authenticated `full`-pass procedure —
+principal-host selection on a large scope, role depth, the drive queue, and the
+per-host receipt — read [`references/app-drive.md`](references/app-drive.md).
+`/recon` requires that drive; this skill owns how it is performed and recorded.
+
 ## Connect the application views
 
 For live application behavior, use the authorized task browser and its task-MITM
@@ -81,7 +86,9 @@ contract remain with `/map-store` and `prompts/live-map-playbook.md`.
 
 1. Read `prompts/live-map-playbook.md` — resolve with `bbh --print-command`.
 2. Read scope, live-testing policy, and approved account context.
-3. Initialize or load `$HARNESS_SHARED_BASE/{program}/agent_shared/application-map/`.
+3. Initialize or load the program's runtime map; `bbh agents/live_map.py init
+   <program>` prints the resolved root (`web/recon/maps/_app` under
+   `$HARNESS_SHARED_BASE`). Do not hardcode a second location.
 4. Capture or ingest one small exploration slice at a time.
 5. Build bounded handoff packets before spawning child agents.
 
@@ -100,9 +107,9 @@ bbh agents/live_map.py summary <program>
 
 ## Output
 
-Writes to:
-
-`$HARNESS_SHARED_BASE/{program}/agent_shared/application-map/`
+`bbh agents/live_map.py init <program>` prints the resolved root:
+`$HARNESS_SHARED_BASE/{program}/web/recon/maps/_app/` (the web lane's
+`recon/maps/_app`). `--shared-base` overrides `$HARNESS_SHARED_BASE`.
 
 Primary artifacts:
 - `routes.jsonl`

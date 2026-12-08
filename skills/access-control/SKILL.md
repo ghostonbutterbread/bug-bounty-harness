@@ -54,9 +54,9 @@ Read `general-security-testing-policy` first and follow its Cold-Start guidance 
    - If not, ask for the
      account path, or use `/temporary-email` when a separate test account is
      needed for account-level destructive flows.
-   - Check `$HARNESS_SHARED_BASE/{program}/agent_shared/application-map/` for
-     existing `/live-map` routes, objects, hypotheses, and handoff packets.
-     Use map entries as exploration leads, not proof.
+   - Check the program's `/live-map` runtime map (`bbh agents/live_map.py init
+     <program>` prints its root) for existing routes, objects, hypotheses, and
+     handoff packets. Use map entries as exploration leads, not proof.
 5. Read `skills/access-control/references/related-terms.md` for
    search vocabulary and route/parameter keywords.
 6. Classify the lane:

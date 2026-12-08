@@ -117,7 +117,7 @@ HARNESS_SHARED_BASE=/custom/shared ./setup.sh --config
 | **account-management** | `/account-management {program}` | `prompts/account-management-playbook.md` |
 | **account-registry** | `/account-registry {program}` for schema, migration, and lease invariants | `skills/account-registry/SKILL.md`; account operations remain with `account-management` |
 | **create-account** | `/create-account {program}` | `skills/create-account/SKILL.md` |
-| **live-map** | `/live-map {program}` | `skills/live-map/SKILL.md` (loads `prompts/live-map-playbook.md` for full mapping) |
+| **live-map** | `/live-map {program}` | `skills/live-map/SKILL.md` (loads `prompts/live-map-playbook.md` for full mapping; `references/app-drive.md` owns the authenticated full-pass drive) |
 | **error-mapper** | `/error-mapper {program} --url {target_url}` | `prompts/error-mapper-playbook.md` |
 | **error-intelligence** | `/error-intelligence {program} [--url {target_url}]` | `skills/error-intelligence/SKILL.md`; `agents/error_store.py` |
 | **blockers** | `/blockers {program}` | `skills/blockers/SKILL.md`; `agents/blockers.py` |

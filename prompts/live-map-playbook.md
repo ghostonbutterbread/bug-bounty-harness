@@ -21,7 +21,7 @@ Use `/live-map` for live web testing and any case where future agents should reu
 Canonical output:
 
 ```text
-$HARNESS_SHARED_BASE/{program}/agent_shared/application-map/
+$HARNESS_SHARED_BASE/{program}/web/recon/maps/_app/
 ```
 
 Files:
@@ -35,6 +35,13 @@ Files:
 - `hypotheses.jsonl`: candidate testing lanes inferred from symptoms.
 - `handoffs/*.json`: bounded child-agent packets.
 - `summary.md`: current map counts and usage notes.
+
+## Authenticated Full-Pass Drive
+
+When `/recon` requires an authenticated baseline, the drive procedure is
+`skills/live-map/references/app-drive.md` (principal hosts, role depth, queue,
+receipts). The sections below describe the observation mechanics; the reference
+owns the full-pass drive contract.
 
 ## Exploration Modes
 

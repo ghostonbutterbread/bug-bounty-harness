@@ -5,7 +5,7 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
-from agents.test_standalone_index_review import flow, ix, load, setup_lane
+from agents.test_standalone_index_review import fixture_mitmdump, flow, ix, load, setup_lane
 
 
 def test_shared_index_preserves_explicit_empty_transport(tmp_path):
@@ -24,7 +24,7 @@ def test_shared_index_preserves_explicit_empty_transport(tmp_path):
         }))
         db = tmp_path / f'{i}.sqlite'
         args = argparse.Namespace(root=str(root), lane='hoster-default-8080',
-                                  mitmdump='/usr/bin/mitmdump', db=str(db),
+                                  mitmdump=fixture_mitmdump(), db=str(db),
                                   flow_file=str(capture), store_full_requests=True,
                                   transport=transport)
         assert module.index_store(args)['status'] == 'indexed'
@@ -44,7 +44,7 @@ def test_shared_index_defaults_to_browser_when_transport_is_absent(tmp_path):
     }))
     db = tmp_path / 'index.sqlite'
     args = argparse.Namespace(root=str(root), lane='hoster-default-8080',
-                              mitmdump='/usr/bin/mitmdump', db=str(db),
+                              mitmdump=fixture_mitmdump(), db=str(db),
                               flow_file=str(capture), store_full_requests=True,
                               transport=None)
     assert load('mitm_lane').index_store(args)['status'] == 'indexed'

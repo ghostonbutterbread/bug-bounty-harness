@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 from pathlib import Path
 import pytest
 from agents.test_shared_default_supervision import signer_fixture, signer_status, observed_dispatch
@@ -258,13 +259,12 @@ def test_nonlocal_hoster_dispatch_keeps_bounded_ssh(monkeypatch):
     assert result["ssh_command"][-1] == 'PATH="$HOME/.local/bin:/usr/bin:/bin"; export PATH; bbh skills/chromium-test/scripts/mitm_lane.py --json status'
 
 
+@pytest.mark.skipif(os.environ.get('SHARED_DEFAULT_KERNEL_FENCE') != '1', reason='run via fenced fixture launcher')
 def test_noninteractive_remote_uses_projected_bbh_with_missing_path(tmp_path, monkeypatch):
     import json
-    import os
     import shutil
     import subprocess
     import sys
-    assert os.environ.get('SHARED_DEFAULT_KERNEL_FENCE') == '1'
     module = load_hoster_lane()
     monkeypatch.setattr(module, 'running_on_requested_hoster', lambda _: False)
     home = tmp_path / 'home'

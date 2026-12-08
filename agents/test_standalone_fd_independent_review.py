@@ -21,7 +21,7 @@ def test_legacy_symlink_metadata_names_opened_inode(monkeypatch, tmp_path, expli
     real_popen = subprocess.Popen
     m, args = setup_lane(monkeypatch, tmp_path)
     monkeypatch.setattr(m.subprocess, 'Popen', real_popen)
-    (tmp_path / 'private').mkdir()
+    (tmp_path / 'private').mkdir(mode=0o700)
     first, second, link = (tmp_path / name for name in ('first.mitm', 'second.mitm', 'link.mitm'))
     flow(first)
     flow(second)
@@ -101,7 +101,7 @@ def test_main_failure_status_is_nonzero(monkeypatch, capsys, status):
 def test_active_capture_append_after_open_is_visible(monkeypatch, tmp_path):
     real_popen, real_run = subprocess.Popen, subprocess.run
     m, args = setup_lane(monkeypatch, tmp_path)
-    (tmp_path / 'private').mkdir()
+    (tmp_path / 'private').mkdir(mode=0o700)
     state = m.start_lane(args)
     capture = Path(state['flow_file'])
     flow(capture)

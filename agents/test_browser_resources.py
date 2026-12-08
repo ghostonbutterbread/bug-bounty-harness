@@ -170,10 +170,24 @@ def test_auto_preserves_legacy_disk_and_registry_boundaries(monkeypatch, tmp_pat
 
 
 def pooled_record(m, tmp_path):
+    """An automatic instance: no legacy profile, but its own instance dir on disk.
+
+    A running row always backs a real profile directory, and an automatic
+    instance keeps it under browser-instances/<domain>/<account>/<key> instead
+    of the legacy path. Leaving the row with no profile at all models a state
+    `start` refuses outright (`profile-unavailable`), so the fixture never
+    reached the behavior under test.
+    """
     c, row = record(m, tmp_path, process_identity(os.getpid()))
     Path(row["profile_dir"]).rmdir()  # no legacy profile in this fixture
+    instance = profiles.instance_profile(
+        row["program"], row["auth_domain"], row["account"], "auto-fixture")
+    instance.mkdir(parents=True)
+    c.execute("update browsers set profile_dir=? where lease_id=?",
+              (str(instance), row["lease_id"]))
+    c.commit()
     Path(row["launch_file"]).write_text(json.dumps({"instance_key": "auto-fixture", "instance_selection": "automatic"}))
-    return c, row
+    return c, c.execute("select * from browsers").fetchone()
 
 
 def canonical_record(m, row, key=""):
@@ -426,6 +440,7 @@ def bridge(monkeypatch):
     b.last_use = 0
     b.last_activity = 0
     b.inflight = 0
+    b.meaningful_count = 0
     b.reserved_until = 0
     b.frozen = False
     b.transfer = None

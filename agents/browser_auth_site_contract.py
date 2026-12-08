@@ -104,8 +104,13 @@ def _safe_read(path: Path) -> object:
                                     dir_fd=parent_fd)
                 stack.callback(os.close, parent_fd)
             info = os.fstat(parent_fd)
+            # A world-writable directory is replaceable only without the sticky
+            # bit: with it (as on /tmp) another account cannot rename or delete
+            # an entry it does not own, and the owner check on this same
+            # component rejects one it created first.
             if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.geteuid()) or
-                    (info.st_mode & 0o022 and not private_ancestor)):
+                    (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX
+                     and not private_ancestor)):
                 raise SiteContractError("Site contract path is not manager-controlled")
             if info.st_uid == os.geteuid() and not info.st_mode & 0o077:
                 private_ancestor = True

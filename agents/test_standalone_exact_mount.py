@@ -127,8 +127,7 @@ def test_legacy_state_uses_old_lane_and_flow(monkeypatch, tmp_path):
 
 
 def test_real_index_preserves_both_generations(monkeypatch, tmp_path):
-    from mitmproxy import connection, http
-    from mitmproxy.io import FlowWriter
+    from agents.test_standalone_index_review import write_flow_with
     real_popen = subprocess.Popen
     m, root = setup(monkeypatch, tmp_path)
     a = args(tmp_path)
@@ -148,11 +147,8 @@ def test_real_index_preserves_both_generations(monkeypatch, tmp_path):
         monkeypatch.setattr(m.subprocess, 'Popen', lambda *x, **kw: argparse.Namespace(pid=123))
         state = m.start_lane(a)
         states.append(state)
-        client = connection.Client(peername=('127.0.0.1', 1), sockname=('127.0.0.1', 2), timestamp_start=1)
-        item = http.HTTPFlow(client, connection.Server(address=('example.test', 80)))
-        item.request = http.Request.make('GET', f'http://example.test/fixture-{number}')
-        with Path(state['flow_file']).open('wb') as handle:
-            FlowWriter(handle).add(item)
+        write_flow_with('/usr/bin/mitmdump', Path(state['flow_file']),
+                        f'http://example.test/fixture-{number}')
         m.stop_lane(a)
         monkeypatch.setattr(m.subprocess, 'Popen', real_popen)
         result = m.index_store(index_args)

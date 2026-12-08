@@ -833,20 +833,52 @@ correction can have no visible effect.
 **Impact:** cosmetic but misleading: the strings read like output and are
 maintained as if they were. Either pass them to `add()` or delete the field.
 
-## Browser provisioner/resource fixtures fail on a clean beta checkout
+## Browser transfer uncertainty expects `cleanup-incomplete`, gets `disposed`
 
-**Location:** `agents/test_browser_provisioner.py` (task-proxy, system-mitmdump
-and lane-reindex cases) and `agents/test_browser_resources.py`
-(reservation/freeze-race cases, `test_explicit_driving_mismatch_precedes_cleanup`).
+**Location:** `agents/test_browser_transfer_source_end_uncertainty.py`
+(`test_imported_recipient_disposed_when_source_unproved`, the `*-unit-active`
+parameters) and `agents/test_browser_transfer_end_uncertainty.py`
+(`test_applied_destination_reply_loss_requires_exact_disposal[end-False]`).
 
-**Evidence:** 21 failures, 207 passed, on an unmodified `beta` tree
-(`agents/test_browser_resources.py agents/test_browser_lease_recovery.py
-agents/test_browser_provisioner.py agents/test_browser_profile_lease.py`),
-confirmed by stashing unrelated work and re-running. The driving-mismatch case
-fails with `KeyError: 'reason'`, i.e. `start` no longer emits the
-`driving-mode-mismatch` reason the fixture asserts.
+**Evidence:** 7 failures on 2026-12-07 after the browser/proxy fixture repairs,
+asserting `destination=cleanup-incomplete` where the code reports
+`destination=disposed`, e.g. `assert {'status': 'a...': 'disposed'} ==
+{'status': 'a...p-incomplete'}`. Not an environment or stub problem: the
+transfer path and the fixture disagree about how a disposal whose source
+release is unproved should be accounted.
 
-**Impact:** the browser lifecycle batch cannot be used as a release gate while
-these fail, and a real regression in task-proxy or reservation handling would be
-indistinguishable from the standing noise. Found on 2026-12-07 while fixing the
-manual-handoff hold expiry; unrelated to that change.
+**Impact:** one of the two is wrong about an uncertainty boundary that governs
+whether a recipient browser is disposed, so this needs a decision rather than a
+fixture edit. Until then these cases cannot gate the transfer paths.
+
+## Host note: user-site cryptography breaks system mitmproxy
+
+**Location:** host environment, not the tree:
+`~/.local/lib/python3.12/site-packages/cryptography` (50.0.2).
+
+**Evidence:** `/usr/bin/python3 -c "from mitmproxy import http"` fails with
+`AttributeError: module 'lib' has no attribute 'GEN_EMAIL'` from
+`/usr/lib/python3/dist-packages/OpenSSL`; the same import succeeds with `-s`.
+System mitmproxy is 8.1.1 and writes/reads an older flow format than the venv's.
+
+**Impact:** anything invoking system python for mitmproxy without `-s` fails on
+this host, and a capture written by the newer mitmproxy cannot be indexed by
+the system one. Production guards this with `-s` and
+`scrub_user_site_for_mitmproxy`; keep new callers on that convention, or remove
+the user-site package. A fixture that indexes through a particular mitmdump
+must write its capture with that install's interpreter:
+`agents/test_standalone_index_review.write_flow_with` does this, and holds a
+pre-patch `Popen` so it still runs in suites that stub subprocess.
+
+## The ancestor-safety walk is implemented three times
+
+**Location:** `skills/chromium-test/scripts/proxy_store.py`
+(`_open_private_parent`), `skills/chromium-test/scripts/mitm_lane.py`
+(`_safe_existing_directories`) and `agents/browser_auth_site_contract.py`.
+
+**Evidence:** all three rejected a group/world-writable ancestor without
+considering the sticky bit, so every path under `/tmp` was refused; the same
+one-line correction had to be made in each on 2026-12-07.
+
+**Impact:** a security-relevant rule with three owners drifts silently, and the
+next correction has to find all three. Worth one owner with three callers.

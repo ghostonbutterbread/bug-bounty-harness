@@ -113,7 +113,8 @@ raise SystemExit(m.main())
 
 @pytest.fixture
 def case(tmp_path):
-    assert os.environ.get('SHARED_DEFAULT_KERNEL_FENCE') == '1'
+    if os.environ.get('SHARED_DEFAULT_KERNEL_FENCE') != '1':
+        pytest.skip('run via fenced fixture launcher')
     root = tmp_path / 'lanes'
     lane = root / 'hoster-default-8080'
     (lane / 'mitmproxy').mkdir(parents=True)

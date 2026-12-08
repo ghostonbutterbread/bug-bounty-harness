@@ -98,11 +98,24 @@ def _safe_existing_directories(path: Path) -> bool:
     current = Path('/')
     private_fence = False
     try:
-        for component in path.absolute().parts[1:]:
+        parts = path.absolute().parts[1:]
+        for index, component in enumerate(parts):
             current /= component
             info = current.lstat()
+            # Sticky rescues traversal, not the lane directory itself: we
+            # create files there by name, so an account that can add entries
+            # could plant one ahead of us. A private ancestor already puts the
+            # directory out of reach, which is what makes the common
+            # group-writable mode under a 0700 root safe.
+            if index == len(parts) - 1 and info.st_mode & 0o022 and not private_fence:
+                return False
+            # A world-writable directory is replaceable only without the
+            # sticky bit: with it (as on /tmp) another account cannot rename or
+            # delete an entry it does not own, and the owner check on this same
+            # component rejects one it created first.
             if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.geteuid())
-                    or (info.st_mode & 0o022 and not private_fence)):
+                    or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX
+                        and not private_fence)):
                 return False
             try:
                 os.getxattr(current, 'system.posix_acl_access', follow_symlinks=False)

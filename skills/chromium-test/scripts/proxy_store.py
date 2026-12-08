@@ -66,7 +66,12 @@ def _open_private_parent(parent: Path, *, default_store: bool) -> int:
                 raise PermissionError("Proxy store ancestor owner is not trusted")
             # A 0700 ancestor makes deeper group-writable directories
             # unreachable to other accounts; otherwise fail before traversal.
-            if mode & 0o022 and not private_fence:
+            # The sticky bit is the third way through: on a directory like /tmp
+            # another account cannot rename or delete an entry it does not own,
+            # and if it created the entry first, the owner check above rejects
+            # it on the next component. Without sticky, world-writable stays
+            # fatal.
+            if mode & 0o022 and not mode & stat.S_ISVTX and not private_fence:
                 raise PermissionError("Proxy store ancestor is group/world writable")
             if not mode & 0o011:
                 private_fence = True

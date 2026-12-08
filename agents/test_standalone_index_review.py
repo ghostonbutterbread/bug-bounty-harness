@@ -1,4 +1,4 @@
-import argparse, importlib.util, json, os, sqlite3, subprocess
+import argparse, importlib.util, json, os, shutil, sqlite3, subprocess, sys
 from pathlib import Path
 import pytest
 from mitmproxy import connection, http
@@ -24,8 +24,45 @@ def flow(path):
     f.request=http.Request.make('GET','http://example.test/owned-fixture')
     with path.open('wb') as h: FlowWriter(h).add(f)
 
+def fixture_mitmdump():
+    """The mitmdump whose mitmproxy matches what this process imports.
+
+    `flow()` writes the capture in-process, so the indexer has to read it with
+    the same mitmproxy: flow format versions differ between installs, and the
+    older one refuses a newer file outright. Prefer this interpreter's own
+    mitmdump over whatever is first on PATH.
+    """
+    candidate=Path(sys.executable).with_name('mitmdump')
+    return str(candidate if candidate.exists() else (shutil.which('mitmdump') or candidate))
+
+# Captured at import, before any test patches the shared subprocess module:
+# these suites stub Popen/run to keep the lane offline, and the fixture writer
+# still has to really run.
+_REAL_POPEN=subprocess.Popen
+
+def write_flow_with(mitmdump,path,url,response=False):
+    """Write a capture using the mitmproxy behind `mitmdump`, not this process's.
+
+    A test that deliberately indexes through the system mitmdump needs a file
+    that reader accepts: flow format versions differ between installs and the
+    older library refuses a newer file outright. -s keeps a user-site
+    cryptography from shadowing the system pyOpenSSL mitmproxy imports there.
+    """
+    generator=(
+        "import sys; from mitmproxy import connection, http; from mitmproxy.io import FlowWriter; "
+        "c=connection.Client(peername=('127.0.0.1',1234),sockname=('127.0.0.1',8080),timestamp_start=1); "
+        "f=http.HTTPFlow(c,connection.Server(address=('example.test',80))); "
+        "f.request=http.Request.make('GET',sys.argv[2]); "
+        + ("f.response=http.Response.make(200,b'synthetic'); " if response else "")
+        + "h=open(sys.argv[1],'wb'); FlowWriter(h).add(f); h.close()"
+    )
+    python=Path(mitmdump).open('rb').readline().decode().strip()[2:]
+    no_user_site=['-s'] if str(mitmdump)=='/usr/bin/mitmdump' else []
+    process=_REAL_POPEN([python,*no_user_site,'-c',generator,str(path),url])
+    assert process.wait()==0, 'fixture flow writer failed'
+
 def ix(a,tmp,override=None):
-    return argparse.Namespace(root=a.root,lane=a.lane,mitmdump='/usr/bin/mitmdump',db=str(tmp/'private'/'index.sqlite'),flow_file=override,store_full_requests=True)
+    return argparse.Namespace(root=a.root,lane=a.lane,mitmdump=fixture_mitmdump(),db=str(tmp/'private'/'index.sqlite'),flow_file=override,store_full_requests=True)
 
 def test_logical_query_and_profile_attribution(monkeypatch,tmp_path):
     real_popen=subprocess.Popen

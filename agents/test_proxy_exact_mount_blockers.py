@@ -20,7 +20,10 @@ def test_exact_program_identity_rejects_slug_collision(monkeypatch, tmp_path, ca
     monkeypatch.setattr(module, "proxy_ready", lambda _: True)
     monkeypatch.setattr(module, "unit_identity", lambda _: "fixture")
     monkeypatch.setattr(module, "mitm_runtime", lambda: ("/fake/mitmdump", "/fake/python"))
-    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: argparse.Namespace(returncode=0))
+    # The stub replaces subprocess.run for every importer, so it must also
+    # answer the lease module's findmnt probe, which reads stdout.
+    monkeypatch.setattr(module.subprocess, "run", lambda command, **_k: argparse.Namespace(
+        returncode=0, stdout="ext4\n" if command[0] == "findmnt" else "", stderr=""))
     args = argparse.Namespace(agent_id="agent", run_id="run", program="Demo Name", account="fixture", purpose="test")
     row, created = module.start_proxy(conn, args)
     assert created

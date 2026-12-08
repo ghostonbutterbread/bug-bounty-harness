@@ -26,7 +26,12 @@ def test_reindexed_lane_ownership(tmp_path, change):
         "out=open(sys.argv[1],'wb'); FlowWriter(out).add(f); out.close()"
     )
     db = tmp_path / "index.sqlite"
-    common = [python, *(["-s"] if str(executable) == "/usr/bin/mitmdump" else []), str(STORE),
+    # The generator imports mitmproxy itself, so it needs the same no-user-site
+    # guard the store invocation uses: a user-site cryptography shadows the
+    # system one and breaks Ubuntu's pyOpenSSL import.
+    no_user_site = ["-s"] if str(executable) == "/usr/bin/mitmdump" else []
+    write_flow = [python, *no_user_site, "-c", generator]
+    common = [python, *no_user_site, str(STORE),
               "--db", str(db), "index-lane", "--lane", "default", "--lane-root", str(tmp_path)]
     old = ["--program", "alpha", "--agent-id", "agent-a", "--run-id", "run-a"]
     new = old.copy()
@@ -37,7 +42,7 @@ def test_reindexed_lane_ownership(tmp_path, change):
         del old[4:6]
     elif change == "missing-new":
         del new[4:6]
-    subprocess.run([python, "-c", generator, str(first), "old"], check=True)
+    subprocess.run(write_flow + [str(first), "old"], check=True)
     first_arg = first.name if change == "relative" else str(first)
     subprocess.run(common + ["--flow-file", first_arg] + old + ["--runtime-host", "host-a",
                    "--browser-profile-id", "profile-a", "--session-source", "source-a", "--note", "note-a"],
@@ -48,7 +53,7 @@ def test_reindexed_lane_ownership(tmp_path, change):
     if change == "canonical":
         second = tmp_path / "alias.mitm"
         second.symlink_to(first)
-    subprocess.run([python, "-c", generator, str(second), "new"], check=True)
+    subprocess.run(write_flow + [str(second), "new"], check=True)
     subprocess.run(common + ["--flow-file", str(second)] + new, check=True, capture_output=True, cwd=tmp_path)
     with sqlite3.connect(db) as conn:
         same_capture = change in ("canonical", "relative")

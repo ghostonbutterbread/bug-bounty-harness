@@ -24,6 +24,21 @@ def load(monkeypatch, tmp_path):
     return module
 
 
+def answer_findmnt(handler):
+    """Wrap a subprocess.run stub so the lease module's probe still works.
+
+    Patching `subprocess.run` replaces the attribute on the shared module, so
+    every importer sees the stub -- including `browser_profile_lease`, whose
+    filesystem check shells out to `findmnt` and reads `stdout`. Answer that
+    call from the host and leave everything else to the test's own handler.
+    """
+    def run(command, **kwargs):
+        if command and command[0] == "findmnt":
+            return argparse.Namespace(returncode=0, stdout="ext4\n", stderr="")
+        return handler(command, **kwargs)
+    return run
+
+
 def add(module, root, lease_id, profile, state="stopped", age_days=15):
     profile.mkdir(parents=True, exist_ok=True)
     old = time.time() - age_days * 86400
@@ -175,7 +190,8 @@ def test_finish_reindex_preserves_lane_and_request_metadata(monkeypatch, tmp_pat
     monkeypatch.setattr(m, "proxy_ready", lambda _: True)
     args = start_args()
     with monkeypatch.context() as fake_systemd:
-        fake_systemd.setattr(m.subprocess, "run", lambda *a, **k: argparse.Namespace(returncode=0))
+        fake_systemd.setattr(m.subprocess, "run", answer_findmnt(
+            lambda *_a, **_k: argparse.Namespace(returncode=0, stdout="", stderr="")))
         row, created = m.start_proxy(m.db(), args)
     assert created
     executable, python = m.mitm_runtime()
@@ -1190,7 +1206,8 @@ def test_system_mitmdump_unit_isolates_only_its_user_site(monkeypatch, tmp_path)
     monkeypatch.setattr(m, "mitm_runtime", lambda: ("/usr/bin/mitmdump", "/usr/bin/python3"))
     monkeypatch.setattr(m, "unit_identity", lambda _: "invocation")
     monkeypatch.setattr(m, "proxy_ready", lambda _: True)
-    monkeypatch.setattr(m.subprocess, "run", lambda cmd, **kw: commands.append(cmd) or argparse.Namespace(returncode=0))
+    monkeypatch.setattr(m.subprocess, "run", answer_findmnt(
+        lambda cmd, **kw: commands.append(cmd) or argparse.Namespace(returncode=0, stdout="", stderr="")))
     m.start_proxy(c, start_args())
     assert "--setenv=PYTHONNOUSERSITE=1" in commands[0][:commands[0].index("--")]
 
@@ -1203,7 +1220,8 @@ def test_task_proxy_failed_dispatch_retains_uncertain_reservation(monkeypatch, t
     monkeypatch.setattr(m, "unit_active", lambda _: False)
     monkeypatch.setattr(m, "mitm_runtime", lambda: ("/usr/bin/mitmdump", "/usr/bin/python3"))
     commands = []
-    monkeypatch.setattr(m.subprocess, "run", lambda cmd, **k: commands.append(cmd) or argparse.Namespace(returncode=1))
+    monkeypatch.setattr(m.subprocess, "run", answer_findmnt(
+        lambda cmd, **k: commands.append(cmd) or argparse.Namespace(returncode=1, stdout="", stderr="")))
     with pytest.raises(m.ProxyStartupError, match="capture or service dispatch is uncertain"):
         m.start_proxy(c, args)
     assert len(commands) == 1 and '--verified-capture-launch' in commands[0]
@@ -1225,8 +1243,8 @@ def test_task_proxy_starts_before_browser_and_reuses_private_lane(monkeypatch, t
     monkeypatch.setattr(m, "unit_identity", lambda _: "invocation")
     def run(command, **_):
         commands.append(command)
-        return argparse.Namespace(returncode=0)
-    monkeypatch.setattr(m.subprocess, "run", run)
+        return argparse.Namespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(m.subprocess, "run", answer_findmnt(run))
     def ready(row):
         Path(m.proxy_metadata(row)["ca_cert"]).write_text("fixture-ca")
         return True
@@ -1271,8 +1289,8 @@ def test_task_proxy_uses_bounded_overflow_when_existing_pool_is_reserved(monkeyp
     monkeypatch.setattr(m, "stop_unit", lambda _: pytest.fail("prior unit must not be stopped"))
     def run(command, **_):
         commands.append(command)
-        return argparse.Namespace(returncode=0)
-    monkeypatch.setattr(m.subprocess, "run", run)
+        return argparse.Namespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(m.subprocess, "run", answer_findmnt(run))
 
     row, created = m.start_proxy(c, start_args())
 

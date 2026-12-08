@@ -10,6 +10,18 @@ import pytest
 SCRIPT = Path(__file__).parents[1] / "skills/chromium-test/scripts/browser_provisioner.py"
 
 
+def systemd_only(command, **_kwargs):
+    """Stand in for systemd, and answer the lease module's findmnt probe.
+
+    Patching `subprocess.run` replaces the attribute on the shared module, so
+    the stub is what every importer calls -- including the filesystem check
+    that shells out to `findmnt` and reads `stdout`.
+    """
+    if command and command[0] == "findmnt":
+        return argparse.Namespace(returncode=0, stdout="ext4\n", stderr="")
+    return argparse.Namespace(returncode=0, stdout="", stderr="")
+
+
 @pytest.fixture
 def fixture(monkeypatch, tmp_path):
     monkeypatch.setenv("BROWSER_PROVISIONER_STATE", str(tmp_path / "state/manager.sqlite"))
@@ -81,7 +93,7 @@ def test_reuse_rejects_different_process_owner(fixture, monkeypatch, capsys):
     monkeypatch.setattr(module, "mitm_runtime", lambda: ("/fake/mitmdump", "/fake/python"))
     monkeypatch.setattr(module, "unit_identity", lambda _: "fixture")
     monkeypatch.setattr(module, "proxy_ready", lambda _: True)
-    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: argparse.Namespace(returncode=0))
+    monkeypatch.setattr(module.subprocess, "run", systemd_only)
     row, _ = module.start_proxy(conn, args)
     args.owner_pid = 11
     with pytest.raises(SystemExit) as exc:
@@ -98,7 +110,7 @@ def test_reuse_cannot_omit_recorded_owner(fixture, monkeypatch, capsys):
     monkeypatch.setattr(module, "mitm_runtime", lambda: ("/fake/mitmdump", "/fake/python"))
     monkeypatch.setattr(module, "unit_identity", lambda _: "fixture")
     monkeypatch.setattr(module, "proxy_ready", lambda _: True)
-    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: argparse.Namespace(returncode=0))
+    monkeypatch.setattr(module.subprocess, "run", systemd_only)
     row, _ = module.start_proxy(conn, args)
     same, created = module.start_proxy(conn, args)
     assert not created and same["lane"] == row["lane"]
@@ -117,7 +129,7 @@ def test_failed_running_transition_rolls_back_before_cleanup(fixture, monkeypatc
     monkeypatch.setattr(module, "mitm_runtime", lambda: ("/fake/mitmdump", "/fake/python"))
     monkeypatch.setattr(module, "unit_identity", lambda _: "fixture")
     monkeypatch.setattr(module, "proxy_ready", lambda _: True)
-    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: argparse.Namespace(returncode=0))
+    monkeypatch.setattr(module.subprocess, "run", systemd_only)
     original = module.rollback_proxy
     observed = []
     def cleanup(c, row):
@@ -174,7 +186,7 @@ def test_admitted_generation_keeps_receipt_until_finish(fixture, monkeypatch, ca
     monkeypatch.setattr(module, "mitm_runtime", lambda: ("/fake/mitmdump", "/fake/python"))
     monkeypatch.setattr(module, "unit_identity", lambda _: "fixture")
     monkeypatch.setattr(module, "proxy_ready", lambda _: True)
-    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: argparse.Namespace(returncode=0))
+    monkeypatch.setattr(module.subprocess, "run", systemd_only)
     row, created = module.start_proxy(conn, args)
     assert created and row["admitted"] == 1
     assert conn.execute("select lane from finished_proxies").fetchone()[0] == "old-lane"
@@ -190,7 +202,7 @@ def test_failed_finish_receipt_transaction_is_rolled_back(fixture, monkeypatch, 
     monkeypatch.setattr(module, "mitm_runtime", lambda: ("/fake/mitmdump", "/fake/python"))
     monkeypatch.setattr(module, "unit_identity", lambda _: "fixture")
     monkeypatch.setattr(module, "proxy_ready", lambda _: True)
-    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: argparse.Namespace(returncode=0))
+    monkeypatch.setattr(module.subprocess, "run", systemd_only)
     row, _ = module.start_proxy(conn, args)
     conn.execute("create trigger reject_receipt before insert on proxy_attempts "
                  "when new.outcome='finished' begin select raise(abort,'fixture finish failure'); end")
@@ -213,7 +225,7 @@ def test_recovery_of_admitted_cleanup_failure_finishes_new_generation(fixture, m
     monkeypatch.setattr(module, "mitm_runtime", lambda: ("/fake/mitmdump", "/fake/python"))
     monkeypatch.setattr(module, "unit_identity", lambda _: "fixture")
     monkeypatch.setattr(module, "proxy_ready", lambda _: True)
-    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: argparse.Namespace(returncode=0))
+    monkeypatch.setattr(module.subprocess, "run", systemd_only)
     row, _ = module.start_proxy(conn, args)
     conn.execute("update task_proxies set state='cleanup-failed' where lane=?", (row["lane"],))
     conn.commit()
@@ -284,7 +296,7 @@ def test_expected_lane_exact_finish_and_retry(fixture, monkeypatch, capsys):
     monkeypatch.setattr(module, "mitm_runtime", lambda: ("/fake/mitmdump", "/fake/python"))
     monkeypatch.setattr(module, "unit_identity", lambda _: "fixture")
     monkeypatch.setattr(module, "proxy_ready", lambda _: True)
-    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: argparse.Namespace(returncode=0))
+    monkeypatch.setattr(module.subprocess, "run", systemd_only)
     row, _ = module.start_proxy(conn, args)
     assert module.proxy_metadata(row)["lane"] == row["lane"]
     args.expected_lane = row["lane"]

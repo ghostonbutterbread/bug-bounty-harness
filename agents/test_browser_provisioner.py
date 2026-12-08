@@ -1542,6 +1542,42 @@ def test_reap_reports_unowned_old_proxy_without_stopping_it(monkeypatch, tmp_pat
     assert result["proxy_recovered"] == []
     assert m.proxy_row(c, args)["state"] == "running"
 
+def test_reap_recovers_long_dead_unowned_proxy(monkeypatch, tmp_path, capsys):
+    """An owner that was never recorded must not protect a lane for good."""
+    m = load(monkeypatch, tmp_path); args = start_args(); c = proxy_fixture(m, args, tmp_path)
+    c.execute("update task_proxies set updated=?,owner=NULL,invocation=?",
+              (time.time() - 8 * 86400, "owned")); c.commit()
+    monkeypatch.setattr(m, "maintain", lambda _: None)
+    monkeypatch.setattr(m, "cleanup_unused", lambda _: [])
+    monkeypatch.setattr(m, "unit_inactive", lambda _: True)   # affirmatively terminal
+    monkeypatch.setattr(m, "unit_active", lambda _: False)
+    monkeypatch.setattr(m, "unit_identity", lambda _: "owned")
+    monkeypatch.setattr(m, "replay_clients_absent", lambda _: True)
+    monkeypatch.setattr(m, "stop_unit", lambda _: None)
+    monkeypatch.setattr(m, "port_open", lambda _: False)
+    with pytest.raises(SystemExit) as exc: m.reap(argparse.Namespace())
+    assert exc.value.code == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["proxy_recovered"] == [["agent", "run"]]
+    assert result["proxy_blocked"] == {}
+    assert m.proxy_row(c, args) is None
+
+
+def test_reap_keeps_unowned_proxy_whose_unit_still_runs(monkeypatch, tmp_path, capsys):
+    """Age never overrides a live unit, however long the lane has been open."""
+    m = load(monkeypatch, tmp_path); args = start_args(); c = proxy_fixture(m, args, tmp_path)
+    c.execute("update task_proxies set updated=?,owner=NULL", (time.time() - 30 * 86400,)); c.commit()
+    monkeypatch.setattr(m, "maintain", lambda _: None)
+    monkeypatch.setattr(m, "cleanup_unused", lambda _: [])
+    monkeypatch.setattr(m, "unit_inactive", lambda _: False)  # still running
+    monkeypatch.setattr(m, "stop_unit", lambda _: pytest.fail("live proxy unit stopped"))
+    with pytest.raises(SystemExit) as exc: m.reap(argparse.Namespace())
+    assert exc.value.code == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["proxy_blocked"] == {"task-owner-unrecorded": 1}
+    assert m.proxy_row(c, args)["state"] == "running"
+
+
 def test_reap_reports_failed_eligible_proxy_finish(monkeypatch, tmp_path, capsys):
     m = load(monkeypatch, tmp_path); args = start_args(); c = proxy_fixture(m, args, tmp_path)
     c.execute("update task_proxies set updated=?,owner=?",

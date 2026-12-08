@@ -882,3 +882,59 @@ one-line correction had to be made in each on 2026-12-07.
 
 **Impact:** a security-relevant rule with three owners drifts silently, and the
 next correction has to find all three. Worth one owner with three callers.
+
+## Released-lease rows still report `canonical-owner-unverified` forever
+
+**Location:** `skills/chromium-test/scripts/browser_provisioner.py`, `maintain`
+and `canonical_owner`.
+
+**Evidence:** of the 9 stranded running rows on this node on 2026-12-07, 4 held
+an `expired` lease and 2 an already `released` one. The expired case is now
+reclaimed; the released case is still refused, because `3e93b799` (2026-10-27)
+deliberately kept it manual and its own review left an unresolved concern about
+the canonical check not being atomic with the stop across the two stores.
+`test_maintain_refuses_stopped_browser_with_released_canonical_owner` and
+`test_released_lease_is_still_refused` both pin that refusal.
+
+**Impact:** low for capacity, since a released lease has already given its
+profile slot back, but those rows stay `running` in the manager projection and
+re-report the same refusal on every reap, which is what made the real leak hard
+to see. Resolving it needs the manager-authoritative task reconciliation that
+dossier called for, not a wider status allowance.
+
+## The profile-directory sweep reclaims nothing, and age is the wrong rule there
+
+**Location:** `skills/chromium-test/scripts/browser_provisioner.py`,
+`sweep_rows`.
+
+**Evidence:** a dry run on 2026-12-07 examined 1,399 profile directories and
+found none eligible: 610 `legacy-auth-retained`, 564 `profile-in-use`, 117
+`profile-identity-unverified`, 108 `browser-profile-lock`. `removed` was empty,
+and since `sweep_rows` records what it would delete when `--confirm` is absent,
+`--confirm` would also have deleted nothing.
+
+**Impact:** disk only, and deliberately left alone: the largest bucket is
+retained *because the profiles hold logged-in sessions*, so an age-based rule
+there would delete the authenticated state that browser-first testing depends
+on. The `profile-in-use` count is worth a look on its own -- 564 directories
+held in use while 9 browsers were running, because one unstopped sibling row
+pins a whole profile family.
+
+## mitmdump processes outlive their unit and their lane row
+
+**Location:** host runtime, surfaced through
+`skills/chromium-test/scripts/browser_provisioner.py` `reap` / `proxy_quiet`.
+
+**Evidence:** on 2026-12-07, after the owner gate stopped refusing lanes whose
+owner was never recorded, lane `task-cb796c36...` (169 h old, systemd unit
+affirmatively inactive) still could not be reclaimed: `replay_clients_absent`
+is false because a live `mitmdump` (pid 1007535) is still listening on its port
+8083. `ss -ltnp` also showed a `mitmdump` on 8086 with no `task_proxies` row at
+all, and 14 `mitmdump` processes against 10 recorded lanes.
+
+**Impact:** the lane bookkeeping can now be reclaimed, but a process that
+outlives both its unit and its row keeps the port, so `proxy_quiet` refuses --
+correctly, since something is listening. Reclaiming these means reconciling by
+process rather than by record, which is a riskier change than the record fix:
+the port is the only link back to the lane, and ports are reused. Needs an
+explicit decision before anything stops a process by port.

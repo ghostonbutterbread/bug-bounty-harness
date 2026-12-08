@@ -144,6 +144,125 @@ def test_live_manual_owner_expires_after_resume_grace(monkeypatch, tmp_path):
     assert "lifecycle_error" not in m.metadata(c, row)
 
 
+def dead_lapsed_record(m, monkeypatch, tmp_path, status="expired",
+                       label="unverified-after-expiry"):
+    """A browser proven terminal whose canonical lease only lapsed."""
+    owner = process_identity(os.getpid())
+    c, row = record(m, tmp_path, owner)
+    canonical_record(m, row)
+    info = m.record_info(row)
+    info.update(driving_mode="agent-driven", activity_tracking=False, command=["chromium", "--headless"])
+    Path(row["launch_file"]).write_text(json.dumps(info))
+    m.save_metadata(c, row["lease_id"], {"owner": owner})
+    with profiles.connect(m.STATE.parent / "browser_profile_leases.sqlite") as leases:
+        # expire_leases relabels a lease that lapsed while running, so the
+        # fixture has to carry that label too or it tests a shape that the
+        # lease store never produces.
+        browser_status = label if status == "expired" else "stopped"
+        leases.execute(
+            "UPDATE browser_profile_leases SET status=?,browser_status=? WHERE lease_id=?",
+            (status, browser_status, row["lease_id"]))
+    # Proven terminal: unit affirmatively inactive, recorded process gone, no CDP.
+    monkeypatch.setattr(m, "unit_active", lambda *_: False)
+    monkeypatch.setattr(m, "stopped", lambda *_: True)
+    monkeypatch.setattr(m, "lease", lambda *_: {"status": "renewed"})
+    return c, row
+
+
+@pytest.mark.parametrize("label", ["running", "unverified-after-expiry", "unreachable"])
+def test_dead_browser_with_lapsed_lease_is_reclaimed(monkeypatch, tmp_path, label):
+    """A finished run must not strand its profile slot behind an expired lease.
+
+    The lease store leaves one of three labels on a browser it last saw alive
+    or cannot reach, and all three were stranding rows on the real node.
+    """
+    m = provisioner(monkeypatch, tmp_path)
+    c, row = dead_lapsed_record(m, monkeypatch, tmp_path, label=label)
+    assert not m.canonical_owner(row), "fixture must start unverifiable"
+    assert m.canonical_owner(row, lapsed=True), "identity itself still matches"
+    retired = []
+    monkeypatch.setattr(m, "retire",
+                        lambda _c, r, **kw: retired.append((r["browser_id"], kw)) or True)
+    m.maintain(argparse.Namespace(browser_id=row["browser_id"], abandoned_after_seconds=0))
+    assert retired == [(row["browser_id"], {"allow_lapsed": True})]
+    meta = m.metadata(c, row)
+    assert meta.get("reclaimed") == "abandoned-lapsed-lease"
+    assert "lifecycle_error" not in meta
+
+
+def test_not_started_lease_is_not_a_stop_candidate(monkeypatch, tmp_path):
+    """A lease that never started a browser needs reconciling, not stopping."""
+    m = provisioner(monkeypatch, tmp_path)
+    c, row = dead_lapsed_record(m, monkeypatch, tmp_path, label="not-started")
+    monkeypatch.setattr(m, "retire", lambda _c, r, **kw: False)
+    m.maintain(argparse.Namespace(browser_id=row["browser_id"], abandoned_after_seconds=0))
+    assert m.metadata(c, row)["lifecycle_error"] == "terminal-cleanup-not-verified"
+
+
+def test_released_lease_is_still_refused(monkeypatch, tmp_path):
+    """A released lease already gave its slot back, and 3e93b799 keeps it manual.
+
+    Reclaiming it would recover no capacity and would overturn a standing
+    decision whose cross-store review concern is still open, so only an
+    expired lease is forgiven here.
+    """
+    m = provisioner(monkeypatch, tmp_path)
+    c, row = dead_lapsed_record(m, monkeypatch, tmp_path, status="released")
+    assert not m.abandoned_record(c, row, 0)
+    monkeypatch.setattr(m, "retire", lambda *a, **kw: pytest.fail("released owner reclaimed"))
+    m.maintain(argparse.Namespace(browser_id=row["browser_id"], abandoned_after_seconds=0))
+    assert m.metadata(c, row)["lifecycle_error"] == "canonical-owner-unverified"
+
+
+def test_recent_lapse_is_not_abandonment(monkeypatch, tmp_path):
+    """A renewal gap inside the threshold must still be refused, not reclaimed."""
+    m = provisioner(monkeypatch, tmp_path)
+    c, row = dead_lapsed_record(m, monkeypatch, tmp_path)
+    c.execute("update browsers set last_activity=? where lease_id=?", (m.now(), row["lease_id"]))
+    c.commit()
+    monkeypatch.setattr(m, "retire", lambda *a, **kw: pytest.fail("reclaimed inside the threshold"))
+    m.maintain(argparse.Namespace(browser_id=row["browser_id"],
+                                  abandoned_after_seconds=m.ABANDONED_AFTER))
+    assert m.metadata(c, row)["lifecycle_error"] == "canonical-owner-unverified"
+
+
+def test_outstanding_worker_grant_blocks_reclaim(monkeypatch, tmp_path):
+    """A published worker capability outranks the age floor."""
+    m = provisioner(monkeypatch, tmp_path)
+    c, row = dead_lapsed_record(m, monkeypatch, tmp_path)
+    c.execute("INSERT INTO team_grants VALUES (?,?,?,?,?,?,?,?)",
+              (row["lease_id"], "grant-1", "worker", "worker-run",
+               str(tmp_path / "reference.json"), "http://127.0.0.1:9/x", "{}", 0))
+    c.commit()
+    assert not m.abandoned_record(c, row, 0)
+    monkeypatch.setattr(m, "retire", lambda *a, **kw: pytest.fail("granted browser reclaimed"))
+    m.maintain(argparse.Namespace(browser_id=row["browser_id"], abandoned_after_seconds=0))
+
+
+def test_mismatched_identity_is_never_reclaimed(monkeypatch, tmp_path):
+    """Only a stale lease status is forgiven; a real identity mismatch is not."""
+    m = provisioner(monkeypatch, tmp_path)
+    c, row = dead_lapsed_record(m, monkeypatch, tmp_path)
+    with profiles.connect(m.STATE.parent / "browser_profile_leases.sqlite") as leases:
+        leases.execute("UPDATE browser_profile_leases SET profile_dir=? WHERE lease_id=?",
+                       (str(tmp_path / "someone-elses-profile"), row["lease_id"]))
+    assert not m.canonical_owner(row, lapsed=True)
+    assert not m.abandoned_record(c, row, 0)
+    monkeypatch.setattr(m, "retire", lambda *a, **kw: pytest.fail("foreign profile reclaimed"))
+    m.maintain(argparse.Namespace(browser_id=row["browser_id"], abandoned_after_seconds=0))
+
+
+def test_live_browser_is_never_reclaimed_by_age(monkeypatch, tmp_path):
+    """Age alone must not touch a browser whose runtime is still alive."""
+    m = provisioner(monkeypatch, tmp_path)
+    c, row = dead_lapsed_record(m, monkeypatch, tmp_path)
+    monkeypatch.setattr(m, "unit_active", lambda *_: True)
+    monkeypatch.setattr(m, "stopped", lambda *_: False)
+    assert not m.abandoned_record(c, row, 0), 'the predicate itself must refuse a live browser'
+    monkeypatch.setattr(m, "retire", lambda *a, **kw: pytest.fail("live browser reclaimed"))
+    m.maintain(argparse.Namespace(browser_id=row["browser_id"], abandoned_after_seconds=0))
+
+
 def test_automatic_fresh_selection_is_stable_and_owner_isolated(monkeypatch, tmp_path):
     m = provisioner(monkeypatch, tmp_path)
     c, a = m.db(), args()

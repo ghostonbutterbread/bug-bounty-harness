@@ -1380,6 +1380,10 @@ MEMORY_PRESSURE = Path("/proc/pressure/memory")
 # ceiling: past it, an unclaimed handoff is reclaimable like any expired owner.
 MANUAL_RESUME_GRACE = 3600
 
+# A dead browser whose lease merely lapsed is still ours to retire, but only
+# once it is old enough that a renewal gap cannot be mistaken for abandonment.
+ABANDONED_AFTER = 86400
+
 
 def memory_pressure():
     """Current memory PSI averages, or None when the kernel interface is unreadable."""
@@ -2346,7 +2350,8 @@ def stale_singleton_lock(path, row):
         return False
 
 
-def fenced_stop_release(c, lease_id, agent_id, *, disposition='cancelled', health='healthy'):
+def fenced_stop_release(c, lease_id, agent_id, *, disposition='cancelled', health='healthy',
+                        allow_lapsed=False):
     """Stop only the exact manager/canonical owner, with both locks held.
 
     node_lock is held by the entry point. Canonical initialization precedes its
@@ -2366,7 +2371,18 @@ def fenced_stop_release(c, lease_id, agent_id, *, disposition='cancelled', healt
         info = record_info(row)
         proof = info.get('stop_proof', {})
         recovering = canonical['status'] == 'released'
-        if (canonical['status'] not in ('active', 'released')
+        # allow_lapsed is set only for a runtime already proven terminal, so an
+        # expired lease can be released instead of holding its slot forever.
+        allowed = ('active', 'released', 'expired') if allow_lapsed else ('active', 'released')
+        # 'expired' only ever arrives here through the abandoned-record path,
+        # which has already proven the runtime terminal. These are the three
+        # labels the lease store leaves on a browser it last saw alive or can no
+        # longer reach -- running, relabelled by expire_leases, or a failed CDP
+        # probe -- and that proof is what each was waiting for. 'not-started'
+        # and the release labels stay out: neither describes a browser to stop.
+        live_states = (('running', 'unverified-after-expiry', 'unreachable')
+                       if allow_lapsed else ('running',))
+        if (canonical['status'] not in allowed
                 or any(canonical[key] != value for key, value in (
                     ('manager_id', manager_id()), ('program', row['program']),
                     ('auth_domain', row['auth_domain']), ('account_alias', row['account']),
@@ -2380,7 +2396,7 @@ def fenced_stop_release(c, lease_id, agent_id, *, disposition='cancelled', healt
                     or proof.get('unit_invocation') != info['unit_invocation']))
                 or (not recovering and (canonical['service_unit'] != row['unit']
                     or canonical['cdp_url'] != (info.get('cdp_url') or proof.get('cdp_url'))
-                    or canonical['browser_status'] != 'running'))):
+                    or canonical['browser_status'] not in live_states))):
             return False
         if profiles.reservation_conflict(leases, program=row['program'],
                 domain=row['auth_domain'], alias=row['account'], lease_id=lease_id,
@@ -2431,8 +2447,9 @@ def fenced_stop_release(c, lease_id, agent_id, *, disposition='cancelled', healt
         return True
 
 
-def retire(c, row, health="healthy"):
-    return fenced_stop_release(c, row['lease_id'], row['agent_id'], health=health)
+def retire(c, row, health="healthy", *, allow_lapsed=False):
+    return fenced_stop_release(c, row['lease_id'], row['agent_id'], health=health,
+                               allow_lapsed=allow_lapsed)
 
 
 INSTANCE_KEY_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -3112,6 +3129,48 @@ def cleanup_headless(row):
             and any(str(flag).startswith("--headless") for flag in info.get("command", [])))
 
 
+def abandoned_record(c, row, after_seconds=ABANDONED_AFTER):
+    """A provably dead browser whose lease only lapsed is still ours to retire.
+
+    canonical_owner requires an active lease, so a run that ended without
+    releasing leaves a dead browser holding a profile slot that no reclaim path
+    can ever free: every reap re-reports canonical-owner-unverified. Identity is
+    not in doubt here -- every field still matches -- and the caller has already
+    proven through stopped() that the unit is affirmatively terminal, the
+    recorded process is gone, and no CDP endpoint answers, so there is no
+    session to protect. Require no outstanding worker grant and an age floor, so
+    a brief renewal gap is never read as abandonment.
+    """
+    # Prove death here too, rather than trusting the caller to have done it:
+    # this predicate must never be the thing that retires a live browser.
+    if unit_active(row['unit']) or not stopped(row):
+        return False
+    if (c.execute('SELECT 1 FROM team_grants WHERE lease_id=?', (row['lease_id'],)).fetchone()
+            or _team_pending(c, row['lease_id'])):
+        return False
+    if now() - row['last_activity'] < after_seconds:
+        return False
+    return canonical_owner(row, lapsed=True)
+
+
+def proxy_owner_terminal(row, after_seconds=ABANDONED_AFTER):
+    """Terminal proof for a task proxy, by owner identity or by proven death.
+
+    A recorded owner is the normal proof. Where the owner was never recorded,
+    an affirmatively inactive unit is equivalent evidence once the lane is also
+    old enough: no process remains that could issue a replay. Without this an
+    unrecorded owner made the lane permanently unreclaimable, which is how dead
+    mitmdump lanes accumulated. The caller still requires a quiet flow.
+    """
+    if row["owner"]:
+        try:
+            return owner_state(json.loads(row["owner"])) == "terminal"
+        except ValueError:
+            return False
+    return (bool(row["unit"]) and unit_inactive(row["unit"])
+            and now() - row["updated"] >= after_seconds)
+
+
 def cleanup_unused(c):
     stopped_ids = []
     for row in c.execute("SELECT * FROM browsers WHERE state='running'").fetchall():
@@ -3138,7 +3197,7 @@ def cleanup_unused(c):
     return stopped_ids
 
 
-def canonical_owner(row, *, active=True):
+def canonical_owner(row, *, active=True, lapsed=False):
     """The manager projection alone cannot authorize stopping or reconnecting."""
     path = STATE.parent / "browser_profile_leases.sqlite"
     if not path.exists():
@@ -3155,9 +3214,19 @@ def canonical_owner(row, *, active=True):
                     ("profile_dir", row["profile_dir"]))
         # Release clears the transient unit, but retains the exact historical
         # manager, account, owner and profile identity needed for stopped replay.
-        return bool(lease_row and lease_row["status"] == ("active" if active else "released")
+        if lapsed:
+            # Identity still has to match in full; only the TTL has run out.
+            # 'released' is deliberately excluded: that lease already gave the
+            # slot back, so retiring its row recovers nothing, and refusing it
+            # is a standing decision (3e93b799) with an open review concern.
+            status_ok = lease_row["status"] in ("active", "expired")
+            unit_ok = lease_row["service_unit"] == row["unit"]
+        else:
+            status_ok = lease_row["status"] == ("active" if active else "released")
+            unit_ok = not active or lease_row["service_unit"] == row["unit"]
+        return bool(lease_row and status_ok
                     and all(lease_row[k] == value for k, value in identity)
-                    and (not active or lease_row["service_unit"] == row["unit"]))
+                    and unit_ok)
     except (sqlite3.Error, OSError, KeyError):
         return False
 
@@ -3500,9 +3569,18 @@ def maintain(args):
             meta = metadata(c, row)
             state = lifecycle_state(c, row)
             if not unit_active(row["unit"]) and stopped(row):
-                if canonical_owner(row):
-                    if not retire(c, row):
+                lapsed = not canonical_owner(row) and abandoned_record(
+                    c, row, getattr(args, "abandoned_after_seconds", ABANDONED_AFTER))
+                if canonical_owner(row) or lapsed:
+                    # Only the lapsed path widens the release primitive.
+                    retired = retire(c, row, allow_lapsed=True) if lapsed else retire(c, row)
+                    if not retired:
                         meta["lifecycle_error"] = "terminal-cleanup-not-verified"
+                        save_metadata(c, row["lease_id"], meta)
+                    elif lapsed:
+                        # Clear the stale refusal this row has been collecting.
+                        meta.pop("lifecycle_error", None)
+                        meta["reclaimed"] = "abandoned-lapsed-lease"
                         save_metadata(c, row["lease_id"], meta)
                 else:
                     meta["lifecycle_error"] = "canonical-owner-unverified"
@@ -4448,17 +4526,21 @@ def reap(args):
         candidates = []
         proxy_blocked = {}
         cutoff = now() - 7200
+        abandoned_after = getattr(args, "abandoned_after_seconds", ABANDONED_AFTER)
         for row in c.execute("select * from task_proxies where updated<?", (cutoff,)).fetchall():
             if not row["owner"]:
-                reason = "task-owner-unrecorded"
-                proxy_blocked[reason] = proxy_blocked.get(reason, 0) + 1
-                continue
-            try:
-                terminal = owner_state(json.loads(row["owner"])) == "terminal"
-            except ValueError:
-                reason = "task-owner-invalid"
-                proxy_blocked[reason] = proxy_blocked.get(reason, 0) + 1
-                continue
+                if not proxy_owner_terminal(row, abandoned_after):
+                    reason = "task-owner-unrecorded"
+                    proxy_blocked[reason] = proxy_blocked.get(reason, 0) + 1
+                    continue
+                terminal = True
+            else:
+                try:
+                    terminal = owner_state(json.loads(row["owner"])) == "terminal"
+                except ValueError:
+                    reason = "task-owner-invalid"
+                    proxy_blocked[reason] = proxy_blocked.get(reason, 0) + 1
+                    continue
             if not terminal:
                 reason = "task-owner-not-terminal"
             elif not proxy_quiet(row):
@@ -4478,7 +4560,8 @@ def reap(args):
         # owner is proof that this task can no longer issue direct replay.
         with node_lock(STATE):
             c = db(); row = proxy_row(c, argparse.Namespace(agent_id=agent_id, run_id=run_id))
-            if (not row or row["lane"] != lane or not row["owner"] or owner_state(json.loads(row["owner"])) != "terminal"
+            if (not row or row["lane"] != lane
+                    or not proxy_owner_terminal(row, abandoned_after)
                     or not proxy_quiet(row)):
                 continue
             if any(
@@ -5209,6 +5292,8 @@ def main():
     res.add_argument("--run-id", required=True)
     r = sub.add_parser("reap-idle")
     r.add_argument("--idle-seconds", type=int, default=DEFAULT_IDLE)
+    r.add_argument("--abandoned-after-seconds", type=int, default=ABANDONED_AFTER,
+                   help="retire a provably dead browser whose lease lapsed this long ago")
     w = sub.add_parser("sweep-stale")
     w.add_argument("--older-than-days", type=int, default=14)
     w.add_argument("--confirm", action="store_true")
@@ -5262,7 +5347,9 @@ def main():
                             help="Absolute unpacked extension directory containing manifest.json; repeatable. "
                                  "Loads only these extensions (headed or new headless); no other Chrome flags are accepted.")
     t.add_argument("--awaiting-seconds", type=int, default=1800)
-    sub.add_parser("maintain")
+    maint = sub.add_parser("maintain")
+    maint.add_argument("--abandoned-after-seconds", type=int, default=ABANDONED_AFTER,
+                       help="retire a provably dead browser whose lease lapsed this long ago")
     watcher = sub.add_parser("watch")
     watcher.add_argument("--browser-id", required=True)
     args = p.parse_args()

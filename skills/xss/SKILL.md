@@ -79,6 +79,7 @@ and a reflected value may become dangerous only after client-side parsing.
 | A sanitizer or HTML/markdown renderer library is named in JS, a bundle, a manifest, or a response | `references/technique-packs/sanitizer-library.md` |
 | Observed renderer, parser, sanitizer, framework, or defense may change the next hypothesis | `references/technology-research.md` |
 | Filtering, challenge, or edge/origin difference needs characterization | `waf-live-policy` |
+| The sanitizer or CSP keeps `<style>` or a `style` attribute while blocking script, or input reaches a `<style>` block | `css-injection`: CSS is its own exfiltration, click-hijack and keylogging class, not a failed XSS |
 | A controlled source can select a GTM container ID or load a GTM script | `xss-gtm` for the preconfigured XSS fixture; selected lane still owns proof |
 
 The tree is a recall aid, not a ceiling on ideas or a required number of

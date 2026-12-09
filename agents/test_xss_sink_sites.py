@@ -502,3 +502,65 @@ def test_offline_inventory_persists_site_offsets_and_packet_route(tmp_path: Path
     assert "Individual XSS Sink Review Sites" in packet
     assert "document.write [html]" in packet
     assert "window.open [url]" in packet
+
+
+# --- jQuery receiver coverage (2026-12-09) -----------------------------------
+# The jQuery rules required an inline `$(...)` head, so a jQuery object held in a
+# variable matched nothing. On one 1,621-body corpus 106 files had a jQuery-style
+# HTML write and reported zero jQuery.* signatures; a storefront login bundle's
+# `t.html(i.fields[e])` - a server validation error written as HTML - was missed.
+
+@pytest.mark.parametrize(
+    ("snippet", "site"),
+    [
+        # the exact shape that was missed
+        ("var t = $('.x'); t.html(i.fields[e]);", "jQuery.html(receiver)"),
+        ("var n = $('#a'); n.wrapInner(payload);", "jQuery.wrapInner(receiver)"),
+        ("var n = $('#a'); n.wrapAll(payload);", "jQuery.wrapAll(receiver)"),
+        ("var n = $('#a'); n.wrap(payload);", "jQuery.wrap(receiver)"),
+        ("var n = $('#a'); n.replaceWith(payload);", "jQuery.replaceWith(receiver)"),
+        # a chained call outside the old traversal allowlist
+        ("$('.send-email-btn').empty().html(payload)", "jQuery.html"),
+        ("$('#a').not('.b').siblings().html(payload)", "jQuery.html"),
+    ],
+)
+def test_jquery_receiver_sites(snippet: str, site: str):
+    assert site in {hit["signature"] for hit in scan_sink_sites(snippet)["hits"]}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # DOM / Set / FormData lookalikes: these are why append, prepend, after,
+        # before, add, insertBefore and insertAfter are NOT bare-receiver rules.
+        "var fd = new FormData(); fd.append('a', b); $('#q');",
+        "var s = new Set(); s.add(x); $('#q');",
+        "var el = document.body; el.append(node); $('#q');",
+        "var el = document.body; el.prepend(node); $('#q');",
+        "parent.insertBefore(node, ref); $('#q');",
+        # `.html()` with no argument is a READ, not a write
+        "var t = $('.x'); var v = t.html();",
+        "var h = $j('#hit-template').html() != undefined;",
+    ],
+)
+def test_jquery_receiver_rejects_non_sinks(snippet: str):
+    sigs = {hit["signature"] for hit in scan_sink_sites(snippet)["hits"]}
+    assert not any(s.startswith("jQuery.") for s in sigs), sigs
+
+
+def test_jquery_bare_receiver_needs_jquery_in_the_artifact():
+    """A bare receiver is only a jQuery lead if the artifact ships jQuery."""
+    without = "var t = obj; t.html(x);"
+    assert not any(s["signature"].startswith("jQuery.")
+                   for s in scan_sink_sites(without)["hits"])
+    with_jq = "var $ = jQuery; var t = $('.x'); t.html(x);"
+    assert "jQuery.html(receiver)" in {s["signature"]
+                                       for s in scan_sink_sites(with_jq)["hits"]}
+
+
+def test_sink_defaults_are_uncapped():
+    """A census must not silently drop sites: the defaults dropped 856 of 4,242."""
+    text = ";".join(f"el{i}.innerHTML = v{i}" for i in range(500))
+    scan = scan_sink_sites(text)
+    assert scan["truncated"] is False
+    assert sum(h["signature"] == "Element.innerHTML" for h in scan["hits"]) == 500

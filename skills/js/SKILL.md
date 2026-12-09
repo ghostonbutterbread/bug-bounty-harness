@@ -50,6 +50,9 @@ subagent execution when packet volume warrants it. Do not invoke the legacy
 
 ## Tool Map
 
+- **Its XSS source/sink census is not a surface map.** Run
+  `skills/xss/references/deterministic-surface-pass.md` alongside it; its
+  definition-of-done gates any zero.
 - **BBH JS inventory** (`bbh agents/js_analyzer.py inventory`): acquire, hash,
   deduplicate, extract cheap signals, and create bounded review packets; owned
   by `/js-pull`.

@@ -40,12 +40,14 @@ if __package__:
     from .xss_sink_sites import (
         DEFAULT_SINK_MAX_HITS, DEFAULT_SINK_PER_RULE, DEFAULT_SINK_REGION, scan_sink_sites)
     from .xss_source_sites import scan_source_sites
+    from .xss_source_sink_join import join_source_sink_sites, top_pair_lines
 else:
     from artifact_root import preflight_artifact_paths, resolve_artifact_root
     from js_literal_forms import NOT_QUOTE, QUOTE, object_key
     from xss_sink_sites import (
         DEFAULT_SINK_MAX_HITS, DEFAULT_SINK_PER_RULE, DEFAULT_SINK_REGION, scan_sink_sites)
     from xss_source_sites import scan_source_sites
+    from xss_source_sink_join import join_source_sink_sites, top_pair_lines
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG_PATHS = (
     REPO_ROOT / "config" / "js_analyzer.json",
@@ -1090,6 +1092,13 @@ def extract_signals(
         "sink_sites_truncated": site_scan["truncated"],
         "source_sites": source_site_scan["hits"],
         "source_sites_truncated": source_site_scan["truncated"],
+        # Ranked co-occurrence of the two scans above, NOT a data-flow edge.
+        # Without this the only inherited ranking was frequency, which puts
+        # framework internals first. See agents/xss_source_sink_join.py.
+        "source_sink_join": join_source_sink_sites(
+            source_site_scan["hits"], site_scan["hits"],
+            source_truncated=source_site_scan["truncated"],
+            sink_truncated=site_scan["truncated"]),
         "flow_hints": flow_hints,
         "interesting_keys": sorted(interesting_keys)[:300],
         "graphql_operations": graphql_operations,
@@ -1330,6 +1339,14 @@ def build_source_map_packet(*, record: JsRecord, source_map_sha256: str, module:
         f"- Bundle URL: {record.url}",
         "- Deterministic seed coverage: non-exhaustive starting points for agent review",
         "- Coverage limit: Zero hits do not mean the bundle or technology was fully searched",
+        "- This census lists call sites; it does not map the surface, and running it again will "
+        "not. Three measured blind spots: the sink vocabulary is 226 rules but only 8 are Angular, "
+        "2 Vue, 1 React, 1 Svelte; there is NO source family for a value arriving in a server "
+        "response, so an API-fed sink reports source_sites: 0 and ranks nowhere; and an offset is "
+        "not code, so it cannot separate .innerHTML = \"literal\" from .innerHTML = untrusted, nor "
+        "show an extra argument such as $.parseHTML(x, document, !0) enabling keepScripts.",
+        "- Run the ten deterministic steps alongside this census, and use their "
+        "definition-of-done before recording any zero: skills/xss/references/deterministic-surface-pass.md",
         f"- Bundle SHA256: {record.sha256}",
         f"- Source map: {record.source_map}",
         f"- Source map SHA256: {source_map_sha256}",
@@ -1356,6 +1373,21 @@ def build_source_map_packet(*, record: JsRecord, source_map_sha256: str, module:
                       "Character offsets refer to the complete embedded source module; these are static review seeds."])
         lines.extend(f"- {site['signature']} [{site['tier']}] at char {site['start']}" for site in nearby_sites)
         lines.append("")
+    if nearby_sources and nearby_sites:
+        chunk_join = join_source_sink_sites(
+            nearby_sources, nearby_sites, source_truncated=source_sites_truncated)
+        if chunk_join["pairs"]:
+            lines.extend([
+                "## Ranked Source-to-Sink Pairs In This Chunk", "",
+                "Ranked by attacker reach of the input times consequence of the sink, "
+                "NOT by hit count: frequency is anti-correlated with exploitability, "
+                "so a frequency order puts library internals first.",
+                f"Basis: {chunk_join['basis']}. A shared chunk or a small distance is a "
+                "reason to read the code, not a proven edge. Read the highest-weight "
+                "pairs first, then confirm at runtime.", "",
+            ])
+            lines.extend(top_pair_lines(chunk_join))
+            lines.append("")
     lines.extend([
         "## Original Source Module",
         "",
@@ -1401,7 +1433,7 @@ def write_source_map_modules(
     expanded_bytes = 0
     truncated_modules = 0
     for module in modules:
-        row = {"bundle_url": record.url, "bundle_sha256": record.sha256, "source_map": record.source_map, "source_map_sha256": source_map_sha256, "source_index": module["source_index"], "source": module["source"], "source_root": module["source_root"], "source_label": module["source_label"], "has_content": module["has_content"], "module_path": "", "packet_paths": [], "packet_status": "no_content", "sink_sites": [], "sink_sites_truncated": False, "source_sites": [], "source_sites_truncated": False}
+        row = {"bundle_url": record.url, "bundle_sha256": record.sha256, "source_map": record.source_map, "source_map_sha256": source_map_sha256, "source_index": module["source_index"], "source": module["source"], "source_root": module["source_root"], "source_label": module["source_label"], "has_content": module["has_content"], "module_path": "", "packet_paths": [], "packet_status": "no_content", "sink_sites": [], "sink_sites_truncated": False, "source_sites": [], "source_sites_truncated": False, "source_sink_join": join_source_sink_sites([], [])}
         row.update(historical=bool(record.source_map_history), source_map_history=record.source_map_history)
         if module["has_content"]:
             content = module["content"]
@@ -1425,6 +1457,10 @@ def write_source_map_modules(
                 module_source_scan = scan_source_sites(module["content"])
                 row["source_sites"] = module_source_scan["hits"]
                 row["source_sites_truncated"] = module_source_scan["truncated"]
+                row["source_sink_join"] = join_source_sink_sites(
+                    module_source_scan["hits"], module_site_scan["hits"],
+                    source_truncated=module_source_scan["truncated"],
+                    sink_truncated=module_site_scan["truncated"])
                 preflight_artifact_paths(packet_dir)
                 packet_dir.mkdir(parents=True, exist_ok=True)
                 for chunk_index, (start, end, chunk) in enumerate(chunks):
@@ -2486,6 +2522,43 @@ def write_chunk_set(
     return chunk_set_key, manifest_path, rows, False
 
 
+def rank_source_sink_artifacts(records: list[JsRecord], limit: int = 25) -> list[dict]:
+    """Name the artifacts worth opening first, by source reach x sink consequence.
+
+    The manifest previously offered only totals (`sink_site_hits`,
+    `source_site_hits`), so choosing what to review meant opening packets or
+    sorting by count - and count is anti-correlated with exploitability. This
+    ranks the same two scans the analyzer already ran. Co-occurrence in one
+    artifact is NOT a data-flow edge; see agents/xss_source_sink_join.py.
+    """
+    ranked: list[dict] = []
+    for record in records:
+        if not record.source_sites or not record.sink_sites:
+            continue
+        join = join_source_sink_sites(
+            record.source_sites, record.sink_sites,
+            source_truncated=record.source_sites_truncated,
+            sink_truncated=record.sink_sites_truncated)
+        if not join["pairs"]:
+            continue
+        strongest = join["pairs"][0]
+        ranked.append({
+            "url": record.url,
+            "sha256": record.sha256,
+            "rank": join["rank"],
+            "near_pairs": join["near_pairs"],
+            "distinct_family_pairs": join["distinct_family_pairs"],
+            "complete_over_both_scans": join["exhaustive"],
+            "strongest_pair": (f"{strongest['source_signature']} -> "
+                               f"{strongest['sink_signature']}"),
+            "strongest_pair_weight": strongest["weight"],
+            "strongest_pair_min_distance": strongest["min_distance"],
+            "basis": join["basis"],
+        })
+    ranked.sort(key=lambda row: (-row["rank"], -row["strongest_pair_weight"], row["url"]))
+    return ranked[:limit]
+
+
 def build_packet(record: JsRecord, chunk_index: int, start: int, end: int, chunk: str) -> str:
     nearby_sites = [site for site in record.sink_sites if start <= site["start"] < end]
     nearby_sources = [site for site in record.source_sites if start <= site["start"] < end]
@@ -2498,6 +2571,14 @@ def build_packet(record: JsRecord, chunk_index: int, start: int, end: int, chunk
         f"- Chunk byte range: {start}-{end}",
         "- Deterministic seed coverage: non-exhaustive starting points for agent review",
         "- Coverage limit: Zero hits do not mean the bundle or technology was fully searched",
+        "- This census lists call sites; it does not map the surface, and running it again will "
+        "not. Three measured blind spots: the sink vocabulary is 226 rules but only 8 are Angular, "
+        "2 Vue, 1 React, 1 Svelte; there is NO source family for a value arriving in a server "
+        "response, so an API-fed sink reports source_sites: 0 and ranks nowhere; and an offset is "
+        "not code, so it cannot separate .innerHTML = \"literal\" from .innerHTML = untrusted, nor "
+        "show an extra argument such as $.parseHTML(x, document, !0) enabling keepScripts.",
+        "- Run the ten deterministic steps alongside this census, and use their "
+        "definition-of-done before recording any zero: skills/xss/references/deterministic-surface-pass.md",
         f"- Page context: {record.page_context or 'unknown'}",
         *([f"- Script host: outside the scope hosts ({url_host(record.url)}), executed by an in-scope page. Its "
            "behavior on that page's origin is in scope; test it only through the page, never this host. "
@@ -2549,6 +2630,38 @@ def build_packet(record: JsRecord, chunk_index: int, start: int, end: int, chunk
         lines.extend(["", "## Individual XSS Sink Review Sites", "",
                       "Character offsets refer to the complete downloaded bundle, not this chunk. These are static review seeds, not proven source-to-sink flows."])
         lines.extend(f"- {site['signature']} [{site['tier']}] at char {site['start']}" for site in nearby_sites)
+    if nearby_sites and not nearby_sources:
+        lines.extend([
+            "", "## Sinks Here, No Named Input: UNMEASURED, NOT CLEAN", "",
+            "This chunk has sink sites and zero named input sites. That is a limit of "
+            "the source vocabulary, not evidence the sinks are unreachable: the eight "
+            "source families are all named BROWSER inputs (url_param, url_fragment, "
+            "route_param, form_field, cookie, web_storage, dom_data, postmessage), and "
+            "none represents a value arriving in a server response and rendered by the "
+            "client. On an API-driven SPA that is the usual shape of the highest-value "
+            "XSS, and such an artifact scores nothing in the ranked join below.",
+            "Read this chunk by hand: find what fills the sink from the response, store, "
+            "selector, hydration blob, or template parameter, and trace it back to the "
+            "request that produced it.",
+        ])
+    if nearby_sources and nearby_sites:
+        chunk_join = join_source_sink_sites(
+            nearby_sources, nearby_sites,
+            source_truncated=record.source_sites_truncated,
+            sink_truncated=record.sink_sites_truncated)
+        if chunk_join["pairs"]:
+            lines.extend([
+                "", "## Ranked Source-to-Sink Pairs In This Chunk", "",
+                "Ranked by attacker reach of the input times consequence of the sink, "
+                "NOT by hit count: frequency is anti-correlated with exploitability, so a "
+                "frequency order puts library internals first. Read the highest-weight "
+                "pairs before the long lists above.",
+                f"Basis: {chunk_join['basis']}. A shared chunk or a small distance is a "
+                "reason to read the code, not a proven edge; confirm at runtime with "
+                "skills/xss/scripts/domtaint.py.",
+                f"Complete over both scans: {chunk_join['exhaustive']}.", "",
+            ])
+            lines.extend(top_pair_lines(chunk_join))
     if record.external_endpoints:
         lines.extend([
             "",
@@ -3278,6 +3391,22 @@ def _command_inventory(args: argparse.Namespace) -> int:
         "sink_site_capped_artifacts": sum(record.sink_sites_truncated for record in records) + sum(row["sink_sites_truncated"] for row in source_map_module_rows),
         "source_site_hits": sum(len(record.source_sites) for record in records) + sum(len(row["source_sites"]) for row in source_map_module_rows),
         "source_site_capped_artifacts": sum(record.source_sites_truncated for record in records) + sum(row["source_sites_truncated"] for row in source_map_module_rows),
+        # Which artifacts to open first. Ranked by attacker reach of the input
+        # times consequence of the sink, NOT by hit count: a frequency ranking
+        # puts library internals on top. Co-occurrence only, never a flow.
+        "top_source_sink_artifacts": rank_source_sink_artifacts(records),
+        "xss_census_is_not_a_surface_map": {
+            "basis": "co-occurrence of two literal scans; NOT a data-flow edge",
+            "blind_spots": [
+                "vocabulary: 226 sink rules, of which 8 Angular, 2 Vue, 1 React, 1 Svelte",
+                "no source family for a server-response field, so an API-fed sink"
+                " reports source_sites: 0 and ranks nowhere",
+                "an offset is not code: literal vs variable argument, and extra"
+                " arguments such as keepScripts, are invisible in a site record",
+            ],
+            "run_alongside": "skills/xss/references/deterministic-surface-pass.md",
+            "before_recording_a_zero": "that reference's definition-of-done",
+        },
         "packets": len(packet_rows),
         "vendor_scripts_on_scoped_origin": sum(record.vendor_on_scoped_origin for record in records),
         "external_integrations": len(external_integration_rows),
@@ -3449,9 +3578,9 @@ def build_parser() -> argparse.ArgumentParser:
     inv.add_argument("--chunk-size", type=int, default=60000)
     inv.add_argument("--chunk-overlap", type=int, default=500)
     inv.add_argument("--sink-per-rule", type=int, default=DEFAULT_SINK_PER_RULE,
-                     help=f"Individual sink-site pointers kept per signature per artifact (default: {DEFAULT_SINK_PER_RULE}); near-identical sites in one chunk-sized region share a slot and the rest are spread across regions")
+                     help="Individual sink-site pointers kept per signature per artifact (default: uncapped); when a limit is given, near-identical sites in one chunk-sized region share a slot and the rest are spread across regions")
     inv.add_argument("--sink-max-hits", type=int, default=DEFAULT_SINK_MAX_HITS,
-                     help=f"Individual sink-site pointers kept per artifact across all signatures (default: {DEFAULT_SINK_MAX_HITS})")
+                     help="Individual sink-site pointers kept per artifact across all signatures (default: uncapped)")
     inv.set_defaults(func=command_inventory)
 
     observe = sub.add_parser("observe", help="Append reviewed JS observations and index them in js_info.sqlite")

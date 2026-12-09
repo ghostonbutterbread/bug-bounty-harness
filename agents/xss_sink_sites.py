@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+import sys
 
 if __package__:
     from .js_literal_forms import QUOTE, object_key
@@ -29,9 +30,21 @@ def rule(signature: str, family: str, tier: str, pattern: str, *needles: str, fl
 
 _ASSIGN = r"\s*(?:\+=|=(?!=|>))"
 _ARG = r"\s*\(\s*(?=[^\s)])"
+# Traversal position accepts ANY chained method call, not a fixed allowlist. The
+# allowlist (find|filter|eq|first|last|closest|parent|children|end|addBack) missed
+# every other chainable: `$(".send-email-btn").empty().html(payload)` in one real
+# storefront bundle reported nothing because `empty` was not on the list.
 _JQ = (r"(?:\bjQuery|(?<![\w$])\$)\s*\([^)]{0,120}\)\s*\.\s*"
-       r"(?:(?:find|filter|eq|first|last|closest|parent|children|end|addBack)"
-       r"\s*\([^()]{0,120}\)\s*\.\s*){0,2}")
+       r"(?:[A-Za-z_$][\w$]*\s*\([^()]{0,120}\)\s*\.\s*){0,3}")
+# A jQuery object held in a VARIABLE. Minified code nearly always does this, so an
+# inline-`$(...)`-only pattern is near-blind: on one 1,621-body corpus 106 files had
+# a jQuery-style HTML write and reported zero jQuery.* signatures, including a
+# login bundle whose 8 `.html(` sites were all missed - among them
+# `t.html(i.fields[e])`, a server-supplied validation error written as HTML.
+# Receiver must be a plain identifier, optionally with chained calls, and must not
+# be preceded by `.` or `$(`-style heads already covered by _JQ above.
+_JQ_BARE = (r"(?<![\w$.)\]])[A-Za-z_$][\w$]*\s*\.\s*"
+            r"(?:[A-Za-z_$][\w$]*\s*\([^()]{0,120}\)\s*\.\s*){0,2}")
 _EVENT_NAMES = (
     "abort", "animationend", "animationstart", "beforeinput", "blur", "change",
     "click", "contextmenu", "dblclick", "drag", "drop", "error", "focus",
@@ -47,6 +60,19 @@ _JQ_HTML_METHODS = (
     "insertBefore", "prepend", "prependTo", "replaceAll", "replaceWith",
     "wrap", "wrapAll", "wrapInner",
 )
+# Which of those are safe to match on a BARE identifier receiver. Each has no DOM
+# equivalent that takes markup, so `t.html(x)` is jQuery or nothing.
+# Deliberately EXCLUDES add/after/append/before/prepend/insertAfter/insertBefore:
+# every one is a real DOM, Set or FormData method, so a bare receiver there is
+# mostly noise - `.append(` alone was 976 hits across 128 files on one corpus,
+# nearly all non-jQuery. Those keep the inline `$(...)`-anchored rule only.
+# Also excludes appendTo/prependTo/replaceAll, where the markup is the receiver
+# rather than the argument, so a bare receiver says nothing about the content.
+_JQ_BARE_HTML_METHODS = ("html", "wrap", "wrapAll", "wrapInner", "replaceWith")
+# Families whose rules are meaningless unless the artifact actually ships jQuery.
+# Checked with `any`, which the per-rule `needles` (an `all` check) cannot express.
+_JQUERY_PRESENCE_FAMILIES = frozenset({"jquery_html_bare_receiver"})
+_JQUERY_MARKERS = ("jQuery", "$(")
 
 
 def _sites() -> tuple[SiteRule, ...]:
@@ -152,6 +178,11 @@ def _sites() -> tuple[SiteRule, ...]:
     for name in _JQ_HTML_METHODS:
         rules.append(rule(f"jQuery.{name}", "jquery_html", "html",
                           _JQ + rf"{name}{_ARG}", name))
+    for name in _JQ_BARE_HTML_METHODS:
+        # Needle is `.name(` rather than the bare name: selective enough to anchor
+        # on, and it is what the pattern actually requires.
+        rules.append(rule(f"jQuery.{name}(receiver)", "jquery_html_bare_receiver",
+                          "candidate", _JQ_BARE + rf"{name}{_ARG}", f".{name}("))
     for name in _HTML_PROPS:
         rules.append(rule(f"jQuery.prop({name})", "jquery_html_property", "html",
                           _JQ + rf"prop\s*\(\s*{QUOTE}{name}{QUOTE}\s*,", "prop", name))
@@ -181,17 +212,38 @@ SITE_RULES = _sites()
 _SCRIPT_CREATE = re.compile(rf"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*document\s*\.\s*createElement\s*\(\s*{QUOTE}script{QUOTE}\s*\)\s*;")
 _RAW_INTERPOLATION_HEAD = re.compile(r"\+\s*\(\s*null\s*!=\s*\(\s*([A-Za-z_$][\w$]*)\s*=")
 
-DEFAULT_SINK_MAX_HITS = 200
-DEFAULT_SINK_PER_RULE = 8
+# UNCAPPED BY DEFAULT. These were 200 and 8 until 2026-12-09, when a 1,621-body
+# retail-program corpus showed what that costs: 856 sites silently dropped across
+# 48 files, and the loss landed on exactly the files worth reading - one bundle
+# shared by ~15 storefronts reported 108 of its 271 real sites (39%), another 36%,
+# another 45%. `truncated: True` was set but carried no total, so 201 was
+# indistinguishable from 271 and the gap had no symptom. A capped sink list reads
+# like a census and gets inherited as one.
+#
+# Removing the cap measured free: selection runs AFTER candidate collection, so
+# wall time was identical (22.2s both ways over the corpus) and the whole output
+# grew 383 KB -> 479 KB across 1,621 files. There is no CPU argument for it.
+#
+# Pass an explicit max_hits/per_rule only where the output is printed into a
+# prompt-budgeted review packet. That is a rendering limit; do not push it back
+# into the scan and call the result a census.
+DEFAULT_SINK_MAX_HITS = sys.maxsize
+DEFAULT_SINK_PER_RULE = sys.maxsize
 # Retained pointers are spread across text regions this wide. The default equals
 # js_analyzer's default chunk size, because one region is what one review packet
 # prints: a vendor library repeating a write early in a bundle must not consume
 # the whole per-rule budget and leave later chunks reading as clean.
 DEFAULT_SINK_REGION = 60_000
-# Candidates held per rule before selection. Bounds memory and CPU while still
-# letting the scan reach the end of a large bundle instead of stopping at the
-# first few matches.
-_CANDIDATES_PER_RULE = 512
+# Candidates held per rule before selection. Unlike the two caps above this is a
+# real memory bound, not an output budget, so it stays - but it was 512, low enough
+# to cut a dense bundle silently, and it was raised 2026-12-09 with the caps. On the
+# six largest bodies of that corpus (0.9-1.7 MB) lifting it changed nothing
+# measurable: 577 sites either way, 2.55s -> 2.68s, peak RSS flat at 38 MB. Keep a
+# finite ceiling so a pathological anchor cannot allocate without limit.
+_CANDIDATES_PER_RULE = 100_000
+# Anchor occurrences examined per rule. Same reasoning: a guard against a
+# pathological input, not an output budget. Was 10_000.
+_MAX_ANCHOR_WINDOWS = 2_000_000
 # Folded into a dedupe key with the match itself: enough of the value being
 # written to tell an application write from a vendor one.
 _DEDUPE_TAIL = 64
@@ -401,7 +453,7 @@ def _compiled_raw_interpolations(text: str, per_rule: int) -> tuple[list[dict], 
     template_end = -1
     while (position := text.find("null", position)) != -1:
         windows += 1
-        if windows > 10_000:
+        if windows > _MAX_ANCHOR_WINDOWS:
             return hits, True
         start = max(0, position - 8)
         head = _RAW_INTERPOLATION_HEAD.search(text[start:position + 80])
@@ -470,6 +522,9 @@ def scan_sink_sites(text: str, *, max_hits: int = DEFAULT_SINK_MAX_HITS,
         else:
             if not all(needle in text for needle in item.needles):
                 continue
+            if (item.family in _JQUERY_PRESENCE_FAMILIES
+                    and not any(marker in text for marker in _JQUERY_MARKERS)):
+                continue
             anchors = (max(item.needles, key=len),)
         candidates: list[dict] = []
         spans: set[tuple[int, int]] = set()
@@ -478,7 +533,7 @@ def scan_sink_sites(text: str, *, max_hits: int = DEFAULT_SINK_MAX_HITS,
             position = 0
             while (position := text.find(anchor, position)) != -1:
                 windows += 1
-                if windows > 10_000:
+                if windows > _MAX_ANCHOR_WINDOWS:
                     truncated = True
                     break
                 begin = max(0, position - 600)
@@ -494,7 +549,7 @@ def scan_sink_sites(text: str, *, max_hits: int = DEFAULT_SINK_MAX_HITS,
                     truncated = True
                     break
                 position += len(anchor)
-            if windows > 10_000 or len(candidates) >= _CANDIDATES_PER_RULE:
+            if windows > _MAX_ANCHOR_WINDOWS or len(candidates) >= _CANDIDATES_PER_RULE:
                 break
         candidates.sort(key=lambda hit: hit["start"])
         retained, capped = _select_sites(text, candidates, per_rule, region_size)

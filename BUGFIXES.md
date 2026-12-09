@@ -1,5 +1,78 @@
 # Known defects awaiting their own task
 
+## skills/xss/SKILL.md is over its recorded size budget, from before 2026-12-09
+
+**Location:** `skills/xss/SKILL.md`, budget in `tests/skill_size_budget.json`.
+
+**Evidence:** `tests/test_skill_hygiene.py::test_skill_size_does_not_regress` fails
+with `xss: 350 lines, budget 311` and `chromium-test: 827 lines, budget 823`. At
+`HEAD` the xss file is already **330 lines against a 311 budget**, so the
+regression predates the 2026-12-09 deterministic-surface-pass edit; that edit put
+its depth in `references/deterministic-surface-pass.md` and adds a net handful of
+router lines. `chromium-test` is likewise untouched by it.
+
+**Impact:** a red hygiene test that no longer identifies who broke it, so the next
+real regression reads as pre-existing noise. Fix by moving depth out of both
+SKILL.md files into `references/` rather than raising the numbers in
+`tests/skill_size_budget.json` - the budget is the forcing function, and editing
+it to match the file removes the only signal. Do not bundle this into an
+unrelated change.
+
+## Source-site vocabulary has no "server response field" family, so server-data flows cannot be ranked
+
+**Location:** `agents/xss_source_sites.py` (`SOURCE_RULES`); limits
+`agents/xss_source_sink_join.py` and the manifest's `top_source_sink_artifacts`.
+
+**Evidence:** the eight source families are all *named browser* inputs -
+`url_param`, `url_fragment`, `route_param`, `form_field`, `cookie`,
+`web_storage`, `dom_data`, `postmessage`. Nothing represents a value arriving in
+a server response and rendered by the client. Measured on one retail-program
+corpus (2026-12-09): an Angular checkout chunk reports **5 sink sites and 0
+source sites**, and the chunk defining its sanitizer-bypass helper reports
+**2 sink sites and 0 source sites**. Both are therefore absent from the ranked
+join entirely, scoring nothing - and they were the two halves of the strongest
+chain found by hand in that corpus, whose shape was: a reusable framework
+trust-bypass pipe, reused by nine chunks, fed a response field through an i18n
+interpolation parameter into a raw-HTML binding. The input was an API response
+field, which no browser-source rule can match.
+
+**Impact:** any stored or server-reflected XSS whose input arrives as a response
+field is invisible to the ranking, and reads as "no sources" rather than as "the
+vocabulary does not cover this". That is the silent-zero shape the preflight
+exists to prevent, one level up. The highest-value XSS on an API-driven SPA is
+usually exactly this shape. Fix: add a response-data family (fetch/XHR/axios
+response destructuring, framework store/selector reads, hydration and bootstrap
+JSON reads, template-interpolation parameters) and tier it below a URL source,
+since server data usually needs a second write primitive to control. Until then,
+treat `source_sites: 0` on a sink-bearing artifact as unmeasured and read it by
+hand - and keep that caveat in the packet text.
+
+## jQuery sink rules miss every call on a variable-held jQuery object
+
+**Location:** `agents/xss_sink_sites.py`, the `_JQ` prefix pattern (near line 30)
+used by every `jQuery.*` rule in `_sites()`.
+
+**Evidence:** `_JQ` requires a literal `$(...)` / `jQuery(...)` head plus up to two
+traversal calls from a fixed allowlist (`find|filter|eq|first|last|closest|parent|
+children|end|addBack`). A call on a variable already holding a jQuery object does
+not match, and neither does a chain through a method outside the allowlist such as
+`.empty()`. Minified code almost always holds the object in a variable, so the rules
+are near-blind there. Measured on one retail-program corpus (1,621 bodies,
+2026-12-09, with caps already removed): **106 files contain a jQuery-style HTML
+write and report zero `jQuery.*` signatures.** In one storefront login bundle the
+scan reported `jQuery.html: 0` against 8 real `.html(` call sites, one of them
+writing a server-supplied field-validation error as HTML - the strongest lead in
+that corpus, found only by hand. A `$(sel).empty().html(...)` chain in the same
+file is missed for the allowlist reason.
+
+**Impact:** on any jQuery-heavy target (commerce-platform storefronts,
+shared byte-identical across ~15 international sites) the sink pass under-reports
+HTML writes and the gap is silent — the file still returns other signatures, so it
+does not look empty. Fix: let the jQuery rules anchor on a receiver that may be a
+bare identifier, and widen or drop the traversal allowlist; guard against the
+obvious false positives (`.html()` with no argument is a read, and a non-jQuery
+object with a `.html(` method is not a sink) with fixtures for both.
+
 ## Ledger readers raise on a legacy stored submission state (`raw`, `unsubmitted`)
 
 **Location:** `agents/finding_visibility.py` (`is_closed_finding`, `submission_state`,

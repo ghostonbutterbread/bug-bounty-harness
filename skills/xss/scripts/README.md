@@ -7,14 +7,22 @@ Canonical home for deterministic helper scripts that support the XSS skill.
 | script | stage | the question only it answers | live traffic |
 |---|---|---|---|
 | `../../../agents/xss_source_sites.py` | static | which named inputs exist in the JS | no |
-| `../../../agents/xss_sink_sites.py` | static | which sink call-sites exist in the JS (capped seeds) | no |
+| `../../../agents/xss_sink_sites.py` | static | which sink call-sites exist in the JS (uncapped since 2026-12-09) | no |
+| `../../../agents/xss_source_sink_join.py` | static | **which artifact to open first** — ranks the two passes above by input reach x sink consequence, not hit count | no |
 | `~/Shared/tools/jsbundle.py` | static | **what code is even served**, and is my search instrument working | fetch only |
 | `~/Shared/tools/webcrack_batch.sh` | static | **what do the writers look like** (minified code hides `.src = x`) | no |
 | `xss_canary_mapper.py` | reflected | did the canary come back **in the response**, in what HTML context | yes |
 | `domtaint.py` | DOM | did the canary reach a **JS sink at runtime**, from what call stack | yes |
 
-Run them in that order; each narrows the input to the next. The two static passes under
-`agents/` are per-signature capped *seeds* — they are not a census, and by their own
+Run them in that order; each narrows the input to the next. The join is what turns two
+unordered lists into a review order: nothing joined them until 2026-12-09, so the only
+inherited ranking was frequency — which is anti-correlated with exploitability.
+**It ranks only what the source vocabulary can see.** There is no server-response-field
+family, so an artifact whose sink is fed by an API response scores nothing and reads as
+`source_sites: 0`. Treat that as unmeasured and read it by hand; see `BUGFIXES.md`.
+
+The two static passes under
+`agents/` are per-signature *seeds* — they are not a census, and by their own
 coverage note they are "not a taint trace or browser execution proof". `jsbundle.py` and
 `domtaint.py` cover those two gaps respectively, and deliberately live outside this
 directory or next to it rather than replacing the existing passes.
@@ -281,3 +289,20 @@ Safety rules enforced by the script:
 - Secret-bearing replay requires explicit `--allow-sensitive-replay`.
 - The script does not accept raw cookie or authorization headers on the command
   line.
+
+### `msglisteners.js` — are the postMessage listeners origin-gated?
+
+AST census (Babel scope resolution), **no live traffic**. Answers one question a regex
+provably cannot: which `addEventListener("message", …)` handlers lack an origin/source
+gate. Also classifies the **event target**, because an un-gated `BroadcastChannel`
+listener is same-origin by construction and is not a bug — on Canva phoenix 35 of 37
+"un-gated" hits were BroadcastChannel, and a regex pass on the same corpus reported
+"124 un-gated" against a true answer of zero.
+
+```
+node msglisteners.js <dir-of-js-files>
+```
+
+Reports `unresolved` honestly (member-expression handlers like `this.onMessage`, wrapper
+registrations); does **not** match `.onmessage=` or `addEventListener(<var>,…)`. Treat
+those as instrument gaps, never as zeros.

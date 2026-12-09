@@ -54,7 +54,16 @@ def test_source_map_module_exposes_named_input_with_bundle_provenance(tmp_path: 
     assert "invoiceTitle" in Path(row["packet_paths"][0]).read_text()
 
 
-def test_source_map_packet_discloses_named_input_cap(tmp_path: Path):
+def test_source_map_packet_reports_every_named_input_uncapped(tmp_path: Path):
+    """90 named inputs in one module are ALL reported, and the packet says so.
+
+    This asserted ``truncated is True`` until 2026-12-09, when it was only passing
+    because the default ``per_rule`` was 64 — a default cap that silently dropped
+    826 of 4,242 sink sites on a real corpus. The defaults are uncapped now, so the
+    integration contract is that nothing is dropped and the disclosure line still
+    reaches the packet. Truncation *disclosure* under an explicit cap is covered by
+    ``test_xss_source_sites.test_source_sites_truncate_per_rule``.
+    """
     record = J.JsRecord(url="https://app.example.com/bundle.js", status=200,
                         content_type="application/javascript", byte_count=0,
                         sha256="a" * 64, artifact_path="",
@@ -68,6 +77,8 @@ def test_source_map_packet_discloses_named_input_cap(tmp_path: Path):
         chunk_size=10000, chunk_overlap=100, module_limit=1,
         max_packets=10, max_expanded_bytes=100000,
     )
-    assert rows[0]["source_sites_truncated"] is True
+    assert rows[0]["source_sites_truncated"] is False
+    names = {site["name"] for site in rows[0]["source_sites"]}
+    assert names == {f"input{i:02d}" for i in range(90)}
     packet = Path(rows[0]["packet_paths"][0]).read_text()
-    assert "Named input sites truncated: True" in packet
+    assert "Named input sites truncated: False" in packet

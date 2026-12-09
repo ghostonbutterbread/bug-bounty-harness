@@ -14,6 +14,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+import sys
+
+# UNCAPPED BY DEFAULT, matching agents.xss_sink_sites (2026-12-09). These were
+# max_hits=300 / per_rule=64. Same reasoning as the sink twin: selection happens
+# after collection, so a cap buys no CPU, and a silently truncated source list
+# breaks the source-to-sink join this module's docstring asks consumers to build.
+# Pass explicit limits only where the output is rendered into a prompt-budgeted
+# review packet.
+DEFAULT_SOURCE_MAX_HITS = sys.maxsize
+DEFAULT_SOURCE_PER_RULE = sys.maxsize
+# Anchor occurrences examined per rule: a guard against a pathological input,
+# not an output budget. Was 10_000.
+_MAX_ANCHOR_WINDOWS = 2_000_000
 
 if __package__:
     from .js_literal_forms import QUOTE
@@ -114,7 +127,8 @@ _QS_RULE = "URLSearchParams-receiver.get(NAME)"
 _QS_SUFFIX_RE = re.compile(r"\s*\.\s*(?:get|getAll|has)\s*\(")
 
 
-def scan_source_sites(text: str, *, max_hits: int = 300, per_rule: int = 64) -> dict:
+def scan_source_sites(text: str, *, max_hits: int = DEFAULT_SOURCE_MAX_HITS,
+                      per_rule: int = DEFAULT_SOURCE_PER_RULE) -> dict:
     """Find bounded named-source offsets in one artifact. Offsets are Unicode
     character indices. Mirrors :func:`agents.xss_sink_sites.scan_sink_sites`."""
     if max_hits < 1 or per_rule < 1:
@@ -143,7 +157,7 @@ def scan_source_sites(text: str, *, max_hits: int = 300, per_rule: int = 64) -> 
                     position += len(anchor)
                     continue
                 windows += 1
-                if windows > 10_000:
+                if windows > _MAX_ANCHOR_WINDOWS:
                     truncated = True
                     break
                 begin = max(0, position - 600)
@@ -161,7 +175,7 @@ def scan_source_sites(text: str, *, max_hits: int = 300, per_rule: int = 64) -> 
                     truncated = True
                     break
                 position += len(anchor)
-            if windows > 10_000 or len(seen) > per_rule:
+            if windows > _MAX_ANCHOR_WINDOWS or len(seen) > per_rule:
                 break
         if len(seen) > per_rule:
             del hits[-(len(seen) - per_rule):]

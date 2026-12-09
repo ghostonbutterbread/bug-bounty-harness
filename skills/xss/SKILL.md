@@ -76,6 +76,7 @@ and a reflected value may become dangerous only after client-side parsing.
 | Controlled bytes reach a consumer but arrive inert as JSON, text, an image, or a download, or a stored object is served with a non-executable type | `references/content-type-coercion.md`: which component decides the type, and can it be made to decide differently |
 | Sanitized/escaped output, inert payload matrices, or a second parser leave an idea-generation question | `references/payload-engineering/mechanism-ideation.md`; select a causal branch rather than a larger payload list |
 | A mapped source, sink, surprising transform, or research clue suggests another mechanism | `references/payload-engineering/idea-tree.md`; start with relevant leaves and keep other distinct ideas open, including mechanisms not listed in the tree |
+| About to run, or just ran, the JS source/sink census | `references/deterministic-surface-pass.md` — **its ten deterministic steps run alongside the script**; the census lists call sites, that pass maps the surface and gates any zero |
 | A sanitizer or HTML/markdown renderer library is named in JS, a bundle, a manifest, or a response | `references/technique-packs/sanitizer-library.md` |
 | Observed renderer, parser, sanitizer, framework, or defense may change the next hypothesis | `references/technology-research.md` |
 | Filtering, challenge, or edge/origin difference needs characterization | `waf-live-policy` |
@@ -217,8 +218,9 @@ writers, stack-matched parameter discovery, prioritization, sanitizer posture,
 impact amplifiers, or census refresh decisions, load
 `references/source-acquisition.md` when those questions arise.
 
-Load `/bb-script-rules` when running a sink census; the same rule applies to a
-source census. XSS-specific render
+Load `/bb-script-rules` when running a sink census, and
+`references/deterministic-surface-pass.md` with it; same for a source census.
+XSS-specific render
 consumers to inspect in the observed stack include raw-HTML helpers, URL
 navigation, legacy bundles, microfrontends, and bootstrap data. Group common
 downstream consumers for review, but keep distinct input routes and their
@@ -253,7 +255,10 @@ inside that inventory; they are not separate live scanners. Inventory analysis
 is static, but collection may download uncached scoped JS URLs and source maps;
 apply scope and rate controls. Inspect `source_sites` alongside `sink_sites` in
 `metadata.jsonl`, `source_map_modules.jsonl`, and review packets; both are
-capped, non-exhaustive seeds, not a taint trace. `source_sites` are named reads,
+**uncapped since 2026-12-09**, still non-exhaustive seeds, not a taint trace. Read
+`source_sink_join` and `manifest.json`'s `top_source_sink_artifacts` to pick what to
+open first; it ranks only what the source vocabulary sees, so sinks with
+`source_sites: 0` are unmeasured. `source_sites` are named reads,
 not all accepted request fields; keep outbound field vocabulary and browser
 requests separate. See `docs/xss-sink-inventory.md` for sink categories and
 limits. Select tool detail only when its question arises rather than preloading
@@ -324,6 +329,8 @@ selected stored or blind lane's ownership, status, and cleanup rules.
   scripts, seeds hash/query/`window.name`/storage/`postMessage`, reports canary->sink with
   a stack. `selftest` first; it requires 7 flows, requires a decoy not be attributed, and
   includes a deliberately hashed canary to demonstrate the blind spot.
+- [`references/deterministic-surface-pass.md`](references/deterministic-surface-pass.md) —
+  ten deterministic steps run **alongside** the census; its definition-of-done gates a zero.
 - `bbh agents/js_analyzer.py inventory` — use through `/js` for a static JS and
   source-map named-source and sink census (`agents/xss_source_sites.py` and
   `agents/xss_sink_sites.py`). The inventory supplies review leads, not verified

@@ -63,7 +63,8 @@ subagent execution when packet volume warrants it. Do not invoke the legacy
 
 Before any target fetch or browser interaction, apply the program rules and the
 normal `general-security-testing-policy` / `live-testing-policy` chain; load
-`resource-safety-policy` for local artifact processing. For script-run coverage
+`resource-safety-policy` for local artifact processing and
+`artifact-decomposition-preflight` before the first search of a pulled corpus. For script-run coverage
 judgment, load `/bb-script-rules`. Offline JS review never authorizes a live
 probe: the review workers stay offline even in the default online mode, where
 live validation is a separate stage. Vendor hosts are never targets, but
@@ -73,7 +74,8 @@ Keep the evidence chain `page/flow -> JS URL -> sha256 -> packet/module ->
 behavior -> related request -> next discriminator`. A regex/AST hit, source-map
 name, hidden feature, client-side permission check, or public-looking key is a
 lead, not proof of reachability, server enforcement, or impact. Missing signals
-never establish absence. Keep raw bundles on disk; pass bounded packets to
+never establish absence: a recorded zero names the control that fired in the
+same command, or it is *not yet measured*. Keep raw bundles on disk; pass bounded packets to
 agents. Preserve provenance and coverage distinctions between inventory, deep
 review, and separately validated live behavior.
 

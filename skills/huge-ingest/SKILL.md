@@ -61,6 +61,9 @@ Specialists receive only one packet, one objective, and one stop condition.
      approved and bounded.
 
 3. **Cheap Map**
+   - Decompose before extracting: load `artifact-decomposition-preflight`. A
+     count taken over compressed, minified, or extension-filtered input
+     measures the instrument, not the corpus.
    - Extract routes, hosts, params, request builders, GraphQL ops, identifiers,
      forms, DOM sinks, storage keys, error/status patterns, and provenance.
    - Prefer deterministic parsers and SQLite/JSONL indexes over long prompt
@@ -218,6 +221,7 @@ field names, and counts.
 - `/tmux` for long-running or attachable ingestion jobs
 - `/script_manager` when a repeatable extractor/parser should become reusable
 - `/js` for JavaScript-specific inventory and deep review
+- `/artifact-decomposition-preflight` before any census or recorded absence
 - `/url-ingest` for URL queueing, dedupe, and tested-state tracking
 - `/live-map` and `/hunter-loop` for app mapping and specialist dispatch
 - `/analyze-endpoint` for request contracts after a lead has request evidence

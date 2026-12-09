@@ -7,7 +7,8 @@ description: "Use before searching a downloaded artifact or recording a zero: de
 
 Use before the first grep, scan, census, or sweep of a downloaded artifact — JS
 bundles, APK/dex, source archives, firmware, source maps, minified CSS, PDFs,
-protobufs, SQLite blobs — and before recording any absence: "no sinks", "0
+protobufs, SQLite blobs, anything decoded, decrypted, or extracted out of a
+container — and before recording any absence: "no sinks", "0
 hits", "not present", "clean", "no writer", "that symbol is not in the corpus",
 "already swept that". Also before inheriting a prior run's negative as settled,
 or trusting a scanner you did not write (SCA, secret scanner, linter, SAST).
@@ -34,21 +35,35 @@ A control is a known positive — planted, or already known to be present —
 searched by the same command, through the same filter, in the same directory,
 under the same naming convention as the corpus.
 
+**The control has to survive the same peel.** When the corpus is wrapped, the
+control goes *inside* the wrapper, not beside it: a plaintext control sitting
+next to a gzipped, base64-wrapped, or packed corpus proves only that you can
+read plaintext. Compress, encode, or pack the control the way the corpus is,
+and let the same pipeline find it.
+
 ## Preflight: six questions before the first search
 
 Each has produced a real false zero. The measurements are evidence for running
 the control, not target knowledge; the full catalogue and the needle-spelling
 table are in `references/instrument-failures.md`.
 
-1. **Is it still compressed?** Decompress by `Content-Encoding` *and* by
-   magic-byte sniff, because the header lies. Cover gzip, deflate (zlib and
-   raw), br, zstd, xz. **Brotli has no magic bytes:** with the header missing, a
-   sniffing decoder calls it plain and hands back compressed bytes. One CDN
-   served brotli on 1187/1187 responses while ignoring
-   `accept-encoding: identity`; separately, 111 files sat compressed on disk
-   across 11 run directories and answered 0 for every needle, control included.
-   Confirm the decoder imports before trusting a "plain text" verdict, and
-   refuse to return opaque bytes.
+1. **Is it still wrapped?** Peel until the bytes are the thing you meant to
+   search, and expect more than one layer. Five families each produce the same
+   zero — compression, transport encoding, container nesting, encryption, and
+   encoding width; `references/instrument-failures.md` has the per-family
+   table with what to run on each. Compression bites most often: decompress by
+   `Content-Encoding` *and* by magic-byte sniff, because the header lies, and
+   cover gzip, deflate (zlib and raw), br, zstd, xz. **Brotli has no magic
+   bytes**, so with the header missing a sniffing decoder calls it plain and
+   hands back compressed bytes. One CDN served brotli on 1187/1187 responses
+   while ignoring `accept-encoding: identity`; separately, 111 files sat
+   compressed on disk across 11 run directories and answered 0 for every
+   needle, control included. Two of the families carry their own boundary: an
+   encrypted or password-protected artifact with no key is *not yet measured*,
+   never clean; and a byte-wise grep over UTF-16LE text — Windows and .NET
+   binaries, some exports — reads zero silently, so reach for `strings -el` or
+   decode first. Confirm the decoder imports before trusting a "plain text"
+   verdict, and refuse to return opaque bytes.
 2. **Does the extension match your filter — and your tool's assumptions?**
    Modern chunks are `.mjs`, so a `*.js` glob or `\.js$` filter matches nothing.
    `grep` on dex or binary needs `-a` or it suppresses output silently.
@@ -67,6 +82,11 @@ table are in `references/instrument-failures.md`.
    `.innerHTML =` matches a write. Where the writer is the binding constraint,
    the unminified corpus is not optional. Minified text also defeats AST tools,
    makes line numbers worthless as evidence, and hides control flow.
+   **Obfuscation is a different failure with the same zero:** a string array
+   plus hex escapes (`_0x3a2b[14]`, `"\x69\x6e\x6e\x65\x72\x48\x54\x4d\x4c"`)
+   hides the needle from any literal scan while the behavior stays intact, and
+   unminifying does not recover it — deobfuscating, or resolving the string
+   table, does. Treat a 0 over obfuscated code as unmeasured.
 4. **What is the denominator — and is it the union?** Enumerating from one
    source silently bounds every later claim. A bundled SPA has at least three
    disjoint sources: the loader manifest (dynamic chunks only), the HTML's

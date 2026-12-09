@@ -13,6 +13,26 @@ third-party scanner's extension filter. Several were caught only by accident,
 months later. One of them — a single missing needle spelling — was hiding a
 dynamic code-compilation sink in a surface four prior records had marked closed.
 
+## Wrapper families
+
+Peel until the bytes are the thing you meant to search. Each family below has
+answered 0 for every needle, control included, and more than one layer is
+normal — a `.apk` holds a deflated `classes.dex`; a source map holds
+base64-encoded original sources; a PDF holds Flate-compressed object streams.
+
+| Family | What it looks like | What to run |
+| --- | --- | --- |
+| Compression | gzip, zlib-deflate, raw-deflate, br, zstd, xz; at rest or in transit | Decompress by declared encoding **and** by magic-byte sniff; see the table below |
+| Transport encoding | base64, base64url, line-wrapped base64, hex, percent-encoding, quoted-printable, JSON string escapes, data URLs | Decode before searching; a base64 body matches no needle and no control |
+| Container nesting | apk → dex → smali, jar/war/aar, Electron `asar`, zip in zip, firmware → squashfs/ubifs/cramfs, PDF object streams, `.pyc`/pickle, wasm → wat, source map → original modules, SQLite pages/WAL/freelist, tar of tars | Extract into its own empty directory, then re-ask every question of the extracted tree |
+| Encryption or password | encrypted zip/7z, JWE, an opaque blob with high entropy and no structure | **No key means *not yet measured*, never clean.** Name the missing key as the blocker and the wake condition |
+| Encoding width | UTF-16LE strings in Windows/.NET binaries, UTF-16 exports, embedded wide resources | `strings -el` (and `-eb`), or decode to UTF-8 first; a byte-wise grep over UTF-16 reads zero silently |
+
+Two habits cover the whole set: refuse to return opaque bytes from a fetch or
+read helper, and plant the control **inside** the wrapper so the peel itself is
+under test. A plaintext control beside a wrapped corpus proves only that you
+can read plaintext.
+
 ## Compression
 
 | Failure | Detail |
@@ -41,7 +61,7 @@ recognizable text is an unresolved decode, not an input to a search.
   and zero as `.mjs`. Build a `.js` view with symlinks and plant a control;
   `scanner-controls.md` owns that procedure.
 
-## Minification hides writers, not sinks
+## Minification and obfuscation
 
 Measured on the same 1187 chunks, before and after unminifying:
 
@@ -66,6 +86,18 @@ Minified text also defeats AST tooling, makes line numbers meaningless as
 evidence, and hides control flow, so reading it raw yields low-confidence
 conclusions at high token cost. `scanner-controls.md` covers the tools, their
 costs, and their provenance checks.
+
+**Obfuscation is not minification and unminifying does not undo it.** A string
+array with hex or unicode escapes — `_0x3a2b[14]`,
+`"\x69\x6e\x6e\x65\x72\x48\x54\x4d\x4c"` — plus control-flow
+flattening and property access by computed index leaves no literal for any
+needle to match, while the behavior runs unchanged. Symptoms worth checking
+before believing a zero: one huge array of short strings near the top of the
+file, an index-shuffling function called once, member access written as
+`a[b[0x1f]]`, and no recognizable API names at all in a file that plainly does
+something. Resolve the string table (webcrack and wakaru both do some of this)
+or evaluate it in a sandbox, then search the result. Until then the zero is
+unmeasured, not negative.
 
 ## Denominator and enumeration union
 

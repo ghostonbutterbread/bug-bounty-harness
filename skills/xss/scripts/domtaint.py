@@ -17,6 +17,22 @@ disappears and the flow reads as ABSENT. So:
 
     A HIT IS EVIDENCE OF A FLOW. A MISS IS NOT EVIDENCE OF NO FLOW.
 
+A SECOND WAY TO GET A FALSE CLEAN, fixed 2026-12-08 after it bit a real run: the context is
+created with ignore_https_errors=True, so a transport failure does NOT raise. page.goto()
+resolves on an error document, and the original code discarded goto()'s return value and
+counted the page as loaded. Pointing --proxy at a MITM whose CA the browser does not trust
+therefore produced "pages loaded ok: 24, errors: 0" and "ZERO observations" while not one
+target page had loaded - the mitm log showed only "Client TLS handshake failed. The client
+does not trust the proxy's certificate". Every navigation is now verified (response present,
+not about:/chrome-error:) and recorded per page in the output's traced[] with its status and
+script count; unverified pages are counted as errors and loudly flagged, never traced.
+So: CHECK pages_unverified AND traced[] BEFORE BELIEVING A ZERO.
+
+Known gap: there is no --cdp option, so this launches its own browser and cannot reuse a
+provisioner browser whose profile already trusts the task-MITM CA. Until that exists, a
+proxied run needs the CA in the launched profile; do not reach for --ignore-certificate-errors
+to paper over it.
+
 Record misses as "not observed", never as "no flow". Use --selftest to prove the
 instrument fires before believing any zero (see the artifact-decomposition-preflight
 skill: an absence claim is a claim about your instrument until a control fires).
@@ -212,7 +228,7 @@ def seeded_urls(url: str) -> list[str]:
 
 
 def run(urls: list[str], out: str | None, headless: bool, wait: float,
-        proxy: str | None) -> int:
+        proxy: str | None, cdp: str | None = None) -> int:
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -220,13 +236,32 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
 
     findings: list[dict] = []
     pages_ok = pages_err = 0
+    # Per-page audit trail. A zero is only meaningful if the intended documents
+    # actually loaded, so record what each navigation really got.
+    traced: list[dict] = []
+    unverified = 0
     with sync_playwright() as p:
-        launch: dict = {"headless": headless,
-                        "args": ["--no-sandbox", "--disable-dev-shm-usage"]}
-        if proxy:
-            launch["proxy"] = {"server": proxy}
-        browser = p.chromium.launch(**launch)
-        ctx = browser.new_context(ignore_https_errors=True)
+        attached = False
+        if cdp:
+            # Attach to a browser someone else owns - normally the task-browser
+            # provisioner's, whose profile already trusts the task-MITM CA and whose
+            # traffic is already captured on that lane. Preferred over --proxy: it
+            # avoids the untrusted-CA false clean entirely, and does not require
+            # weakening TLS verification. The hooks still land before page scripts,
+            # because add_init_script is Page.addScriptToEvaluateOnNewDocument.
+            if proxy:
+                sys.exit("--cdp and --proxy are mutually exclusive: the attached "
+                         "browser already has its own routing")
+            browser = p.chromium.connect_over_cdp(cdp)
+            attached = True
+            ctx = browser.contexts[0] if browser.contexts else browser.new_context()
+        else:
+            launch: dict = {"headless": headless,
+                            "args": ["--no-sandbox", "--disable-dev-shm-usage"]}
+            if proxy:
+                launch["proxy"] = {"server": proxy}
+            browser = p.chromium.launch(**launch)
+            ctx = browser.new_context(ignore_https_errors=True)
         ctx.add_init_script(HOOK_JS)          # == Page.addScriptToEvaluateOnNewDocument
         page = ctx.new_page()
         console: list[str] = []
@@ -236,12 +271,35 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
         for u in urls:
             for seeded in seeded_urls(u):
                 try:
-                    page.goto(seeded, wait_until="domcontentloaded", timeout=25000)
+                    resp = page.goto(seeded, wait_until="domcontentloaded", timeout=25000)
                     page.wait_for_timeout(int(wait * 1000))
+                    # ignore_https_errors=True means a proxy/MITM TLS failure does NOT
+                    # raise here: goto resolves on an error document and the old code
+                    # counted that as a loaded page, turning any transport failure into
+                    # a silent clean zero. Verify we actually got the document.
+                    status = resp.status if resp is not None else None
+                    landed = page.url or ""
+                    nscripts = len(page.query_selector_all("script"))
+                    bad = (resp is None
+                           or landed.startswith(("about:", "chrome-error://", "data:"))
+                           or (status is None))
+                    rec = {"url": seeded, "status": status, "landed": landed[:200],
+                           "n_scripts": nscripts, "verified": not bad}
+                    traced.append(rec)
+                    if bad:
+                        unverified += 1
+                        pages_err += 1
+                        findings.append({"url": seeded,
+                                         "error": "NAVIGATION NOT VERIFIED "
+                                                  f"(status={status}, landed={landed[:120]!r}) "
+                                                  "- transport/TLS/proxy failure; this page was NOT traced"})
+                        print(f"  [X] NOT VERIFIED (status={status}) {seeded}", file=sys.stderr)
+                        continue
                     hits = page.evaluate("() => (window.__domtaint && window.__domtaint.hits) || []")
                     pages_ok += 1
                 except Exception as exc:
                     pages_err += 1
+                    traced.append({"url": seeded, "error": str(exc)[:160], "verified": False})
                     findings.append({"url": seeded, "error": str(exc)[:200]})
                     continue
                 for h in hits:
@@ -251,7 +309,13 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
                     print(f"  [!] {len(hits):>3} canary->sink on {seeded}", file=sys.stderr)
                 else:
                     print(f"      .   none observed on {seeded}", file=sys.stderr)
-        browser.close()
+        page.close()
+        if attached:
+            # Someone else owns this browser and its lifecycle. Closing it would
+            # evict their session; only drop our own page.
+            print("[*] attached browser left running (not ours to close)", file=sys.stderr)
+        else:
+            browser.close()
 
     real = [f for f in findings if "sink" in f]
     bysink: dict[str, int] = {}
@@ -262,13 +326,24 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
     print(f"[*] canary->sink observations: {len(real)}", file=sys.stderr)
     for k, v in sorted(bysink.items(), key=lambda kv: -kv[1]):
         print(f"      {k:<34} {v}", file=sys.stderr)
+    if unverified:
+        print(f"[!!] {unverified} of {unverified + pages_ok} navigations were NOT VERIFIED "
+              "(no response, or landed on about:/chrome-error:). Those pages were never traced. "
+              "A zero below says NOTHING about them. Common cause: --proxy pointing at a MITM "
+              "whose CA the browser does not trust - the TLS failure is swallowed by "
+              "ignore_https_errors. Fix the transport, or drop --proxy, and re-run.",
+              file=sys.stderr)
     if not real:
         print("[!] ZERO observations. That is a statement about this instrument until a "
               "control fires: run `domtaint.py selftest`.", file=sys.stderr)
+        if unverified:
+            print("[!] This zero is INVALID for the unverified pages above - do not record it "
+                  "as 'not observed'.", file=sys.stderr)
 
     if out:
         with open(out, "w") as fh:
             json.dump({"canary": CANARY, "pages_ok": pages_ok, "pages_err": pages_err,
+                       "pages_unverified": unverified, "traced": traced,
                        "by_sink": bysink, "findings": findings}, fh, indent=1)
         print(f"[*] written: {out}", file=sys.stderr)
     return 0
@@ -368,6 +443,9 @@ def main() -> int:
     s.add_argument("--wait", type=float, default=2.5, help="seconds to settle per page")
     s.add_argument("--headed", action="store_true")
     s.add_argument("--proxy", help="e.g. http://127.0.0.1:8080")
+    s.add_argument("--cdp", help="attach to an existing browser over CDP "
+                                 "(e.g. the provisioner's, which already trusts the "
+                                 "task-MITM CA); mutually exclusive with --proxy")
     s.add_argument("--limit", type=int, help="cap number of routes")
 
     def _scan(a):
@@ -384,7 +462,7 @@ def main() -> int:
             sys.exit("no URLs")
         if a.limit:
             urls = urls[:a.limit]
-        return run(urls, a.out, not a.headed, a.wait, a.proxy)
+        return run(urls, a.out, not a.headed, a.wait, a.proxy, a.cdp)
 
     s.set_defaults(func=_scan)
     args = ap.parse_args()

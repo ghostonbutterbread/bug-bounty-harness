@@ -1,0 +1,113 @@
+#!/usr/bin/env node
+/*
+ * msglisteners.js - AST census of message listeners: is each one origin-gated?
+ *
+ * WHY THIS EXISTS: regex cannot do this job. Binding addEventListener("message", X)
+ * to X's real definition needs scope resolution, and in minified bundles X is a single
+ * letter (e, t, a) colliding dozens of times per file. A regex pass over Canva's
+ * phoenix build mis-bound handlers to babel helpers and React component constructors
+ * and reported "124 un-gated" where the true answer is ZERO. Unminifying first is not a
+ * fix either: webcrack managed 115/518 on that corpus (babel stack overflow on the big
+ * chunks) and only 17 of the 81 listener-bearing files.
+ *
+ * It classifies the EVENT TARGET, which is what decides whether a missing origin check
+ * is even a bug:
+ *   window / iframe.contentWindow -> cross-origin reachable; a missing gate IS the bug
+ *   BroadcastChannel / MessagePort / Worker / WebSocket / EventSource
+ *                                 -> same-origin by construction; no gate needed
+ * On phoenix, 35 of 37 "un-gated" listeners were BroadcastChannel, and in Canva's editor
+ * every un-gated one was a Worker or React's MessageChannel scheduler. Counting those as
+ * findings would have been ~40 false positives.
+ *
+ * COVERS three registration shapes:
+ *   X.addEventListener("message", H)
+ *   X.addEventListener(VAR, H)        where VAR resolves to the constant "message"
+ *   X.onmessage = H
+ *
+ * ALSO: files that are CSS batches misnamed .js (they start with
+ * `/* __FILE_CONTENT_FOR__:....css`) are reported as notjs_css, NOT as parse failures.
+ * 18 such files in one Canva corpus looked like an 18-file blind spot and contain no
+ * JavaScript at all.
+ *
+ * KNOWN LIMITS - report these, never fold them into a zero:
+ *   - handlers passed as a member expression (this.onMessage) or built by a wrapper
+ *     resolve as `unresolved`; resolve those by hand. In Canva's phoenix all 24 such
+ *     cases turned out to be source+origin gated.
+ *   - a gate can be a HOSTNAME ALLOWLIST (new URL(e).hostname, then
+ *     list.some(h => host===h || host.endsWith("."+h))) rather than an .origin compare.
+ *     That is a real gate; `hostname` is in the GATE pattern for that reason. Read every
+ *     hit before calling it un-gated.
+ *   - registration can be DELEGATED: a helper may do the raw
+ *     window.addEventListener("message", f) and leave gating to the caller's f. That
+ *     reads as gated/ungated depending on f, so trace the caller (Canva's __c.rEx).
+ *
+ * Usage: node msglisteners.js <dir-of-js-files>
+ * Requires @babel/parser+traverse+generator (webcrack's node_modules is fine).
+ */
+
+const NM='/home/ryushe/.npm-global/lib/node_modules/webcrack/node_modules/';
+const parser=require(NM+'@babel/parser'),traverse=require(NM+'@babel/traverse').default,gen=require(NM+'@babel/generator').default;
+const fs=require('fs'),path=require('path');
+const root=process.argv[2];
+const S={files:0,parse_fail:0,notjs_css:0,listen_literal:0,listen_var:0,onmessage:0};
+const rows=[];
+function fnOf(n){return n&&(n.type==='FunctionExpression'||n.type==='ArrowFunctionExpression'||n.type==='FunctionDeclaration'||n.type==='ClassMethod'||n.type==='ObjectMethod')?n:null;}
+function resolveFn(p,name){const b=p.scope.getBinding(name);if(!b)return null;const q=b.path;
+ if(q.isFunctionDeclaration())return q.node;
+ if(q.node&&q.node.init){const f=fnOf(q.node.init);if(f)return f;}
+ for(const v of (b.constantViolations||[])){if(v.node&&v.node.right){const f=fnOf(v.node.right);if(f)return f;}}
+ return null;}
+function tgtClass(p,obj){let c='';try{c=gen(obj).code;}catch(e){}
+ if(/^(window|self|globalThis|top|parent)$/.test(c)||/\.contentWindow$/.test(c))return 'window';
+ if(obj.type==='Identifier'){const b=p.scope.getBinding(obj.name);
+  if(b&&b.path&&b.path.node){let i=b.path.node.init||b.path.node.right;let ic='';try{ic=i?gen(i).code:'';}catch(e){}
+   if(/new\s+(window\.)?BroadcastChannel/.test(ic))return 'BroadcastChannel';
+   if(/new\s+(window\.)?WebSocket/.test(ic))return 'WebSocket';
+   if(/new\s+(window\.)?(Shared)?Worker/.test(ic))return 'Worker';
+   if(/new\s+MessageChannel|\.port[12]\b/.test(ic))return 'MessagePort';
+   if(/new\s+EventSource/.test(ic))return 'EventSource';
+   if(/^window$|^self$|\.contentWindow/.test(ic))return 'window';
+   if(ic)return 'other';}}
+ if(/BroadcastChannel/.test(c))return 'BroadcastChannel';
+ if(/worker/i.test(c))return 'Worker';
+ return 'unknown';}
+const GATE=/\.origin\s*(===|==|!==|!=)|(===|==|!==|!=)\s*[\w$.]*\.origin|\.(has|includes|indexOf)\([^)]*\.origin|\.source\s*(===|!==|==|!=)|(===|!==)\s*[\w$.]*\.source|hostname/;
+function record(kind,file,tgt,fn,raw){
+  let code='';if(fn){try{code=gen(fn).code;}catch(e){}}
+  const st=!fn?'unresolved':(GATE.test(code)?'gated':'ungated');
+  rows.push({kind:kind,file:file,tgt:tgt,st:st,raw:raw,code:code.slice(0,240)});}
+for(const f of fs.readdirSync(root).filter(function(x){return x.endsWith('.js');})){
+  let src;try{src=fs.readFileSync(path.join(root,f),'utf8');}catch(e){continue;}
+  if(/^\s*\/\*\s*__FILE_CONTENT_FOR__:[^*]*\.css/.test(src)){S.notjs_css++;continue;}
+  let ast;try{ast=parser.parse(src,{sourceType:'unambiguous',errorRecovery:true,plugins:['jsx','classProperties']});}catch(e){S.parse_fail++;continue;}
+  S.files++;
+  traverse(ast,{
+    CallExpression:function(p){const c=p.node.callee;
+      if(!(c.type==='MemberExpression'&&c.property&&c.property.name==='addEventListener'))return;
+      const a=p.node.arguments;if(!a||a.length<2)return;
+      const lit=a[0].type==='StringLiteral'?a[0].value:null;
+      let kind;
+      if(lit!==null){ if(lit!=='message')return; kind='addEventListener'; S.listen_literal++; }
+      else { let nm=null;
+        if(a[0].type==='Identifier'){const b=p.scope.getBinding(a[0].name);
+          if(b&&b.path&&b.path.node&&b.path.node.init&&b.path.node.init.type==='StringLiteral')nm=b.path.node.init.value;}
+        if(nm!=='message')return; kind='addEventListener(VAR)'; S.listen_var++; }
+      let fn=fnOf(a[1]);if(!fn&&a[1].type==='Identifier')fn=resolveFn(p,a[1].name);
+      let raw='';try{raw=gen(a[1]).code.slice(0,40);}catch(e){}
+      record(kind,f,tgtClass(p,c.object),fn,raw);},
+    AssignmentExpression:function(p){const l=p.node.left;
+      if(!(l.type==='MemberExpression'&&l.property&&l.property.name==='onmessage'))return;
+      S.onmessage++;
+      let fn=fnOf(p.node.right);
+      if(!fn&&p.node.right.type==='Identifier')fn=resolveFn(p,p.node.right.name);
+      let raw='';try{raw=gen(p.node.right).code.slice(0,40);}catch(e){}
+      record('onmessage',f,tgtClass(p,l.object),fn,raw);}
+  });
+}
+console.log(JSON.stringify(S));
+const m={};rows.forEach(function(r){const k=r.kind+' | '+r.tgt+'/'+r.st;m[k]=(m[k]||0)+1;});
+console.log('\n=== kind | target/status ===');
+Object.keys(m).sort().forEach(function(k){console.log('  '+k+'  '+m[k]);});
+const bad=rows.filter(function(r){return r.st!=='gated'&&(r.tgt==='window'||r.tgt==='unknown');});
+console.log('\n=== window/unknown NOT gated ('+bad.length+') ===');
+bad.forEach(function(r){console.log('\n--- ['+r.kind+'] '+r.file+' tgt='+r.tgt+' '+r.st+' expr='+r.raw+'\n'+r.code);});

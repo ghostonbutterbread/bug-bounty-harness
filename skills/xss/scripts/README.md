@@ -116,6 +116,34 @@ Rules:
   property names, unpacketized modules, server templates and runtime-only
   consumers require stack-specific and browser review.
 
+## `msglisteners.js`
+
+- **Purpose:** AST census of message listeners, answering whether each one is
+  origin-gated. Regex cannot do this: binding `addEventListener("message", X)` to X's
+  real definition needs scope resolution, and in minified bundles X is a single letter
+  colliding dozens of times per file. It also classifies the **event target**, which is
+  what decides whether a missing origin check is even a bug — `window` and
+  `iframe.contentWindow` are cross-origin reachable, while `BroadcastChannel`,
+  `MessagePort`, `Worker`, `WebSocket` and `EventSource` are same-origin by construction
+  and need no gate. On one measured corpus a regex pass reported "124 un-gated" where the
+  true answer was zero, and 35 of 37 remaining "un-gated" hits were `BroadcastChannel`.
+- **Inputs:** `node msglisteners.js <dir-of-js-files>` — a directory of already-pulled
+  `.js` bodies. Requires `@babel/parser`, `traverse` and `generator`; webcrack's
+  `node_modules` satisfies it.
+- **Outputs:** one row per listener (file, target class, gate verdict, handler location)
+  plus counters `files`, `parse_fail`, `notjs_css`, `listen_literal`, `listen_var`,
+  `onmessage`. CSS batches misnamed `.js` are reported as `notjs_css`, never as parse
+  failures. Handlers that are member expressions or wrapper-built resolve as
+  `unresolved` and must be read by hand.
+- **Mutates:** nothing; reads the directory and writes to stdout. Sends no traffic.
+- **Verification:** run it over a directory holding both a known gated and a known
+  un-gated listener and confirm each verdict, since `unresolved` and `notjs_css` are
+  reported separately and must never be folded into a zero. A hostname allowlist
+  (`new URL(e).hostname` then a suffix compare) is a real gate.
+- **Owner/scope:** XSS/postMessage review of an already-pulled JS corpus; acquisition
+  stays with `js-pull`. Offline only.
+- **Last verified:** 2026-12-09
+
 ## `xss_canary_mapper.py`
 
 - **Purpose:** Plan inert canaries, scan saved or bounded live responses, and
@@ -177,6 +205,8 @@ secret-looking query parameters.
   naming the chunk and line. Covers the gap `agents/xss_sink_sites.py` names in its own
   coverage note ("dynamic property names, unpacketized modules and runtime-only consumers
   require ... browser review").
+- **Inputs:** `--url <url>` or `--routes <file>` with `--base <origin>`; optional
+  `--proxy`, `--limit`. No target artifact is read from disk; it drives a live page.
 - **Runner:** `python3 -P skills/xss/scripts/domtaint.py selftest` then
   `... domtaint.py scan --url <url> [--routes routes.txt --base <origin>] [--proxy
   http://127.0.0.1:8080] [--limit N] --out findings.json`.

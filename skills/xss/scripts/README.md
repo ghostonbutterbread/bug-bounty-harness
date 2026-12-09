@@ -2,6 +2,38 @@
 
 Canonical home for deterministic helper scripts that support the XSS skill.
 
+## Index — read this before reaching for an external tool
+
+| script | stage | the question only it answers | live traffic |
+|---|---|---|---|
+| `../../../agents/xss_source_sites.py` | static | which named inputs exist in the JS | no |
+| `../../../agents/xss_sink_sites.py` | static | which sink call-sites exist in the JS (capped seeds) | no |
+| `~/Shared/tools/jsbundle.py` | static | **what code is even served**, and is my search instrument working | fetch only |
+| `~/Shared/tools/webcrack_batch.sh` | static | **what do the writers look like** (minified code hides `.src = x`) | no |
+| `xss_canary_mapper.py` | reflected | did the canary come back **in the response**, in what HTML context | yes |
+| `domtaint.py` | DOM | did the canary reach a **JS sink at runtime**, from what call stack | yes |
+
+Run them in that order; each narrows the input to the next. The two static passes under
+`agents/` are per-signature capped *seeds* — they are not a census, and by their own
+coverage note they are "not a taint trace or browser execution proof". `jsbundle.py` and
+`domtaint.py` cover those two gaps respectively, and deliberately live outside this
+directory or next to it rather than replacing the existing passes.
+
+**The reflected and DOM passes are not substitutes, in either direction:**
+
+- A canary in `location.hash` is **never sent to the server**, so `xss_canary_mapper.py`
+  cannot observe it at all. Only `domtaint.py` sees `hash -> innerHTML`.
+- A canary reflected into a non-sink context (visible text, a `data-` attribute) is real
+  reflected-XSS evidence and invisible to `domtaint.py`, which fires only on sinks.
+
+**Both are string-canary matchers**, as are Burp DOM Invader, Eval Villain and DOMLogger++.
+If the app hashes, re-encodes, truncates or reconstructs the value, the canary disappears
+and the flow reads as absent.
+
+> A hit is evidence of a flow. A miss is NOT evidence of no flow.
+
+Write misses as "not observed", never "no flow".
+
 Agents should put reusable XSS automation here when the script belongs to the
 vulnerability class rather than one target. The maintained canary helper and
 the JS inventory's paired source/sink passes are documented below:
@@ -127,6 +159,77 @@ custom body/header/form sources for a future submitter. The paired
 `private_replay_requests.jsonl` file is written with `0600` permissions and keeps
 the raw replay URL for local live collection when the source URL contained
 secret-looking query parameters.
+
+## `domtaint.py`
+
+- **Purpose:** Canary source-to-sink tracing in a real browser. Installs sink hooks via
+  playwright `add_init_script` (CDP `Page.addScriptToEvaluateOnNewDocument`), so hooks
+  precede every page script and there is no race; seeds a canary into each controllable
+  source; reports each sink call whose argument carries the canary, with a JS stack trace
+  naming the chunk and line. Covers the gap `agents/xss_sink_sites.py` names in its own
+  coverage note ("dynamic property names, unpacketized modules and runtime-only consumers
+  require ... browser review").
+- **Runner:** `python3 -P skills/xss/scripts/domtaint.py selftest` then
+  `... domtaint.py scan --url <url> [--routes routes.txt --base <origin>] [--proxy
+  http://127.0.0.1:8080] [--limit N] --out findings.json`.
+- **Hooks:** property setters (`innerHTML`, `outerHTML`, `srcdoc`, `src`, `href`, `action`,
+  `formAction`, `srcset`, `text`, `data`), `setAttribute`/`setAttributeNS` **with the
+  attribute name plus a danger flag**, `location.assign`/`replace`, `eval`, `Function()`
+  and `new Function()` (via Proxy, so both call forms), `insertAdjacentHTML`,
+  `document.write`/`writeln`, `DOMParser.parseFromString`,
+  `createContextualFragment`, `setHTMLUnsafe`, string-form `setTimeout`/`setInterval`,
+  `Worker`/`SharedWorker`, `URL.createObjectURL`, and late-arriving `jQuery.fn.html`.
+- **Sources seeded:** URL fragment, fragment path, four query params
+  (`q`, `next`, `returnUrl`, `redirect_uri`), `window.name`, `localStorage`,
+  `sessionStorage`, and two delayed `postMessage` shapes.
+- **Outputs:** JSON with `canary`, `pages_ok`, `pages_err`, `by_sink`, and `findings[]`
+  carrying sink, truncated value, value length, stack, page URL and seeded URL.
+- **Mutates:** Nothing server-side. It loads pages and writes browser-local storage keys in
+  its own ephemeral context. Page loads are live traffic: keep within program rate and
+  scope, and use `browser-session-policy` / `chromium-test` for an owned-account session.
+- **Verification:** `domtaint.py selftest` — requires 7 source-to-sink flows, requires a
+  decoy constant NOT be attributed to the canary, and deliberately includes a flow that
+  hashes the canary so the known blind spot is demonstrated rather than assumed. **Run it
+  before recording any zero.**
+- **Owner/scope:** XSS DOM lane. Not a reflected-XSS tool; pair with
+  `xss_canary_mapper.py`.
+- **Last verified:** 2026-12-08 (selftest pass; 4 public routes of a live target, 16 page
+  loads, 1 benign flow: `?q=` -> `setAttribute[id]`, stack in React DOM internals).
+- **Coverage:** String-canary matching only, so transformed values are invisible. A miss is
+  "not observed", never "no flow". Unauthenticated runs mostly observe login redirects —
+  most routes need a session before they count as covered.
+- **Known instrument bug, fixed 2026-12-08:** `setAttribute` originally recorded only the
+  value, which made a React `id` write indistinguishable from an `href` write. Any
+  `setAttribute` result without an attribute name predates the fix and is uninterpretable.
+
+## Static prerequisites that live outside this directory
+
+`jsbundle.py` and `webcrack_batch.sh` (`~/Shared/tools/`) are **not** filed here on purpose:
+a decompressed, unminified bundle corpus serves secrets, endpoint and access-control lanes
+equally, and filing a general tool under one class hides it from the others. They matter to
+XSS because of what they measured on one 1,187-chunk corpus:
+
+- Seven writer needles are **invisible in minified code**: `.src =` 0->366, `.href =`
+  0->312, `location =` 0->48, `.innerHTML =` 0->24, `.srcdoc =` 0->6, `= Function(` 0->6.
+  None are minified-only. Bare `innerHTML` matches a read or a prop name; `.innerHTML =`
+  matches a **write**. Where the writer is the binding constraint, unminifying is required.
+- 111 corpus files across 11 earlier run directories sat **compressed on disk**, answering
+  0 for every needle including controls. Brotli has no magic bytes, so a sniffing decoder
+  calls it "plain" and returns the compressed bytes.
+- Enumerating from one source bounds every later claim: loader manifest 800 files, page
+  `<script>` tags 471, **overlap only 84, union 1,187**.
+- `retire.js` **silently ignores `.mjs`** (identical jQuery 1.6.1 body -> 7 vulnerabilities
+  as `.js`, **0** as `.mjs`), its DB is ~80 libraries, and it detects via filename and
+  banner-comment regexes, both destroyed by bundling. Near-useless on hash-named chunks.
+  Use `jsbundle.py jsview`, which plants a known-vulnerable control so the run proves the
+  scanner fired.
+- **Rank by writer, not by hit count** — they are anti-correlated. A frequency census put
+  React/Next internals on top while the one real sink sat fifth with 2 hits. Dropping
+  vendor/framework chunks took 280 exec-capable hits in 142 files down to 222 in 138 app
+  chunks, of which 55 gained human-readable component names once unminified.
+
+See `~/Shared/tools/xss/README.md` for the same chain from the tooling side, and the
+`artifact-decomposition-preflight` skill for the instrument-control discipline.
 
 ## Live Collection
 

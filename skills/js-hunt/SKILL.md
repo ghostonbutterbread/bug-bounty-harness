@@ -10,7 +10,10 @@ The agent maps the app's client-visible behaviors, chooses consequential or
 unusual flows, traces them deeply, then tests what it found. It does not stop
 at endpoint extraction, run a fixed vulnerability-class matrix, or claim
 exhaustive coverage from a scanner. Collection mechanics belong to `/js-pull`;
-class-specific payloads and proof belong to the owning skills.
+class-specific payloads and proof belong to the owning skills. Before the first
+grep of a corpus, load `artifact-decomposition-preflight`: a compressed,
+minified, or extension-filtered corpus answers 0 for every needle including the
+control, and a minified one is silent about writers.
 
 ## Modes
 

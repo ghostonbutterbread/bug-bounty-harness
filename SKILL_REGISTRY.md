@@ -90,6 +90,7 @@ HARNESS_SHARED_BASE=/custom/shared ./setup.sh --config
 | **js** | `/js {pull|hunt [--focus endpoints|params|secrets|application-logic|dataflows]} {program-or-url}` | `skills/js/SKILL.md` router and `skills/js/references/analysis-lens.md` shared on-demand analysis; legacy analyze/deep/offline-fanout/generate remain supported |
 | **js-pull** | `/js-pull {program-or-url}` | `skills/js-pull/SKILL.md`; existing inventory and provenance mechanics in `prompts/js-playbook.md` |
 | **js-hunt** | `/js-hunt {program-or-run-root} [--focus area]` | `skills/js-hunt/SKILL.md`; broad behavioral map, selected deep trace, evidence-backed handoff |
+| **artifact-decomposition-preflight** | Load before the first grep/scan/census of a downloaded artifact, and before recording any absence | `skills/artifact-decomposition-preflight/SKILL.md`; six decomposition questions, control-backed negatives, measured false-zero catalogue and scanner validation in `references/` |
 | **jsluice** | `/jsluice {local-js-file}` | `skills/jsluice/SKILL.md`; upstream `urls`, `secrets`, `tree`, `query`, and `format` modes; `urls` can emit request-shape leads |
 | **patch-analysis** | `/patch-analysis {upstream-repository-or-component}` | `skills/patch-analysis/SKILL.md` |
 | **technique-discovery** | `/technique-discovery [class] [--program program] [--stack component]` | `skills/technique-discovery/SKILL.md` |

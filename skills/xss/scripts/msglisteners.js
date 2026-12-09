@@ -4,8 +4,8 @@
  *
  * WHY THIS EXISTS: regex cannot do this job. Binding addEventListener("message", X)
  * to X's real definition needs scope resolution, and in minified bundles X is a single
- * letter (e, t, a) colliding dozens of times per file. A regex pass over Canva's
- * phoenix build mis-bound handlers to babel helpers and React component constructors
+ * letter (e, t, a) colliding dozens of times per file. A regex pass over one measured
+ * build mis-bound handlers to babel helpers and React component constructors
  * and reported "124 un-gated" where the true answer is ZERO. Unminifying first is not a
  * fix either: webcrack managed 115/518 on that corpus (babel stack overflow on the big
  * chunks) and only 17 of the 81 listener-bearing files.
@@ -15,8 +15,9 @@
  *   window / iframe.contentWindow -> cross-origin reachable; a missing gate IS the bug
  *   BroadcastChannel / MessagePort / Worker / WebSocket / EventSource
  *                                 -> same-origin by construction; no gate needed
- * On phoenix, 35 of 37 "un-gated" listeners were BroadcastChannel, and in Canva's editor
- * every un-gated one was a Worker or React's MessageChannel scheduler. Counting those as
+ * On that build, 35 of 37 "un-gated" listeners were BroadcastChannel, and in a second
+ * editor corpus every un-gated one was a Worker or React's MessageChannel scheduler.
+ * Counting those as
  * findings would have been ~40 false positives.
  *
  * COVERS three registration shapes:
@@ -26,12 +27,12 @@
  *
  * ALSO: files that are CSS batches misnamed .js (they start with
  * `/* __FILE_CONTENT_FOR__:....css`) are reported as notjs_css, NOT as parse failures.
- * 18 such files in one Canva corpus looked like an 18-file blind spot and contain no
+ * 18 such files in one measured corpus looked like an 18-file blind spot and contain no
  * JavaScript at all.
  *
  * KNOWN LIMITS - report these, never fold them into a zero:
  *   - handlers passed as a member expression (this.onMessage) or built by a wrapper
- *     resolve as `unresolved`; resolve those by hand. In Canva's phoenix all 24 such
+ *     resolve as `unresolved`; resolve those by hand. On that build all 24 such
  *     cases turned out to be source+origin gated.
  *   - a gate can be a HOSTNAME ALLOWLIST (new URL(e).hostname, then
  *     list.some(h => host===h || host.endsWith("."+h))) rather than an .origin compare.
@@ -39,7 +40,7 @@
  *     hit before calling it un-gated.
  *   - registration can be DELEGATED: a helper may do the raw
  *     window.addEventListener("message", f) and leave gating to the caller's f. That
- *     reads as gated/ungated depending on f, so trace the caller (Canva's __c.rEx).
+ *     reads as gated/ungated depending on f, so trace the caller.
  *
  * Usage: node msglisteners.js <dir-of-js-files>
  * Requires @babel/parser+traverse+generator (webcrack's node_modules is fine).

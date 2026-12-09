@@ -325,7 +325,7 @@ Safety rules enforced by the script:
 AST census (Babel scope resolution), **no live traffic**. Answers one question a regex
 provably cannot: which `addEventListener("message", …)` handlers lack an origin/source
 gate. Also classifies the **event target**, because an un-gated `BroadcastChannel`
-listener is same-origin by construction and is not a bug — on Canva phoenix 35 of 37
+listener is same-origin by construction and is not a bug — on one measured build 35 of 37
 "un-gated" hits were BroadcastChannel, and a regex pass on the same corpus reported
 "124 un-gated" against a true answer of zero.
 

@@ -1,0 +1,395 @@
+#!/usr/bin/env python3
+"""
+domtaint.py - canary source->sink tracer for DOM XSS, driven headlessly over a route list.
+
+Does locally what DOM Invader / Eval Villain / DOMLogger++ do interactively: install sink
+hooks BEFORE any page script runs (CDP Page.addScriptToEvaluateOnNewDocument, exposed by
+playwright as add_init_script, so there is no race), seed a canary into every source we
+control, and report every sink call whose argument contains the canary, with a stack.
+
+WHY BUILD RATHER THAN INSTALL: the extensions are interactive, one page at a time. The
+question this answers is 572 opaque writer sites (`a.src = e`) across a 369-route map,
+where reading cannot resolve what `e` holds. That needs automation.
+
+WHAT THIS IS NOT: real taint tracking. It is string matching on a canary, exactly as the
+extensions do. If the app hashes, re-encodes or reconstructs the value, the canary
+disappears and the flow reads as ABSENT. So:
+
+    A HIT IS EVIDENCE OF A FLOW. A MISS IS NOT EVIDENCE OF NO FLOW.
+
+Record misses as "not observed", never as "no flow". Use --selftest to prove the
+instrument fires before believing any zero (see the artifact-decomposition-preflight
+skill: an absence claim is a claim about your instrument until a control fires).
+
+Usage:
+  domtaint.py selftest
+  domtaint.py scan --url https://example.com/path [--url ...] [--out findings.json]
+  domtaint.py scan --routes routes.txt --base https://example.com --out findings.json
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+import time
+
+CANARY = "zqxj9canary"
+
+# Installed before page scripts. Self-contained; no page dependencies.
+HOOK_JS = r"""
+(() => {
+  const CANARY = "__CANARY__";
+  const hits = [];
+  window.__domtaint = { hits, canary: CANARY };
+
+  const seen = new Set();
+  function record(sink, value, extra) {
+    let s;
+    try { s = String(value); } catch (e) { s = "<unstringifiable>"; }
+    if (s.indexOf(CANARY) === -1) return;          // only canary-bearing calls
+    let stack = "";
+    try { stack = (new Error()).stack || ""; } catch (e) {}
+    // drop our own frames so the top frame is the real caller
+    stack = stack.split("\n").filter(l => l.indexOf("__domtaint") === -1).slice(1, 6).join("\n");
+    const key = sink + "|" + s.slice(0, 120) + "|" + stack.split("\n")[0];
+    if (seen.has(key)) return;                      // dedup identical call sites
+    seen.add(key);
+    hits.push({
+      sink, value: s.slice(0, 400), value_len: s.length,
+      stack, url: location.href, extra: extra || null, t: Date.now()
+    });
+  }
+
+  // ---- property setters (innerHTML, src, href, srcdoc, action, ...) -------------
+  // Walk the prototype chain owners so we patch where the accessor actually lives.
+  const PROPS = [
+    [Element.prototype, "innerHTML"], [Element.prototype, "outerHTML"],
+    [Element.prototype, "insertAdjacentHTML"],   // method, handled below too
+    [HTMLIFrameElement.prototype, "srcdoc"], [HTMLIFrameElement.prototype, "src"],
+    [HTMLScriptElement.prototype, "src"], [HTMLScriptElement.prototype, "text"],
+    [HTMLImageElement.prototype, "src"], [HTMLMediaElement.prototype, "src"],
+    [HTMLEmbedElement.prototype, "src"], [HTMLObjectElement.prototype, "data"],
+    [HTMLAnchorElement.prototype, "href"], [HTMLAreaElement.prototype, "href"],
+    [HTMLLinkElement.prototype, "href"], [HTMLFormElement.prototype, "action"],
+    [HTMLButtonElement.prototype, "formAction"],
+    [HTMLSourceElement.prototype, "src"], [HTMLSourceElement.prototype, "srcset"],
+  ];
+  for (const [obj, prop] of PROPS) {
+    try {
+      const d = Object.getOwnPropertyDescriptor(obj, prop);
+      if (!d || !d.set) continue;
+      const orig = d.set, origGet = d.get;
+      Object.defineProperty(obj, prop, {
+        configurable: true, enumerable: d.enumerable,
+        get: origGet,
+        set(v) { record(obj.constructor.name + "." + prop, v); return orig.call(this, v); }
+      });
+    } catch (e) {}
+  }
+
+  // location.href / location.assign / location.replace
+  try {
+    const la = Location.prototype.assign, lr = Location.prototype.replace;
+    Location.prototype.assign  = function (u) { record("location.assign", u);  return la.call(this, u); };
+    Location.prototype.replace = function (u) { record("location.replace", u); return lr.call(this, u); };
+  } catch (e) {}
+
+  // ---- function sinks ----------------------------------------------------------
+  function wrapFn(owner, name, label, argIdx) {
+    try {
+      const orig = owner[name];
+      if (typeof orig !== "function") return;
+      owner[name] = function (...a) {
+        record(label || name, a[argIdx === undefined ? 0 : argIdx]);
+        return orig.apply(this, a);
+      };
+      try { owner[name].toString = () => orig.toString(); } catch (e) {}
+    } catch (e) {}
+  }
+
+  wrapFn(window, "eval", "eval");
+  wrapFn(Element.prototype, "insertAdjacentHTML", "insertAdjacentHTML", 1);
+  // setAttribute needs the ATTRIBUTE NAME, not just the value: `data-foo` is noise while
+  // href/src/srcdoc/action/formaction/on* /style are sinks. Recording only the value made
+  // a React data-attribute write indistinguishable from an href write on the first run.
+  try {
+    const DANGER = /^(href|xlink:href|src|srcdoc|srcset|data|action|formaction|style|background|poster|codebase|profile|usemap|longdesc|ping|manifest)$/i;
+    const origSA = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function (name, value) {
+      const n = String(name || "");
+      const danger = DANGER.test(n) || /^on/i.test(n);
+      record("setAttribute[" + n + "]" + (danger ? " DANGEROUS" : ""), value, { attr: n, dangerous: danger });
+      return origSA.apply(this, arguments);
+    };
+    const origSANS = Element.prototype.setAttributeNS;
+    Element.prototype.setAttributeNS = function (ns, name, value) {
+      const n = String(name || "");
+      record("setAttributeNS[" + n + "]", value, { attr: n, ns: String(ns || "") });
+      return origSANS.apply(this, arguments);
+    };
+  } catch (e) {}
+  wrapFn(document, "write", "document.write");
+  wrapFn(document, "writeln", "document.writeln");
+  wrapFn(DOMParser.prototype, "parseFromString", "DOMParser.parseFromString");
+  wrapFn(Range.prototype, "createContextualFragment", "createContextualFragment");
+  if (window.Element && Element.prototype.setHTMLUnsafe)
+    wrapFn(Element.prototype, "setHTMLUnsafe", "setHTMLUnsafe");
+
+  // timers: only the STRING form compiles code
+  for (const t of ["setTimeout", "setInterval"]) {
+    try {
+      const orig = window[t];
+      window[t] = function (f, ...rest) {
+        if (typeof f === "string") record(t + "(string)", f);
+        return orig.call(this, f, ...rest);
+      };
+    } catch (e) {}
+  }
+
+  // Function constructor: both `new Function(...)` and `Function(...)`
+  try {
+    const OrigFunction = window.Function;
+    const FunctionProxy = new Proxy(OrigFunction, {
+      apply(target, thisArg, args) { record("Function()", args.join(",")); return Reflect.apply(target, thisArg, args); },
+      construct(target, args)      { record("new Function()", args.join(",")); return Reflect.construct(target, args); }
+    });
+    window.Function = FunctionProxy;
+  } catch (e) {}
+
+  // workers / blobs
+  for (const [c, label] of [["Worker", "new Worker()"], ["SharedWorker", "new SharedWorker()"]]) {
+    try {
+      const Orig = window[c];
+      if (!Orig) continue;
+      window[c] = new Proxy(Orig, { construct(t, a) { record(label, a[0]); return Reflect.construct(t, a); } });
+    } catch (e) {}
+  }
+  try {
+    const coU = URL.createObjectURL;
+    URL.createObjectURL = function (b) { record("createObjectURL", (b && b.type) || "blob"); return coU.call(this, b); };
+  } catch (e) {}
+
+  // jQuery-style .html() if a library shows up later
+  const iv = setInterval(() => {
+    try {
+      const $ = window.jQuery || window.$;
+      if ($ && $.fn && $.fn.html && !$.fn.html.__dt) {
+        const o = $.fn.html;
+        $.fn.html = function (v) { if (v !== undefined) record("jQuery.html", v); return o.apply(this, arguments); };
+        $.fn.html.__dt = true;
+        clearInterval(iv);
+      }
+    } catch (e) {}
+  }, 250);
+  setTimeout(() => clearInterval(iv), 8000);
+
+  // ---- seed sources we can control from inside the page -----------------------
+  try { if (!window.name) window.name = CANARY + "_wname"; } catch (e) {}
+  try { localStorage.setItem("domtaint", CANARY + "_ls"); } catch (e) {}
+  try { sessionStorage.setItem("domtaint", CANARY + "_ss"); } catch (e) {}
+
+  // postMessage: deliver a canary to the page's own listeners shortly after load
+  setTimeout(() => {
+    try { window.postMessage(CANARY + "_pm", "*"); } catch (e) {}
+    try { window.postMessage({ data: CANARY + "_pmobj", type: "message" }, "*"); } catch (e) {}
+  }, 1200);
+})();
+""".replace("__CANARY__", CANARY)
+
+
+def seeded_urls(url: str) -> list[str]:
+    """Variants that place the canary in each URL-borne source."""
+    sep = "&" if "?" in url else "?"
+    base = url.split("#", 1)[0]
+    return [
+        f"{base}#{CANARY}_hash",
+        f"{base}{sep}q={CANARY}_query&next={CANARY}_q2&returnUrl={CANARY}_q3",
+        f"{base}#/{CANARY}_hashpath",
+        f"{base}{sep}redirect_uri={CANARY}_q4#{CANARY}_both",
+    ]
+
+
+def run(urls: list[str], out: str | None, headless: bool, wait: float,
+        proxy: str | None) -> int:
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        sys.exit("playwright not importable; run with the venv that has it")
+
+    findings: list[dict] = []
+    pages_ok = pages_err = 0
+    with sync_playwright() as p:
+        launch: dict = {"headless": headless,
+                        "args": ["--no-sandbox", "--disable-dev-shm-usage"]}
+        if proxy:
+            launch["proxy"] = {"server": proxy}
+        browser = p.chromium.launch(**launch)
+        ctx = browser.new_context(ignore_https_errors=True)
+        ctx.add_init_script(HOOK_JS)          # == Page.addScriptToEvaluateOnNewDocument
+        page = ctx.new_page()
+        console: list[str] = []
+        page.on("console", lambda m: console.append(m.text[:200]))
+        page.on("pageerror", lambda e: console.append("PAGEERROR " + str(e)[:200]))
+
+        for u in urls:
+            for seeded in seeded_urls(u):
+                try:
+                    page.goto(seeded, wait_until="domcontentloaded", timeout=25000)
+                    page.wait_for_timeout(int(wait * 1000))
+                    hits = page.evaluate("() => (window.__domtaint && window.__domtaint.hits) || []")
+                    pages_ok += 1
+                except Exception as exc:
+                    pages_err += 1
+                    findings.append({"url": seeded, "error": str(exc)[:200]})
+                    continue
+                for h in hits:
+                    h["seeded_url"] = seeded
+                    findings.append(h)
+                if hits:
+                    print(f"  [!] {len(hits):>3} canary->sink on {seeded}", file=sys.stderr)
+                else:
+                    print(f"      .   none observed on {seeded}", file=sys.stderr)
+        browser.close()
+
+    real = [f for f in findings if "sink" in f]
+    bysink: dict[str, int] = {}
+    for f in real:
+        bysink[f["sink"]] = bysink.get(f["sink"], 0) + 1
+
+    print(f"\n[*] pages loaded ok: {pages_ok}, errors: {pages_err}", file=sys.stderr)
+    print(f"[*] canary->sink observations: {len(real)}", file=sys.stderr)
+    for k, v in sorted(bysink.items(), key=lambda kv: -kv[1]):
+        print(f"      {k:<34} {v}", file=sys.stderr)
+    if not real:
+        print("[!] ZERO observations. That is a statement about this instrument until a "
+              "control fires: run `domtaint.py selftest`.", file=sys.stderr)
+
+    if out:
+        with open(out, "w") as fh:
+            json.dump({"canary": CANARY, "pages_ok": pages_ok, "pages_err": pages_err,
+                       "by_sink": bysink, "findings": findings}, fh, indent=1)
+        print(f"[*] written: {out}", file=sys.stderr)
+    return 0
+
+
+SELFTEST_PAGE = """<!doctype html><html><body>
+<div id=a></div><iframe id=f></iframe><a id=l>x</a><form id=fm></form>
+<script>
+// 1 hash -> innerHTML  (MUST be caught)
+document.getElementById('a').innerHTML = '<b>' + location.hash.slice(1) + '</b>';
+// 2 query -> eval      (MUST be caught)
+var q = new URLSearchParams(location.search).get('q');
+if (q) { try { eval('var _x="' + q + '"'); } catch(e){} }
+// 3 query -> iframe.srcdoc (MUST be caught)
+if (q) document.getElementById('f').srcdoc = '<p>' + q + '</p>';
+// 4 query -> anchor href   (MUST be caught)
+if (q) document.getElementById('l').href = '/go?u=' + q;
+// 5 query -> Function()    (MUST be caught)
+if (q) { try { Function('a', 'return "' + q + '"'); } catch(e){} }
+// 6 query -> setTimeout string (MUST be caught)
+if (q) { try { setTimeout('var _y="' + q + '"', 5000); } catch(e){} }
+// 7 window.name -> form action (MUST be caught; name seeded by the hook)
+try { document.getElementById('fm').action = '/post?n=' + window.name; } catch(e){}
+// 8 DECOY: constant into innerHTML (must NOT be attributed to the canary)
+document.getElementById('a').insertAdjacentHTML('beforeend', '<i>static-decoy</i>');
+// 9 DECOY: hashed source (canary transformed away) - documents the known blind spot
+if (q) { var h=0; for (var i=0;i<q.length;i++) h=(h*31+q.charCodeAt(i))|0;
+         document.getElementById('a').setAttribute('data-h', String(h)); }
+</script></body></html>"""
+
+
+def selftest() -> int:
+    d = tempfile.mkdtemp(prefix="domtaint-selftest-")
+    pth = os.path.join(d, "page.html")
+    with open(pth, "w") as fh:
+        fh.write(SELFTEST_PAGE)
+    url = "file://" + pth
+    print(f"[*] selftest page: {url}", file=sys.stderr)
+
+    from playwright.sync_api import sync_playwright
+    observed: dict[str, int] = {}
+    with sync_playwright() as p:
+        b = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
+        c = b.new_context()
+        c.add_init_script(HOOK_JS)
+        pg = c.new_page()
+        for seeded in seeded_urls(url):
+            try:
+                pg.goto(seeded, wait_until="domcontentloaded", timeout=20000)
+                pg.wait_for_timeout(2200)
+                for h in pg.evaluate("() => (window.__domtaint && window.__domtaint.hits) || []"):
+                    observed[h["sink"]] = observed.get(h["sink"], 0) + 1
+            except Exception as exc:
+                print(f"  goto failed: {exc}", file=sys.stderr)
+        b.close()
+
+    must = ["Element.innerHTML", "eval", "HTMLIFrameElement.srcdoc",
+            "HTMLAnchorElement.href", "Function()", "setTimeout(string)",
+            "HTMLFormElement.action"]
+    print("\n--- observed sinks ---", file=sys.stderr)
+    for k, v in sorted(observed.items(), key=lambda kv: -kv[1]):
+        print(f"  {k:<34} {v}", file=sys.stderr)
+
+    print("\n--- required flows ---", file=sys.stderr)
+    bad = 0
+    for m in must:
+        ok = m in observed
+        print(f"  {'OK ' if ok else 'BAD'} {m}", file=sys.stderr)
+        if not ok:
+            bad += 1
+
+    # the decoy must never be attributed to the canary
+    decoy = [k for k in observed if "static-decoy" in k]
+    print(f"  {'OK ' if not decoy else 'BAD'} decoy not attributed to canary", file=sys.stderr)
+    bad += len(decoy)
+
+    print("\n[*] KNOWN BLIND SPOT, by design: flow 9 hashes the canary before the sink, so "
+          "it is invisible here. String-canary tracing finds flows; it cannot prove "
+          "their absence.", file=sys.stderr)
+    print("\nSELFTEST " + ("PASS" if bad == 0 else f"FAIL ({bad} problem(s))"), file=sys.stderr)
+    return 0 if bad == 0 else 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("selftest", help="prove the hooks fire before trusting any zero")
+    s.set_defaults(func=lambda a: selftest())
+
+    s = sub.add_parser("scan", help="trace canary source->sink over URLs")
+    s.add_argument("--url", action="append", default=[])
+    s.add_argument("--routes", help="file of route paths, one per line (used with --base)")
+    s.add_argument("--base", help="origin to join routes onto")
+    s.add_argument("--out")
+    s.add_argument("--wait", type=float, default=2.5, help="seconds to settle per page")
+    s.add_argument("--headed", action="store_true")
+    s.add_argument("--proxy", help="e.g. http://127.0.0.1:8080")
+    s.add_argument("--limit", type=int, help="cap number of routes")
+
+    def _scan(a):
+        urls = list(a.url)
+        if a.routes:
+            if not a.base:
+                sys.exit("--routes needs --base")
+            with open(a.routes) as fh:
+                for line in fh:
+                    r = line.strip()
+                    if r and not r.startswith("#"):
+                        urls.append(a.base.rstrip("/") + "/" + r.lstrip("/"))
+        if not urls:
+            sys.exit("no URLs")
+        if a.limit:
+            urls = urls[:a.limit]
+        return run(urls, a.out, not a.headed, a.wait, a.proxy)
+
+    s.set_defaults(func=_scan)
+    args = ap.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

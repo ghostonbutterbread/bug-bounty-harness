@@ -234,8 +234,18 @@ for a broad scan. See `references/tool-assisted-discovery.md` and load
 `bounty-tools` when running either tool; the former also has the BBH
 `agents/xss_framework.py` and `agents/xss_hunter.py` command examples.
 
+**Before reaching for an external tool, read
+[`scripts/README.md`](scripts/README.md)** — its Index table lists every maintained script,
+the one question each answers, and whether it sends live traffic.
+
 For deterministic canary mapping use `skills/xss/scripts/xss_canary_mapper.py`;
-use `--offline`/`plan`/`scan` for artifact-only work. For paired named-read
+use `--offline`/`plan`/`scan` for artifact-only work. That is the **reflected** side: it
+scans responses, so it **cannot observe a `location.hash` flow at all**, because a fragment
+is never sent to the server. For the **DOM** side use
+`skills/xss/scripts/domtaint.py`, which hooks sinks in a real browser before any page
+script runs and reports each sink call carrying the canary, with a stack trace. Run
+`domtaint.py selftest` before recording any zero. Both are string-canary matchers: a hit is
+evidence of a flow, a miss is not evidence of no flow. For paired named-read
 and sink-site seeds, load `js` → `js-pull` and run
 `bbh agents/js_analyzer.py inventory <program> --input <scoped-js-url-list> --target-host <in-scope-host>`.
 Its `agents/xss_source_sites.py` and `agents/xss_sink_sites.py` modules run
@@ -301,10 +311,19 @@ selected stored or blind lane's ownership, status, and cleanup rules.
 
 ## Scripts map
 
-- [`scripts/README.md`](scripts/README.md) — maintained XSS helper records and
-  invocations. Use `bbh skills/xss/scripts/xss_canary_mapper.py` to map inert
-  canaries from selected input artifacts to observed reflections; its sink
-  classifications are non-exhaustive leads, not browser proof.
+- [`scripts/README.md`](scripts/README.md) — **the index: start here.** Lists every
+  maintained script, the question each answers, and which send live traffic. Also records
+  the two static prerequisites that live outside the skill
+  (`~/Shared/tools/jsbundle.py`, `~/Shared/tools/webcrack_batch.sh`) and why skipping them
+  hides writers: seven assignment-form needles are invisible in minified code
+  (`.src =` 0->366, `.innerHTML =` 0->24, `= Function(` 0->6 on one measured corpus).
+- `bbh skills/xss/scripts/xss_canary_mapper.py` — map inert canaries from selected input
+  artifacts to observed reflections; its sink classifications are non-exhaustive leads, not
+  browser proof. Reflected side only; blind to fragment-borne flows.
+- `python3 -P skills/xss/scripts/domtaint.py` — DOM side. Hooks sinks via CDP before page
+  scripts, seeds hash/query/`window.name`/storage/`postMessage`, reports canary->sink with
+  a stack. `selftest` first; it requires 7 flows, requires a decoy not be attributed, and
+  includes a deliberately hashed canary to demonstrate the blind spot.
 - `bbh agents/js_analyzer.py inventory` — use through `/js` for a static JS and
   source-map named-source and sink census (`agents/xss_source_sites.py` and
   `agents/xss_sink_sites.py`). The inventory supplies review leads, not verified

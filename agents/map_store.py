@@ -222,6 +222,12 @@ def _atomic_write_text(path: Path, text: str) -> None:
     tmp_path.replace(path)
 
 
+CLOSE_TO_BUG_TAG = "close-to-bug"
+# The remaining-link line a close-to-bug entry must carry. `tag --add` records the link in its
+# required --reason; a write has no reason field, so it states the link in the body instead.
+UNTRIED_LINE = re.compile(r"^\s*-\s*untried:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+
+
 def slugify(value: str, *, fallback: str = "observation") -> str:
     value = value.strip().lower()
     value = re.sub(r"[^a-z0-9]+", "-", value)
@@ -2062,6 +2068,12 @@ def _run_write(store: MapStore, args: argparse.Namespace) -> int:
     if "gadget" in {slugify(t) for t in tags} and not (str(args.needs or "").strip() and str(args.gives or "").strip()):
         print("ERROR: a gadget write needs --needs and --gives (see the map-store skill, Gadget Entries); "
               "e.g. --needs \"xss@www.example.com | victim-session\" --gives ato", file=sys.stderr)
+        return 2
+    if CLOSE_TO_BUG_TAG in {slugify(t) for t in tags} and not UNTRIED_LINE.search(body or ""):
+        print("ERROR: a close-to-bug write needs the remaining link in the body, as a line "
+              "'- untried: <the one test left>'. Without it the goal board shows the gadget with no "
+              "statement of what is left to run. Use `tag --add close-to-bug --reason \"<remaining link>\"` "
+              "to mark an entry that already exists.", file=sys.stderr)
         return 2
     try:
         _parse_chain(args.needs, args.gives)

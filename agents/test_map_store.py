@@ -1365,6 +1365,31 @@ class TestMapStore:
         assert chain.returncode == 0, chain.stderr
         assert "needs xss@app.com | victim-session@app.com -> gives ato" in chain.stdout
 
+    def test_cli_close_to_bug_write_requires_the_remaining_link(self, store: MapStore):
+        """Without it the goal board lists the gadget with no statement of what is left to run."""
+        store.init()
+        repo = Path(__file__).resolve().parents[1]
+        base = [sys.executable, "agents/map_store.py"]
+        common = ["--program", "testprog", "--root", str(store._layout.base_root)]
+        write = base + ["write", *common, "--surface", "idor", "--agent", "audit",
+                        "--title", "comment stream takes any id",
+                        "--needs", "own-account", "--gives", "cross-account-read"]
+        refused = subprocess.run(
+            write + ["--url", "https://app.com/stream", "--tags", "gadget,close-to-bug",
+                     "--body", "Capability:\n- grants: any id\n"],
+            cwd=repo, text=True, capture_output=True)
+        assert refused.returncode == 2 and "close-to-bug write needs the remaining link" in refused.stderr
+        done = subprocess.run(
+            write + ["--url", "https://app.com/stream", "--tags", "gadget,close-to-bug",
+                     "--body", "Capability:\n- grants: any id\n- untried: a second owned account\n"],
+            cwd=repo, text=True, capture_output=True)
+        assert done.returncode == 0, done.stderr
+        plain = subprocess.run(
+            write + ["--url", "https://app.com/other", "--tags", "gadget,idor",
+                     "--body", "Capability:\n- grants: any id\n"],
+            cwd=repo, text=True, capture_output=True)
+        assert plain.returncode == 0, "the guard applies only to close-to-bug writes"
+
     def test_identity_ignores_case_whitespace_and_tag_order(self, store: MapStore):
         store.init()
         first = store.write(

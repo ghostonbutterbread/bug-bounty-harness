@@ -50,6 +50,8 @@ Ahead of the leads the plan carries `close_gadgets`: gadgets tagged
 class and host like the leads. Re-observe each, run its remaining link, and close
 it out before the run ends as its `how_to_work` says. `not_gadget` lists entries
 carrying the tag without `gadget`; rewrite them as gadgets or remove the tag.
+`promoted` lists entries whose tag outlived the finding they became: remove the
+tag instead of reworking submitted work. Neither bucket is work for the run.
 
 Use `init` only after choosing the approved run-artifact directory. It writes
 routing state only; durable target truth belongs in MapStore.

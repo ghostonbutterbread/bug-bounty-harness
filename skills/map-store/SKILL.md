@@ -392,7 +392,10 @@ packets list these gadgets first; the board filters on them. MapStore refuses
 the tag on an entry without `gadget`. It is a marker: set or clear it in place,
 with the remaining link as the reason, and remove it when that test comes back
 negative or the finding is recorded. A titled re-write keeps it only if
-`--tags` includes it again, so updating the promotion record clears it.
+`--tags` includes it again, so updating the promotion record clears it. A `write`
+that carries `close-to-bug` in `--tags` has no reason field, so it must state the
+remaining link in the body as an `- untried:` line; MapStore refuses the write
+without one, because the board would otherwise list the gadget with nothing to run.
 
 ```bash
 bbh agents/map_store.py tag --program <program> --family web_bounty --lane web --path <path> --add close-to-bug --reason "<remaining link and its test>"

@@ -119,7 +119,12 @@ MapStore refuses `close-to-bug` on an entry without `gadget`, since the board
 and goal plans only list `gadget,close-to-bug`. Gadget-intent query lines end the
 title with `[close-to-bug]`. A goal plan's `close_gadgets` shows each tagged
 gadget's remaining link (the tag reason, else its `untried:` line) and
-`days_tagged`, and reports tagged non-gadgets as `not_gadget` drift.
+`days_tagged`, and reports tagged non-gadgets as `not_gadget` drift. A `write`
+carrying the marker must supply that `untried:` line, since it has no reason to
+read. The plan also reports `promoted`: entries whose tag outlived the finding
+they became, recognised by a `finding-linked`/`finding-<id>` tag or a title
+leading with the finding ID. Remove the marker from those rather than reworking
+submitted work; the board does not count them as remaining work.
 
 Use `archived` plus `impact-waiver`/`dead-end` tags when a surface is still
 searchable but should not be selected as an active hunt target without a named

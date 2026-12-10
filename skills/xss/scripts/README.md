@@ -18,6 +18,7 @@ Canonical home for deterministic helper scripts that support the XSS skill.
 | `~/Shared/tools/cdp/coverage_join.py` | DOM | **which of those sinks actually ran**, on which route | yes |
 | `xss_canary_mapper.py` | reflected | did the canary come back **in the response**, in what HTML context | yes |
 | `domtaint.py` | DOM | did the canary reach a **JS sink at runtime**, from what call stack | yes |
+| `enforcer_harness.py` | offline | does an **extracted custom check** let an executable node through a chosen sink | no: Chromium runs with networking off; requests are blocked and recorded |
 
 Run them in that order; each narrows the input to the next. The join is what turns two
 unordered lists into a review order: nothing joined them until 2026-12-09, so the only
@@ -391,3 +392,41 @@ node msglisteners.js <dir-of-js-files>
 Reports `unresolved` honestly (member-expression handlers like `this.onMessage`, wrapper
 registrations); does **not** match `.onmessage=` or `addEventListener(<var>,…)`. Treat
 those as instrument gaps, never as zeros.
+
+## `enforcer_harness.py`
+
+- **Purpose:** Fuzz a custom client-side check (sanitizer, escaper, URL validator,
+  origin check) extracted from a target bundle, offline, through the sink the app uses.
+  Reports candidates that execute (`fired`), leave an executable node in the live DOM
+  (`structural`), or keep CSS (`css`). Method and the approved-runner rule:
+  `../references/technique-packs/custom-enforcer.md`.
+- **Inputs:** `--code <extracted.js>` exposing the check as a global; `--call` (a JS
+  expression over `input`, e.g. `'sanitizeQuery(input)'`); `--sink`
+  (`innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `srcdoc`, `href`,
+  `none`); optional `--candidates <file>` (one per line or JSON strings; `__HX__` marks
+  the execution marker), `--no-generate`, `--max`, `--timeout-ms` (settle wait per batch).
+- **Runner:** `bbh skills/xss/scripts/enforcer_harness.py selftest [--no-sandbox]`, then
+  `... hints --code <file>` and `... run --code <file> --call '<expr>' --sink innerHTML
+  --out <dir> [--no-sandbox]`.
+- **Outputs:** `results.jsonl` (per candidate: payload, output snippet, fired, structural,
+  css, error, blocked requests) and `summary.json` (counts, top hits, sandbox state,
+  blocked-request count, code-load errors, coverage with `exhaustive: false`).
+- **Mutates:** Local output directory only. The extract is copied into a fresh temp
+  directory and runs in a non-persistent Chromium context with `offline=True` and every
+  non-`data:`/`about:` request aborted and recorded. No live traffic.
+- **Verification:** `selftest`: a naive single-pass sanitizer must fire, a strict escaper
+  must give zero fired and zero structural hits, and three network attempts must all be
+  aborted. `tests/test_enforcer_harness.py` covers marker substitution, the `href` sink,
+  temp-dir copying, coverage, and the non-empty `--out` refusal.
+- **Owner/scope:** XSS lane, custom-enforcer technique pack. Client copy only: a server
+  sanitizer or another view may differ, and every hit needs one live confirmation.
+  Sandbox: on Ubuntu, Chromium's sandbox needs an AppArmor profile granting `userns` to
+  `~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell`
+  (Playwright's current layout; the older `chrome-linux/headless_shell` path no longer
+  matches). Without it the run exits 3 and suggests `--no-sandbox`. Other limits: no
+  per-call timeout, so an extract that loops forever hangs the run; interaction-only
+  events are structural only; `--sink none` origin checks need target-specific
+  `--candidates`.
+- **Last verified:** 2026-12-10 (selftest pass with the sandbox on after the AppArmor
+  profile fix; 8 tests pass; a sample custom sanitizer gave 134 fired of 1,729 generated
+  candidates in about 7 s).

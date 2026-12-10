@@ -16,10 +16,11 @@ owns the mutation method and when a vector counts as closed.
 
 ## Entry and lane selection
 
-For a live XSS investigation, `live-map` helps understand the relevant feature
-and connect browser/proxy observations with available JS or source evidence.
-Explore a strong source or sink immediately; a full map or inventory is not a
-prerequisite. XSS lanes still own the vulnerability investigation and proof.
+**Start from value.** For a program-level hunt, load `trust-map`, then rank
+domains with `references/xss-value.md`: what would script there buy, and can
+another user reach it? Tiers size depth; they never gate a probe. Explore a
+strong source or sink immediately; `live-map` connects browser, proxy, and JS
+evidence. XSS lanes own the vulnerability investigation and proof.
 
 Read `general-security-testing-policy` and `live-testing-policy` before live
 action. For a new hunt, use
@@ -29,20 +30,15 @@ with an inert marker, or trace a plausible consumer from its sink before queryin
 prior work; then retrieve only memory relevant to that observed surface. A
 narrow or already warm vector need not produce a quota of unrelated findings.
 
-**Breadth runs need a consumer.** Surface-first observation above is about not
-letting a stale lead pick the target; it is not a reason for a sweep to ignore
-its own program's warm backlog. A census that only adds leads without a
-follow-up consumer can strand actionable work. When planning a breadth pass over
-a program that already has warm, unresolved XSS leads, decide deliberately
-whether this run adds coverage or drains the backlog, and say which. `leads`
-owns cross-run reconciliation and `lead-followup`; `hypothesis-ledger` owns
-stale and reclaimable owner work. This is guidance for run planning, not a
-gate on probing.
+**Breadth runs need a consumer.** Surface-first observation keeps a stale lead
+from picking the target; it is not a reason to ignore the program's warm
+backlog. When warm, unresolved XSS leads exist, decide whether this run adds
+coverage or drains the backlog, and say which. `leads` owns cross-run
+reconciliation and `lead-followup`; `hypothesis-ledger` owns stale owner work.
 
-When the current XSS path needs another plausible source, writer, or consumer,
-load `surface-expansion` for optional ways to find new surface across JS,
-parameters, API routes, application flows, and scoped hosts. It is an idea
-lens, not a preflight or a reason to leave an actionable warm/hot path.
+When a path needs another source, writer, or consumer, load `surface-expansion`
+for ways to find new surface across JS, parameters, routes, flows, and hosts;
+it is an idea lens, not a preflight or a reason to leave a warm/hot path.
 
 Load `injection-testing-policy` when an input, parser, sanitizer, or render sink
 is plausible. Load `waf-live-policy` when filtering, normalization, challenge,
@@ -68,6 +64,9 @@ and a reflected value may become dangerous only after client-side parsing.
 
 | Evidence or decision | Load |
 | --- | --- |
+| Choosing which domain or path deserves depth, or about to spend bypass, takeover, or reliability effort on a path | `references/xss-value.md`: tiers, ranking, and the dry run (delivery first, then impact) |
+| A tier-A or tier-B domain passed its dry run | `references/grind.md`: find every path on the domain and work each to a result |
+| A custom sanitizer, escaper, URL validator, or origin check with readable source blocks a path | `references/technique-packs/custom-enforcer.md`: offline harness in the approved runner |
 | Cloudflare is observed while investigating XSS, with or without a WAF block | `cloudflare-xss` for Cloudflare-specific knowledge and ideas |
 | Controlled value persists, transforms, or reaches a later consumer | `references/lifecycle.md` |
 | Need to discover named inputs and render sites on a live route or the observed stack | `references/source-acquisition.md`; if JS evidence is the chosen lens, use `js` for paired source/sink review. Use `browser-session-policy` for browser-mediated flows. A known strong path need not wait for a census. |
@@ -83,11 +82,8 @@ and a reflected value may become dangerous only after client-side parsing.
 | The sanitizer or CSP keeps `<style>` or a `style` attribute while blocking script, or input reaches a `<style>` block | `css-injection`: CSS is its own exfiltration, click-hijack and keylogging class, not a failed XSS |
 | A controlled source can select a GTM container ID or load a GTM script | `xss-gtm` for the preconfigured XSS fixture; selected lane still owns proof |
 
-The tree is a recall aid, not a ceiling on ideas or a required number of
-hypotheses. Preserve materially distinct explanations as new evidence appears;
-the selected lane and inherited live-testing policy decide which probes to run,
-not the tree's leaf count. A negative for one tested edge does not close sibling
-feeders, consumers, or representations.
+The idea tree is a recall aid, not a ceiling on ideas or a quota. A negative
+for one tested edge does not close sibling feeders, consumers, or representations.
 
 ### When to investigate a blocker or bypass
 
@@ -98,7 +94,9 @@ source-to-consumer path and keep pressure on that same vector. Load
 `references/defense-chain.md` for the layer-specific route and chain reasoning;
 the selected XSS lane still owns browser proof. An easy unprotected sink is not
 the ceiling of XSS coverage, and a blocked string without a plausible consumer
-is not automatically a bypass lead.
+is not automatically a bypass lead. Before an extended bypass campaign, run the
+dry run in `references/xss-value.md`: a bypass on a path with no delivery or no
+payoff is a gadget, not a campaign.
 
 - Sanitizer behavior: load `references/technology-research.md` and `references/payload-engineering.md` to map the observed transform and choose sanitizer-/parser-matched candidates. When the sanitizer is a named library, load `references/technique-packs/sanitizer-library.md` first for its version, config, and sink-contract checks.
 - CSP behavior: when a delivered enforcing policy appears to block a plausible controlled execution path, load `csp-bypass` to resolve the effective policy/browser trust mechanism and derive a mechanism-matched candidate. Then return to the selected XSS lane for end-to-end source-to-consumer tracing and browser proof; use `references/technology-research.md` or `references/payload-engineering.md` for separate stack- or payload-specific questions.
@@ -106,15 +104,12 @@ is not automatically a bypass lead.
 - Changed or later consumer: load `references/lifecycle.md` and branch the original producer into the new render path rather than calling the first inert view a negative for all views.
 
 When distinct probes meet similar resistance, ask whether the observed stack,
-response differences, or relevant prior notes could explain the control and
-change the next discriminator. If so, use `references/technology-research.md` for that
-specific question and test the resulting source, command, consumer, or payload
-hypothesis; if not, keep probing non-equivalent, context-matched families. Do
-not require a vendor fingerprint before probing, or mistake passing a filter
-for execution in the claimed browser/consumer. Continue until the relevant
-defense/parser boundary is understood or an inherited safety or stop boundary
-applies; no fixed bypass count or CSP/sanitizer/WAF difficulty order decides
-when to pivot.
+response differences, or prior notes explain the control; if so, take that
+question to `references/technology-research.md`, otherwise keep probing
+non-equivalent, context-matched families. No vendor fingerprint is needed
+first, and passing a filter is not execution. Continue until the defense or
+parser boundary is understood or an inherited safety or stop boundary applies;
+no fixed bypass count or difficulty order decides when to pivot.
 
 The parent XSS agent owns synthesis, execution choices, and hypothesis closure.
 
@@ -122,9 +117,10 @@ The parent XSS agent owns synthesis, execution choices, and hypothesis closure.
 
 Start from a controlled input **or** a plausible sink; trace toward the missing
 end and switch direction when evidence suggests a better route. Ask how another
-user could encounter the value, but do not use a missing delivery path as a gate
-against exploring a promising sink. Keep self-only execution and source-starved
-sinks as chain leads with their missing link and reopening condition.
+user could encounter the value (the dry run in `references/xss-value.md`): a
+missing delivery path sizes depth but never gates exploring a promising sink.
+Keep self-only execution and source-starved sinks as chain leads with their
+missing link and reopening condition.
 
 1. Identify the observed source or sink, its possible feeders and consumers, and
    the render context. Compare raw response and browser behavior when client-side
@@ -189,7 +185,9 @@ executable consumer; `hot` means controlled bytes influence a dangerous
 context or executable consumer; `pending` means a correlated blind probe awaits
 its external consumer; `exhausted` means representative families and the
 relevant parser/consumer boundary are understood. A filter hit alone, without a
-plausible path, is not automatically `warm`.
+plausible path, is not automatically `warm`. Pressure says whether a path is
+exploitable; the tier in `references/xss-value.md` says what it is worth and how
+much depth it earns.
 
 Pivot from `cold` only after a context-appropriate discovery pass fails to
 establish a plausible path—not after one inert probe. A `pending` lane remains
@@ -329,6 +327,8 @@ selected stored or blind lane's ownership, status, and cleanup rules.
   scripts, seeds hash/query/`window.name`/storage/`postMessage`, reports canary->sink with
   a stack. `selftest` first; it requires 7 flows, requires a decoy not be attributed, and
   includes a deliberately hashed canary to demonstrate the blind spot.
+- `bbh skills/xss/scripts/enforcer_harness.py` — offline: fuzz an extracted custom check in
+  network-off Chromium; `selftest` first (`references/technique-packs/custom-enforcer.md`).
 - [`references/deterministic-surface-pass.md`](references/deterministic-surface-pass.md) —
   ten deterministic steps run **alongside** the census; its definition-of-done gates a zero.
 - `bbh agents/js_analyzer.py inventory` — use through `/js` for a static JS and

@@ -57,8 +57,8 @@ contracts); do not create a second downloader or copy bundles into prompts.
    ```
 2. Apply program scope and the normal live-testing policy before any download;
    inventory fetches and source-map retrieval are network requests. Use
-   `--target-host` to constrain fetches; off-host scripts are kept only when an
-   in-scope page ran them. Other third-party URLs are context, not targets.
+   `--target-host` (repeatable) to constrain fetches; off-host scripts are kept only
+   when an in-scope page ran them. Others are context (`excluded_off_scope` counts).
 3. Preserve the page/flow that loaded each JS URL, initiator/referrer, source,
    and nearby scoped requests when available. An inline `#inline-script-N`
    identity is an artifact, **not** a URL to fetch; extensionless script assets

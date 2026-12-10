@@ -755,10 +755,10 @@ def normalize_host_value(value: str) -> str | None:
     return host or None
 
 
-def build_scope_hosts(*, target_host: str | None, page: str | None) -> list[str]:
+def build_scope_hosts(*, target_host: str | list[str] | None, page: str | None) -> list[str]:
     hosts: list[str] = []
-    if target_host:
-        normalized = normalize_host_value(target_host)
+    for value in [target_host] if isinstance(target_host, str) else (target_host or []):
+        normalized = normalize_host_value(value)
         if normalized:
             hosts.append(normalized)
     if not hosts and page:
@@ -2750,8 +2750,10 @@ def _command_inventory(args: argparse.Namespace) -> int:
     ledger = load_ledger(ledger_path)
     provenance_hints = load_provenance_hints(provenance_input)
 
-    target_host = normalize_host_value(args.target_host) if args.target_host else None
-    scope_hosts = build_scope_hosts(target_host=target_host, page=args.page)
+    raw_target_hosts = [args.target_host] if isinstance(args.target_host, str) else (args.target_host or [])
+    target_hosts = dedupe([host for value in raw_target_hosts if (host := normalize_host_value(value))])
+    target_host = ",".join(target_hosts) or None
+    scope_hosts = build_scope_hosts(target_host=target_hosts, page=args.page)
     wayback = WaybackRecovery(args, scope_hosts, ledger, source_maps_dir)
     if args.page and (not normalize_url(args.page) or not in_scope_url(args.page, scope_hosts)):
         raise SystemExit("--page is outside --target-host scope or is not an HTTP URL")
@@ -2769,6 +2771,7 @@ def _command_inventory(args: argparse.Namespace) -> int:
 
     normalized_urls = []
     vendor_script_urls: dict[str, str] = {}  # vendor script URL -> in-scope executing document
+    excluded_off_scope: dict[str, int] = {}  # host -> input URLs dropped as off-scope context
     for url in urls:
         normalized = normalize_url(url)
         if not normalized:
@@ -2785,6 +2788,17 @@ def _command_inventory(args: argparse.Namespace) -> int:
             # host stays out of scope (no program headers, source maps or Wayback).
             normalized_urls.append(normalized)
             vendor_script_urls[normalized] = document
+        else:
+            host = url_host(normalized).lower() or "(no host)"
+            excluded_off_scope[host] = excluded_off_scope.get(host, 0) + 1
+    if excluded_off_scope:
+        top = ", ".join(f"{host}={count}" for host, count in sorted(
+            excluded_off_scope.items(), key=lambda item: (-item[1], item[0]))[:10])
+        print(
+            f"[js_analyzer] excluded {sum(excluded_off_scope.values())} input URL(s) outside "
+            f"scope hosts {scope_hosts} (repeat --target-host to add hosts): {top}",
+            file=sys.stderr,
+        )
     normalized_urls = dedupe(normalized_urls)
     normalized_urls.extend(inline_bodies)
     # Vendor admission depends on scope, so a resume must keep it; runs without
@@ -3362,6 +3376,7 @@ def _command_inventory(args: argparse.Namespace) -> int:
         "page": args.page,
         "target_host": target_host,
         "scope_hosts": scope_hosts,
+        "excluded_off_scope": {"total": sum(excluded_off_scope.values()), "by_host": excluded_off_scope},
         "config": config_summary,
         "root": str(root),
         "js_urls_seen": len(normalized_urls),
@@ -3519,7 +3534,7 @@ def build_parser() -> argparse.ArgumentParser:
     inv.add_argument("--input", help="File of JavaScript URLs; non-JS suffixes and off-scope hosts need observed script --provenance-input (an in-scope executing page for off-scope hosts) and a 2xx JavaScript response")
     inv.add_argument("--page", help="Page URL to fetch and extract script[src] from")
     inv.add_argument("--page-context", default="", help="Short context such as login/auth, billing, editor")
-    inv.add_argument("--target-host", help="Host or parent domain in scope; off-scope scripts are kept only when an in-scope page executed them")
+    inv.add_argument("--target-host", action="append", help="Host or parent domain in scope; repeat for several hosts. Off-scope scripts are kept only when an in-scope page executed them; dropped ones are counted per host in the manifest")
     inv.add_argument("--run-id", help="Stable run id")
     inv.add_argument("--resume", action="store_true", help="Resume a partial run from its checkpoint; requires the same input and run id")
     inv.add_argument("--output-root", help="Override output root")

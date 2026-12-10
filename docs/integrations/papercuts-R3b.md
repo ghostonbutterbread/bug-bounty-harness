@@ -116,6 +116,11 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
     place) and the playbook describe it. Non-claims: opt-in per run; Bunny
     worker packets (R3c) do not mention it yet; flock is per machine, so it does
     not coordinate across hosts that sync `~/Shared`.
+12. js_analyzer inventory `--target-host` (PC-20260930-045212-f56fe6c7, late
+    add): repeatable (`action=append`, comma-joined in records). URLs dropped
+    as off-scope context are counted per host in manifest `excluded_off_scope`
+    and summarized on stderr. js-pull SKILL.md was edited in place (it was
+    already over budget at base, 207/195, so no net lines were added).
 
 ## Evidence and review
 
@@ -129,6 +134,8 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
   - `agents/test_rate_limiter.py`: all pass, including a 3-process `pace` test and
     garbled/future-stamp cases.
   - `skills/bountylens/scripts/test_bountylens_api.py`: 4 passed (4 failed before).
+  - js suites (`agents/test_js_*.py`, `tests/test_js_hunt_skill.py`): 724 passed,
+    including the new multi-host test (fails at base).
   - Scope suites (`agents/test_scope_puller_seed_files.py`, `test_scope_inventory.py`,
     `test_bugcrowd_scope_review_regressions.py`, `test_scope_review_*.py`,
     `test_scope_path_normalization.py`, `test_url_ingest.py`,

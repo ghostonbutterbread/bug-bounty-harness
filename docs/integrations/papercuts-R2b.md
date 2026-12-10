@@ -98,6 +98,18 @@ owning surface; no target traffic, no host configuration change, no package inst
   the BBH checkout, naming the storage-resolver form; the CLI prints `goal_router: <reason>`
   and exits 2 instead of a traceback.
 
+### Scratch scripts (`scripts/scratch_scripts.py`)
+
+- `.py` suffix (PC-20261124-012147-a408d3b4 + dup PC-20261126-021211-1c7b3675,
+  PC-20261124-040417-9706ef70 part): a trailing `.py` on `--name` is dropped for new
+  scripts; records made with the suffix stay addressable by it.
+- Adopt (PC-20261126-020221-5c6d405c): `create --adopt` indexes a regular, non-symlink
+  file already at the expected path without changing it; plain `create` on such a file
+  points at `--adopt`.
+- Profile (PC-20261124-003847-8fb74ffd, PC-20261124-040417-9706ef70): a non-file
+  `--profile` fails with the expected path and the storage-resolver command instead of a
+  bare ENOENT; `--profile` is accepted after the subcommand and shown in its help.
+
 ### AGENTS.md (protected file: needs the protected-file approval at integration)
 
 - Truncated sentence (PC-20260825-223955-78c60f84) restored.

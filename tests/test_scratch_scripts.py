@@ -259,3 +259,66 @@ def test_promotion_partial_copy_failure_removes_copy(tmp_path, monkeypatch):
     assert not target.exists()
     assert not index.exists()
     assert record.read_bytes() == prior_record
+
+
+def test_name_with_py_suffix_is_not_doubled(tmp_path):
+    selected, lane = profile(tmp_path)
+    created = call(selected, "create", "--run-id", "run-1", "--name", "sink_driver.py", "--description", "Drive a sink")
+    assert created.returncode == 0, created.stderr
+    scripts = lane / "working" / "_runs" / "run-1" / "_scratch" / "scripts"
+    assert (scripts / "sink_driver.py").is_file()
+    assert not (scripts / "sink_driver.py.py").exists()
+    assert "sink_driver.py.py" not in (scripts / "README.md").read_text()
+    assert "sink_driver.py.py" not in (lane / "scripts" / "SCRATCH.md").read_text()
+    (scripts / "sink_driver.py").write_text("print('driven')\n")
+    for name in ("sink_driver", "sink_driver.py"):
+        used = call(selected, "run", "--run-id", "run-1", "--name", name)
+        assert used.returncode == 0 and "driven" in used.stdout
+
+
+def test_record_created_with_a_suffixed_name_stays_addressable(tmp_path):
+    selected, lane = profile(tmp_path)
+    scratch = module()
+    root = scratch.selected_lane(selected)
+    with scratch.lane_lock(root):
+        scratch.create(root, "run-1", "legacy.py", "Made before suffix stripping")
+    assert (lane / "working" / "_runs" / "run-1" / "_scratch" / "scripts" / "legacy.py.py").is_file()
+    described = call(selected, "describe", "--run-id", "run-1", "--name", "legacy.py", "--description", "Still found")
+    assert described.returncode == 0, described.stderr
+    assert "Still found" in (lane / "scripts" / "SCRATCH.md").read_text()
+
+
+def test_adopt_indexes_a_prewritten_script_without_touching_it(tmp_path):
+    selected, lane = profile(tmp_path)
+    scripts = lane / "working" / "_runs" / "run-1" / "_scratch" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "csp_lab.py").write_text("print('lab')\n")
+    refused = call(selected, "create", "--run-id", "run-1", "--name", "csp_lab", "--description", "CSP lab")
+    assert refused.returncode != 0 and "--adopt" in refused.stderr
+    adopted = call(selected, "create", "--run-id", "run-1", "--name", "csp_lab", "--description", "CSP lab", "--adopt")
+    assert adopted.returncode == 0, adopted.stderr
+    assert (scripts / "csp_lab.py").read_text() == "print('lab')\n"
+    assert "CSP lab" in (lane / "scripts" / "SCRATCH.md").read_text()
+    assert call(selected, "describe", "--run-id", "run-1", "--name", "csp_lab", "--description", "CSP lab pair").returncode == 0
+    missing = call(selected, "create", "--run-id", "run-1", "--name", "absent", "--description", "None", "--adopt")
+    assert missing.returncode != 0 and "nothing to adopt" in missing.stderr
+    (scripts / "elsewhere.py").write_text("print('x')\n")
+    (scripts / "linked.py").symlink_to(scripts / "elsewhere.py")
+    linked = call(selected, "create", "--run-id", "run-1", "--name", "linked", "--description", "Link", "--adopt")
+    assert linked.returncode != 0 and "symlink" in linked.stderr
+
+
+def test_profile_errors_name_the_expected_path(tmp_path):
+    selected, lane = profile(tmp_path)
+    wrong = call("pinterest/web", "create", "--run-id", "run-1", "--name", "x", "--description", "X")
+    assert wrong.returncode == 2
+    assert "context/target_profile.json" in wrong.stderr and "storage_resolver.py" in wrong.stderr
+    assert "Errno" not in wrong.stderr
+    missing = subprocess.run([sys.executable, str(SCRIPT), "create", "--run-id", "r", "--name", "x",
+                              "--description", "X"], capture_output=True, text=True)
+    assert missing.returncode == 2 and "target_profile.json" in missing.stderr
+    after = subprocess.run([sys.executable, str(SCRIPT), "create", "--profile", str(selected), "--run-id", "run-1",
+                            "--name", "late", "--description", "Profile after the subcommand"],
+                           capture_output=True, text=True)
+    assert after.returncode == 0, after.stderr
+    assert (lane / "working" / "_runs" / "run-1" / "_scratch" / "scripts" / "late.py").is_file()

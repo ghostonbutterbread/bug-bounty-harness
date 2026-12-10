@@ -201,7 +201,7 @@ def test_segment_end_runs_a_names_only_retained_capability_sweep():
     collaborative = _skn((ROOT / "skills/bunny-collaborative/SKILL.md").read_text())
     assert "(references/retained-capability-sweep.md)" in collaborative
     sweep = _skn((ROOT / "skills/bunny-collaborative/references/retained-capability-sweep.md").read_text())
-    for phrase in ("rg -l", "prints paths only", "X-Amz-Signature=", "--key canonicalroot",
+    for phrase in ("rg -l --hidden --binary", "prints paths only", "SQLite stores and other binary files", "X-Amz-Signature=", "--key canonicalroot",
                    "proofs/", "do not edit or delete them in bulk", "his decision",
                    "matched, redacted, kept as proof, and left for the operator", "Never record a value"):
         assert phrase in sweep, phrase

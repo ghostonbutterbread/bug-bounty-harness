@@ -17,14 +17,15 @@ the same at its own segment end.
 
 ```bash
 lane_root="$(bbh agents/storage_resolver.py <program> --lane <lane> --key canonical_root)"
-rg -l --hidden -i \
+rg -l --hidden --binary -i \
   -e 'X-Amz-Signature=' -e 'X-Amz-Credential=' -e 'X-Goog-Signature=' \
   -e 'Key-Pair-Id=' -e '[?&]sig=[^&[:space:]]+' -e '[?&]se=[0-9]{4}-' \
   "$lane_root/working/_runs/<run-id>" "$lane_root/attempts/_runs/<stream-id>"
 ```
 
 `rg -l` prints paths only, so no capability value reaches the transcript or a
-log. Add any program-specific signed-media parameter the segment saw. Count a
+log. `--binary` keeps SQLite stores and other binary files in the search; without
+it rg skips them silently. Add any program-specific signed-media parameter the segment saw. Count a
 `*.sync-conflict-*` copy as a match like its original.
 
 ## Act on the matches

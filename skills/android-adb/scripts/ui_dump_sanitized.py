@@ -7,9 +7,10 @@ stores the raw XML: it dumps to a device temp file, reads it into memory, delete
 the device file, and prints only structural fields per node. Input nodes
 (EditText and its subclasses, AutoCompleteTextView, anything flagged password)
 never carry text, content-desc or hint, unconditionally. Other nodes report only
-whether they hold text, unless --labels asks for the short label of button and
-menu-item nodes (class name ending in Button, or containing MenuItem). Custom
-views such as PIN pads or account chips never get a label.
+whether they hold text, unless --labels asks for the short label of plain
+Button, ImageButton and menu-item nodes (class name ending in Button, or
+containing MenuItem; never RadioButton, ToggleButton, CompoundButton, CheckBox or
+Switch). Custom views such as PIN pads or account chips never get a label.
 
     bbh skills/android-adb/scripts/ui_dump_sanitized.py --serial 127.0.0.1:5555
 """
@@ -34,8 +35,14 @@ def _run(args: Sequence[str]) -> "subprocess.CompletedProcess[bytes]":
     return subprocess.run(list(args), capture_output=True, timeout=60, check=False)
 
 
+_STATEFUL_CONTROLS = ("RadioButton", "ToggleButton", "CompoundButton", "CheckBox", "Switch")
+
+
 def is_labelled_control(attrs: dict[str, str]) -> bool:
+    """Plain buttons, image buttons and menu items only; never stateful toggles."""
     short = attrs.get("class", "").rsplit(".", 1)[-1]
+    if any(name in short for name in _STATEFUL_CONTROLS):
+        return False
     return short.endswith("Button") or "MenuItem" in short
 
 

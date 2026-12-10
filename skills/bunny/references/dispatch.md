@@ -103,8 +103,9 @@ coordinator checks:
   stream holds attempts (`test -s <lane>/attempts/_runs/<stream-id>/attempts.jsonl`)
   and that `bbh agents/coverage.py brief --program <program> --family <family>
   --lane <lane> --class-name <class> --host <host>` lists an item whose `run_id`,
-  or one of whose `sources[].run_id` values, is the mapper run (a surface first
-  mapped by another run keeps that run's `run_id`). If either is missing, the handoff is unackable as written:
+  or one of whose `sources[].run_id` values, is the mapper run (a later
+  re-mapping overwrites `run_id`, so an earlier mapper shows only in
+  `sources`). If either is missing, the handoff is unackable as written:
   send it back to the mapper to write, or record the gap and have the next
   worker re-derive the mapping, rather than citing records that do not exist.
 - **Artifact route named.** A mobile or APK packet says how the worker gets the

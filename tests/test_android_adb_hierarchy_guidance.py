@@ -73,7 +73,7 @@ class AndroidHierarchyGuidanceTests(unittest.TestCase):
                 self.assertIn(phrase, reference)
 
     def test_labels_are_limited_to_buttons_and_menu_items(self):
-        self.assertIn("`--labels` adds only button and menu-item labels", self.section)
+        self.assertIn("`--labels` adds only plain button and menu-item labels", self.section)
 
 
 if __name__ == "__main__":

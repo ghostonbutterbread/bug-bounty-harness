@@ -64,11 +64,11 @@ output boundary: do not emit or persist raw hierarchy XML or copied values,
 including in tool results, stdout, errors, logs, or artifacts. Use a hierarchy
 producer only if verified pre-output sanitization enforces a fixed safe schema
 before any such output or persistence; otherwise fail closed and do not run it.
-That producer is
-`bbh skills/android-adb/scripts/ui_dump_sanitized.py --serial <selected-serial>`:
-it never emits raw XML, deletes its device temp file, and drops text,
-content-desc and hint on every input node unconditionally. `--labels` adds only
-button and menu-item labels. Never run raw `uiautomator dump` to stdout or a file.
+`bbh skills/android-adb/scripts/ui_dump_sanitized.py --serial <selected-serial>`
+is that producer: it never emits raw XML, deletes its device temp file, and
+drops text, content-desc and hint on every input node unconditionally.
+`--labels` adds only plain button and menu-item labels. Never run raw
+`uiautomator dump` to stdout or a file.
 
 As an alternative, inspect the emulator screen manually and share only a
 non-sensitive summary without copying displayed values. Screenshots can also

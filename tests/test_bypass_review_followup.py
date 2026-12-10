@@ -193,7 +193,7 @@ def test_ssti_probe_accepts_locale_grouped_products():
     from agents.bypass_types.ssti import _PRODUCT, SSTIBypass
 
     for rendered in ('9801547', '9,801,547', '9.801.547', '9 801 547', '9 801 547',
-                     "9'801'547", '9 801 547'):
+                     "9'801'547", '9\u2019801\u2019547', '9 801 547'):
         assert re.search(_PRODUCT, f'<p>{rendered}</p>'), rendered
     for noise in ('19801547', '98015470', '49', '9-801-547'):
         assert not re.search(_PRODUCT, f'<p>{noise}</p>'), noise

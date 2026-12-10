@@ -22,10 +22,12 @@ XML = b"""<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
     <node index="5" text="" content-desc="owner-email@example.test" class="com.example.ui.AccountChipView" resource-id="com.example:id/chip" package="com.example" bounds="[0,600][1080,700]" clickable="true" password="false" />
     <node index="6" text="4821" class="com.example.ui.PinView" resource-id="com.example:id/pin" package="com.example" bounds="[0,700][1080,800]" clickable="true" password="false" />
     <node index="7" text="" content-desc="Navigate up" class="android.widget.ImageButton" package="com.example" bounds="[0,800][100,900]" clickable="true" password="false" />
+    <node index="8" text="radio-label-secret" class="android.widget.RadioButton" resource-id="com.example:id/radio" package="com.example" bounds="[0,900][1080,1000]" clickable="true" password="false" />
+    <node index="9" text="switch-label-secret" class="androidx.appcompat.widget.SwitchCompat" resource-id="com.example:id/switch" package="com.example" bounds="[0,1000][1080,1100]" clickable="true" password="false" />
   </node>
 </hierarchy>"""
 SECRETS = (b"masked-secret-value", b"secret-desc", b"typed-secret-2", b"otp-secret-3", b"displayed-email",
-           b"owner-email", b"4821")
+           b"owner-email", b"4821", b"radio-label-secret", b"switch-label-secret")
 
 
 def _module():
@@ -63,7 +65,7 @@ def test_input_values_never_appear_even_with_labels(capsys):
     button = next(n for n in nodes if n["resource_id"] == "com.example:id/login")
     assert button["label"] == "Sign in"
     assert next(n for n in nodes if n["class"] == "android.widget.ImageButton")["label"] == "Navigate up"
-    for custom in ("com.example:id/chip", "com.example:id/pin"):
+    for custom in ("com.example:id/chip", "com.example:id/pin", "com.example:id/radio", "com.example:id/switch"):
         assert "label" not in next(n for n in nodes if n["resource_id"] == custom)
 
 

@@ -51,8 +51,8 @@ except ImportError:
 
 # 1337*7331 = 9801547. FreeMarker (and other number formatters) group digits by
 # locale, so ${1337*7331} renders 9,801,547 (en_US), 9.801.547 (de), 9 801 547
-# or 9'801'547; allow one separator between the digit groups.
-_PRODUCT = r"\b9[,.\u00a0\u202f' ]?801[,.\u00a0\u202f' ]?547\b"
+# 9'801'547 or 9’801’547 (de-CH); allow one separator between the digit groups.
+_PRODUCT = r"\b9[,.\u00a0\u202f'\u2019 ]?801[,.\u00a0\u202f'\u2019 ]?547\b"
 
 # (category/engine, expression, expected_result_pattern)
 _PROBES: list[tuple[str, str, str]] = [

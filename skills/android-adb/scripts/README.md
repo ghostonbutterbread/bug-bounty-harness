@@ -6,8 +6,9 @@
   schema for login and UI automation, without ever emitting or storing the raw
   `uiautomator` XML.
 - **Inputs:** `--serial` (the verified owned-emulator transport); optional
-  `--labels` to include short labels of button and menu-item nodes only (class
-  name ending in `Button` or containing `MenuItem`).
+  `--labels` to include short labels of plain Button, ImageButton and menu-item
+  nodes only (never RadioButton, ToggleButton, CompoundButton, CheckBox or
+  Switch).
 - **Outputs:** JSON on stdout: per node depth, class, resource ID, package,
   bounds, state booleans, `input` and `has_text`. Input nodes (EditText and
   subclasses, AutoCompleteTextView, anything password-flagged) never carry text,

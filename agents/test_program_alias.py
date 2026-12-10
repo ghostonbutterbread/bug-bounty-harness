@@ -55,3 +55,21 @@ def test_tool_run_writes_under_canonical_program(tmp_path):
     assert rc == 0
     assert list((base / "acme_industries" / "web" / "recon" / "tools" / "t" / "runs").glob("*/r"))
     assert not (base / "acme").exists()
+
+
+def test_recon_docs_resolves_aliases_against_the_overridden_root(tmp_path, monkeypatch):
+    from agents import recon_docs
+
+    live = tmp_path / "live" / "Shared"
+    (live / "scopes" / "acme_live").mkdir(parents=True)
+    (live / "scopes" / "acme").symlink_to("acme_live")
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(live / "web_bounty"))
+    override, _ = _layout(tmp_path / "override")
+    source = tmp_path / "docs.jsonl"
+    source.write_text(json.dumps({"url": "https://docs.example.test/api"}) + "\n")
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        assert recon_docs.main(["acme", "--target", "example.test", "--input", str(source),
+                                "--root", str(override), "--run-id", "docs"]) == 0
+    assert (override / "web_bounty" / "acme_industries").is_dir()
+    assert not (override / "web_bounty" / "acme_live").exists()
+    assert not (override / "web_bounty" / "acme").exists()

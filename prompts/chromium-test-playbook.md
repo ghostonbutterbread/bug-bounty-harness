@@ -169,8 +169,10 @@ Auth material handling contract:
   through Fetch interception, never page-wide; `auth_application.extra_header_scope`
   records which. Agent CDP drivers follow `skills/chromium-test/references/cdp-clients.md`.
 - `auth_application.status` is `applied` only when every offered seed cookie
-  applied and none had already expired (`cookies_offered`, `cookies_applied`,
-  `cookies_expired`). `partial` or `error` (with `stage` and `error_class`, never
+  applied, none had already expired (`cookies_offered`, `cookies_applied`,
+  `cookies_expired`), and seed headers, if any, reached at least one request
+  that Chrome confirmed (`extra_header_requests`; a rejected `Fetch.enable` sets
+  `extra_header_error`). `partial` or `error` (with `stage` and `error_class`, never
   values) sets `auth_next_step.status: verify-auth`: prove the principal in the
   browser before target work. `applied` still proves cookie transport, not login.
 - Secret values are in-memory operational material, not evidence. Never copy them into logs, screenshots, reports, prompts, chat, or notes.

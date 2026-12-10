@@ -1486,20 +1486,25 @@ def test_kasmvnc_is_not_started_when_auth_validation_blocks_browser_launch(monke
 class FakeSeedPage:
     """Scripted CDP page target: Page.navigate loads the listed request URLs."""
 
-    def __init__(self, request_urls=(), cookie_success=True):
+    def __init__(self, request_urls=(), cookie_success=True, failing=()):
         self.sent, self.inbox, self.closed = [], [], False
         self.request_urls = list(request_urls)
         self.cookie_success = cookie_success
+        self.failing = set(failing)
 
     def send(self, text):
         message = json.loads(text)
         self.sent.append(message)
-        if message["method"] == "Page.navigate":
+        intercepting = any(m["method"] == "Fetch.enable" for m in self.sent) and "Fetch.enable" not in self.failing
+        if message["method"] == "Page.navigate" and intercepting:
             for index, url in enumerate(self.request_urls):
                 self.inbox.append({"method": "Fetch.requestPaused", "params": {
                     "requestId": f"r{index}",
                     "request": {"url": url, "headers": {"Accept": "*/*", "authorization": "page-value"}},
                 }})
+        if message["method"] in self.failing:
+            self.inbox.append({"id": message["id"], "error": {"code": -32000, "message": "fixture refusal"}})
+            return
         result = {"success": self.cookie_success} if message["method"] == "Network.setCookie" else {}
         self.inbox.append({"id": message["id"], "result": result})
 
@@ -1550,6 +1555,7 @@ def test_auth_seed_headers_reach_only_the_seed_origin(monkeypatch):
     assert page.methods()[-1] == "Fetch.disable" and page.closed
     assert result["extra_header_scope"] == "seed-origins"
     assert result["extra_header_origin_count"] == 1
+    assert result["extra_header_requests"] == 1 and result["status"] == "applied"
     assert result["extra_header_names"] == ["Authorization", "X-Research"]
     assert "fixture" not in json.dumps(result)
 
@@ -1563,6 +1569,7 @@ def test_auth_seed_headers_without_seed_origin_bind_to_target_origin_only(monkey
         "http://127.0.0.1:9", "https://lab.example.test/", {"headers": {"X-Research": "id-fixture"}})
 
     assert result["extra_header_scope"] == "target-origin"
+    assert result["extra_header_requests"] == 1
     assert "headers" in page.continued()["r0"]
     assert page.continued()["r1"] == {"requestId": "r1"}
 
@@ -1576,6 +1583,7 @@ def test_auth_seed_headers_with_no_origin_are_not_applied(monkeypatch):
 
     assert result["extra_header_scope"] == "no-origin"
     assert result["extra_header_names"] == []
+    assert result["status"] == "partial" and result["extra_header_requests"] == 0
     assert not {"Fetch.enable", "Network.setExtraHTTPHeaders"} & set(page.methods())
 
 
@@ -1776,3 +1784,25 @@ def test_singleton_cleanup_survives_replaced_artifacts(monkeypatch, tmp_path):
     assert module.clear_stale_singleton(profile) == {
         "status": "retained", "reason": "artifact-changed", "removed": []}
     assert os.path.lexists(profile / "SingletonLock")
+
+
+@pytest.mark.parametrize("case", ["fetch-enable-rejected", "continue-rejected", "no-matching-request"])
+def test_seed_headers_that_reached_no_request_are_not_reported_applied(monkeypatch, case):
+    module = load_launcher_module()
+    page = {
+        "fetch-enable-rejected": FakeSeedPage(["https://app.example.test/"], failing={"Fetch.enable"}),
+        "continue-rejected": FakeSeedPage(["https://app.example.test/"], failing={"Fetch.continueRequest"}),
+        "no-matching-request": FakeSeedPage(["https://cdn.other.test/app.js"]),
+    }[case]
+    fake_seed_page(monkeypatch, module, page)
+    seed = {"source_host": "app.example.test", "headers": {"Authorization": "Bearer header-fixture"}}
+
+    result = module.apply_auth_seed_via_cdp("http://127.0.0.1:9", "https://app.example.test/", seed)
+
+    assert result["status"] == "partial" and result["extra_header_requests"] == 0
+    if case == "fetch-enable-rejected":
+        assert result["extra_header_error"] == "fetch-enable-rejected"
+        assert result["extra_header_names"] == []
+    step = module.auth_application_next_step(result, {"status": "ready", "source": "stored-auth-seed"})
+    assert step["status"] == "verify-auth"
+    assert "fixture" not in json.dumps(result)

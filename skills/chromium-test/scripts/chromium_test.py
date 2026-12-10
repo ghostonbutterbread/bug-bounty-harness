@@ -885,9 +885,10 @@ def wait_for_cdp_page(port: int | str, timeout: float = 8.0, alive: Any = None) 
 class CDPConnection:
     """One CDP websocket that answers interception events while it waits."""
 
-    def __init__(self, ws: Any, on_event: Any = None) -> None:
+    def __init__(self, ws: Any, on_event: Any = None, on_reply: Any = None) -> None:
         self.ws = ws
         self.on_event = on_event
+        self.on_reply = on_reply
         self.last_id = 0
 
     def send(self, method: str, params: dict[str, Any] | None = None) -> int:
@@ -903,6 +904,8 @@ class CDPConnection:
                 return message
             if "method" in message and self.on_event:
                 self.on_event(self, message)
+            elif "id" in message and self.on_reply:
+                self.on_reply(message)
 
 
 def url_origin(url: Any) -> str | None:
@@ -1047,12 +1050,21 @@ def apply_auth_seed_via_cdp(port: int | str, target_url: str | None, seed: dict[
     )
     origins, header_scope = seed_header_origins(seed, target_url) if clean_headers else ([], "none")
 
+    header_continues: set[int] = set()
+
     def on_event(cdp: CDPConnection, message: dict[str, Any]) -> None:
         if message.get("method") == "Fetch.requestPaused":
-            cdp.send(
-                "Fetch.continueRequest",
-                seed_header_continuation(message.get("params") or {}, origins, clean_headers),
-            )
+            # Add headers only once Fetch.enable was accepted for the seed origins.
+            allowed = origins if report["extra_header_names"] else ()
+            params = seed_header_continuation(message.get("params") or {}, allowed, clean_headers)
+            sent = cdp.send("Fetch.continueRequest", params)
+            if "headers" in params:
+                header_continues.add(sent)
+
+    def on_reply(message: dict[str, Any]) -> None:
+        # Count only requests Chrome confirmed continuing with the seed headers.
+        if message.get("id") in header_continues and "error" not in message:
+            report["extra_header_requests"] += 1
 
     cookies = [c for c in seed.get("cookies") or [] if isinstance(c, dict) and c.get("name")]
     now = time.time()
@@ -1068,24 +1080,28 @@ def apply_auth_seed_via_cdp(port: int | str, target_url: str | None, seed: dict[
         "extra_header_names": [],
         "extra_header_scope": header_scope,
         "extra_header_origin_count": len(origins),
+        "extra_header_requests": 0,
         "navigated": False,
     }
     stage = "connect"
     ws = None
     try:
         ws = websocket.create_connection(target["webSocketDebuggerUrl"], timeout=5)
-        cdp = CDPConnection(ws, on_event)
+        cdp = CDPConnection(ws, on_event, on_reply)
         stage = "network-enable"
         cdp.call("Network.enable")
         if clean_headers and origins:
             stage = "fetch-enable"
             # Interception lives only as long as this session, like the
             # page-wide header override it replaces, but is origin-bound.
-            cdp.call(
+            enabled = cdp.call(
                 "Fetch.enable",
                 {"patterns": [{"urlPattern": f"{origin}/*", "requestStage": "Request"} for origin in origins]},
             )
-            report["extra_header_names"] = sorted(clean_headers.keys())
+            if "error" in enabled:
+                report["extra_header_error"] = "fetch-enable-rejected"
+            else:
+                report["extra_header_names"] = sorted(clean_headers.keys())
         stage = "cookies"
         for cookie in cookies:
             if expired(cookie):
@@ -1117,7 +1133,10 @@ def apply_auth_seed_via_cdp(port: int | str, target_url: str | None, seed: dict[
                 ws.close()
             except Exception:
                 pass
-    complete = report["cookies_applied"] == report["cookies_offered"] and not report["cookies_expired"]
+    # Seed headers count as applied only if at least one request carried them.
+    headers_applied = not clean_headers or report["extra_header_requests"] > 0
+    complete = (report["cookies_applied"] == report["cookies_offered"] and not report["cookies_expired"]
+                and headers_applied)
     return {"status": "applied" if complete else "partial", **report}
 
 

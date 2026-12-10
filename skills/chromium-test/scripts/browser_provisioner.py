@@ -3917,10 +3917,79 @@ def start_watcher(bid):
         raise RuntimeError("could not start browser lifecycle supervisor")
 
 
+def singleton_lock_absent(profile_dir):
+    """No Chromium SingletonLock, or one naming a local PID that no longer exists."""
+    lock = Path(profile_dir) / "SingletonLock"
+    if not os.path.lexists(lock):
+        return True
+    try:
+        host, _, pid = os.readlink(lock).rpartition("-")
+    except OSError:
+        return False
+    return host == socket.gethostname() and pid.isdigit() and process_identity(int(pid)) is None
+
+
+def reclaim_unstarted_manager_leases(c):
+    """Release this manager's expired canonical leases that never kept a live browser.
+
+    expire_leases never expires manager-owned rows and maintain/release act
+    only on running manager rows, so a lease whose start died before (or
+    without) a running row stayed held forever. Selected by recorded lease ID:
+    status active, this manager, past expires_at, no running/starting row,
+    recorded unit (if any) affirmatively inactive, recorded CDP not answering,
+    SingletonLock absent or dead, no reservation or worker grant. The node
+    lock is held by the caller; prior profile health is kept.
+    """
+    import browser_profile_lease as profiles
+    path = STATE.parent / 'browser_profile_leases.sqlite'
+    if not path.exists():
+        return []
+    # Watchers run maintain every few seconds: take the write lock only when a
+    # read-only probe finds an expired lease of this manager.
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as probe:
+            if not probe.execute("SELECT 1 FROM browser_profile_leases WHERE status='active' AND manager_id=? "
+                                 "AND expires_at<=? LIMIT 1", (manager_id(), now())).fetchone():
+                return []
+    except sqlite3.Error:
+        return []
+    reclaimed = []
+    with profiles.connect(path) as leases:
+        profiles.init_db(leases)
+        leases.execute('BEGIN IMMEDIATE')
+        for canonical in leases.execute(
+                "SELECT * FROM browser_profile_leases WHERE status='active' AND manager_id=? AND expires_at<=?",
+                (manager_id(), now())).fetchall():
+            row = c.execute('SELECT * FROM browsers WHERE lease_id=?', (canonical['lease_id'],)).fetchone()
+            unit = canonical['service_unit'] or (row['unit'] if row else None)
+            if ((row and row['state'] not in ('stopped', 'deleted'))
+                    or (unit and not unit_dead(unit))
+                    or (row and not stopped(row))
+                    or (canonical['cdp_url'] and profiles.local_cdp_version(canonical['cdp_url'])['status'] == 'ready')
+                    or not singleton_lock_absent(canonical['profile_dir'])
+                    or c.execute('SELECT 1 FROM team_grants WHERE lease_id=?', (canonical['lease_id'],)).fetchone()
+                    or _team_pending(c, canonical['lease_id'])
+                    or profiles.reservation_conflict(leases, program=canonical['program'],
+                                                     domain=canonical['auth_domain'], alias=canonical['account_alias'],
+                                                     lease_id=canonical['lease_id'], path=canonical['profile_dir'])):
+                continue
+            previous = leases.execute(
+                "SELECT profile_health FROM browser_profile_leases WHERE program=? AND account_alias=? "
+                "AND auth_domain=? AND instance_key=? AND status='released' ORDER BY released_at DESC LIMIT 1",
+                (canonical['program'], canonical['account_alias'], canonical['auth_domain'],
+                 canonical['instance_key'])).fetchone()
+            profiles.release_owned_in_transaction(leases, canonical, disposition='cancelled',
+                                                  profile_health=previous['profile_health'] if previous else 'healthy')
+            reclaimed.append(canonical['lease_id'])
+        leases.commit()
+    return reclaimed
+
+
 def maintain(args):
     with node_lock(STATE):
         c = db()
         reconcile_transfers(c)
+        reclaimed = reclaim_unstarted_manager_leases(c)
         browser_id = getattr(args, "browser_id", None)
         rows = c.execute(
             "select * from browsers where state='running' AND (? IS NULL OR browser_id=?)",
@@ -4013,6 +4082,8 @@ def maintain(args):
                     save_metadata(c, row["lease_id"], meta)
                 if now() - meta["abandoned_at"] >= 30:
                     retire(c, row)
+    if args is not None:
+        args.leases_reclaimed = reclaimed  # reported by reap-idle
     return 0
 
 
@@ -4938,6 +5009,7 @@ def control_url(args):
 
 def reap(args):
     maintain(args)
+    leases_reclaimed = getattr(args, "leases_reclaimed", [])
     with node_lock(STATE):
         c = db()
         stopped_ids = cleanup_unused(c)
@@ -5048,6 +5120,7 @@ def reap(args):
                     proxy_blocked[reason] = proxy_blocked.get(reason, 0) + 1
     emit({"status": "ok", "idle_stopped": stopped_ids,
           "proxy_recovered": recovered, "proxy_unindexed": unindexed,
+          "leases_reclaimed": leases_reclaimed,
           "browser_blocked": browser_blocked, "proxy_blocked": proxy_blocked,
           "policy": "tracked-CDP-idle-7200s; task proxy terminal-owner-and-quiet-flow-7200s"})
 

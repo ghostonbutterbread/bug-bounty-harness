@@ -784,6 +784,13 @@ Do not use this command to bypass a refusal with a different account/slot.
   reap decisions. `idle-headed-live-owner` marks a headed browser idle 2h+
   whose owner is alive: it is never reclaimed automatically, so the owner or
   operator releases it. Use this instead of hand-comparing `systemctl` output.
+- **Stuck manager leases:** `maintain` (and so `reap-idle`) releases this
+  manager's canonical leases that are past expiry with no running/starting
+  row, an affirmatively inactive recorded unit, no answering CDP, a missing or
+  dead SingletonLock, and no reservation or worker grant, keeping the prior
+  profile health; `reap-idle` lists them under `leases_reclaimed`. A sibling
+  blocked by such a lease runs `reap-idle` (or waits for the timer) instead of
+  overriding the lease.
 - **Periodic reaper (shipped, not installed):** `skills/chromium-test/systemd/`
   holds `bbh-browser-reaper.service` and `.timer`, an hourly `reap-idle` run.
   Installation is an operator decision. To activate: copy both into

@@ -526,7 +526,7 @@ unverified live listener is never stopped. Finish is retryable after stop, CA cl
 or indexing failure and returns `already_finished` for a completed run.
 `reap-idle` closes an orphan listener after 7200 s quiet flow, terminal owner
 (or a dead unit 24h after start), no active browser and no replay client; see
-`scripts/README.md` for the shipped-but-uninstalled timer and `audit` view.
+`scripts/README.md` for the shipped-but-uninstalled timer, `audit` view and expired-lease takeover.
 Reuse probes the live external endpoint and compares imported CA fingerprints,
 not merely the recorded CA path. If a
 later task replaced the NSS nickname with its different CA, finishing the older

@@ -166,7 +166,7 @@ a bare root run there stops on the `test_catalog.py` collection error:
 - Base 1cc505cd: 359 failed, 6757 passed, 101 skipped.
 - Branch before fb24e030: 358 failed, 6783 passed, 101 skipped. Compared
   with base by node ID, the branch has no new failures except two dispatcher-safety scans,
-  which flagged the literal `python3 scripts/...` in the new guard comment and packet rule.
+  which flagged a literal direct-invocation command in the new guard comment and packet rule.
   fb24e030 rewords both, and both tests pass. The branch fixes the 3
   `tests/test_scope_import_safety.py` failures that remain at base.
 - The other ~356 failures are pre-existing. 264 `tests/test_recon_ry_start_ports.py` and 15

@@ -13,10 +13,12 @@ holds the record requirement; this file holds the method.
 layer, a consumer and a payoff; `unknown` is a valid consumer or payoff.
 
 - **layer** — the part that acted, using the attribution in `bypass`'s
-  `references/enforcer-index.md`: `edge-waf`, `route-matcher`,
+  `references/enforcer-index.md`: `edge-waf`, `route-matcher`, `authorization`,
   `input-validator`, `sanitizer`, `output-encoder`, `csp`, `browser`,
-  `framework`, `model`, `third-party`, or `unknown`. Authorization checks are
-  not controls (see the owner's definition).
+  `framework`, `model`, `third-party`, or `unknown`. An `authorization` card
+  needs owned accounts and objects on both sides (`idor-live-policy`): each row
+  is an owned-pair comparison, and its families are the enforcer index's
+  reference-divergence and resource-identity families.
 - **existing behavior** — if the name matches an existing Application Behavior,
   `record` refuses; pass `--adopt` to turn that behavior into this card. Its
   evidence and anchors carry over and its old body is kept under *Background*.

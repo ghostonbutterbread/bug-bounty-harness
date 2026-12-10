@@ -11,8 +11,9 @@ If the acting obstacle is an observed WAF, CDN security rule, bot/challenge,
 or application payload filter, use `waf` for its measured-control, app-facts,
 sufficiency, focused-research, and controlled-comparison loop. Return here for
 broader parser/access-bypass questions and to the selected vulnerability lane
-for downstream proof. A bare `403` on another user's resource is not a WAF
-candidate or authorization to run `403` bypasses.
+for downstream proof. A bare `403` on a non-owned user's resource is not a WAF
+candidate or permission to run `403` bypasses against it; between two owned
+accounts, `403` bypass families are ordinary IDOR testing (`idor-live-policy`).
 
 ## Invocation
 

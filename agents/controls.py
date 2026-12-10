@@ -39,9 +39,9 @@ CONTROL_FILE = "control.json"
 ROWS_FILE = "control_rows.jsonl"
 LOCK_FILE = ".control.lock"
 
-# Authorization checks are deliberately absent: they are not bypass targets here and stay
-# as MapStore observations under the access-control and IDOR owners.
-LAYERS = ("edge-waf", "route-matcher", "input-validator", "sanitizer",
+# `authorization` is for a check tested between owned accounts/objects (idor-live-policy);
+# a 403 on a non-owned user's object is never a bypass target (live-testing boundary 2).
+LAYERS = ("edge-waf", "route-matcher", "authorization", "input-validator", "sanitizer",
           "output-encoder", "csp", "browser", "framework", "model", "third-party", "unknown")
 MECHANISMS = ("allowlist", "blocklist", "strip", "encode", "canonicalize", "truncate",
               "length-cap", "reject", "rewrite", "unknown")

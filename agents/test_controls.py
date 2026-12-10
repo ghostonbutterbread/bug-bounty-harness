@@ -68,6 +68,10 @@ def test_new_control_needs_classification_and_evidence(controls: ControlStore, s
     with pytest.raises(ValueError, match="--layer.*--consumer.*--payoff.*--observation"):
         controls.record(name="Bare", observation_paths=[], anchors=None, fields={}, mechanisms=None,
                         summary=None, reason=None, agent="t", run_id=None)
+    controls.record(name="Owned pair authz", observation_paths=[_observation(store, title="owned pair")],
+                    anchors=None, fields={"layer": "authorization", "consumer": "owned B's board",
+                                          "payoff": "cross-account read"}, mechanisms=["reject"],
+                    summary=None, reason=None, agent="t", run_id=None)
     with pytest.raises(ValueError, match="invalid layer"):
         controls.record(name="Bad layer", observation_paths=[_observation(store)], anchors=None,
                         fields={"layer": "firewallish", "consumer": "x", "payoff": "y"}, mechanisms=None,

@@ -404,6 +404,7 @@ def test_receipt_routes_blocked_and_signal_outcomes_to_the_next_skill(tmp_path: 
     hints = json.loads(result.stdout)["next"]
     assert len(hints) == 2
     assert hints[0].startswith("blocked:") and "blocker-first-analysis" in hints[0] and "waf-live-policy" in hints[0]
+    assert "control card" in hints[0] and "agents/controls.py" in hints[0]
     assert hints[1].startswith("signal:") and "impact-escalation" in hints[1]
 
 

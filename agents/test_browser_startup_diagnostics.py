@@ -46,7 +46,7 @@ def test_bounded_private_metadata_and_stderr(tmp_path):
     assert not list(diag.path.parent.glob('.receipt-*'))
 
 
-def test_launcher_adapter_import_failure_records_safe_dependency_boundary(monkeypatch, tmp_path):
+def test_launcher_adapter_import_failure_records_safe_dependency_boundary(monkeypatch, tmp_path, short_socket_dir):
     from agents.test_chromium_test_launcher import load_launcher_module
     launcher = load_launcher_module()
     diag = StartupDiagnostics('launcher', tmp_path / 'private')
@@ -56,7 +56,7 @@ def test_launcher_adapter_import_failure_records_safe_dependency_boundary(monkey
     monkeypatch.setattr(launcher, 'find_chrome_binary', lambda explicit=None: '/usr/bin/chromium')
     monkeypatch.setattr(sys, 'argv', ['chromium_test.py', 'fixture', '--profile-dir', str(tmp_path / 'profile'),
                                    '--headless', '--no-proxy', '--proxy-cert-mode', 'none',
-                                   '--control-socket', str(tmp_path / 'control.sock')])
+                                   '--control-socket', str(short_socket_dir / 'control.sock')])
     original_import = builtins.__import__
 
     def missing_adapter(name, *args, **kwargs):
@@ -150,7 +150,7 @@ def test_manager_failure_receipts(monkeypatch, tmp_path, capsys, failure, phase,
     assert any(part.startswith('--setenv=BROWSER_STARTUP_RECEIPT_DIR=') for part in calls[0])
 
 
-def test_adapter_pipe_timeout_records_own_boundary(tmp_path):
+def test_adapter_pipe_timeout_records_own_boundary(tmp_path, short_socket_dir):
     from browser_control import PipeBrowser
     bridge = object.__new__(PipeBrowser)
     bridge.diagnostics = StartupDiagnostics('launcher', tmp_path / 'private')
@@ -161,7 +161,7 @@ def test_adapter_pipe_timeout_records_own_boundary(tmp_path):
     async def exercise():
         try:
             with pytest.raises(TimeoutError):
-                await bridge._serve(0, tmp_path / 'control.sock')
+                await bridge._serve(0, short_socket_dir / 'control.sock')
         finally:
             await bridge.runner.cleanup()
             await bridge.control_runner.cleanup()

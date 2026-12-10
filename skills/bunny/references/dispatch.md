@@ -102,6 +102,11 @@ coordinator checks:
   is the mapper run. If either is missing, the handoff is unackable as written:
   send it back to the mapper to write, or record the gap and have the next
   worker re-derive the mapping, rather than citing records that do not exist.
+- **Artifact route named.** A mobile or APK packet says how the worker gets the
+  APK (owned emulator Play install plus `adb pull`, or a leased browser) and the
+  coordinator confirms that route exists on the worker's host first
+  (`android-adb` `references/apk-acquisition.md`); with neither, the slice is
+  blocked, not a mirror-scraping run.
 - **Finding state quoted, not paraphrased.** A packet that asserts a finding's
   state (unsubmitted, duplicate, triaged) quotes the `status` and `submission`
   fields verbatim from `bbh agents/me_ledger.py get --program <program>

@@ -15,7 +15,7 @@ access to a physical device or alter program scope, rate, or test policy.
 ## When To Use
 
 - Installing or pulling an APK; driving an app; screenshots; logcat; emulator
-  storage inspection; or dynamic mobile validation.
+  storage inspection; or dynamic mobile validation. To obtain the target APK (APK mirrors are bot-gated to curl) and check a mirror copy's signer, follow `references/apk-acquisition.md`.
 - A BBH mobile/APK workflow needs a live device after static mapping or AppMap.
 - `adb devices` is empty on Hoster and the agent needs to restore the existing
   emulator tunnel before declaring the device unavailable.

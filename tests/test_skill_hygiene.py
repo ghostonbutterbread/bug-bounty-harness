@@ -216,6 +216,34 @@ def test_skill_docs_do_not_hardcode_one_machines_home():
         "home-anchored path, or the resolver command:\n  " + "\n  ".join(offenders))
 
 
+# Evidence, notes and findings go to their owning stores (data-store-guidance):
+# Attempts, MapStore, Bounty Notes, Program Docs, the ledger. A SKILL.md that tells
+# agents to write under a legacy `<program>/ghost/<class>/` directory splits
+# evidence away from them. Allowed only where the text documents something other
+# than an agent write destination.
+LEGACY_GHOST_PATH = re.compile(r"/ghost/")
+LEGACY_GHOST_ALLOWED = {
+    # Reads a legacy directory for compatibility; new contracts go to the resolved lane.
+    "analyze-endpoint",
+    # Documents where agents/retard_collaboration.py itself writes its output.
+    "retard_collaboration",
+}
+
+
+def test_skills_do_not_route_writes_to_legacy_ghost_paths():
+    offenders = []
+    for p in SKILL_FILES:
+        if p.parent.name in LEGACY_GHOST_ALLOWED:
+            continue
+        for number, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            if LEGACY_GHOST_PATH.search(line):
+                offenders.append(f"{p.parent.name}:{number}: {line.strip()[:90]}")
+    assert not offenders, (
+        "SKILL.md routes evidence to a legacy ghost/ path; use the owning store from "
+        "data-store-guidance (Attempts, /map-store, /bounty-notes, /docs, /ledger):\n  "
+        + "\n  ".join(offenders))
+
+
 def test_playbook_citations_carry_the_resolver():
     """A repo-root `prompts/x.md` does not resolve from an agent's cwd, which is a
     target lane -- the read fails and the agent proceeds without the playbook.

@@ -100,7 +100,7 @@ Stop if the action is destructive and the target resource is not explicitly `des
 
 ## Evidence
 
-Write notes under `$HARNESS_SHARED_BASE/{program}/ghost/single-request-grabber/` or the owning finding lane.
+Record deliberate tests in the lane's Attempts stream (`attempt-recording-policy`), reusable behavior in `/map-store`, the handoff in `/bounty-notes`, and findings through `/ledger`.
 
 Record action goal, flow boundary, full URL, method, account/resource aliases,
 destructible status, captured request source, PwnFox color/header filter when

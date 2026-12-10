@@ -46,7 +46,7 @@ For error responses, load `/error-triage` first when the correct next step depen
 - Harness: `agents/bypass_harness.py`
 - Mutator: `agents/payload_mutator.py`
 - WAF helper: `agents/waf_interceptor.py`
-- Findings: `$HARNESS_SHARED_BASE/{program}/ghost/bypass/`
+- Harness output: the program's `agent_shared/findings/bypass/` (or `--output-dir`); record findings through `/ledger`
 
 The harness and interceptor contain automatic retries that are not an
 end-to-end `--rps`-bounded one-candidate probe. Do not run them for a narrow

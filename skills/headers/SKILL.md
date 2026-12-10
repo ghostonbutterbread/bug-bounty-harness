@@ -50,6 +50,6 @@ Stop before touching real-user data, bypassing explicit target policy, escalatin
 
 ## Evidence
 
-Write notes under `$HARNESS_SHARED_BASE/{program}/ghost/headers/` or the owning finding lane.
+Record deliberate tests in the lane's Attempts stream (`attempt-recording-policy`), reusable behavior in `/map-store`, the handoff in `/bounty-notes`, and findings through `/ledger`.
 
 Record full URLs, baseline headers, mutated headers, auth state, owned account/resource used, response delta, loaded reference pack, proof/no-proof result, and next safe test.

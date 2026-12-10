@@ -3895,14 +3895,21 @@ def start(args):
     c = db()
     import browser_profile_lease as profiles
 
-    account, _ = (
+    account, inventory = (
         profiles.resolve_account(args.program, args.account)
         if not getattr(args, "task_owned", False)
         else ({"alias": args.account}, {})
     )
     alias = (account or {}).get("alias", args.account)
     if account is not None and not getattr(args, "task_owned", False) and not profiles.account_lease_eligible(account):
-        emit({"status": "account-unavailable"}, 2)
+        lifecycle = str(account.get("lifecycle", "unknown")).lower()
+        emit({"status": "account-unavailable",
+              "reason": ("lease-disabled" if account.get("browser_lease_enabled") is not True
+                         else f"lifecycle-{lifecycle}"),
+              "lifecycle": lifecycle,
+              "account": profiles.account_summary(account, inventory or {}),
+              "next": ("the inventory must mark this account lifecycle active with browser_lease_enabled "
+                       "once it exists and is health-cleared (account-registry); use --task-owned for signup")}, 2)
     auth_domain = profiles.auth_domain_for(args, account)
     if fixture_pool_reserved(args.program, auth_domain, alias):
         emit({'status': 'locked', 'reason': 'stopped-profile-reserved'}, 2)
@@ -5486,8 +5493,9 @@ def main():
     s.add_argument("--run-id", required=True)
     s.add_argument("--purpose", required=True)
     s.add_argument("--url")
-    s.add_argument("--ttl-seconds", type=int, default=1800)
-    s.add_argument("--idle-seconds", type=int, default=DEFAULT_IDLE)
+    s.add_argument("--ttl-seconds", type=int, default=1800, help="Lease TTL in seconds, at least 30 (default 1800).")
+    s.add_argument("--idle-seconds", type=int, default=DEFAULT_IDLE,
+                        help=f"Idle claim window in seconds, 1-7199 (default {DEFAULT_IDLE}); after it an idle owned browser may be claimed.")
     s.add_argument("--min-ram-available-mib", type=int, default=DEFAULT_RAM_MIB)
     s.add_argument("--min-swap-free-mib", type=int, default=DEFAULT_SWAP_MIB)
     s.add_argument("--memory-high", default="1G")
@@ -5516,8 +5524,9 @@ def main():
     r0.add_argument("--run-id", required=True)
     r0.add_argument("--purpose", required=True)
     r0.add_argument("--url")
-    r0.add_argument("--ttl-seconds", type=int, default=1800)
-    r0.add_argument("--idle-seconds", type=int, default=DEFAULT_IDLE)
+    r0.add_argument("--ttl-seconds", type=int, default=1800, help="Lease TTL in seconds, at least 30 (default 1800).")
+    r0.add_argument("--idle-seconds", type=int, default=DEFAULT_IDLE,
+                        help=f"Idle claim window in seconds, 1-7199 (default {DEFAULT_IDLE}); after it an idle owned browser may be claimed.")
     r0.add_argument("--wait-seconds", type=int, default=120)
     r0.add_argument("--min-ram-available-mib", type=int, default=DEFAULT_RAM_MIB)
     r0.add_argument("--min-swap-free-mib", type=int, default=DEFAULT_SWAP_MIB)
@@ -5573,7 +5582,8 @@ def main():
     res.add_argument("--agent-id", required=True)
     res.add_argument("--run-id", required=True)
     r = sub.add_parser("reap-idle")
-    r.add_argument("--idle-seconds", type=int, default=DEFAULT_IDLE)
+    r.add_argument("--idle-seconds", type=int, default=DEFAULT_IDLE,
+                   help="Legacy and ignored: the idle stop threshold is fixed at 7200 seconds.")
     r.add_argument("--abandoned-after-seconds", type=int, default=ABANDONED_AFTER,
                    help="retire a provably dead browser whose lease lapsed this long ago")
     w = sub.add_parser("sweep-stale")
@@ -5612,7 +5622,8 @@ def main():
                             help="Fresh browsers default to agent-driven; omitted retries preserve existing mode. Explicit mismatches require release/restart.")
         parser.add_argument("--task-owned", action="store_true")
         selection = parser.add_mutually_exclusive_group()
-        selection.add_argument("--instance-key", help="Explicit isolated profile slot; omitted automatically selects safe pool instances, preserving existing legacy profiles.")
+        selection.add_argument("--instance-key", help="Explicit isolated profile slot: 1-64 chars, lowercase letters, digits, _ or - "
+                                                      "(not normalized); omitted automatically selects safe pool instances, preserving existing legacy profiles.")
         selection.add_argument("--legacy-profile", action="store_true", help="Keep legacy single-profile selection even for a fresh account/domain.")
         parser.add_argument(
             "--owner-pid",
@@ -5643,20 +5654,25 @@ def main():
             p.error(str(exc))
     if args.cmd in ("start", "request"):
         import browser_profile_lease as profiles
+        # Report every invalid argument at once, each prefixed by its flag.
+        errors = []
         try:
             profiles.instance_key(args)
         except ValueError as exc:
-            p.error(str(exc))
+            errors.append(f"--instance-key {args.instance_key!r}: {exc}")
         if not 1 <= args.idle_seconds < 7200:
-            p.error("idle claim window must be between 1 and 7199 seconds")
+            errors.append(f"--idle-seconds {args.idle_seconds}: idle claim window must be between 1 and 7199 "
+                          f"seconds (default {DEFAULT_IDLE})")
         if args.ttl_seconds < 30:
-            p.error("ttl must be at least 30 seconds")
+            errors.append(f"--ttl-seconds {args.ttl_seconds}: ttl must be at least 30 seconds")
         if not args.task_owned and (not args.program or not args.account):
-            p.error("program and account required unless --task-owned")
+            errors.append("program and account required unless --task-owned")
         try:
             args._load_extensions = validate_extension_dirs(args.load_extension)
         except ValueError as exc:
-            p.error(str(exc))
+            errors.append(f"--load-extension: {exc}")
+        if errors:
+            p.error("; ".join(errors))
         args.load_extension = [entry["path"] for entry in args._load_extensions]
     if args.cmd == "maintain":
         maintain(args)

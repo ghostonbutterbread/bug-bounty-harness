@@ -1,0 +1,49 @@
+"""Offline provisioner receipt/UX regressions: temp state, no systemd units, browsers or sockets."""
+import json
+import sys
+
+import pytest
+
+from agents.test_task_proxy_reclaim import load
+
+
+def invoke(monkeypatch, m, argv):
+    monkeypatch.setattr(sys, "argv", ["browser_provisioner.py", *argv])
+    with pytest.raises(SystemExit) as exc:
+        m.main()
+    return exc.value.code
+
+
+@pytest.mark.parametrize("account,reason", [
+    ({"alias": "fixture", "lifecycle": "pending", "browser_lease_enabled": True}, "lifecycle-pending"),
+    ({"alias": "fixture", "lifecycle": "active"}, "lease-disabled"),
+])
+def test_account_unavailable_names_reason_and_next_step(monkeypatch, tmp_path, capsys, account, reason):
+    m = load(monkeypatch, tmp_path)
+    import browser_profile_lease as profiles
+    monkeypatch.setattr(profiles, "resolve_account", lambda *_: (account, {"resources": []}))
+    monkeypatch.setattr(m, "maintain", lambda _: None)
+    code = invoke(monkeypatch, m, ["start", "demo", "fixture", "--agent-id", "agent", "--run-id", "run",
+                                   "--purpose", "test", "--proxy", "none"])
+    result = json.loads(capsys.readouterr().out)
+    assert code == 2 and result["status"] == "account-unavailable"
+    assert result["reason"] == reason and result["account"]["alias"] == "fixture"
+    assert "--task-owned" in result["next"]
+
+
+def test_request_validation_names_every_bad_flag_at_once(monkeypatch, tmp_path, capsys):
+    m = load(monkeypatch, tmp_path)
+    monkeypatch.setattr(m, "request", lambda _args: pytest.fail("invalid request must not run"))
+    code = invoke(monkeypatch, m, ["request", "demo", "fixture", "--agent-id", "agent", "--run-id", "run",
+                                   "--purpose", "test", "--instance-key", "LaneB2", "--idle-seconds", "7200"])
+    err = capsys.readouterr().err
+    assert code == 2
+    assert "--instance-key 'LaneB2'" in err and "lowercase" in err
+    assert "--idle-seconds 7200" in err and "1 and 7199" in err
+
+
+def test_idle_seconds_help_states_range_and_default(monkeypatch, tmp_path, capsys):
+    m = load(monkeypatch, tmp_path)
+    assert invoke(monkeypatch, m, ["request", "--help"]) == 0
+    text = " ".join(capsys.readouterr().out.split())
+    assert "1-7199 (default 300)" in text and "lowercase letters" in text

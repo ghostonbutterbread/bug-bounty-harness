@@ -48,10 +48,12 @@ lines without a mode skill.
   `bbh scripts/append_attempt.py --json ...` rather than a shared recorder
   script. A helper that finds its input missing or changed fails loudly; it
   does not no-op.
-  Raw response-header dumps (`curl -D`) stay in Scratch too; anything saved to
-  a shared evidence directory goes through
-  `bbh skills/proxy-curl/scripts/mask_headers.py` first, so `Set-Cookie` and
-  `Authorization` values never land in Shared.
+  Raw header dumps (`curl -D`, `-i` or `-v`) stay in Scratch too. A header
+  dump saved to a shared evidence directory goes through
+  `bbh skills/proxy-curl/scripts/mask_headers.py` first. It masks cookie and
+  authorization values, URL query and fragment values, and secret-named
+  headers; it does not scan bodies or unrecognized header names, so anything
+  else stays in Scratch.
 
 ```text
 Role: bunny-hunter · Mode: collaborative · Class: xss

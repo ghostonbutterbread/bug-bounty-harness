@@ -190,3 +190,20 @@ def test_cli_wrapper_json_output(tmp_path: Path) -> None:
     assert manifest["run_id"] == "cli-run"
     assert manifest["allow_network"] is False
     assert Path(manifest["run_dir"], "asset_graph.jsonl").exists()
+
+
+def test_url_path_exclusion_labels_match_scope_validator() -> None:
+    graph = AssetIntelligenceGraph("demo", "example.test")
+    graph.add_scope_pattern("*.example.test", in_scope=True)
+    graph.add_scope_pattern("http://www.example.test/blog", in_scope=False)
+    for value in (
+        "https://www.example.test/blog/x",
+        "http://www.example.test/blog?x=1",
+        "http://www.example.test/blogpost",
+        "www.example.test",
+    ):
+        assert graph.classify_scope(value) == "out-of-scope", value
+    assert graph.classify_scope("https://www.example.test/") == "in-scope"
+    assert graph.classify_scope("https://api.example.test/blog") == "in-scope"
+    # Non-host records are not swept up by an exclusion rule.
+    assert graph.classify_scope("Example Corp") == "unknown"

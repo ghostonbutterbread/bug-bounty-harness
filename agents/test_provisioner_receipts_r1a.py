@@ -14,11 +14,13 @@ def invoke(monkeypatch, m, argv):
     return exc.value.code
 
 
-@pytest.mark.parametrize("account,reason", [
-    ({"alias": "fixture", "lifecycle": "pending", "browser_lease_enabled": True}, "lifecycle-pending"),
-    ({"alias": "fixture", "lifecycle": "active"}, "lease-disabled"),
+@pytest.mark.parametrize("account,reason,forbids_revival", [
+    ({"alias": "fixture", "lifecycle": "suspended", "browser_lease_enabled": True}, "lifecycle-not-leasable", True),
+    ({"alias": "fixture", "lifecycle": "active", "browser_lease_enabled": False}, "browser-lease-disabled", True),
+    ({"alias": "fixture", "lifecycle": "unknown"}, "lifecycle-unknown", False),
 ])
-def test_account_unavailable_names_reason_and_next_step(monkeypatch, tmp_path, capsys, account, reason):
+def test_account_unavailable_names_reason_and_next_step(monkeypatch, tmp_path, capsys, account, reason,
+                                                       forbids_revival):
     m = load(monkeypatch, tmp_path)
     import browser_profile_lease as profiles
     monkeypatch.setattr(profiles, "resolve_account", lambda *_: (account, {"resources": []}))
@@ -28,7 +30,10 @@ def test_account_unavailable_names_reason_and_next_step(monkeypatch, tmp_path, c
     result = json.loads(capsys.readouterr().out)
     assert code == 2 and result["status"] == "account-unavailable"
     assert result["reason"] == reason and result["account"]["alias"] == "fixture"
-    assert "--task-owned" in result["next"]
+    assert result["next"] == profiles.ineligibility(account, None)[1]
+    if forbids_revival:  # never tell agents to reactivate a recorded owner decision
+        assert "do not change its inventory record" in result["next"]
+        assert "--lifecycle active" not in result["next"]
 
 
 def test_request_validation_names_every_bad_flag_at_once(monkeypatch, tmp_path, capsys):

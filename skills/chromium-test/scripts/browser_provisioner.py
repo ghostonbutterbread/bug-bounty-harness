@@ -4179,14 +4179,13 @@ def start(args):
     )
     alias = (account or {}).get("alias", args.account)
     if account is not None and not getattr(args, "task_owned", False) and not profiles.account_lease_eligible(account):
-        lifecycle = str(account.get("lifecycle", "unknown")).lower()
-        emit({"status": "account-unavailable",
-              "reason": ("lease-disabled" if account.get("browser_lease_enabled") is not True
-                         else f"lifecycle-{lifecycle}"),
-              "lifecycle": lifecycle,
+        # Same gate and wording as the lease helper: self-service steps only for
+        # unset states; a recorded inactive/suspended/disabled decision is the owner's.
+        reason, next_step = profiles.ineligibility(account, None) or ("unavailable", profiles.RECOVERY_NEXT)
+        emit({"status": "account-unavailable", "reason": reason,
+              "lifecycle": str(account.get("lifecycle", "unknown")).lower(),
               "account": profiles.account_summary(account, inventory or {}),
-              "next": ("the inventory must mark this account lifecycle active with browser_lease_enabled "
-                       "once it exists and is health-cleared (account-registry); use --task-owned for signup")}, 2)
+              "next": next_step}, 2)
     auth_domain = profiles.auth_domain_for(args, account)
     if fixture_pool_reserved(args.program, auth_domain, alias):
         emit({'status': 'locked', 'reason': 'stopped-profile-reserved'}, 2)

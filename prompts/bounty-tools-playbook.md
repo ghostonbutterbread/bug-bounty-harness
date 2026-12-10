@@ -192,10 +192,14 @@ area:
 ~/Shared/<family>/<program>/<lane>/recon/tools/.locks/<host-or-area>.lock
 ```
 
-The lock should name the active `run_id`, tool, target, started timestamp, rps,
-and manifest path. If another noisy live tool is already running for the same
-host or app area, queue the new run and start it after the active manifest
-reaches `completed`, `stopped`, or `failed`.
+`tool-run <program> --lock <host-or-area> -- <command>` takes this lock as an
+flock for the whole run, writes the holder (pid, tool, run dir, start time) into
+it, and records it in the manifest. While another run holds it, tool-run
+refuses with the holder (exit 75); `--lock-wait` queues instead. The kernel
+releases it when the run exits, so there is no stale lock to clean up. For a
+tool launched outside tool-run, write the same holder fields by hand and queue
+the new run until the active manifest reaches `completed`, `stopped`, or
+`failed`.
 
 Examples:
 

@@ -133,9 +133,9 @@ Use a run lock before starting live target traffic:
 ~/Shared/<family>/<program>/<lane>/recon/tools/.locks/<host-or-area>.lock
 ```
 
-If a live run lock exists for the same host or app area, queue the next noisy
-tool until the active one finishes. Release stale locks only after checking the
-manifest and process state.
+`tool-run --lock <host-or-area>` holds that lock (flock) for the whole run and
+refuses with the holder's run dir (exit 75) while another run holds it, or waits
+with `--lock-wait`. The kernel frees it on exit, so no stale lock remains.
 
 Do not stop on a single noisy response. Slow down, add better scoping, or switch
 mode when appropriate. Stop and report when the run hits a repeated-block

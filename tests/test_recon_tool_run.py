@@ -204,6 +204,29 @@ class ReconToolRunTests(unittest.TestCase):
         run_dir = self.run_dir("flourish", "httpx", "productive")
         self.assertEqual((run_dir / "stdout.txt").read_text(encoding="utf-8"), "row\nrow2\n")
 
+    def test_lock_refuses_while_another_run_holds_it(self):
+        lock = M.RunLock(self.shared_base, "flourish", "app.example.com").acquire(wait=False)
+        self.addCleanup(lock.release)
+        lock.record_holder(tool="httpx", run_dir="/synthetic/run")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            rc = self.invoke(
+                ["flourish", "--shared-base", str(self.shared_base), "--tool", "ffuf", "--run-id", "blocked",
+                 "--no-promote", "--lock", "app.example.com", "--", sys.executable, "-c", "print('x')"]
+            )
+        self.assertEqual(rc, M.LOCK_BUSY_EXIT_CODE)
+        self.assertIn("/synthetic/run", stderr.getvalue())
+        self.assertFalse((self.shared_base / "flourish" / "web" / "recon" / "tools" / "ffuf").exists())
+
+    def test_lock_is_recorded_and_released(self):
+        rc, manifest, _ = self.run_py("httpx", "locked", "print('row')", "--lock", "app.example.com")
+        self.assertEqual(rc, 0)
+        lock_path = self.shared_base / "flourish" / "web" / "recon" / "tools" / ".locks" / "app.example.com.lock"
+        self.assertEqual(manifest["lock"]["path"], str(lock_path))
+        self.assertIn("locked", lock_path.read_text(encoding="utf-8"))
+        # Released on exit: the next run takes it without waiting.
+        M.RunLock(self.shared_base, "flourish", "app.example.com").acquire(wait=False).release()
+
     def patch_watchdog_timing(self):
         for name, value in (("WATCHDOG_POLL_SECONDS", 0.05), ("WATCHDOG_KILL_GRACE_SECONDS", 1.0)):
             original = getattr(M, name)

@@ -108,6 +108,14 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
     `~/.env`), and a network error exits 1 as "not verified". The skill's
     workflow step and Unauthorized stop condition were edited in place (at
     budget). Tested only with a faked urlopen; the live API was not called.
+11. tool-run run lock (PC-20261003-011138-43cf2a40): `--lock <host-or-area>`
+    takes an flock on `recon/tools/.locks/<area>.lock` before the run dir is
+    allocated, writes the holder (pid, tool, run dir, start), records it in the
+    manifest, refuses with the holder (exit 75) when busy, or waits with
+    `--lock-wait`. The kernel releases it on exit. bounty-tools SKILL.md (in
+    place) and the playbook describe it. Non-claims: opt-in per run; Bunny
+    worker packets (R3c) do not mention it yet; flock is per machine, so it does
+    not coordinate across hosts that sync `~/Shared`.
 
 ## Evidence and review
 
@@ -116,7 +124,8 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
   - `skills/xss/scripts/test_xss_canary_mapper.py`: 18 passed (new deny test failed before the fix).
   - `agents/test_recon_ry.py` + `agents/test_scope_path_normalization.py`: all pass, including
     the new `test_ingest_keeps_secrets_and_bulky_dirs_out_of_shared`.
-  - `tests/test_recon_tool_run.py`: 10 passed (5 new; all 5 failed before the fix).
+  - `tests/test_recon_tool_run.py`: 12 passed (5 watchdog/suspect-empty tests failed
+    before d01e5715; 2 lock tests added with the lock).
   - `agents/test_rate_limiter.py`: all pass, including a 3-process `pace` test and
     garbled/future-stamp cases.
   - `skills/bountylens/scripts/test_bountylens_api.py`: 4 passed (4 failed before).

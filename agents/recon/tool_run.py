@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -20,6 +21,7 @@ SHARED_BASE = Path.home() / "Shared" / "web_bounty"
 WATCHDOG_POLL_SECONDS = 0.5
 WATCHDOG_KILL_GRACE_SECONDS = 5.0
 STALLED_EXIT_CODE = 124  # timeout(1) convention
+LOCK_BUSY_EXIT_CODE = 75  # EX_TEMPFAIL: another run holds the host/area lock
 
 
 def utc_now() -> datetime:
@@ -294,11 +296,81 @@ def maybe_promote(
     }
 
 
+class RunLockBusy(Exception):
+    """Another live run holds the requested host/area lock."""
+
+
+class RunLock:
+    """flock on recon/tools/.locks/<area>.lock, held for the whole run.
+
+    The kernel drops the lock when the holder exits, so a crashed run leaves
+    no stale lock; the file only records the last holder for diagnostics.
+    """
+
+    def __init__(self, shared_base: Path, program: str, area: str):
+        self.area = area
+        # Same directory bounty-tools documents: recon/tools/.locks/
+        self.path = tool_root(shared_base, program, ".locks") / f"{safe_slug(area, default='area')}.lock"
+        self._handle = None
+        self.waited_seconds = 0.0
+
+    def holder(self) -> str:
+        try:
+            return self.path.read_text(encoding="utf-8").strip() or "unknown holder"
+        except OSError:
+            return "unknown holder"
+
+    def acquire(self, *, wait: bool) -> "RunLock":
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        handle = self.path.open("a+", encoding="utf-8")
+        started = time.monotonic()
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            handle.close()
+            raise RunLockBusy(
+                f"run lock {self.path} for {self.area!r} is held by: {self.holder()}; "
+                "queue this run (or pass --lock-wait) instead of running two noisy tools at once"
+            ) from None
+        self.waited_seconds = round(time.monotonic() - started, 3)
+        self._handle = handle
+        return self
+
+    def record_holder(self, **fields: object) -> None:
+        if self._handle is None:
+            return
+        self._handle.seek(0)
+        self._handle.truncate()
+        self._handle.write(json.dumps({"pid": os.getpid(), **fields}, sort_keys=True) + "\n")
+        self._handle.flush()
+
+    def release(self) -> None:
+        if self._handle is not None:
+            fcntl.flock(self._handle, fcntl.LOCK_UN)
+            self._handle.close()
+            self._handle = None
+
+
 def run_tool(args: argparse.Namespace) -> dict[str, object]:
     shared_base = Path(args.shared_base).expanduser() if args.shared_base else SHARED_BASE
     program = safe_slug(args.program, default="program")
     tool = safe_slug(args.tool, default="tool") if args.tool else infer_tool(args.command)
+    area = getattr(args, "lock", None)
+    if not area:
+        return _run_tool(args, shared_base, program, tool, None)
+    lock = RunLock(shared_base, program, area).acquire(wait=bool(getattr(args, "lock_wait", False)))
+    try:
+        return _run_tool(args, shared_base, program, tool, lock)
+    finally:
+        lock.release()
+
+
+def _run_tool(
+    args: argparse.Namespace, shared_base: Path, program: str, tool: str, lock: RunLock | None
+) -> dict[str, object]:
     run_id, run_dir = allocate_run_dir(shared_base, program, tool, args.run_id)
+    if lock is not None:
+        lock.record_holder(tool=tool, run_dir=str(run_dir), started_at=utc_now().isoformat(timespec="seconds"))
 
     command_path = run_dir / "command.txt"
     stdout_path = run_dir / "stdout.txt"
@@ -339,6 +411,8 @@ def run_tool(args: argparse.Namespace) -> dict[str, object]:
         "duration_seconds": round((finished_at - started_at).total_seconds(), 3),
         "generated_files": generated_files,
     }
+    if lock is not None:
+        manifest["lock"] = {"area": lock.area, "path": str(lock.path), "waited_seconds": lock.waited_seconds}
     if watchdog:
         manifest["watchdog"] = watchdog
         print(f"tool-run: {tool} stalled: {watchdog['reason']}", file=sys.stderr)
@@ -404,6 +478,15 @@ def build_parser() -> argparse.ArgumentParser:
             "do not count). Default 0 disables the watchdog."
         ),
     )
+    parser.add_argument(
+        "--lock",
+        metavar="HOST_OR_AREA",
+        help=(
+            "Hold recon/tools/.locks/<HOST_OR_AREA>.lock for the run. If another run holds it, "
+            f"refuse with the holder (exit {LOCK_BUSY_EXIT_CODE}) unless --lock-wait. Use for noisy live tools."
+        ),
+    )
+    parser.add_argument("--lock-wait", action="store_true", help="Wait for --lock instead of refusing.")
     parser.set_defaults(probe_urls=True)
     return parser
 
@@ -425,7 +508,13 @@ def main(argv: Iterable[str] | None = None) -> int:
     args.command = command
     if not command:
         parser.error("missing command; use: tool-run <program> -- <command>")
-    result = run_tool(args)
+    if args.lock_wait and not args.lock:
+        parser.error("--lock-wait requires --lock")
+    try:
+        result = run_tool(args)
+    except RunLockBusy as exc:
+        print(f"tool-run: {exc}", file=sys.stderr)
+        return LOCK_BUSY_EXIT_CODE
     print(json.dumps(result, indent=2, sort_keys=True))
     if result.get("status") == "stalled-no-output":
         return STALLED_EXIT_CODE

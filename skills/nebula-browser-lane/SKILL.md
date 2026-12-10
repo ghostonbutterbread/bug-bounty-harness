@@ -161,7 +161,7 @@ and exits if SSH exits. A busy local port can fail before the remote flock is
 attempted; do not call every SSH failure a lock conflict. On SSH disconnect the
 remote read reaches EOF and releases its lock once the server observes the
 disconnect; a partition can delay detection. Never remove or replace the lock
-file. Do not start a second `flock` or duplicate `-L` after readiness.
+file. Do not start a second `flock` or duplicate `-L` after readiness. Any extra ad-hoc `ssh -L` must bind outside `8081-8095` (the MITM lane pool), e.g. `9300-9399`.
 
 The readiness token proves acquisition at that instant; a live local unit or
 SSH PID is **not atomic proof** of continuing remote ownership. Loss can race a

@@ -184,7 +184,33 @@ def value_args(mapping: dict[str, Any]) -> list[str]:
     return parts
 
 
+ACQUIRE_START_PORT_ATTEMPTS = 3
+
+
 def acquire_start(args: argparse.Namespace) -> dict[str, Any]:
+    """Lease and start a lane, moving past a port that turned out to be bound.
+
+    The lease probes the socket, but another process can bind between the lease
+    and mitmdump's own bind. Release that lease and try the next port rather
+    than re-picking the same one; other failures return immediately.
+    """
+    skipped: list[int] = []
+    attempt = argparse.Namespace(**vars(args))
+    for _ in range(ACQUIRE_START_PORT_ATTEMPTS):
+        result = _acquire_start_once(attempt)
+        start = result.get("start") or {}
+        port = ((result.get("lease") or {}).get("lease") or {}).get("proxy_port")
+        if (result.get("status") != "start-failed" or start.get("status") != "port-unavailable"
+                or args.lane or not isinstance(port, int) or port >= attempt.port_max):
+            break
+        skipped.append(port)
+        attempt.port_min = port + 1
+    if skipped:
+        result["port_unavailable_skipped"] = skipped
+    return result
+
+
+def _acquire_start_once(args: argparse.Namespace) -> dict[str, Any]:
     lease = run_remote_legacy(
         args,
         [

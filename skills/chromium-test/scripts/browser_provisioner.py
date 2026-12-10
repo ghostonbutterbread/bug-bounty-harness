@@ -1964,18 +1964,22 @@ def start_proxy(c, args):
                 or row["state"] != "running" or not proxy_ready(row)):
             emit({"status": "proxy-conflict", "detail": "task listener unavailable or belongs to another request"}, 2)
         return row, False
-    port = next((p for p in range(DEFAULT_AGENT_PORT_MIN, DEFAULT_AGENT_PORT_MAX + 1) if not c.execute(
+    # Standalone mitm lanes lease from proxy_store's registry; honour its active
+    # leases too, so neither allocator hands out the other's port.
+    blocked, blocked_unknown = set(), False
+    try:
+        if DEFAULT_STORE.exists():
+            with contextlib.closing(sqlite3.connect(f"{DEFAULT_STORE.as_uri()}?mode=ro", uri=True)) as leases:
+                stamp = time.time()
+                blocked = {row[0] for row in leases.execute(
+                    f"select proxy_port from proxy_leases where {active_lease_where(stamp)}", (stamp,))}
+    except sqlite3.Error:
+        blocked_unknown = True
+    port = next((p for p in range(DEFAULT_AGENT_PORT_MIN, DEFAULT_AGENT_PORT_MAX + 1) if p not in blocked and not c.execute(
         "select 1 from task_proxies where port=?", (p,)).fetchone() and not port_open(p)), None)
     if port is None:
         # An old custom standalone lease may predate the reserved overflow boundary.
-        blocked = set()
-        try:
-            if DEFAULT_STORE.exists():
-                with contextlib.closing(sqlite3.connect(f"{DEFAULT_STORE.as_uri()}?mode=ro", uri=True)) as leases:
-                    stamp = time.time()
-                    blocked = {row[0] for row in leases.execute(
-                        f"select proxy_port from proxy_leases where {active_lease_where(stamp)}", (stamp,))}
-        except sqlite3.Error:
+        if blocked_unknown:
             c.rollback()
             emit({"status": "proxy-unavailable", "detail": "standalone lease state unavailable"}, 2)
         port = next((p for p in range(TASK_PROXY_OVERFLOW_PORT_MIN, TASK_PROXY_OVERFLOW_PORT_MAX + 1)

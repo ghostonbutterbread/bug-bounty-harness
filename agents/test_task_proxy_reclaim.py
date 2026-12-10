@@ -205,3 +205,26 @@ def test_start_records_reap_evidence_but_reuse_matching_is_unchanged(monkeypatch
     again, created = m.start_proxy(m.db(), args)  # same task, no --owner-pid: still reusable
     assert not created and again["lane"] == row["lane"]
 
+
+
+def test_task_allocator_skips_active_standalone_lease_ports(monkeypatch, tmp_path):
+    m = load(monkeypatch, tmp_path)
+    store = tmp_path / "proxy_store.sqlite"
+    import sqlite3
+    with sqlite3.connect(store) as conn:
+        conn.execute("create table proxy_leases (proxy_port integer, status text, expires_at real)")
+        conn.execute("insert into proxy_leases values (8081, 'active', ?)", (time.time() + 3600,))
+        conn.execute("insert into proxy_leases values (8082, 'active', 1)")  # expired: not a reservation
+    monkeypatch.setattr(m, "DEFAULT_STORE", store)
+    monkeypatch.setattr(m, "port_open", lambda _: False)
+    monkeypatch.setattr(m, "unit_active", lambda _: True)
+    monkeypatch.setattr(m, "unit_identity", lambda _: "fixture")
+    monkeypatch.setattr(m, "proxy_ready", lambda _: True)
+    monkeypatch.setattr(m, "mitm_runtime", lambda: ("/fixture/mitmdump", "/fixture/python"))
+    monkeypatch.setattr(m, "_capture_local_private_path", lambda _: True)
+    monkeypatch.setattr(m, "select_task_capture", lambda program, lane, root, state: (root / "flows.mitm", {"fixture": 1}))
+    monkeypatch.setattr(m, "verify_task_capture", lambda _row: None)
+    monkeypatch.setattr(m.subprocess, "run", lambda *_a, **_k: argparse.Namespace(returncode=0, stdout="", stderr=""))
+    args = argparse.Namespace(agent_id="agent", run_id="run", program="demo", account="fixture", purpose="test")
+    row, created = m.start_proxy(m.db(), args)
+    assert created and row["port"] == 8082

@@ -369,3 +369,26 @@ def test_index_stop_release_orders_remote_cleanup(monkeypatch):
     assert "stop" in calls[0]
     assert "index-store" in calls[1]
     assert "lease-release" in calls[2]
+
+
+def test_acquire_start_moves_past_a_port_bound_after_leasing(monkeypatch):
+    module = load_hoster_lane()
+    calls = []
+
+    def fake_run_remote(args, argv):
+        calls.append(argv)
+        if "lease-acquire" in argv:
+            port = int(argv[argv.index("--port-min") + 1])
+            return {"status": "leased", "lease": {"lane": f"lane-{port}", "proxy_port": port}}
+        if "start" in argv:
+            port = int(argv[argv.index("--port") + 1])
+            return {"status": "port-unavailable"} if port == 8081 else {"status": "running"}
+        return {"status": "released", "count": 1}
+
+    monkeypatch.setattr(module, "run_remote_legacy", fake_run_remote)
+
+    result = module.acquire_start(base_args())
+
+    assert result["status"] == "running" and result["proxy_port"] == 8082
+    assert result["port_unavailable_skipped"] == [8081]
+    assert any("lease-release" in call and "lane-8081" in call for call in calls)

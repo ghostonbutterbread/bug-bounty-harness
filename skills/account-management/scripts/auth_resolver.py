@@ -762,7 +762,8 @@ def proxy_project_name(endpoint: str) -> str | None:
     """
     try:
         info = mcp_text_json(mcp_call(endpoint, "get_project_info", {}))
-    except (RuntimeError, ValueError):
+    except (RuntimeError, ValueError, urllib.error.HTTPError):
+        # An HTTP error answer (for example a missing tool) means the MCP is alive.
         return None
     project = info.get("project") if isinstance(info.get("project"), dict) else info
     name = project.get("name") if isinstance(project, dict) else None
@@ -949,7 +950,7 @@ def text_json(data):
 def project_name(endpoint):
     try:
         info = text_json(mcp_call(endpoint, "get_project_info", {}))
-    except (RuntimeError, ValueError):
+    except (RuntimeError, ValueError, urllib.error.HTTPError):
         return None
     project = info.get("project") if isinstance(info.get("project"), dict) else info
     name = project.get("name") if isinstance(project, dict) else None
@@ -1103,13 +1104,15 @@ def write_auth_seed(path: Path, seed: dict[str, Any]) -> None:
             Path(tmp_name).unlink(missing_ok=True)
 
 
-def refresh_from_ryushe_proxy(args: argparse.Namespace, *, verify: bool = True) -> dict[str, Any]:
-    """Refresh one account's seed from Ryushe's proxy without degrading a working seed.
+def refresh_from_ryushe_proxy(args: argparse.Namespace) -> dict[str, Any]:
+    """Refresh one account's seed from Ryushe's proxy.
 
-    The new capture replaces the stored seed only when it is the same principal,
-    keeps any credential header the stored seed had, and (when the account
-    declares an auth check and ``verify`` is set) passes that check. ``resolve
-    --refresh`` passes ``verify=False`` because it re-checks afterwards itself.
+    The new capture replaces the stored seed only when it has the requested
+    colour, keeps any credential header the stored seed had, and is the same
+    principal. With ``--auth-check`` (opt-in: one direct target request outside
+    any task MITM) it must also pass the declared auth check first; otherwise,
+    as before, it is installed unverified (``resolve --refresh`` re-checks
+    afterwards unless ``--no-auth-check``).
     """
     inventory = load_inventory(args.program)
     resolution = resolve_account(inventory, args.account, args.program)
@@ -1213,7 +1216,7 @@ def refresh_from_ryushe_proxy(args: argparse.Namespace, *, verify: bool = True) 
             principal_conflicts=conflicts,
         )
     seed.setdefault("captured_at", iso_utc(utc_now()))
-    verification = verify_candidate_seed(account, seed, seed_path, args) if verify else None
+    verification = verify_candidate_seed(account, seed, seed_path, args)
     if verification and verification.get("status") == "failed":
         return refused(
             "stale-source",
@@ -1242,9 +1245,11 @@ def refresh_from_ryushe_proxy(args: argparse.Namespace, *, verify: bool = True) 
         "host_filter": host_filter,
         "safe_next": "use auth_seed.path through chromium-test/proxy-curl and keep replay on the agent MITM lane",
     }
-    if verify:
-        result["auth_check"] = verification or {"status": "skipped", "reason": "no-declared-auth-check"}
-        result["verified"] = bool(verification and verification.get("status") == "passed")
+    result["auth_check"] = verification or {
+        "status": "skipped",
+        "reason": "no-declared-auth-check" if getattr(args, "auth_check", False) else "auth-check-not-requested",
+    }
+    result["verified"] = bool(verification and verification.get("status") == "passed")
     if project:
         result["proxy_project"] = project
     return result
@@ -1253,14 +1258,14 @@ def refresh_from_ryushe_proxy(args: argparse.Namespace, *, verify: bool = True) 
 def verify_candidate_seed(
     account: dict[str, Any], seed: dict[str, Any], seed_path: Path, args: argparse.Namespace
 ) -> dict[str, Any] | None:
-    """Run the account's declared auth check against a not-yet-installed seed.
+    """With ``--auth-check``, run the declared auth check against a not-yet-installed seed.
 
-    Returns None when the account declares no check URL or the caller asked for
-    no target traffic. The candidate lives in a private temporary file next to
-    the seed and is always removed.
+    Returns None unless the caller opted in and the account declares a check
+    URL, so a refresh sends no target traffic by default. The candidate lives
+    in a private temporary file next to the seed and is always removed.
     """
-    if getattr(args, "no_auth_check", False):
-        return {"status": "skipped", "reason": "no-auth-check-requested"}
+    if not getattr(args, "auth_check", False):
+        return None
     target = auth_check_target(account, target_url=None, method_override=None)
     if not target["url"]:
         return None
@@ -1395,7 +1400,7 @@ def resolve(args: argparse.Namespace) -> dict[str, Any]:
         and auth_check.get("status") != "passed"
         and proxy_plan.get("status") == "needs-adapter"
     ):
-        refresh_result = refresh_from_ryushe_proxy(args, verify=False)
+        refresh_result = refresh_from_ryushe_proxy(args)
         if refresh_result.get("status") == "refreshed":
             seed_path = auth_seed_path({**account, "auth_seed_ref": refresh_result["account"].get("auth_seed_ref")})
             seed = inspect_auth_seed(seed_path, required_headers)
@@ -1540,11 +1545,12 @@ def build_parser() -> argparse.ArgumentParser:
     refresh.add_argument("--host-filter", help="Restrict Ryushe-proxy lookup to a host substring, such as canva.com.")
     refresh.add_argument("--limit", type=int, default=80, help="Maximum proxy requests to inspect.")
     refresh.add_argument(
-        "--no-auth-check",
+        "--auth-check",
         action="store_true",
-        help="Do not verify the captured session with the declared auth check before replacing the stored seed.",
+        help="Opt in: verify the captured session with the declared auth check (one direct target request, "
+        "outside any task MITM) and keep the stored seed if it fails. Off by default.",
     )
-    refresh.add_argument("--timeout", type=float, default=8.0, help="Timeout for the declared auth check.")
+    refresh.add_argument("--timeout", type=float, default=8.0, help="Timeout for the --auth-check request.")
     refresh.add_argument(
         "--replace-principal",
         action="store_true",

@@ -76,8 +76,8 @@ For named accounts or colors, resolve auth in this order:
 3. Try the stored seed or secret-store reference in the agent lane when the session
    mode permits; check `auth_seed_usability` first (`references/auth-seed-health.md`).
 4. When no usable seed exists and the program record permits it, automatically
-   refresh only the selected account from Ryushe's proxy. Never reset an
-   existing seed simply because the resolver runs.
+   refresh only the selected account from Ryushe's proxy (offline by default; `--auth-check` verifies the
+   capture with one target request first). Never reset an existing seed simply because the resolver runs.
 5. Use the resolver script instead of hand-rolling host/proxy decisions:
    ```bash
    bbh skills/account-management/scripts/auth_resolver.py resolve \

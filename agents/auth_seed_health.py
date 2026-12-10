@@ -335,7 +335,11 @@ def seed_principal(seed: dict[str, Any]) -> dict[str, Any]:
             claims = _b64_json(segments[1]) if len(segments) >= 2 else None
             if isinstance(claims, dict):
                 add("jwt:sub", str(claims.get("sub") or ""), _scalar_parts(claims.get("sub")))
-        elif IDENTITY_HEADER_NAME_RE.search(str(name)) and not AUTH_HEADER_NAME_RE.search(str(name)):
+        elif (
+            IDENTITY_HEADER_NAME_RE.search(str(name))
+            and not AUTH_HEADER_NAME_RE.search(str(name))
+            and not str(name).lower().startswith("sec-")  # Sec-Fetch-User is browser noise
+        ):
             decoded = _b64_json(text) if len(text) >= 8 else None
             add(f"header:{str(name).lower()}", text, _scalar_parts(decoded) if isinstance(decoded, dict) else [text])
     origins = seed.get("origins") if isinstance(seed.get("origins"), list) else []

@@ -1129,6 +1129,7 @@ def test_refresh_refuses_a_capture_that_names_another_inventory_alias(tmp_path, 
 
 def test_refresh_verifies_candidate_and_keeps_stored_seed_when_it_is_already_stale(tmp_path, monkeypatch, capsys):
     # PC-20260909-043105-fe0ca5c7: refresh reported success for a credential that 401'd.
+    # The candidate check is opt-in (--auth-check): a default refresh sends no target request.
     module, shared, argv = refresh_fixture(
         tmp_path, monkeypatch, existing={"cookies": [{"name": "sid", "value": "synthetic-old"}]},
         account_extra={"auth_check": {"url": "https://app.example.test/api/me", "method": "GET"}},
@@ -1146,7 +1147,7 @@ def test_refresh_verifies_candidate_and_keeps_stored_seed_when_it_is_already_sta
         return {"status": "failed", "url": url, "method": method, "status_code": 401}
 
     monkeypatch.setattr(module, "run_auth_check", fake_check)
-    assert module.main(argv) == 0
+    assert module.main([*argv, "--auth-check"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "stale-source"
     assert existing.read_text() == before
@@ -1154,18 +1155,18 @@ def test_refresh_verifies_candidate_and_keeps_stored_seed_when_it_is_already_sta
 
     monkeypatch.setattr(module, "run_auth_check", lambda url, method, timeout, seed_path: {
         "status": "passed", "url": url, "method": method, "status_code": 200})
-    assert module.main(argv) == 0
+    assert module.main([*argv, "--auth-check"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "refreshed" and result["verified"] is True
     assert read_account(shared)["auth_seed_status"]["last_verified_result"] == "live"
 
-    def must_not_check(*_args):
-        raise AssertionError("--no-auth-check must not send the auth check")
-
-    monkeypatch.setattr(module, "run_auth_check", must_not_check)
-    assert module.main([*argv, "--no-auth-check"]) == 0
+    calls = []
+    monkeypatch.setattr(module, "run_auth_check", lambda *call: calls.append(call))
+    assert module.main(argv) == 0
     result = json.loads(capsys.readouterr().out)
+    assert calls == []  # a default refresh (e.g. chromium-test launch) stays offline
     assert result["status"] == "refreshed" and result["verified"] is False
+    assert result["auth_check"]["reason"] == "auth-check-not-requested"
 
 
 def test_resolve_no_auth_check_sends_no_target_request(tmp_path, monkeypatch, capsys):
@@ -1290,3 +1291,25 @@ def test_skill_resolve_example_flags_are_accepted_by_the_cli():
     for flag in flags:
         argv.extend([flag] if flag == "--no-auth-check" else [flag, "x"])
     module.build_parser().parse_args(argv)
+
+
+def test_sec_fetch_user_is_not_an_identity_tell():
+    from agents.auth_seed_health import seed_principal
+
+    assert seed_principal({"headers": {"Sec-Fetch-User": "?1"}})["sources"] == {}
+    assert list(seed_principal({"headers": {"X-App-User": "fixture-id"}})["sources"]) == ["header:x-app-user"]
+
+
+def test_missing_caido_project_tool_is_not_reported_as_unresponsive(monkeypatch):
+    import urllib.error as _urlerror
+
+    module = load_resolver_module()
+
+    def fake_mcp(_endpoint, tool_name, _arguments, timeout=12.0):
+        if tool_name == "get_project_info":
+            raise _urlerror.HTTPError("http://proxy.invalid/mcp", 404, "no such tool", {}, None)
+        return {"result": {"content": [{"text": json.dumps({"items": []})}]}}
+
+    monkeypatch.setattr(module, "mcp_call", fake_mcp)
+    route = {"ryushe_proxy_mode": "direct", "ryushe_proxy_endpoint": "http://proxy.invalid/mcp"}
+    assert module.fetch_proxy_items(route, "blue", None, None, [], 5) == {"status": "items", "items": [], "project": None}

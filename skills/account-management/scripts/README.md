@@ -27,8 +27,11 @@
 - **Network:** `resolve` sends one live request to the declared auth-check URL
   (outside any task MITM) unless `--no-auth-check` is passed. A refresh replaces
   the stored seed only when the capture has the right PwnFox colour, keeps the
-  stored seed's credential header, is the same principal (`--replace-principal`
-  overrides), and passes the declared auth check (`--no-auth-check` skips it).
+  stored seed's credential header, and is the same principal
+  (`--replace-principal` overrides). A refresh sends no target request by
+  default and installs the capture unverified, as before; `--auth-check` opts
+  in to checking it with the declared auth check first (one direct request
+  outside any task MITM) and keeps the stored seed on a 401.
   An unresponsive Caido MCP returns `ryushe-proxy-unresponsive`, and the active
   Caido project is named when it does not match the program.
 - **Example:** `bbh skills/account-management/scripts/auth_resolver.py resolve --program <program> --account <alias>`

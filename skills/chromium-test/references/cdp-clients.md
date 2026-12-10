@@ -36,6 +36,12 @@ else:
 - Fetch does not intercept WebSocket handshakes, and the override ends when the
   session detaches. A header that every request must carry needs one
   continuous controller for the whole browser session.
+- A browser left running between scripts keeps generating traffic (timers,
+  polling, prefetch, WebSockets) with no controller attached, so it carries no
+  required header and no pacing. The task MITM adds neither. When a program
+  requires a header or a request rate, keep one controller attached for the
+  whole session, or release the browser between scripts instead of leaving it
+  idle.
 - In Playwright, use `context.route("https://app.example.test/**", handler)`
   with `route.continue_(headers={**route.request.headers, **extra})`, not
   `set_extra_http_headers`.

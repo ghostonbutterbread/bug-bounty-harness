@@ -153,7 +153,7 @@ classified; a rotated list teaches nothing.
 | alternate IP encodings | validator string-matches a decimal dotted quad; the resolver accepts other radixes | `http://127.1/`, `http://2130706433/`, `http://0x7f000001/`, `http://017700000001/` |
 | userinfo confusion | validator reads the host as everything after `//`; the fetcher reads it after `@` | `http://allowed.example@127.0.0.1/` |
 | IPv6 forms | validator has no IPv6 branch at all | `http://[::1]/`, `http://[::ffff:127.0.0.1]/` |
-| redirect following | validator checks the first URL; the fetcher follows a 30x to a second one | owned host returning `302` to an internal target |
+| redirect following | validator checks the first URL; the fetcher follows a 30x to a second one | owned host returning `302` to an internal target (none is provisioned and ngrok-style tunnels are denied: `parser-redirect.md`) |
 | DNS rebinding / TOCTOU | validation and fetch resolve independently | controlled name with a short TTL, or A/AAAA split |
 | suffix or prefix allowlist | validator uses `startswith`/`endswith` instead of parsing | `http://allowed.example.attacker.test/`, `http://attacker.test/allowed.example` |
 | scheme handling | the sink is a general URL opener, not an HTTP client | `file://`, `gopher://`, `dict://` where the stack supports them |

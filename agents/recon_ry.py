@@ -38,6 +38,7 @@ DEFAULT_SSH_KEY = Path.home() / ".ssh" / "hoster"
 # remote failed with "bbh: command not found". Safe to leave unquoted: it is a
 # fixed constant, never built from user or program input.
 REMOTE_RECON_PATH = "$HOME/go/bin:$HOME/.local/bin:$HOME/bin:/usr/local/bin:/usr/bin:/bin"
+# Small result lists copied once into the canonical run's parsed/ directory.
 TOP_LEVEL_ARTIFACTS = (
     "alive.txt",
     "urls.txt",
@@ -45,11 +46,18 @@ TOP_LEVEL_ARTIFACTS = (
     "params_raw.txt",
     "params.txt",
     "jsfiles.txt",
-    "secrets.txt",
     "dorks.txt",
     "rate_limit.conf",
 )
-DIR_ARTIFACTS = ("dirs_status", "history", "eyewitness")
+# Flat status-partitioned URL lists; promote_run reads them as the dir queue.
+DIR_ARTIFACTS = ("dirs_status",)
+# Never copied into the canonical run, which lives in synced ~/Shared storage.
+# The manifest records each one's size and its source location instead.
+KEPT_OUT_ARTIFACTS = {
+    "secrets.txt": "secret-bearing; kept out of synced Shared storage",
+    "history": "bulky prior-run snapshots that can hold secrets; read in place",
+    "eyewitness": "bulky screenshots and page captures; read in place",
+}
 AUTH_RESOLVER = Path(__file__).resolve().parents[1] / "skills" / "account-management" / "scripts" / "auth_resolver.py"
 
 
@@ -78,22 +86,42 @@ def copy_if_present(source: Path, destination: Path, copied: list[Path]) -> None
     copied.append(destination)
 
 
-def copy_recon_outputs(source_dir: Path, raw_dir: Path, parsed_dir: Path) -> tuple[list[Path], list[Path]]:
-    raw_files: list[Path] = []
+def kept_out_record(source_dir: Path, name: str, source_location: str) -> dict | None:
+    """Describe a kept-out artifact by size and location, never by content."""
+    path = source_dir / name
+    if not path.exists():
+        return None
+    record: dict = {
+        "name": name,
+        "reason": KEPT_OUT_ARTIFACTS[name],
+        "source": f"{source_location.rstrip('/')}/{name}",
+    }
+    if path.is_dir():
+        files = [item for item in path.rglob("*") if item.is_file()]
+        record["files"] = len(files)
+        record["bytes"] = sum(item.stat().st_size for item in files)
+    else:
+        record["lines"] = line_count(path)
+    return record
+
+
+def copy_recon_outputs(
+    source_dir: Path, parsed_dir: Path, *, source_location: str | None = None
+) -> tuple[list[Path], list[dict]]:
+    """Copy small results into parsed/ once; record secret-bearing or bulky ones."""
     parsed_files: list[Path] = []
-
-    for name in TOP_LEVEL_ARTIFACTS:
-        copy_if_present(source_dir / name, raw_dir / name, raw_files)
+    for name in (*TOP_LEVEL_ARTIFACTS, *DIR_ARTIFACTS):
         copy_if_present(source_dir / name, parsed_dir / name, parsed_files)
+    location = source_location or str(source_dir)
+    kept_out = [
+        record
+        for name in KEPT_OUT_ARTIFACTS
+        if (record := kept_out_record(source_dir, name, location)) is not None
+    ]
+    return parsed_files, kept_out
 
-    for name in DIR_ARTIFACTS:
-        copy_if_present(source_dir / name, raw_dir / name, raw_files)
-        copy_if_present(source_dir / name, parsed_dir / name, parsed_files)
 
-    return raw_files, parsed_files
-
-
-def build_counts(parsed_dir: Path) -> dict[str, int]:
+def build_counts(parsed_dir: Path, *, secrets: int = 0) -> dict[str, int]:
     counts = {
         "raw_records": 0,
         "parsed_records": 0,
@@ -104,12 +132,13 @@ def build_counts(parsed_dir: Path) -> dict[str, int]:
         "params": line_count(parsed_dir / "params.txt"),
         "raw_params": line_count(parsed_dir / "params_raw.txt"),
         "js_files": line_count(parsed_dir / "jsfiles.txt"),
-        "secrets": line_count(parsed_dir / "secrets.txt"),
+        # Counted at the source; secrets.txt itself is never copied here.
+        "secrets": secrets,
         "dorks": line_count(parsed_dir / "dorks.txt"),
     }
     counts["parsed_records"] = sum(
         counts[key]
-        for key in ("alive_urls", "seed_urls", "params", "raw_params", "js_files", "secrets", "dorks")
+        for key in ("alive_urls", "seed_urls", "params", "raw_params", "js_files", "dorks")
     )
     counts["raw_records"] = counts["parsed_records"]
     return counts
@@ -169,7 +198,12 @@ def ingest(args: argparse.Namespace) -> Path:
         run.stderr_path.write_text("", encoding="utf-8")
         (run.raw_dir / "source_path.txt").write_text(source_label + "\n", encoding="utf-8")
 
-        raw_files, parsed_files = copy_recon_outputs(source_dir, run.raw_dir, run.parsed_dir)
+        parsed_files, kept_out = copy_recon_outputs(
+            source_dir, run.parsed_dir, source_location=source_label if temp_remote_dir else None
+        )
+        if temp_remote_dir and args.keep_fetched:
+            for record in kept_out:
+                record["fetched_copy"] = str(temp_remote_dir / record["name"])
         try:
             promotion = promote_run(
                 argparse.Namespace(
@@ -190,11 +224,15 @@ def ingest(args: argparse.Namespace) -> Path:
             "exit_code": 0,
             "source": source_label,
             "mode": "ingest",
-            "raw_files": [str(path) for path in raw_files],
+            "raw_files": [str(run.raw_dir / "source_path.txt")],
             "parsed_files": [str(path) for path in parsed_files],
+            "kept_out_of_shared": kept_out,
             "recon_bus_promotion": promotion,
             "url_index_summary": summarize_url_index(args.program),
-            "counts": build_counts(run.parsed_dir),
+            "counts": build_counts(
+                run.parsed_dir,
+                secrets=next((r.get("lines", 0) for r in kept_out if r["name"] == "secrets.txt"), 0),
+            ),
             "promoted_finding_ids": [],
             "promotion_policy": "No automatic ledger promotion. Recon artifacts are stored for later review.",
         }

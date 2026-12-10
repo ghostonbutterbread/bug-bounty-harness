@@ -73,21 +73,20 @@ For named accounts or colors, resolve auth in this order:
    Tailscale/SSH manual-login handoff. `unknown` also fails closed into that
    handoff; only `proxy-replayable` permits the explicitly recorded approved
    refresh source, while `hybrid` retains the existing safe fallback.
-3. Try the current stored auth seed/session or secret-store reference in the
-   agent lane when the recorded session mode permits it.
+3. Try the stored seed or secret-store reference in the agent lane when the session
+   mode permits; check `auth_seed_usability` first (`references/auth-seed-health.md`).
 4. When no usable seed exists and the program record permits it, automatically
-   refresh only the selected account from Ryushe's proxy. Never reset an
-   existing seed simply because the resolver runs.
+   refresh only the selected account from Ryushe's proxy (offline by default; `--auth-check` verifies the
+   capture with one target request first). Never reset an existing seed simply because the resolver runs.
 5. Use the resolver script instead of hand-rolling host/proxy decisions:
    ```bash
    bbh skills/account-management/scripts/auth_resolver.py resolve \
-     --program {program} \
-     --account blue \
-     --json
+     --program {program} --account blue [--no-auth-check]
    ```
-   The resolver reads the proxy route table to decide whether this runtime can
-   query Ryushe's proxy directly, must use one-shot Hoster SSH, or must fail
-   closed.
+   Output is always JSON. Without `--no-auth-check` it sends one live request to
+   the declared auth-check URL, outside the task MITM. It reads the proxy route
+   table to decide whether this runtime can query Ryushe's proxy directly, must
+   use one-shot Hoster SSH, or must fail closed.
 6. If Ryushe's proxy cannot be reached, has no matching account evidence, or
    cannot refresh the selected account, try that exact account browser profile's
    existing session or browser-native recorded login.
@@ -138,7 +137,8 @@ The structured result lists primary IDOR accounts first with every mapped
 `color_availability` row (`available`, `locked`, or `unavailable`), then eligible
 normal-account fallbacks. Pick an available primary first; if none is available,
 select a listed fallback explicitly, then acquire its profile. The helper never
-auto-switches accounts. When login needs Ryushe, retain the lease as
+auto-switches accounts. Never sign a captured session out (web or mobile app) to
+get a second identity: sign-out can revoke it server-side; use another profile/emulator user. When login needs Ryushe, retain the lease as
 `awaiting-input`, start the exact profile's private `chromium-handoff`, and give
 Ryushe its Tailnet/Tailscale Serve URL plus scoped SSH-loopback fallback. Never
 expose CDP or publish a public route. On terminal completion, release the same
@@ -161,7 +161,7 @@ Observed in Ryushe's Caido traffic:
 Header name: X-PwnFox-Color
 Value format: lowercase color string, for example blue
 Caido presence filter: req.raw.cont:"X-PwnFox-Color"
-Caido color filter template: req.raw.cont:"X-PwnFox-Color" AND req.raw.cont:"{color}"
+Caido color filter template: req.raw.cont:"X-PwnFox-Color: {color}"
 ```
 
 ## Lifecycle migration

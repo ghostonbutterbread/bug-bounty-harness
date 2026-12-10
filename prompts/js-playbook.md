@@ -198,8 +198,12 @@ returns HTML (for example an auth page), keep the browser observation as a
 lead and do not claim the PHP URL was inventoried. Other PHP endpoints in
 the URL list are not fetched via this exception. `--page` is an HTTP page
 fetch, not an interactive browser capture; it may include HTML-discovered
-`script[src]` URLs regardless of suffix. Its HTML reference alone is not
-proof the response served JavaScript; inspect the status, MIME type, and body.
+`script[src]` and `modulepreload`/`preload as=script` URLs regardless of
+suffix. Its HTML reference alone is not proof the response served JavaScript;
+inspect the status, MIME type, and body. It covers initial scripts only
+(manifest `coverage_state.page_mode_limitation`): on Next.js/webpack SPAs the
+lazy and route chunks are not discovered, so feed browser- or proxy-observed
+chunk URLs through `--input`/`--provenance-input`.
 
 The helper writes:
 

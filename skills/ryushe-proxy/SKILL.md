@@ -50,7 +50,7 @@ From Hoster only:
 http://ryushespc:3333/mcp
 ```
 
-If the current agent is not running on Hoster, do not try to reach this endpoint directly. Report that Ryushe-lane proxy access is Hoster-only unless Ryushe approves a tunnel or alternate route.
+If the current agent is not running on Hoster, do not try to reach this endpoint directly. Report that Ryushe-lane proxy access is Hoster-only unless Ryushe approves a tunnel or alternate route. Hoster's own local Caido data (`~/.local/share/caido`, the disabled `caido-global.service`) is **not** Ryushe's proxy; never read or start it as the Ryushe lane, which is only this endpoint.
 
 Current boundary note: the Ghost/OpenClaw host, also referred to as `ghostonbread`, cannot currently connect to `http://ryushespc:3333/mcp`. Agents running there must not attempt direct Ryushe-proxy access; they should use `agent-proxy` for Hoster/agent-lane traffic and ask for a Hoster agent or approved tunnel if Ryushe-lane comparison is needed.
 
@@ -59,7 +59,7 @@ Current boundary note: the Ghost/OpenClaw host, also referred to as `ghostonbrea
 1. Confirm the task explicitly asks for Ryushe-lane traffic review or comparison.
 2. Confirm the agent is running on Hoster by `GHOST_AGENT_RUNTIME=hoster`, hostname, or a trusted runtime note.
 3. Connect to `http://ryushespc:3333/mcp`.
-4. Inspect only the relevant project/history/workflow requested.
+4. Inspect only the relevant project/history/workflow requested. Caido MCP reads only Ryushe's active project (check `get_project_info`); zero rows after a project switch is not "no traffic", so ask Ryushe to switch back.
 5. For approved named-account refresh, update only the locked-down auth seed
    for that account, then close the Ryushe-proxy lookup path.
 6. For active testing, switch to the agent MITM/proxy lane unless the agent is executing locally on Abommie.

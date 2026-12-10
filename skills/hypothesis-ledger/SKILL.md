@@ -75,7 +75,7 @@ or a fallback from `list`, `continuation`, or `lead-followup`.
 Use the selected lane's dispatcher:
 
 ```bash
-bbh agents/hypothesis_ledger.py create <program> \
+bbh agents/hypothesis_ledger.py create <program> --family web_bounty --lane web \
   --agent-id <agent> --run-id <run> \
   --title "Worker may fetch signed export URL under a different auth context" \
   --surface export --url "https://app.example/export" \
@@ -89,7 +89,7 @@ bbh agents/hypothesis_ledger.py heartbeat <program> --agent-id <agent> --run-id 
 bbh agents/hypothesis_ledger.py continuation <program> --agent-id <agent> --run-id <run> --surface export
 bbh agents/hypothesis_ledger.py transition <program> H-... --agent-id <agent> --run-id <run> --status active
 bbh agents/hypothesis_ledger.py list <program> --agent-id <agent> --run-id <run> --url "https://app.example/export" --tag worker
-bbh agents/hypothesis_ledger.py release <program> H-... --agent-id <agent> --run-id <run>
+bbh agents/hypothesis_ledger.py release <program> H-... --agent-id <agent> --run-id <run>  # created without --lead-id? first: link-lead <program> H-... --lead-id "<lead>" (same ids)
 bbh agents/hypothesis_ledger.py lead-followup <program> --agent-id <agent> --run-id <run> --lead-id "<MapStore-relative-public-lead-path-or-legacy-absolute-path>"
 bbh agents/hypothesis_ledger.py peer-surface-review <program> --agent-id <agent> --run-id <run> \
   --surface export --url "https://app.example/export" \
@@ -106,7 +106,7 @@ bbh agents/hypothesis_ledger.py complete <program> H-... --agent-id <agent> --ru
 
 First inspect `bbh agents/hypothesis_ledger.py --help`; do not invent a
 command surface. Offline exercises must use the real CLI and a task-scoped
-`--root` placed **before** the command, for example:
+`--root` (before or after the command, like `--family`/`--lane`), for example:
 
 ```bash
 bbh agents/hypothesis_ledger.py --root /tmp/hypothesis-tabletop create <program> ...

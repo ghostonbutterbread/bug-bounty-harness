@@ -7,6 +7,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "skills" / "chromium-test" / "scripts" / "browser_profile_lease.py"
@@ -652,3 +654,69 @@ def test_recorded_shared_profile_is_never_relocated_or_leased(monkeypatch, tmp_p
     assert result['status'] == 'profile-unavailable'
     with module.connect(state / 'browser_profile_leases.sqlite') as conn:
         assert conn.execute('SELECT profile_dir FROM browser_profile_leases').fetchone()[0] == recorded
+
+
+def test_unavailable_account_reports_the_gate_that_actually_blocks_it(monkeypatch, tmp_path):
+    module = load_module()
+    shared = tmp_path / "shared"
+    state = tmp_path / "state"
+    write_inventory(shared)
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(shared))
+    inventory_path = shared / "demo" / "credentials" / "account_inventory.json"
+    inventory = json.loads(inventory_path.read_text())
+    inventory["accounts"] += [
+        {"alias": "teal-new", "pwnfox_color": "teal", "lifecycle": "unknown", "browser_lease_enabled": True},
+        {"alias": "plum-unset", "pwnfox_color": "plum", "lifecycle": "active"},
+    ]
+    inventory_path.write_text(json.dumps(inventory))
+
+    new_status = module.cmd_status(args(module, state, "status", account="teal"))
+    new_acquire = module.cmd_acquire(
+        args(module, state, "acquire", account="teal", agent_id="agent-a", run_id="run-a", purpose="signup"))
+    unset = module.cmd_acquire(
+        args(module, state, "acquire", account="plum", agent_id="agent-a", run_id="run-a", purpose="signup"))
+    lease = module.cmd_acquire(
+        args(module, state, "acquire", account="pink", agent_id="agent-a", run_id="run-a", purpose="idor"))
+    module.cmd_release(args(module, state, "release", lease_id=lease["lease"]["lease_id"], agent_id="agent-a",
+                            disposition="completed", profile_health="needs-cleanup"))
+    unhealthy = module.cmd_status(args(module, state, "status", account="pink"))
+
+    for result in (new_status, new_acquire):
+        assert result["status"] == "account-unavailable"
+        assert result["reason"] == "lifecycle-unknown"
+        assert "--task-owned" in result["next"] and "health clearance" not in result["next"]
+    assert unset["reason"] == "browser-lease-unset"
+    assert "--browser-lease-enabled yes" in unset["next"]
+    assert unhealthy["reason"] == "last-release-needs-cleanup"
+    assert "--recover-profile" in unhealthy["next"]
+
+
+@pytest.mark.parametrize("record,reason", [
+    ({"lifecycle": "suspended", "browser_lease_enabled": True}, "lifecycle-not-leasable"),
+    ({"lifecycle": "deleted", "browser_lease_enabled": True}, "lifecycle-not-leasable"),
+    ({"lifecycle": "inactive"}, "lifecycle-not-leasable"),
+    ({"lifecycle": "active", "browser_lease_enabled": False}, "browser-lease-disabled"),
+    ({"lifecycle": "unknown", "browser_lease_enabled": False}, "browser-lease-disabled"),
+])
+def test_recorded_owner_decisions_are_never_offered_as_self_service(monkeypatch, tmp_path, record, reason):
+    module = load_module()
+    shared = tmp_path / "shared"
+    state = tmp_path / "state"
+    write_inventory(shared)
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(shared))
+    inventory_path = shared / "demo" / "credentials" / "account_inventory.json"
+    inventory = json.loads(inventory_path.read_text())
+    inventory["accounts"].append({"alias": "rust-closed", "pwnfox_color": "rust", **record})
+    inventory_path.write_text(json.dumps(inventory))
+
+    status = module.cmd_status(args(module, state, "status", account="rust"))
+    acquire = module.cmd_acquire(
+        args(module, state, "acquire", account="rust", agent_id="agent-a", run_id="run-a", purpose="check"))
+
+    for result in (status, acquire):
+        assert result["status"] == "account-unavailable"
+        assert result["reason"] == reason
+        assert "deliberately not leasable" in result["next"]
+        assert "do not change its inventory record" in result["next"]
+        assert "--lifecycle active" not in result["next"]
+        assert "--browser-lease-enabled yes" not in result["next"]

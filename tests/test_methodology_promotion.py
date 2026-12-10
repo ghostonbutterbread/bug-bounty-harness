@@ -43,8 +43,10 @@ class MethodologyPromotionTest(unittest.TestCase):
         playbook = body("prompts/bounty-tools-playbook.md")
         xss = body("skills/xss/references/tool-assisted-discovery.md")
         self.assertIn("Long-running startup qualification", skill)
-        self.assertIn("does **not** implement a mid-run progress", skill)
+        self.assertIn("tool-run --first-output-timeout", skill)
+        self.assertIn("suspect-empty", skill)
         self.assertIn("`tool-run` is synchronous", playbook)
+        self.assertIn("--first-output-timeout", playbook)
         self.assertIn("A source and sink mentioned in the\nsame static bundle are not a proven data-flow edge", xss)
         self.assertFalse((SKILLS / "scanner-startup-validation").exists())
 

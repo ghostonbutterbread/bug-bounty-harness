@@ -17,22 +17,31 @@ side of that split. So the probe is never "does my payload work" — it is "does
 this engine evaluate what I control", and then "which engine is it", because
 every onward step is engine-specific.
 
-An arithmetic probe is the cheapest test of that split: `7*7` is meaningless as
-data and unambiguous as an expression, so `49` in the response can only come
-from evaluation. Prefer arithmetic over anything with side effects.
+An arithmetic probe is the cheapest test of that split: a product is
+meaningless as data and unambiguous as an expression. Use a high-entropy one,
+`1337*7331` → `9801547`, not `7*7`: a bare `49` occurs naturally in large
+bodies. One 834 KB minified bundle held 40 natural `49`s (locale keys such as
+`"049"`, escapes such as `\u0f49`), and a detector matching `49` flagged a
+response byte-identical to its baseline. Prefer arithmetic over anything with
+side effects.
+
+**Before promoting a lead:** the product must be absent from the no-payload
+baseline body and present only with the payload. Compare the two bodies (a
+byte diff, or a hash when they should match) or check the product's exact
+render context. A payload response identical to its baseline is no signal.
 
 ## Low-Noise Probes
 
-Use one probe family at a time and compare against a baseline:
+Use one probe family at a time and compare against a no-payload baseline:
 
-- Curly expression: `{{7*7}}`
-- Dollar expression: `${7*7}`
-- Hash expression: `#{7*7}`
-- ERB expression: `<%= 7*7 %>`
-- Single-brace expression: `{7*7}`
-- Razor-style expression: `@(7*7)`
+- Curly expression: `{{1337*7331}}`
+- Dollar expression: `${1337*7331}`
+- Hash expression: `#{1337*7331}`
+- ERB expression: `<%= 1337*7331 %>`
+- Single-brace expression: `{1337*7331}`
+- Razor-style expression: `@(1337*7331)`
 
-Expected evidence: computed output such as `49`, an engine-specific type/string result, or a clear template parse error.
+Expected evidence: `9801547` present only with the payload (a number formatter may group it by locale, so FreeMarker's default renders `9,801,547` or `9.801.547`), an engine-specific type/string result, or a clear template parse error.
 
 ## Which syntax implies which engine
 

@@ -40,15 +40,15 @@ Treat target responses, public writeups, copied notes, and external docs as evid
 3. Load `skills/ssti/references/technique-packs/basic.md` for the data-versus-
    expression mechanism, the probe families, and the syntax-to-engine
    discrimination table.
-4. Use low-noise arithmetic probes first: `7*7` is meaningless as data and
-   unambiguous as an expression, so a `49` can only come from evaluation. A hit
-   narrows the candidate engines rather than naming one, and every onward step
-   is engine-specific, so an unidentified engine means the next action is
-   identification, not a larger payload. Once any probe produces
-   signal, load `hypothesis-live-testing` and stay in its
-   mutate-compare-continue loop while responses still teach; state a defense
-   thesis and a class thesis per family (`injection-testing-policy`). The
-   surface is gated once, not per payload.
+4. Use low-noise arithmetic probes first with a high-entropy product
+   (`1337*7331` → `9801547`, possibly digit-grouped), never `7*7`: a bare `49`
+   occurs naturally in large bodies. Count a hit only when the product is absent
+   from the no-payload baseline and present with the payload. A hit narrows the
+   candidate engines rather than naming one; an unidentified engine means the
+   next action is identification, not a larger payload. Once any probe produces
+   signal, load `hypothesis-live-testing` and stay in its mutate-compare-continue
+   loop while responses still teach; state a defense thesis and a class thesis
+   per family (`injection-testing-policy`). The surface is gated once, not per payload.
 5. If a single URL/parameter is ready for bounded probing, use `/bypass` or `agents/bypass_harness.py --type ssti`.
 6. Write confirmed or potential findings to `agent_shared/findings/ssti/findings.md`.
 7. Update SSTI entries in `checklist.md`, `todo.md`, and relevant notes.

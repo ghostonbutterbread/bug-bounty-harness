@@ -1031,3 +1031,16 @@ so while they are red they cannot report a real regression in either -- any
 branch that touches a skill gets the same four failures and has no baseline to
 compare against. Deliberately not fixed alongside an unrelated change; each
 needs its own look at whether the skill grew or the expected route moved.
+
+## `test_run_timeline` pins the xss class-skill count, so every class-table addition breaks it
+
+**Location:** `tests/test_run_timeline.py::test_lane_and_situational_skills_count_as_the_class_technique`.
+
+**Evidence:** on beta `1cc505cd` it fails with `assert '+5 more' in '... +6 more ...'`;
+the xss class in `agents/class-skills.json` already lists one more lane/situational
+skill than the test expects. Adding `trust-map` (branch `feat/xss-impact-first`)
+moves the rendered text to `+7 more`.
+
+**Impact:** a permanently red test that says nothing about the timeline renderer.
+Fix by computing the expected overflow count from `class-skills.json` instead of
+hardcoding it. Do not bundle into a skill change.

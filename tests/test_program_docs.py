@@ -90,3 +90,26 @@ def test_search_uses_concrete_terms_and_skips_readme(tmp_path: Path, capsys: pyt
 def test_topic_rejects_traversal(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         main(args(tmp_path, "write", "--topic", "../escape", "--title", "No", "--body", "No.", "--tag", "sdk"))
+
+
+def test_write_accepts_tags_alias_like_map_store(tmp_path: Path) -> None:
+    # map_store.py write takes --tags; copying that flag failed with "--tag is required".
+    assert main(args(tmp_path, "write", "--topic", "sdk/alias", "--title", "Alias", "--body", "Observed.",
+                     "--tags", "sdk,api", "--tag", "export")) == 0
+    content = (tmp_path / "web_bounty" / "poster" / "web" / "docs" / "sdk" / "alias.md").read_text(encoding="utf-8")
+    assert "  - sdk\n  - api\n  - export\n" in content
+
+
+def test_docs_skill_names_the_supported_extension_path() -> None:
+    from agents.skill_text import norm
+
+    skills = Path(__file__).resolve().parents[1] / "skills" / "docs"
+    text = norm((skills / "SKILL.md").read_text(encoding="utf-8"))
+    assert "Never hand-edit a topic; to extend or correct one, follow references/extending-a-topic.md" in text
+    ref = norm((skills / "references" / "extending-a-topic.md").read_text(encoding="utf-8"))
+    assert "front-matter lists are canonical" in ref
+    assert "A flag you leave out is dropped" in ref
+    # every front-matter field and body list the writer renders must be in the recipe
+    for flag in ("--title", "--status", "--tag", "--alias", "--surface", "--technology", "--source",
+                 "--mapstore-ref", "--recognition", "--question", "--overwrite", "--body-file"):
+        assert flag in ref, flag

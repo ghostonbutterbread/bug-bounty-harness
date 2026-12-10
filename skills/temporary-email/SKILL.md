@@ -16,31 +16,21 @@ Temporary inboxes and target accounts must carry an explicit destructible status
 
 ## Commands
 
-Create a mailbox:
+`agent-email` (npm `@zaddy6/agentemail`) is not on agent PATH. Run it through
+the BBH wrapper, which finds it or prints the install and direct Mail.tm API
+fallback:
 
 ```bash
-agent-email create
+bbh skills/temporary-email/scripts/agent_email.py create
+bbh skills/temporary-email/scripts/agent_email.py read <email|active> --limit 10
+bbh skills/temporary-email/scripts/agent_email.py read <email|active> --wait 60 --interval 3
+bbh skills/temporary-email/scripts/agent_email.py show <email|active> <messageId>
+bbh skills/temporary-email/scripts/agent_email.py accounts list
 ```
 
-Read latest messages:
-
-```bash
-agent-email read <email|alias> --limit 10
-agent-email read <email|alias> --wait 60 --interval 3
-```
-
-Show one message:
-
-```bash
-agent-email show <email|alias> <messageId>
-```
-
-List known temporary inboxes:
-
-```bash
-agent-email accounts list
-agent-email config path
-```
+Use the wrapper's `show` (a read-only GET with 429 backoff): raw
+`agent-email show` fails with HTTP 415 on unseen mail because it marks the
+message seen with a content type Mail.tm rejects.
 
 ## Rules
 
@@ -74,3 +64,5 @@ If destructible status is missing, treat the account as `destructible: no`.
 ## Stop Conditions
 
 Stop and ask Ryushe if the target blocks the generated temporary email domain, requires phone/KYC, payment, SSO, a pre-approved account, explicitly bans disposable email, or the requested test needs a destructible account but none is marked `destructible: yes`.
+
+Scripts: [`scripts/README.md`](scripts/README.md).

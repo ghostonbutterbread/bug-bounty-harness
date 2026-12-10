@@ -65,7 +65,7 @@ Stop immediately if paid entitlement appears without confirmed payment authoriza
 
 ## Evidence
 
-Write notes under `$HARNESS_SHARED_BASE/{program}/ghost/payment-testing/`.
+Record deliberate tests in the lane's Attempts stream (`attempt-recording-policy`), reusable behavior in `/map-store`, the handoff in `/bounty-notes`, and findings through `/ledger`.
 
 Record:
 - owned account/resource aliases and destructible status

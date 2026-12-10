@@ -115,7 +115,7 @@ layer, or channel instead:
 - **Class (triage only):** e.g. stack trace, database error, parser differential, or upstream error; route to the relevant specialist rather than inventing a store tag.
 - **Layer (`--layer`):** `application`, `client`, `dependency`, `edge`, `server`, `unknown`, `workflow`.
 - **Channel (`--channel`):** `async-job`, `browser-console`, `http`, `network`, `proxy`, `unknown`.
-  gRPC-web over HTTP uses the HTTP channel, not a gRPC-specific channel.
+  gRPC-web over HTTP uses the HTTP channel, not a gRPC-specific channel. Its status is normally in the body's trailer frame, not a header; read it as `references/error-behavior-signals.md` describes before classifying.
 
 High-signal errors are priority routing: relevant specialist skill or Finding Capture. Medium-signal errors inform understanding and may combine into findings. Low-signal errors record boundaries for dedupe but don't drive continuation.
 

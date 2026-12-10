@@ -336,7 +336,7 @@ when a named mapping question remains after that output is available.
    pointers, and a safe next mapping/validation action. Archive-only evidence is
    a lead, never proof that the current application remains vulnerable.
 
-Use the Wayback API budget from `TOOLS.md` (currently 5 req/s) or the lower
+Use the Wayback API budget from `TOOLS.md` (one request at a time, ~1 per 5 s) or the lower
 program/provider limit, with backoff. A snapshot lane is complete only when its
 selected cohort and comparison criteria are recorded; an unbounded archive dump
 is not reconnaissance quality.

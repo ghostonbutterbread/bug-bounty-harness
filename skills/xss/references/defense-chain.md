@@ -59,7 +59,9 @@ bypass candidate guarantees XSS.
 
 Keep working on a warm/hot path while a non-equivalent mechanism, representation,
 producer, or owned consumer can distinguish the next hypothesis under inherited
-scope, rate, ownership, and harm rules. There is no universal payload count or
+scope, rate, ownership, and harm rules. How much depth a layer earns depends on
+the path's tier and dry run in `references/xss-value.md`: a bypass on a chain
+with no delivery or payoff is recorded as a gadget, not run as a campaign. There is no universal payload count or
 fixed time cap; also do not confuse effort with progress. When repeated probes
 produce the same observation, update the layer model, consult focused research,
 or test another causal transition rather than endlessly varying syntax.

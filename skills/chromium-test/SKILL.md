@@ -159,8 +159,8 @@ rejection pattern, when program rules and rate limits allow continued work:
 3. **Verify in-page before retrying a blocked flow.** Require `webgl: true` and a
    present renderer string before retrying the blocked flow (a truthful
    `llvmpipe` software renderer is acceptable; it is what KasmVNC GLX
-   provides). If the surface still rejects after WebGL is real, stop
-   this GPU escalation and record the outcome. For CAPTCHA recovery follow
+   provides). If it still rejects, stop this GPU escalation and record it; see
+   `references/bot-signals.md`. For CAPTCHA recovery follow
    `captcha-policy`; otherwise hand the interactive flow to Ryushe via the
    eligible KasmVNC handoff instead of moving toward evasion.
 4. **Environment repair only.** This exposes the GPU/WebGL capability the
@@ -531,8 +531,8 @@ Reuse probes the live external endpoint and compares imported CA fingerprints,
 not merely the recorded CA path. If a
 later task replaced the NSS nickname with its different CA, finishing the older
 task skips that nickname without deleting later trust. Use
-`--proxy external --proxy-server <listener> [--mitm-ca-cert <CA>]` only for explicitly managed
-external routing; use `--proxy none` for explicit direct traffic (Chromium
+`--proxy external --proxy-server <listener> --mitm-ca-cert <its CA>` for managed
+external routing (`listener_ca`); `--proxy none` for direct traffic (Chromium
 receives `--no-proxy-server`). Neither mode consumes a task listener. A running
 browser cannot be hot-rerouted. No shared Caido/default proxy fallback is
 permitted for a failed task listener. Verify browser-origin HTTPS flow capture
@@ -652,7 +652,7 @@ path is not yet known; do not use a different path to bypass a named lease.
 - Historical manager-row repair (offline plan, terminal-history apply gated):
   `skills/chromium-test/scripts/browser_manager_row_repair.py`; see
   [`scripts/README.md`](scripts/README.md#historical-manager-row-repair-offline-first).
-- Notes/evidence: `$HARNESS_SHARED_BASE/{program}/ghost/chromium-test/`
+- Notes/evidence: `/bounty-notes` and `/map-store` for the resolved lane; browser and auth state stay node-local
 
 ## Workflow
 
@@ -661,14 +661,14 @@ path is not yet known; do not use a different path to bypass a named lease.
    Stop on FAIL. For every bug-bounty browser engagement, request the browser through
    the provisioner. If it requires a durable named account profile (for example a
    color used across a multi-agent owned-account test), first run
-   `browser_profile_lease.py status <program> --account <color> --auth-domain <auth-host>`, then acquire
-   that **exact** account and auth domain if available. Omit `--auth-domain`
+   `browser_profile_lease.py status <program> --account <color> --auth-domain <auth-host>`, then request
+   that **exact** account and domain from the provisioner. Omit `--auth-domain`
    only when the inventory's `auth_host_filter` is the intended auth surface.
    A lock is scoped to the resolved auth domain and exact account, so unrelated
    domains may use their own persistent profile for the same color. A locked
    response may show safe, explicitly available alternatives but never
    authorizes automatic account substitution. Run the helper on the browser
-   profile host. Use the persistent account profile after acquisition. For a
+   profile host. The provisioner acquires; a manual `acquire` blocks it. For a
    separate run-scoped profile without a program/account selector, request
    `--task-owned` with `--agent-id`, `--run-id`, and `--purpose`; the provisioner
    has no `--ephemeral-profile` option. A lease remains locked
@@ -721,15 +721,15 @@ path is not yet known; do not use a different path to bypass a named lease.
    `already-running`, get the control URL with `control-url --lease-id <id> --agent-id <agent> --run-id <run>` (owner-only secret; never log it) and use the returned
    `task_proxy` metadata. The provisioner starts the task MITM and passes its
    exact proxy URL and CA to the launcher before Chrome starts.
-2. Use the owner-recorded browser control path to connect browser automation or
-   manual debugging; do not disclose or borrow another agent's CDP endpoint.
+2. Use the owner-recorded control path; never disclose or borrow another agent's
+   CDP endpoint. Client patterns: `references/cdp-clients.md`.
 3. For CAPTCHA, follow `captcha-policy` before any revisit; active review or
    another stop forbids target interaction. For other challenge/fingerprint/
    browser-only escalation, revisit the blocked URL only when applicable rules
    permit. Confirm whether the app layer, JS, route params, and proxy-observed
    requests are now visible.
 4. Perform only the requested scoped action in that browser profile.
-5. Observe this run's restricted task flow file while driving. For direct
+5. Observe the task flow with `raw_history_search.py`, never grep. For direct
    replay, use the returned `task_proxy.proxy_server` and trust its
    `task_proxy.ca_cert` as the origin CA. After `task-proxy-finish` indexes the
    capture, query sanitized request metadata or export a local replay packet:

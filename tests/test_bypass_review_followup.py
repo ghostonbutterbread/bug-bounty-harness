@@ -26,7 +26,7 @@ def test_ssti_original_query_is_not_copied_to_result_or_reports(monkeypatch, tmp
     monkeypatch.setattr(harness, 'BypassOrchestrator', lambda **kw: scan)
     async def request(self, method, url, **kwargs):
         sent.append(url)
-        return httpx.Response(200, text='49 ' + body, request=httpx.Request(method, url))
+        return httpx.Response(200, text='9801547 ' + body, request=httpx.Request(method, url))
     monkeypatch.setattr(httpx.AsyncClient, 'request', request)
     hits, misses = asyncio.run(harness.run_and_report(target, 'ssti', output_dir=str(tmp_path)))
     captured = capsys.readouterr()
@@ -35,7 +35,7 @@ def test_ssti_original_query_is_not_copied_to_result_or_reports(monkeypatch, tmp
     assert marker not in output
     assert body not in output
     assert sent and all(marker in url for url in sent)
-    assert any(r.payload == 'q={{7*7}}' for r in hits)
+    assert any(r.payload == 'q={{1337*7331}}' for r in hits)
 
 
 def test_dispatched_compatibility_field_is_null_when_transport_unknown(tmp_path):
@@ -140,3 +140,74 @@ def test_waf_retry_failure_returns_original_and_counts_attempt(monkeypatch, tmp_
     assert waf.stats['total_requests'] == 1
     assert waf.stats['bypass_fail'] == 1
     assert json.loads((tmp_path / 'summary.json').read_text())['total_requests'] == 1
+
+
+def test_ssti_arithmetic_probe_ignores_a_bare_short_product():
+    """A large bundle naturally contains '49'; only the high-entropy product counts."""
+    from agents.bypass_types.ssti import SSTIBypass
+
+    class Limiter:
+        @asynccontextmanager
+        async def http(self):
+            yield
+        def adapt_to_response(self, response):
+            pass
+
+    class Client:
+        def __init__(self, text):
+            self.text = text
+        async def get(self, url):
+            return httpx.Response(200, text=self.text, request=httpx.Request('GET', url))
+
+    noisy = 'var a={"049":"Split"};var b="\\u0f49";x=49;' * 50
+    target = 'https://app.example.test/p?q=1'
+    misses = asyncio.run(SSTIBypass().scan(target, Client(noisy), asyncio.Semaphore(2), Limiter()))
+    assert misses and not any(r.success for r in misses)
+    assert asyncio.run(SSTIBypass().detect(target, Client(noisy), Limiter())) is False
+    hits = asyncio.run(SSTIBypass().scan(target, Client(noisy + ' 9801547 '), asyncio.Semaphore(2), Limiter()))
+    assert {r.payload for r in hits if r.success} >= {'q={{1337*7331}}', 'q=${1337*7331}'}
+
+
+def test_ssti_guidance_uses_a_high_entropy_product_and_baseline_absence():
+    from pathlib import Path
+    from agents.skill_text import norm
+
+    root = Path(__file__).resolve().parents[1] / "skills" / "ssti"
+    skill = norm((root / "SKILL.md").read_text(encoding="utf-8"))
+    pack = norm((root / "references" / "technique-packs" / "basic.md").read_text(encoding="utf-8"))
+    for path in (root / "SKILL.md", root / "references" / "technique-packs" / "basic.md"):
+        raw = path.read_text(encoding="utf-8")  # raw: norm() strips the '*' in the product
+        assert "`1337*7331`" in raw and "`9801547`" in raw
+        assert "can only come from evaluation" not in norm(raw)
+    assert "absent from the no-payload baseline" in skill
+    assert "absent from the no-payload baseline body and present only with the payload" in pack
+    assert "9,801,547" in pack
+    playbook = (root.parents[1] / "prompts" / "ssti-playbook.md").read_text(encoding="utf-8")
+    assert "`{{1337*7331}}`" in playbook and "`{{7*7}}`" not in playbook
+    assert "9,801,547" in playbook and "absent from the no-payload baseline" in playbook
+
+
+def test_ssti_probe_accepts_locale_grouped_products():
+    """FreeMarker's default number_format renders ${1337*7331} with digit grouping."""
+    import re
+    from agents.bypass_types.ssti import _PRODUCT, SSTIBypass
+
+    for rendered in ('9801547', '9,801,547', '9.801.547', '9 801 547', '9 801 547',
+                     "9'801'547", '9\u2019801\u2019547', '9 801 547'):
+        assert re.search(_PRODUCT, f'<p>{rendered}</p>'), rendered
+    for noise in ('19801547', '98015470', '49', '9-801-547'):
+        assert not re.search(_PRODUCT, f'<p>{noise}</p>'), noise
+
+    class Limiter:
+        @asynccontextmanager
+        async def http(self):
+            yield
+        def adapt_to_response(self, response):
+            pass
+
+    class Client:
+        async def get(self, url):
+            return httpx.Response(200, text='Total: 9,801,547', request=httpx.Request('GET', url))
+
+    results = asyncio.run(SSTIBypass().scan('https://app.example.test/p?q=1', Client(), asyncio.Semaphore(2), Limiter()))
+    assert 'q=${1337*7331}' in {r.payload for r in results if r.success}

@@ -128,3 +128,69 @@ def test_host_burst_stays_narrower_than_the_global_burst() -> None:
     """An opening burst of the full global size can trip a per-second limit."""
     limiter = RateLimiter(requests_per_second=15, burst=30)
     assert limiter._host_bucket("target.example")._capacity == 15
+
+
+def test_wayback_preset_is_one_request_per_five_seconds():
+    from agents.rate_limiter import create_api_limiter
+
+    for name in ("wayback", "web.archive.org"):
+        limiter = create_api_limiter(name)
+        assert limiter.current_rate() <= 0.2
+        assert limiter._burst == 1
+
+
+def _fake_pacer(tmp_path, stamp_text=None, now=1000.0):
+    from agents.rate_limiter import SharedPacer
+
+    slept = []
+    pacer = SharedPacer("demo/api.example.test", state_dir=tmp_path, clock=lambda: now, sleep=slept.append)
+    if stamp_text is not None:
+        pacer.state_path.write_text(stamp_text)
+    return pacer, slept
+
+
+def test_shared_pacer_first_use_does_not_wait(tmp_path):
+    pacer, slept = _fake_pacer(tmp_path)
+    assert pacer.wait(2.0) == 0.0 and slept == []
+    assert float(pacer.state_path.read_text()) == 1000.0
+
+
+def test_shared_pacer_waits_out_the_remaining_gap(tmp_path):
+    pacer, slept = _fake_pacer(tmp_path, "999.5\n")
+    assert pacer.wait(2.0) == 1.5 and slept == [1.5]
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("stamp", ["garbage", "", "nan", "inf", "99999999999"])
+def test_shared_pacer_garbled_or_future_stamp_means_full_wait(tmp_path, stamp):
+    pacer, slept = _fake_pacer(tmp_path, stamp)
+    assert pacer.wait(2.0) == 2.0 and slept == [2.0]
+
+
+def test_shared_pacer_paces_separate_processes(tmp_path):
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parent / "rate_limiter.py"
+    cmd = [sys.executable, str(script), "pace", "--key", "demo/host", "--interval", "0.4", "--state-dir", str(tmp_path)]
+    start = time.monotonic()
+    procs = [subprocess.Popen(cmd) for _ in range(3)]
+    assert [p.wait(timeout=30) for p in procs] == [0, 0, 0]
+    # The first slot is free; the other two each wait a full interval.
+    assert time.monotonic() - start >= 0.8
+
+
+def test_rate_limiter_shared_key_paces_across_instances(tmp_path):
+    import time
+
+    a = RateLimiter(requests_per_second=10, burst=20, shared_key="demo/x", shared_state_dir=tmp_path)
+    b = RateLimiter(requests_per_second=10, burst=20, shared_key="demo/x", shared_state_dir=tmp_path)
+    start = time.monotonic()
+    for limiter in (a, b, a, b):
+        limiter.wait()
+    # Each instance alone would burst all four; together they share 10 rps.
+    assert time.monotonic() - start >= 0.3

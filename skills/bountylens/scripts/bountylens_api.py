@@ -16,6 +16,9 @@ from typing import Any
 
 DEFAULT_BASE_URL = "https://bountylens.com"
 USER_AGENT = "bountylens-skill/1.0"
+# Cheap authenticated read used by --check to prove the key works.
+CHECK_PATH = "/stats"
+AUTH_FAILED_EXIT = 2
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
@@ -87,15 +90,11 @@ def build_url(base_url: str, path: str, query: list[str]) -> str:
     return f"{url}?{qs}" if qs else url
 
 
-def request(args: argparse.Namespace) -> int:
-    api_key, base_url = load_config(Path(args.env_file).expanduser())
-    url = build_url(base_url, args.path, args.query)
-    body = load_body(args.data_json, args.data_file)
-
-    req = urllib.request.Request(
+def build_request(api_key: str, url: str, method: str, body: bytes | None = None) -> urllib.request.Request:
+    return urllib.request.Request(
         url,
         data=body,
-        method=args.method,
+        method=method,
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -105,6 +104,42 @@ def request(args: argparse.Namespace) -> int:
             "User-Agent": USER_AGENT,
         },
     )
+
+
+def check(env_file: Path, timeout: float) -> int:
+    """Load config, then prove the key with one authenticated read."""
+    api_key, base_url = load_config(env_file)
+    print(f"BountyLens config loaded: base_url={base_url}")
+    req = build_request(api_key, build_url(base_url, CHECK_PATH, []), "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            print(
+                f"BountyLens auth FAILED (HTTP {exc.code} on GET {CHECK_PATH}). Stop using BountyLens; "
+                "continue scope work with /pullscope, and record a blocker asking the operator to "
+                f"rotate BOUNTYLENS_API_KEY in {env_file} (also read by bountylens-mcp).",
+                file=sys.stderr,
+            )
+            return AUTH_FAILED_EXIT
+        print(f"BountyLens auth not verified: HTTP {exc.code} on GET {CHECK_PATH}", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError) as exc:
+        print(f"BountyLens auth not verified: {exc}", file=sys.stderr)
+        return 1
+    if 200 <= status < 300:
+        print(f"BountyLens auth OK (GET {CHECK_PATH} {status})")
+        return 0
+    print(f"BountyLens auth not verified: HTTP {status} on GET {CHECK_PATH}", file=sys.stderr)
+    return 1
+
+
+def request(args: argparse.Namespace) -> int:
+    api_key, base_url = load_config(Path(args.env_file).expanduser())
+    url = build_url(base_url, args.path, args.query)
+    body = load_body(args.data_json, args.data_file)
+    req = build_request(api_key, url, args.method, body)
 
     try:
         with urllib.request.urlopen(req, timeout=args.timeout) as response:
@@ -128,7 +163,7 @@ def request(args: argparse.Namespace) -> int:
     return 0 if 200 <= status < 300 else 1
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Call the BountyLens API without exposing secrets.")
     parser.add_argument("method", nargs="?", choices=["GET", "POST", "PUT", "DELETE", "PATCH"])
     parser.add_argument("path", nargs="?")
@@ -138,13 +173,15 @@ def main() -> int:
     parser.add_argument("--data-file", help="Path to a JSON request body")
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument("--raw", action="store_true", help="Print raw response instead of formatted JSON")
-    parser.add_argument("--check", action="store_true", help="Verify config can be loaded without printing secrets")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help=f"Load config and verify the key with one authenticated GET {CHECK_PATH}; exit {AUTH_FAILED_EXIT} on 401/403",
+    )
+    args = parser.parse_args(argv)
 
     if args.check:
-        _api_key, base_url = load_config(Path(args.env_file).expanduser())
-        print(f"BountyLens config OK: base_url={base_url}")
-        return 0
+        return check(Path(args.env_file).expanduser(), args.timeout)
 
     if not args.method or not args.path:
         parser.error("method and path are required unless --check is used")

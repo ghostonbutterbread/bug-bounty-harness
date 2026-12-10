@@ -68,7 +68,7 @@ For Caido proxy history review, use:
 
 ```text
 Presence: req.raw.cont:"X-PwnFox-Color"
-Color:    req.raw.cont:"X-PwnFox-Color" AND req.raw.cont:"<color>"
+Color:    req.raw.cont:"X-PwnFox-Color: <color>"
 ```
 
 This exact spelling was observed in Ryushe's Caido traffic with lowercase color

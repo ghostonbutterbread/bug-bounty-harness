@@ -62,6 +62,17 @@ and whether method/body/cookies/auth survive. A redirect matters only when the
 server followed it. Determine whether filtering occurs on the initial URL, every
 hop, or final destination.
 
+**Owned redirector.** Testing redirect following needs a public endpoint you own
+that answers `302` to a destination you choose. As of 2026-12 no approved owned
+redirector is provisioned for agents. A public OAST host records callbacks but
+does not serve a 302 of your choosing, and an agent-started external ingress
+tunnel (ngrok or similar) is denied by the agent permission layer, so do not
+start one. Use an in-scope open redirect on the target itself if one is already
+evidenced (record it as its own hop and question), or record redirect following
+as `blocked` through `/blockers` (`--blocker-type environment`, unblock
+condition: Ryushe provides an approved owned redirector) and keep testing the
+other families.
+
 ## Evidence and stop rule
 
 Keep a public controlled baseline, rejected direct internal baseline, and a

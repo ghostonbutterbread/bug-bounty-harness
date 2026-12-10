@@ -47,8 +47,10 @@ Use the installed `bbh` launcher with the resolved program/family/lane.
 not a reason to load the findings `/ledger` skill.
 
 1. **Discover** a mapped path with a stable semantic key, source reference and
-   mapper run ID. Add a class only when it is a relevant question. Supply an
-   input key and consumer when known, so sibling paths are not collapsed.
+   mapper run ID. Add a class only when it is a relevant question (repeat
+   `--class-name` per class). Supply an input key and consumer when known, so
+   sibling paths are not collapsed. Brief the host first and reuse an existing
+   tuple for the same question; discover's `near_matches` names likely respellings.
 
    ```bash
    bbh agents/coverage.py discover --program {program} --family web_bounty \
@@ -91,16 +93,21 @@ not a reason to load the findings `/ledger` skill.
    A previously seen older unversioned mapper run cannot replace the current run.
 
 2. **Brief** after observing/selecting a current path, not as a broad historical
-   opening move. Filter by class/host, and follow `next_offset` to enumerate
-   additional pages (each `--limit` is 1–200).
+   opening move. Filter by class/host, or `--surface-id S-...` for one surface's
+   identity, current `fingerprint` and class rows; follow `next_offset` for more
+   pages (`--limit` 1–200). `--family`/`--lane` are required; `ledger_exists: false`
+   means that lane has no store (check the selectors), not that nothing was mapped.
 
    ```bash
    bbh agents/coverage.py brief --program {program} --family web_bounty \
      --lane web --class-name xss --host api.example
    ```
 
-3. **Assess** only after a deliberate review. Use the returned surface ID and
-   fingerprint **actually reviewed**, plus opaque non-secret Attempt/MapStore
+3. **Assess** only after a deliberate review. Pass the surface ID, brief's current
+   `fingerprint` as `--expected-fingerprint` (a concurrency check; for unversioned
+   rows `''` or the current `@mapper-run:<run>`), the build actually reviewed as
+   `--reviewed-version` when it differs, `--agent <role>:<worker-id>` (required
+   unless ME_AGENT is set), and typed non-secret Attempt/MapStore
    pointers. `in_progress` means work remains; `blocked` requires a concrete
    prerequisite and `--reopen-when`; `bounded_review` requires the exact tested
    `--boundary`, at least one `--axis`, and supporting evidence. It describes
@@ -118,10 +125,9 @@ not a reason to load the findings `/ledger` skill.
 
    ```bash
    bbh agents/coverage.py assess --program {program} --family web_bounty \
-     --lane web --surface-id S-... --class-name xss \
-     --expected-fingerprint '<version from brief>' --status in_progress \
-     --reason 'raw response reflection; browser consumer remains open' \
-     --evidence-ref attempt:<probe-run>:A-...
+     --lane web --surface-id S-... --class-name xss --agent bunny-hunter:<worker> \
+     --expected-fingerprint '<brief fingerprint>' --status in_progress \
+     --reason "$REASON" --evidence-ref attempt:<probe-run>:A-...
    ```
 
    `no_assessment` is created by discovery; `stale` is a read-time version or
@@ -129,33 +135,26 @@ not a reason to load the findings `/ledger` skill.
    A finding or Attempt never closes a class, sibling input, role, or consumer
    automatically. Class-specific pressure such as XSS `warm` is optional via
    `--pressure` and does not replace review status. Use `history` with the
-   surface ID/class when assessing a previously reviewed path.
-   Existing SQLite `untested`/`exhausted` values are shown as
-   `no_assessment`/`bounded_review` in brief, history, and stale prior status
-   without rewriting stored rows. The old `--status exhausted` writer spelling
-   remains accepted as a deprecated input alias and writes `bounded_review`;
-   new commands should use the new spelling. XSS pressure `exhausted` remains
-   a separate specialist state and is not translated.
+   surface ID/class when assessing a previously reviewed path. Existing SQLite
+   `untested`/`exhausted` read as `no_assessment`/`bounded_review` without rewriting
+   rows; old `--status exhausted` is a deprecated alias writing `bounded_review`.
+   XSS pressure `exhausted` is a separate specialist state.
 
-   For new assessments, typed `attempt:` and `map:` pointers are checked by the
-   writer before it changes current status or history. A missing or unreadable
-   pointer is rejected: use the **returned** `attempt_id` (`A-...`) from the
-   exact `_runs/<attempt-run-id>/attempts.jsonl` stream, not a display/media ID,
-   run nickname, or another lane. A rejected write leaves the question unchanged;
-   correct the pointer rather than falling back to an untyped invented ID.
-   Prefer typed pointers that resolve within the selected family/lane:
-   `--evidence-ref attempt:<attempt-run-id>:<attempt_id>` (use the returned
-   `A-...`, not an invented ID) and `--evidence-ref map:<maps-relative-path>`
-   (the observation path relative to `recon/maps/`). Keep detailed probes in
-   Attempts and reusable app facts in MapStore; coverage stores only the scoped
-   decision and pointers. Legacy bare `A-...` refs remain readable but lack a
-   run path for reliable verification. After the write, run
+   Use typed pointers that resolve within the selected family/lane:
+   `--evidence-ref attempt:<attempt-run-id>:<attempt_id>` and
+   `--evidence-ref map:<maps-relative-path>` (relative to `recon/maps/`). The
+   writer checks them before changing status or history and rejects a missing
+   one: use the **returned** `attempt_id` (`A-...`) from the exact
+   `_runs/<attempt-run-id>/attempts.jsonl` stream, not a display/media ID, run
+   nickname, or another lane, and correct the pointer rather than falling back to
+   an untyped invented ID (untyped IDs are listed in `unverified_refs`). Keep
+   probes in Attempts and app facts in MapStore; coverage stores only the scoped
+   decision and pointers. After the write, run
    `bbh agents/coverage.py verify --program {program} --family <family>
-   --lane <lane> --surface-id S-... --class-name <class> --event-id <returned-event-id>`
-   to audit the **exact assessment event** returned by `assess`, even if another
-   worker has since updated the same surface/class. Without `--event-id`, `verify`
-   audits the current/latest assessment as before. `history --event-id <id>`
-   reads that single event; save the returned `event_id` in handoff receipts.
+   --lane <lane> --event-id <returned-event-id>`: it returns that **exact event's**
+   stored status, fingerprint, agent, boundary and pointer audit, even if another
+   worker has since updated the surface/class (surface ID/class without
+   `--event-id` audit the latest). Save the returned `event_id` in receipts.
    `resolved` means the ID/path exists in that lane;
    `missing` means a fully specified pointer was not found; `unverified` means
    a legacy/unsupported ref or incomplete evidence stream. This read-only
@@ -165,8 +164,9 @@ not a reason to load the findings `/ledger` skill.
 
 Never put payloads, tokens, raw requests, or sensitive responses in coverage
 fields. Free text (`--reason`, `--boundary`, `--pressure`, `--axis`, `--reopen-when`)
-keeps security words, queries and `#`, masking secret values as `[REDACTED]`. Verify the command's
-lane-resolved `coverage_path`, `brief` counts, and scoped `history` read-back.
+keeps security words, queries and `#`, masking secret values as `[REDACTED]`.
+Verify the lane-resolved `coverage_path`. Exit status, `{"ok": false}` errors, ref
+normalization, identifier rules, and legacy files: `references/cli-contract.md`.
 
 ## Static source-file review
 

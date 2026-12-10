@@ -192,10 +192,21 @@ area:
 ~/Shared/<family>/<program>/<lane>/recon/tools/.locks/<host-or-area>.lock
 ```
 
-The lock should name the active `run_id`, tool, target, started timestamp, rps,
-and manifest path. If another noisy live tool is already running for the same
-host or app area, queue the new run and start it after the active manifest
-reaches `completed`, `stopped`, or `failed`.
+`tool-run <program> --lock <host-or-area> -- <command>` takes this lock as an
+flock for the whole run, writes the holder (pid, tool, run dir, start time) into
+it, and records it in the manifest. While another run holds it, tool-run
+refuses with the holder (exit 75); `--lock-wait` queues instead. The area is
+normalized to a host (`https://API.example.com:443/x` and `api.example.com`
+share one lock). The scanner inherits the lock, so it stays held until
+tool-run and the scanner have both exited; the kernel then releases it, so
+there is no stale lock to clean up. Interrupting tool-run (Ctrl-C, SIGTERM,
+SIGHUP) stops the scanner's whole session, including processes a wrapper
+started, before tool-run exits. If the refusal names "a descendant of pid N",
+a process that run started still holds the lock: find it with
+`fuser <lockfile>` and stop that process. For a
+tool launched outside tool-run, write the same holder fields by hand and queue
+the new run until the active manifest reaches `completed`, `stopped`, or
+`failed`.
 
 Examples:
 
@@ -224,8 +235,12 @@ health still acceptable? If it is a no-op, repair or stop instead of waiting
 for a long empty run. Keep the receipt compact: `run ID; preflight; first
 signal or exact absence; output/log pointer; observed count; next action`.
 
-`tool-run` is synchronous; it records output and manifest on exit, so this
-mid-run checkpoint is **not** implemented by that wrapper. A detached worker
+`tool-run` is synchronous; it records the manifest on exit, and its only
+mid-run gate is the opt-in `--first-output-timeout <s>` watchdog, which stops a
+run that writes no result row in time (`status: stalled-no-output`). It flags an
+exit-0 run with no rows as `output_check: suspect-empty`; rerun with a
+known-live control before recording a negative. See
+`skills/bounty-tools/references/scanner-pitfalls.md`. A detached worker
 requires an approved task-owned supervisor, reliable completion evidence, and
 the governing lifecycle policy. Do not infer progress from a PID or launch a
 separate live probe solely to satisfy the checkpoint. For XSS-specific output,

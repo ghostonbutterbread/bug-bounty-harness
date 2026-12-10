@@ -29,7 +29,7 @@ curl/httpx/scripts: http://127.0.0.1:<leased-port>
 browser: --proxy-server=http://127.0.0.1:<leased-port>
 ```
 
-Trust the task MITM CA in the isolated browser profile. Parse or inspect the task flow file for agent history, then stop the task-owned listener and securely retain/reject its capture at completion.
+Trust the task MITM CA in the isolated browser profile. Search agent history with chromium-test's `scripts/raw_history_search.py` (match metadata and byte offsets; `--capture <flow-file>` for a task flow not yet indexed); never `grep`/`strings` a flow file, which prints session material. Then stop the task-owned listener and securely retain/reject its capture at completion.
 
 ## Source vs Replay
 

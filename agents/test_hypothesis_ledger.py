@@ -130,7 +130,8 @@ def test_cli_lead_followup_returns_released_context_without_broadening_list(tmp_
     assert released["context_state"] == "released"
     assert ordinary_list == {"hypotheses": []}
     assert result.returncode != 0
-    assert "exact public MapStore lead ID/path" in result.stderr
+    assert "exact public MapStore lead ID/path" in json.loads(result.stdout)["error"]
+    assert "Traceback" not in result.stderr
 
 
 def test_cli_lead_followup_requires_a_public_lead_and_returns_its_card(tmp_path):
@@ -371,3 +372,109 @@ def test_cli_operator_app_review_requires_explicit_operator_request_and_intent(t
     assert reviewed["surface_counts"] == {"billing": 1, "export": 1}
     assert reviewed["has_more"] is False
     assert reviewed["cursor"] is None
+
+
+def test_cli_link_lead_lets_the_owner_release_an_unlinked_branch(tmp_path):
+    # PC-20261126-202305-e26c1d89 (needs bounty-core with HypothesisLedger.link_lead)
+    import pytest
+
+    core = os.environ.get("BOUNTY_CORE_TEST_SOURCE", "")
+    env = {**os.environ, "PYTHONPATH": core}
+    probe = "import bounty_core.hypothesis_ledger as h; print(hasattr(h.HypothesisLedger, 'link_lead'))"
+    if subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env).stdout.strip() != "True":
+        pytest.skip("installed bounty-core predates link_lead; set BOUNTY_CORE_TEST_SOURCE to verify")
+
+    def cli(*args: str) -> dict:
+        result = subprocess.run([sys.executable, str(CLI), "--root", str(tmp_path), *args], cwd=ROOT,
+                                capture_output=True, text=True, env=env, check=True)
+        return json.loads(result.stdout)
+
+    program = "demo"
+    prepare_mapstore_root(tmp_path, program)
+    lead_id = subprocess.run(
+        [
+            sys.executable, str(ROOT / "agents" / "leads.py"), "create",
+            "--program", program, "--root", str(tmp_path), "--relative-id",
+            "--class", "authz", "--surface", "export", "--title", "Export authorization seam",
+            "--observed-basis", "Owned export starts a worker.",
+            "--candidate-chain", "export -> worker -> authorization boundary",
+            "--exact-unknown", "Whether the worker rechecks authorization.",
+            "--next-discriminator", "Owned two-account export comparison.",
+            "--evidence-ref", "mapstore:export-worker",
+        ],
+        cwd=ROOT, capture_output=True, text=True, env=env, check=True,
+    ).stdout.strip()
+    created = cli("create", program, "--agent-id", "agent-a", "--run-id", "run-a",
+                  "--title", "Unlinked branch", "--surface", "export")
+    linked = cli("link-lead", program, created["id"], "--agent-id", "agent-a", "--run-id", "run-a", "--lead-id", lead_id)
+    assert linked["lead_id"] == lead_id
+    cli("release", program, created["id"], "--agent-id", "agent-a", "--run-id", "run-a")
+    followup = cli("lead-followup", program, "--agent-id", "agent-b", "--run-id", "run-b", "--lead-id", lead_id)
+    assert [item["id"] for item in followup["hypotheses"]] == [created["id"]]
+
+
+def test_cli_ownership_refusal_is_json_with_a_remedy_not_a_traceback(tmp_path):
+    program = "demo"
+    parent = run_cli(
+        tmp_path, "create", program, "--agent-id", "agent-a", "--run-id", "run-a",
+        "--title", "Parent", "--surface", "export", "--url", "https://app.example/export",
+    )
+    child = run_cli_result(
+        tmp_path, "create", program, "--agent-id", "agent-b", "--run-id", "run-b",
+        "--title", "Child", "--surface", "export", "--url", "https://app.example/export",
+        "--parent-id", parent["id"],
+    )
+    assert child.returncode == 3
+    assert "Traceback" not in child.stderr
+    payload = json.loads(child.stdout)
+    assert payload["error_type"] == "PermissionError"
+    assert "only a live parent owner may create a child" in payload["error"]
+    assert "omit --parent-id" in payload["remedy"]
+
+    missing = run_cli_result(
+        tmp_path, "complete", program, "H-000000000000", "--agent-id", "agent-a", "--run-id", "run-a",
+    )
+    assert missing.returncode == 1
+    assert "Traceback" not in missing.stderr
+    assert json.loads(missing.stdout) == {
+        "error": "hypothesis not found: H-000000000000", "error_type": "KeyError",
+    }
+
+
+def test_cli_stale_owner_refusal_names_heartbeat(tmp_path):
+    program = "demo"
+    created = run_cli(
+        tmp_path, "create", program, "--ttl-seconds", "1", "--agent-id", "agent-a", "--run-id", "run-a",
+        "--title", "Stale", "--surface", "export", "--url", "https://app.example/export",
+    )
+    import time
+    time.sleep(1.2)
+    stale = run_cli_result(
+        tmp_path, "complete", program, created["id"],
+        "--agent-id", "agent-a", "--run-id", "run-a",
+    )
+    assert stale.returncode == 3
+    payload = json.loads(stale.stdout)
+    assert payload["error"].startswith("stale owners cannot complete")
+    assert "heartbeat" in payload["remedy"]
+
+
+def test_cli_accepts_store_options_after_the_subcommand(tmp_path):
+    # run_cli puts --root first; --family/--lane here follow the subcommand.
+    created = run_cli(
+        tmp_path, "create", "demo", "--family", "web_bounty", "--lane", "api",
+        "--agent-id", "agent-a", "--run-id", "run-a",
+        "--title", "Placement", "--surface", "export", "--url", "https://app.example/export",
+    )
+    assert (tmp_path / "web_bounty" / "demo" / "api" / "hypotheses" / "hypothesis_ledger.sqlite").is_file()
+    listed = subprocess.run(
+        [sys.executable, str(CLI), "list", "demo", "--root", str(tmp_path), "--lane", "api",
+         "--agent-id", "agent-a", "--run-id", "run-a"],
+        cwd=ROOT, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": ""}, check=True,
+    )
+    assert [item["id"] for item in json.loads(listed.stdout)["hypotheses"]] == [created["id"]]
+    # a global value given before the subcommand is not reset by the subcommand's defaults
+    before = run_cli(
+        tmp_path, "--lane", "api", "list", "demo", "--agent-id", "agent-a", "--run-id", "run-a",
+    )
+    assert [item["id"] for item in before["hypotheses"]] == [created["id"]]

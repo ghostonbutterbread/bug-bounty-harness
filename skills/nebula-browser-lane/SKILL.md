@@ -323,8 +323,8 @@ stop as permission to continue on Nebula.
 
 ## Evidence
 
-Write the handoff note under
-`$HARNESS_SHARED_BASE/{program}/ghost/nebula-browser-lane/`.
+Write the handoff note through
+`/bounty-notes` in the resolved lane.
 
 Record the site, what the human was asked to click, Mullvad relay confirmed
 inside Chrome, lock acquire/release, and leftovers. Do not record cookies,

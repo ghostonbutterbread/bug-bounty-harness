@@ -471,9 +471,9 @@ use `failed` for attempt-specific problems rather than correct enforcement.
 
 A **control** is a defense that decides which input gets through: an edge or
 WAF rule, route matcher, validator or allowlist, sanitizer, encoder or length
-cap, CSP or other browser/framework rule, model guard, or third-party escaper.
-Authorization checks are not controls; they stay observations under
-`access-control` and `idor-live-policy`. Each control gets one card, an
+cap, CSP or other browser/framework rule, model guard, third-party escaper, or
+an authorization check tested between owned accounts (`idor-live-policy`). A 403
+on a non-owned user's object is never a control target. Each control gets one card, an
 Application Behavior of kind `control` kept by `agents/controls.py`; other
 records point at it instead of restating it. This is an explicit record requirement, because a
 control described only in prose or a bare `defended` note drops out of every

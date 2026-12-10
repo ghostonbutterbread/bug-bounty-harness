@@ -159,7 +159,7 @@ source inventory checked; a source pointer is not proof that every row was
 reviewed. `bounded-stop` is a **paused, evidence-bounded run**, never success
 for a “find vulnerability” objective. Only independently verified fulfillment
 of the stated objective merits goal completion. This BBH helper does not
-intercept the external goal runner's completion operation.
+intercept the external goal runner's completion operation; to word a `/goal` that admits a bounded stop, or when that runner keeps re-firing on a bounded or operator-gated stop, follow `references/goal-runner-stops.md`.
 
 ## Before calling a hunt goal done
 

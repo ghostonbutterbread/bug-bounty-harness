@@ -484,7 +484,7 @@ class CoverageCliContractTests(_CoverageCliBase):
         brief = json.loads(other.stdout)
         self.assertEqual((brief["family"], brief["lane"], brief["ledger_exists"], brief["total"]),
                          ("web_bounty", "api", False, 0))
-        self.assertIn("no coverage store", other.stderr)
+        self.assertEqual(other.stderr, "")  # Stays parseable under `2>&1 | jq`.
         self.assertTrue(self.invoke("coverage.py", "brief")["ledger_exists"])
 
     def test_repeated_class_name_registers_every_class(self) -> None:
@@ -601,6 +601,11 @@ class CoverageCliContractTests(_CoverageCliBase):
                          [f"attempt:probe-1:{attempt['attempt_id']}", map_ref, "A-elsewhere"])
         self.assertEqual(assessed["unverified_refs"], ["A-elsewhere"])
         self.assertIn("attempt:<attempt-run-id>:<A-id>", assessed["warning"])
+        merged = self.run_cli("assess", "--surface-id", surface_id, "--class-name", "xss", "--status",
+                              "in_progress", "--expected-fingerprint", "", "--reason", "open",
+                              "--evidence-ref", "A-elsewhere")
+        self.assertEqual(merged.stderr, "")
+        self.assertEqual(json.loads(merged.stdout)["unverified_refs"], ["A-elsewhere"])
         statuses = [row["status"] for row in self.invoke("coverage.py", "verify", "--event-id",
                                                          str(assessed["event_id"]))["references"]]
         self.assertEqual(statuses, ["resolved", "resolved", "unverified"])
@@ -626,6 +631,19 @@ class CoverageCliContractTests(_CoverageCliBase):
                                "--class-name", "access-control", "--source-ref", "map/rpc.jsonl",
                                "--run-id", "map-1")
         self.assertNotIn("near_matches", subroute)
+
+    def test_discover_does_not_flag_different_http_methods_on_one_path(self) -> None:
+        options = ("--host", "shop.example", "--class-name", "access-control",
+                   "--source-ref", "map/routes.jsonl", "--run-id", "map-1")
+        read = self.invoke("coverage.py", "discover", "--kind", "route", "--surface-key", "GET /api/orders",
+                           *options)
+        write = self.invoke("coverage.py", "discover", "--kind", "route", "--surface-key", "POST /api/orders",
+                            *options)
+        self.assertNotIn("near_matches", write)
+        respelled = self.invoke("coverage.py", "discover", "--kind", "route",
+                                "--surface-key", "GET api orders listing", *options)
+        self.assertEqual([match["surface_id"] for match in respelled["near_matches"][0]["matches"]],
+                         read["surface_ids"])
 
 
 if __name__ == "__main__":

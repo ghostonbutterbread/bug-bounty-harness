@@ -10,7 +10,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from agents.surface_coverage import SurfaceCoverageStore, _evidence_ref
+from agents.surface_coverage import SurfaceCoverageStore, _evidence_ref, _plain
 from agents import me_ledger
 
 
@@ -334,6 +334,19 @@ class SurfaceCoverageTests(unittest.TestCase):
                                 class_name="xss", source_ref="map/routes.jsonl", run_id="map-1")
         self.assertIn("'Cookie:' followed by a value", str(caught.exception))
         self.assertNotIn("abc123", str(caught.exception))
+        for secret_text, value in (("cookie sid=abc123def456", "abc123def456"),
+                                   ("Cookie session=0123456789abcdef", "0123456789abcdef"),
+                                   ("Cookie connect.sid=s%3Aabc123.signature", "s%3Aabc123"),
+                                   ("bearer abcdefghijklmnopqrst", "abcdefghijklmnopqrst"),
+                                   ("Authorization dXNlcjpwYXNzd29yZDEyMzQ=", "dXNlcjpw")):
+            with self.subTest(secret_text=secret_text):
+                with self.assertRaisesRegex(ValueError, "authentication material") as rejected:
+                    _plain(f"GET /x {secret_text}", "surface_key")
+                self.assertNotIn(value, str(rejected.exception))
+        for named in ("Cookie header", "Authorization header", "Set-Cookie header flags",
+                      "draft-mode cookie flags HttpOnly Secure SameSite=None", "Bearer scheme"):
+            with self.subTest(named=named):
+                self.assertEqual(_plain(named, "consumer"), named)
 
     def test_typed_evidence_refs_are_parsed_by_shape_not_secret_words(self) -> None:
         surface_id = self.discover()

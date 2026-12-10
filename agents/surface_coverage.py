@@ -48,9 +48,13 @@ _SECRET_VALUE_PATTERNS = (
     re.compile(r"(?P<keep>)(?P<secret>\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)"),
 )
 # Identifiers may name a security field ("Cookie header", "Authorization header",
-# cookie flag names); only a separator followed by a value is a header line.
+# cookie flag names) but not carry a value: a header line, a name=value pair after
+# the cookie word, or a token-shaped credential after bearer/authorization.
 _IDENTIFIER_SECRET_PATTERNS = (
     re.compile(r"(?P<keep>\b(?:authorization|set-cookie|cookie)\s*[:=]\s*)(?P<secret>\S+)", re.I),
+    re.compile(r"(?P<keep>\b(?:set-)?cookie\s+)(?P<secret>[^\s=;]+=[^\s;]+)", re.I),
+    re.compile(r"(?P<keep>\bbearer\s+)(?P<secret>[A-Za-z0-9._~+/=-]{12,})", re.I),
+    re.compile(r"(?P<keep>\bauthorization\s+)(?P<secret>(?=\S*\d)[A-Za-z0-9._~+/=-]{16,})", re.I),
     re.compile(r"(?P<keep>\b(?:(?:access|refresh|client)[_-])?(?:token|secret)\s*[:=]\s*)(?P<secret>\S+)", re.I),
     re.compile(r"(?P<keep>\b(?:password|api[_-]?key)\s*[:=]\s*)(?P<secret>\S+)", re.I),
 )
@@ -116,8 +120,14 @@ def _columns(db: sqlite3.Connection, table: str) -> set[str]:
     return {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
 
 
+_HTTP_METHOD = re.compile(r"^(get|post|put|patch|delete|head|options)\s+", re.I)
 _GENERIC_KEY_TOKENS = {"get", "post", "put", "patch", "delete", "head", "options",
                        "http", "https", "ws", "wss", "www"}
+
+
+def _http_method(surface_key: str) -> str | None:
+    match = _HTTP_METHOD.match(surface_key.strip())
+    return match.group(1).lower() if match else None
 
 
 def _key_tokens(surface_key: str, host: str) -> set[str]:
@@ -128,8 +138,7 @@ def _key_tokens(surface_key: str, host: str) -> set[str]:
 
 def _is_subroute(first: str, second: str) -> bool:
     """`/users` and `/users/{id}` are distinct routes, not one route spelled twice."""
-    paths = sorted((re.sub(r"^(?:get|post|put|patch|delete|head|options)\s+", "", key.strip(), flags=re.I)
-                    for key in (first, second)), key=len)
+    paths = sorted((_HTTP_METHOD.sub("", key.strip()) for key in (first, second)), key=len)
     return paths[1].startswith(paths[0].rstrip("/") + "/")
 
 
@@ -284,7 +293,8 @@ class SurfaceCoverageStore:
 
         A heuristic hint for the mapper, never a merge: one key's word set contained
         in the other's (method, scheme and host words ignored), or the same key and
-        input under a different kind. Distinct inputs on one key are siblings.
+        input under a different kind. Distinct inputs on one key, sub-routes, and
+        keys naming different HTTP methods are distinct questions.
         """
         if not surface_ids or not self.path.exists():
             return []
@@ -304,7 +314,11 @@ class SurfaceCoverageStore:
                                            ORDER BY s.surface_key,s.id""",
                                         (own["host"], surface_id, surface_id)).fetchall()
                 matches = []
+                own_method = _http_method(own["surface_key"])
                 for other in candidates:
+                    other_method = _http_method(other["surface_key"])
+                    if own_method and other_method and own_method != other_method:
+                        continue  # GET and POST on one path are distinct operations, not a respelling.
                     if other["surface_key"] == own["surface_key"]:
                         near = other["input_key"] == own["input_key"] and other["kind"] != own["kind"]
                     else:

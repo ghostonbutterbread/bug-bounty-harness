@@ -10,8 +10,8 @@ subcommands, but they still print errors only to stderr. The workflow lives in
   lane: an omitted selector used to read the `binaries/apk` store and return an
   empty brief that looked like "no coverage".
 - `brief` prints `family`, `lane`, `coverage_path`, and `ledger_exists`. When
-  `ledger_exists` is `false`, it also warns on stderr: that lane has no store.
-  Check the selectors before treating it as unmapped.
+  `ledger_exists` is `false`, that lane has no store. Check the selectors before
+  treating it as unmapped.
 
 ## Errors and exit status
 
@@ -20,6 +20,8 @@ subcommands, but they still print errors only to stderr. The workflow lives in
   it. Argument errors (missing flags) also print that JSON on stdout.
 - Check the exit status. Do not pipe a write into `jq`/`head` without
   `set -o pipefail`, because the pipe's status hides exit `2`.
+- A successful command writes only JSON to stdout and nothing to stderr, so
+  `2>&1 | jq` still parses. Warnings travel in the JSON `warning` field.
 - Pass long `--reason`/`--boundary` text through a shell variable or a quoted
   heredoc, never inline text that the shell can split.
 
@@ -57,8 +59,9 @@ subcommands, but they still print errors only to stderr. The workflow lives in
 `kind`, `host`, `surface_key`, `input_key`, `consumer`, `source_ref`, `run_id`,
 and `fingerprint` may name a security field (`Cookie header`,
 `Authorization header`, cookie flag names). They may not carry a value
-(`Cookie: <value>`, `password=<value>`, a token shape). A rejection names the
-matched key without echoing the value: reword or drop the value.
+(`Cookie: <value>`, `cookie name=<value>`, `password=<value>`, a long token after
+`bearer` or `authorization`, a JWT shape). A rejection names the matched key
+without echoing the value: reword or drop the value.
 
 ## Read-back
 
@@ -75,8 +78,10 @@ matched key without echoing the value: reword or drop the value.
 like a respelling of an existing one. That means one surface key's word set is
 contained in the other's (method, scheme, and host words are ignored), or the
 two share a key and input but differ in kind. This is a hint only: nothing is
-merged. Reuse the existing tuple for the same question. Distinct inputs on one
-key are siblings and are not flagged.
+merged. Reuse the existing tuple for the same question. These are distinct
+questions and are not flagged: distinct inputs on one key (siblings), a
+sub-route (`/orders` and `/orders/{id}`), and keys that name different HTTP
+methods (`GET /api/orders` and `POST /api/orders` can differ in access control).
 
 ## Legacy ad-hoc `coverage.json`
 
@@ -85,7 +90,11 @@ have a hand-seeded live-rows file instead (`rows`, `status_legend`, no
 `snapshots`). The static store moves that file, unchanged, to
 `coverage.legacy-rows.json` (or `.1.json`, `.2.json`, ... if that name is
 taken), logs a warning, and starts empty static coverage. It never merges the
-rows or reads them as static reviews.
+rows or reads them as static reviews. The move happens when `CoverageStore` is
+constructed, which includes read-only callers. Construction first requires the
+lane's `shared_brain/index.json`, so a lane without an index keeps its file
+until it has one. `me_ledger.py`'s own coverage readers still read such a file
+as empty.
 
 Those rows are live surface statuses, and they belong in
 `ledgers/surface_coverage.sqlite`. Reconcile them deliberately with `discover`

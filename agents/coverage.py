@@ -109,8 +109,6 @@ def cmd_surface_assess(args: argparse.Namespace) -> int:
                           axes=args.axis, reopen_when=args.reopen_when,
                           agent=agent, reviewed_version=args.reviewed_version,
                           run_id=args.run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
-    if result.get("warning"):
-        print(f"warning: {result['warning']}", file=sys.stderr)
     print(json.dumps({**result, "coverage_path": str(store.path)}, indent=2))
     return 0
 
@@ -118,9 +116,6 @@ def cmd_surface_assess(args: argparse.Namespace) -> int:
 def cmd_surface_brief(args: argparse.Namespace) -> int:
     result = _surface_store(args).brief(class_name=args.class_name, host=args.host,
                                         surface_id=args.surface_id, limit=args.limit, offset=args.offset)
-    if not result["ledger_exists"]:
-        print(f"warning: no coverage store for --family {args.family} --lane {args.lane}: "
-              f"{result['coverage_path']}", file=sys.stderr)
     print(json.dumps({"family": args.family, "lane": args.lane, **result}, indent=2))
     return 0
 

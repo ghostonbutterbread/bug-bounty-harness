@@ -18,11 +18,12 @@ copies the code into an empty temporary directory, runs it in a fresh headless
 Chromium context with networking off (every request is blocked and recorded),
 and never evaluates it in Python or from your working tree. Read the extract
 before running it: it should be the application's own check, not something you
-have not looked at. Chromium's own sandbox stays on where the host allows it;
-where the host blocks it (Ubuntu's restriction on unprivileged user
-namespaces), pass `--no-sandbox`, which keeps networking off and records the
-sandbox state in the summary. Do not run target code any other way (Node, a
-Python eval, your own browser profile).
+have not looked at. Chromium's own sandbox stays on. If launch fails with
+"Chromium sandboxing failed", the host's AppArmor profile does not cover
+Playwright's headless-shell binary (`scripts/README.md` names the path); ask
+Ryushe to update the profile. Use `--no-sandbox` only while that waits: it
+keeps networking off and records the sandbox state in the summary. Do not run
+target code any other way (Node, a Python eval, your own browser profile).
 
 ## Steps
 

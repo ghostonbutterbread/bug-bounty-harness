@@ -420,9 +420,13 @@ those as instrument gaps, never as zeros.
   temp-dir copying, coverage, and the non-empty `--out` refusal.
 - **Owner/scope:** XSS lane, custom-enforcer technique pack. Client copy only: a server
   sanitizer or another view may differ, and every hit needs one live confirmation.
-  Known limits: Chromium's sandbox fails on hosts that restrict unprivileged user
-  namespaces (Ubuntu AppArmor), so pass `--no-sandbox` there; there is no per-call
-  timeout, so an extract that loops forever hangs the run; interaction-only events are
-  structural only; `--sink none` origin checks need target-specific `--candidates`.
-- **Last verified:** 2026-12-10 (selftest pass with `--no-sandbox`; 8 tests pass; a sample
-  custom sanitizer gave 134 fired of 1,729 generated candidates in about 7 s).
+  Sandbox: on Ubuntu, Chromium's sandbox needs an AppArmor profile granting `userns` to
+  `~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell`
+  (Playwright's current layout; the older `chrome-linux/headless_shell` path no longer
+  matches). Without it the run exits 3 and suggests `--no-sandbox`. Other limits: no
+  per-call timeout, so an extract that loops forever hangs the run; interaction-only
+  events are structural only; `--sink none` origin checks need target-specific
+  `--candidates`.
+- **Last verified:** 2026-12-10 (selftest pass with the sandbox on after the AppArmor
+  profile fix; 8 tests pass; a sample custom sanitizer gave 134 fired of 1,729 generated
+  candidates in about 7 s).

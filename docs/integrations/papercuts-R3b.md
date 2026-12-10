@@ -31,11 +31,16 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
    domain or nuclei target raises `OutOfScopeError`; CDX rows outside saved
    scope are skipped and counted. `is_in_scope()` returns False with no scope.
    The CLI exits 2 on refusal. Local file scans are unchanged.
+2. `skills/xss/scripts/xss_canary_mapper.py` (PC-20261029-193742-11ca259f):
+   `allowed_by_live_scope()` checks the saved scope's exclusions before
+   `--allow-host`, so an allow-host can only add hosts the saved scope does not
+   list. Help text and the scripts README say so.
 
 ## Evidence and review
 
 - Tests and commands: `PY=~/projects/bug_bounty_harness-runtime-beta/.venv/bin/python; $PY -m pytest -q <files>`
   - `tests/test_secrets_finder_scope_gate.py`: 6 passed (6 failed before the fix).
+  - `skills/xss/scripts/test_xss_canary_mapper.py`: 18 passed (new deny test failed before the fix).
 - Known red at base (not ours): 4 `tests/test_scope_import_safety.py` fuzz_runner
   import tests (R2b owns); `tests/test_skill_hygiene.py::test_skill_size_does_not_regress`
   (xss, chromium-test).

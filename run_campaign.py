@@ -307,7 +307,10 @@ def run_fuzz(args, campaign, state):
         result = agent.run(max_requests=max_requests)
 
         print(f"\n   Fuzz session complete:")
-        print(f"   - Requests made: {result.get('requests_planned', '?')}")
+        # ffuf can resend a request after a dropped connection, so this counts
+        # submitted candidates, not wire requests (prompts/use-wordlists-playbook.md).
+        print(f"   - Candidates submitted: {result.get('requests_planned', '?')} "
+              "(wire requests can be higher if ffuf retried dropped connections)")
         print(f"   - Interesting findings: {result.get('interesting_findings', 0)}")
         print(f"   - Rate limited: {result.get('rate_limited', False)}")
         print(f"   - Deferred (backoff): {result.get('deferred', False)}")

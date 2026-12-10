@@ -96,6 +96,12 @@ lanes.
 exists, the launcher compares hashes and warns only when the manifest content
 changed since the install; the fix is to rerun the installer.
 
+A linked worktree whose `.venv` is a symlink to another checkout's environment
+shares that environment. The installer refuses to install through the link, and
+the launcher compares the worktree's manifest with the record (or, without one,
+with the linked checkout's `requirements.txt`). When they differ, it tells you to
+replace the link with a worktree-local venv rather than to rerun the installer.
+
 Without the record (an environment installed before the record existed, or one
 restored by hand), the launcher falls back to comparing the manifest's
 modification time with the site-packages of the venv's own Python version (from

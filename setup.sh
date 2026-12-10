@@ -217,8 +217,17 @@ resolve_uv() {
 install_python_dependencies() {
     local venv_python="$SCRIPT_DIR/.venv/bin/python"
     local requirements="$SCRIPT_DIR/requirements.txt"
+    local stamp="$SCRIPT_DIR/.venv/.bbh-requirements.sha256"
     local uv_bin
 
+    # A worktree may link .venv to the runtime checkout's environment; installing
+    # through that link would change the live shared venv and its install record.
+    if [ -L "$SCRIPT_DIR/.venv" ]; then
+        echo "  Error: $SCRIPT_DIR/.venv is a link to the shared environment $(readlink -f "$SCRIPT_DIR/.venv")"
+        echo "  Refusing to install through it. For a worktree-local venv, run: unlink $SCRIPT_DIR/.venv"
+        echo "  then rerun ./setup.sh --install-python-deps"
+        return 1
+    fi
     if ! uv_bin="$(resolve_uv)"; then
         echo "  Error: uv is required to install BBH Python dependencies"
         echo "  Looked on PATH, then in $HOME/.local/bin/uv and $HOME/.cargo/bin/uv"
@@ -235,8 +244,10 @@ install_python_dependencies() {
     "$uv_bin" pip install --python "$venv_python" --upgrade-package bounty-core --refresh-package bounty-core -r "$requirements"
     "$venv_python" -c 'import bounty_core; print("  ✓ bounty_core: " + bounty_core.__file__)'
     # Record what was installed so scripts/bbh.py can compare content, not mtimes.
+    # Write then rename, so a reader never sees a partial record.
     "$venv_python" -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' \
-        "$requirements" > "$SCRIPT_DIR/.venv/.bbh-requirements.sha256"
+        "$requirements" > "$stamp.tmp.$$"
+    mv -f "$stamp.tmp.$$" "$stamp"
     echo ""
 }
 

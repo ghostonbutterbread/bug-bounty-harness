@@ -107,17 +107,27 @@ def dependency_drift_warning() -> str | None:
         manifest = REPO_ROOT / "requirements.txt"
         if not manifest.is_file():
             return None
+        linked = venv.is_symlink()
         stamp = venv / REQUIREMENTS_STAMP
         if stamp.is_file():
             # Recorded by setup.sh after a verified install: exact, not a heuristic.
             recorded = stamp.read_text(encoding="utf-8").strip()
             if recorded == hashlib.sha256(manifest.read_bytes()).hexdigest():
                 return None
+            if linked:
+                return linked_venv_warning(venv)
             return (
                 "bbh: warning: requirements.txt changed since this checkout's .venv was last "
                 "installed; run (cd \"$(bbh --root)\" && ./setup.sh --install-python-deps) "
                 "(silence with BBH_SKIP_DEP_CHECK=1)"
             )
+        if linked:
+            # A linked worktree shares the target checkout's environment, so the
+            # question is whether the two manifests agree; mtimes say nothing here.
+            source = venv.resolve().parent / "requirements.txt"
+            if source.is_file() and source.read_bytes() == manifest.read_bytes():
+                return None
+            return linked_venv_warning(venv)
         site_packages = venv_site_packages(venv)
         if site_packages is None:
             return None
@@ -132,6 +142,18 @@ def dependency_drift_warning() -> str | None:
         "records an install. "
         "For guidance: bbh --print-command docs/bbh-launcher.md; if mismatched, run "
         "(cd \"$(bbh --root)\" && ./setup.sh --install-python-deps) "
+        "(silence with BBH_SKIP_DEP_CHECK=1)"
+    )
+
+
+def linked_venv_warning(venv: Path) -> str:
+    """Warn about drift without pointing the installer at a shared environment."""
+    return (
+        "bbh: warning: requirements.txt differs from what this checkout's .venv provides. "
+        f"That .venv is a link to the shared environment {venv.resolve()}: do not install "
+        "through it (setup.sh refuses). If this branch changes requirements.txt, replace the "
+        f"link with a worktree-local venv: unlink {venv} && "
+        f"(cd {REPO_ROOT} && ./setup.sh --install-python-deps) "
         "(silence with BBH_SKIP_DEP_CHECK=1)"
     )
 

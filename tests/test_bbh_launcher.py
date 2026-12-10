@@ -282,6 +282,60 @@ class BbhLauncherTests(unittest.TestCase):
         self.assertIn("changed since this checkout's .venv was last installed", completed.stderr)
         self.assertEqual(completed.stdout, '{"ok": true}\n')
 
+    def _linked_venv_checkout(self, manifest: str) -> tuple[Path, Path]:
+        shared = self._drift_warning_checkout(manifest_newer=False)
+        worktree = Path(tempfile.mkdtemp())
+        (worktree / "scripts").mkdir()
+        shutil.copy2(ROOT / "scripts" / "bbh.py", worktree / "scripts" / "bbh.py")
+        (worktree / "tools").mkdir()
+        (worktree / "tools" / "dummy.py").write_text("# dummy dispatched tool\n")
+        (worktree / "requirements.txt").write_text(manifest)
+        (worktree / ".venv").symlink_to(shared / ".venv")
+        return worktree, shared
+
+    def test_linked_venv_with_the_same_manifest_stays_silent(self) -> None:
+        worktree, shared = self._linked_venv_checkout(
+            "bounty-core @ git+https://example.invalid/bounty-core\n"
+        )
+        completed = self._dispatch_dummy(worktree)
+        self.assertEqual(completed.returncode, 7, completed.stderr)
+        self.assertEqual(completed.stderr, "")
+
+    def test_linked_venv_drift_never_points_the_installer_through_the_link(self) -> None:
+        import hashlib
+
+        worktree, shared = self._linked_venv_checkout("bounty-core @ git+https://example.invalid/other\n")
+        for stamp in (None, "0" * 64):
+            if stamp:
+                (shared / ".venv" / M.REQUIREMENTS_STAMP).write_text(stamp + "\n")
+            completed = self._dispatch_dummy(worktree)
+            self.assertEqual(completed.returncode, 7, completed.stderr)
+            self.assertIn("do not install through it", completed.stderr)
+            self.assertIn(str((shared / ".venv").resolve()), completed.stderr)
+            self.assertIn(f"unlink {worktree / '.venv'}", completed.stderr)
+            self.assertNotIn('"$(bbh --root)"', completed.stderr)
+        digest = hashlib.sha256((worktree / "requirements.txt").read_bytes()).hexdigest()
+        (shared / ".venv" / M.REQUIREMENTS_STAMP).write_text(digest + "\n")
+        self.assertEqual(self._dispatch_dummy(worktree).stderr, "")
+
+    def test_setup_refuses_to_install_through_a_linked_venv(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            shared_venv = Path(tmp) / "shared" / ".venv"
+            shared_venv.mkdir(parents=True)
+            checkout = Path(tmp) / "worktree"
+            checkout.mkdir()
+            shutil.copy2(ROOT / "setup.sh", checkout / "setup.sh")
+            (checkout / "requirements.txt").write_text("requests\n")
+            (checkout / ".venv").symlink_to(shared_venv)
+            completed = subprocess.run(
+                ["bash", "-c", 'source "$1"; set +e; install_python_dependencies; echo "rc=$?"', "--",
+                 str(checkout / "setup.sh")],
+                env={"HOME": tmp, "PATH": "/usr/bin:/bin"}, text=True, capture_output=True, check=False,
+            )
+            self.assertIn("rc=1", completed.stdout)
+            self.assertIn("Refusing to install through it", completed.stdout)
+            self.assertEqual(list(shared_venv.iterdir()), [])
+
     def _main_stderr(self, args: list[str]) -> tuple[int, str]:
         stderr = io.StringIO()
         with redirect_stderr(stderr):
@@ -336,8 +390,13 @@ class BbhLauncherTests(unittest.TestCase):
         self.assertIn("bbh <repo-relative-path>", completed.stderr)
 
     def _setup_shell(self, home: Path, script: str) -> subprocess.CompletedProcess[str]:
+        # A copy, so this checkout's own .venv (possibly a worktree link) is not involved.
+        checkout = home / "checkout"
+        checkout.mkdir(exist_ok=True)
+        shutil.copy2(ROOT / "setup.sh", checkout / "setup.sh")
+        (checkout / "requirements.txt").write_text("requests\n")
         return subprocess.run(
-            ["bash", "-c", f'source "$1"; set +e; {script}', "--", str(ROOT / "setup.sh")],
+            ["bash", "-c", f'source "$1"; set +e; {script}', "--", str(checkout / "setup.sh")],
             env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
             text=True,
             capture_output=True,

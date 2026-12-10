@@ -814,8 +814,8 @@ Do not use this command to bypass a refusal with a different account/slot.
 - **Periodic reaper (shipped, not installed):** `skills/chromium-test/systemd/`
   holds `bbh-browser-reaper.service` and `.timer`, an hourly `reap-idle` run.
   Installation is an operator decision. To activate: copy both into
-  `~/.config/systemd/user/`, edit `BBH_ROOT`/`PATH` if the runtime checkout is
-  elsewhere, then `systemctl --user daemon-reload` and
+  `~/.config/systemd/user/`, edit `BBH_ROOT` if the runtime checkout is
+  elsewhere (PATH is derived from it), then `systemctl --user daemon-reload` and
   `systemctl --user enable --now bbh-browser-reaper.timer`. Inspect first with
   the read-only `browser_provisioner.py audit`.
   Browser reuse requires a reachable external proxy and the same imported CA

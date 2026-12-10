@@ -26,6 +26,11 @@ mandatory. Ordinary UI use does not waive these gates. `LISTEN_HOST` is now
 explicitly restricted to `127.0.0.1` before any browser connection or listener.
 
 - Raw-port legacy receipts retain their live command-line checks.
+- A live Chromium root often shows its rewritten process title, one
+  space-joined `/proc` cmdline field. That form passes only when the title is
+  the executable followed by exactly the receipt's recorded `command[1:]`. The
+  flag checks then use the recorded elements, so an argument containing spaces
+  cannot pose as a flag. A receipt without `command` fails closed.
 - `control_mode: pipe-fenced` requires the actual pipe flag (not a raw debug
   port), matching Linux PID/start tick/boot/node identity, profile, stable UUID
   `instance_id == pane_id`, and a private owned Unix `control_socket`.

@@ -106,10 +106,12 @@ def flattened_process(argv):
 
 
 @contextlib.contextmanager
-def fake_pipe(tmp_path, flatten=False, extra_args=()):
+def fake_pipe(tmp_path, flatten=False, extra_args=(), recorded=None, live_prefix=()):
     args = ["--remote-debugging-pipe", f"--user-data-dir={tmp_path / 'profile'}", *extra_args]
+    # The launcher records argv; Chromium's title starts with the resolved exe.
+    command = ["/usr/bin/chromium-link", "--no-first-run", *args, "about:blank"]
     if flatten:
-        proc = flattened_process(["/opt/fixture/chrome", "--no-first-run", *args, "about:blank"])
+        proc = flattened_process(["/opt/fixture/chrome", *live_prefix, *command[1:]])
     else:
         proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *args])
     path = tmp_path / "control.sock"
@@ -119,6 +121,8 @@ def fake_pipe(tmp_path, flatten=False, extra_args=()):
         "control_socket": str(path), "cdp_url": "http://127.0.0.1:9224/" + "a" * 43,
         "instance_id": str(uuid.uuid4()),
     }
+    if flatten:
+        receipt["command"] = command if recorded is None else recorded(command)
     receipt["pane_id"] = receipt["instance_id"]
     identity = {"process_identity": receipt["process_identity"].copy(),
                 "cdp_url": receipt["cdp_url"], "available": True}
@@ -235,13 +239,24 @@ def test_pipe_receipt_accepts_flattened_chromium_cmdline(tmp_path, playwright_st
             assert ready["pane_id"] == receipt["pane_id"]
 
 
-@pytest.mark.parametrize("change,extra_args", [
-    ("profile", ()),
-    ("profile-prefix", ()),
-    ("raw-port", ("--remote-debugging-port=9224",)),
+def merged_flags(command):
+    """Recorded argv whose flags hide inside one space-containing argument."""
+    return [*command[:2], " ".join(command[2:])]
+
+
+@pytest.mark.parametrize("change,extra_args,recorded,live_prefix", [
+    ("profile", (), None, ()),
+    ("profile-prefix", (), None, ()),
+    ("raw-port", ("--remote-debugging-port=9224",), None, ()),
+    ("spaced-argument", (), merged_flags, ()),
+    ("unrecorded", (), lambda command: None, ()),
+    ("other-recorded", (), lambda command: command[:-1], ()),
+    ("extra-live-flag", (), None, ("--remote-debugging-port=9224",)),
 ])
-def test_pipe_receipt_flattened_cmdline_keeps_identity_checks(tmp_path, playwright_stub, change, extra_args):
-    with fake_pipe(tmp_path, flatten=True, extra_args=extra_args) as (receipt, _):
+def test_pipe_receipt_flattened_cmdline_keeps_identity_checks(
+        tmp_path, playwright_stub, change, extra_args, recorded, live_prefix):
+    with fake_pipe(tmp_path, flatten=True, extra_args=extra_args, recorded=recorded,
+                   live_prefix=live_prefix) as (receipt, _):
         if change == "profile":
             receipt["profile_dir"] = "/tmp/wrong-profile"
         elif change == "profile-prefix":

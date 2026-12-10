@@ -79,6 +79,10 @@ A surviving character is only interesting next to a consumer whose context
 makes it executable; pair the model with the consumer rather than reporting
 raw survival.
 
+Keep the model on the control's card (`map-store`, *Control Records*): one
+`observe` row per characterised input and one `family` row per family, so the
+next agent starts from it instead of re-deriving it.
+
 ## 4. Input validator / allowlist
 
 Rejected on shape before any resource lookup. Vary the shape, not the value:

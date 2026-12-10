@@ -17,6 +17,7 @@ tested state, or vulnerability lead.
 
 - App/URL/surface fact future agents should query -> `/map-store`.
 - Private live-agent hypothesis, branch, reclaimable follow-up, or continuation checkpoint -> `/hypothesis-ledger`.
+- A filter, sanitizer, validator, WAF rule or CSP that stopped a test -> its control card (*Control Records*).
 - A reusable observed fact plus one bounded unresolved security question -> `/leads`;
   retain the private branch in `/hypothesis-ledger` and do not publish its rationale.
 - Hunt chronology, decisions, handoffs, blockers -> `/bounty-notes`.
@@ -323,7 +324,8 @@ with a supported `--status` such as `active`, not `--status confirmed`.
 - `defended`: a control was exercised and correctly enforced. This is a durable
   fact about the application, not an attempt failure. Record the enforcing
   component, what was tried, and any material residual it disclosed. Use this
-  rather than `failed` when the target behaved correctly. If a load-bearing
+  rather than `failed` when the target behaved correctly; for a filter-type
+  control, link its card (*Control Records*). If a load-bearing
   component, version, default, or derivation remains only self-sourced, use
   `needs_recheck` and record the source check required instead.
 - `failed`: the attempt did not work for attempt-specific reasons, such as a
@@ -462,6 +464,19 @@ that exposes a stable reachability/format/oracle residual. State the observed
 actor, object, action/state, and server-side outcome; link the sanitized Attempts
 artifact. Use `defended` only when the control was exercised and enforced, and
 use `failed` for attempt-specific problems rather than correct enforcement.
+
+## Control Records
+
+A **control** is any enforcement point that stopped a test: a WAF rule,
+validator, allowlist, sanitizer, encoder, length cap, CSP, browser or framework
+rule, model guard, or third-party escaper. Each gets one card, an Application
+Behavior of kind `control` kept by `agents/controls.py`; other records point at
+it instead of restating it. This is an explicit record requirement, because a
+control described only in prose or a bare `defended` note drops out of every
+queue: classify it on its card when it first stops you, add input -> outcome and
+bypass-family rows rather than rewriting, and link any `defended` observation of
+it (`write --behavior <control-id>`). Commands, the store split and campaign use:
+`references/control-records.md`.
 
 ## Promotion Requirement
 

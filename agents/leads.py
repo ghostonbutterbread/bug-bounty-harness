@@ -105,6 +105,8 @@ def parser() -> argparse.ArgumentParser:
     create.add_argument("--evidence-ref", action="append", required=True); create.add_argument("--tag", action="append", default=[])
     create.add_argument("--agent", default="ghost"); create.add_argument("--run-id", default=None); create.add_argument("--status", default="candidate")
     create.add_argument("--relative-id", action="store_true", help="Print the portable MapStore-relative Lead ID instead of the legacy absolute path")
+    create.add_argument("--control", action="append", default=[],
+                        help="Control ID (controls.py) this lead asks how to get past; repeat; the lead appears on that control's card")
     search = subs.add_parser("search", help="Search public leads")
     common(search); search.add_argument("--class", dest="vuln_class", default=""); search.add_argument("--status", default="active,candidate,needs_recheck")
     search.add_argument("--rank", action="store_true",
@@ -121,6 +123,9 @@ def main(argv: list[str] | None = None) -> int:
     store = MapStore(args.program, family=args.family, lane=args.lane, root=args.root, create=True)
     store.init()
     if args.command == "create":
+        for control_id in args.control:
+            if "control" not in store.behavior_detail(control_id).get("kinds", []):
+                raise ValueError(f"{control_id} is an application behavior, not a control; use controls.py record")
         tags = ["lead", args.vuln_class, *args.tag]
         if args.impact:
             tags.append(f"impact-{args.impact}")
@@ -128,7 +133,8 @@ def main(argv: list[str] | None = None) -> int:
             body=build_lead_body(observed_basis=args.observed_basis, candidate_chain=args.candidate_chain,
                 exact_unknown=args.exact_unknown, next_discriminator=args.next_discriminator,
                 blocker=args.blocker, wake_condition=args.wake_condition, evidence_refs=args.evidence_ref),
-            scope=args.scope, tags=tags, agent=args.agent, run_id=args.run_id, title=args.title, status=args.status)
+            scope=args.scope, tags=tags, agent=args.agent, run_id=args.run_id, title=args.title, status=args.status,
+            behaviors=args.control)
         print(path.relative_to(store.maps_root).as_posix() if args.relative_id else path); return 0
     if args.command == "search":
         leads = open_leads(store, args.vuln_class, args.status.split(",")) if args.rank else \

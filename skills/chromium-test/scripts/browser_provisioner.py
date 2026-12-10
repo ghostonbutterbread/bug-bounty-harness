@@ -5022,25 +5022,50 @@ def status(args):
 def control_url(args):
     """The owner's full generation-path CDP URL for its own running browser.
 
-    Owner-gated like status/touch/release (exact agent and run on the manager
-    row, active canonical lease, same unit invocation). The URL is a control
-    secret: callers must keep it out of logs, notes and shared output.
+    Runs under the node lock so it cannot interleave with a transfer or team
+    handoff, and refuses while either is outstanding: during a team grant the
+    record carries the worker's generation, and an idle-claim transfer rotates
+    control before the lease moves. Owner-gated on the exact agent/run, the
+    recorded owner process (agent ancestor or --owner-pid), the active
+    canonical lease whose cdp_url equals the record's, the same unit
+    invocation and a healthy browser. The URL is a control secret.
     """
-    c = db()
-    r = c.execute("select * from browsers where lease_id=?", (args.lease_id,)).fetchone()
-    if (not r or r["agent_id"] != args.agent_id or r["run_id"] != args.run_id
-            or r["state"] != "running"):
-        emit({"status": "not-owner"}, 2)
-    info = record_info(r)
-    if (not canonical_owner(r) or not unit_active(r["unit"])
-            or not info.get("unit_invocation") or unit_identity(r["unit"]) != info["unit_invocation"]):
-        emit({"status": "control-unverified",
-              "detail": "lease, unit or generation no longer matches this browser; request it again"}, 2)
-    if not info.get("cdp_url"):
-        emit({"status": "control-unavailable", "detail": "the launch record has no control URL"}, 2)
-    emit({"status": "ok", "browser_id": r["browser_id"], "lease_id": r["lease_id"],
-          "cdp_url": info["cdp_url"],
-          "handling": "owner-only control secret: pass it to your CDP client; never log, paste or share it"})
+    with node_lock(STATE):
+        c = db()
+        r = c.execute("select * from browsers where lease_id=?", (args.lease_id,)).fetchone()
+        if (not r or r["agent_id"] != args.agent_id or r["run_id"] != args.run_id
+                or r["state"] != "running"):
+            emit({"status": "not-owner"}, 2)
+        meta = metadata(c, r)
+        if (c.execute('SELECT 1 FROM team_grants WHERE lease_id=?', (r['lease_id'],)).fetchone()
+                or _team_pending(c, r['lease_id']) or meta.get("pending_transfer")):
+            emit({"status": "control-unavailable", "reason": "handoff-outstanding",
+                  "detail": "a team grant or transfer holds this browser's control; wait for its return"}, 2)
+        recorded = meta.get("owner")
+        if recorded:
+            caller = (process_identity(args.owner_pid) if getattr(args, "owner_pid", None)
+                      else agent_supervisor_identity())
+            if caller != recorded:
+                emit({"status": "not-owner", "reason": "owner-process-mismatch",
+                      "detail": "run from the recording agent process, or pass its --owner-pid"}, 2)
+        info = record_info(r)
+        canonical = None
+        try:
+            with contextlib.closing(sqlite3.connect(
+                    f"file:{STATE.parent / 'browser_profile_leases.sqlite'}?mode=ro", uri=True)) as leases:
+                canonical = leases.execute("SELECT cdp_url FROM browser_profile_leases WHERE lease_id=?",
+                                           (r["lease_id"],)).fetchone()
+        except sqlite3.Error:
+            canonical = None
+        if (not canonical_owner(r) or not unit_active(r["unit"])
+                or not info.get("unit_invocation") or unit_identity(r["unit"]) != info["unit_invocation"]
+                or not info.get("cdp_url") or not canonical or canonical[0] != info["cdp_url"]
+                or not healthy(r)):
+            emit({"status": "control-unverified",
+                  "detail": "lease, unit, generation or health no longer matches this browser; request it again"}, 2)
+        emit({"status": "ok", "browser_id": r["browser_id"], "lease_id": r["lease_id"],
+              "cdp_url": info["cdp_url"],
+              "handling": "owner-only control secret: pass it to your CDP client; never log, paste or share it"})
 
 
 def reap(args):
@@ -5926,6 +5951,7 @@ def main():
     cu.add_argument("--lease-id", required=True)
     cu.add_argument("--agent-id", required=True)
     cu.add_argument("--run-id", required=True)
+    cu.add_argument("--owner-pid", type=int, help="The supervisor PID recorded as owner, when one was passed to request.")
     team = sub.add_parser('team-status', help='Passively inspect coordinator-owned CDP activity; does not issue worker control')
     team.add_argument('--lease-id', required=True)
     team.add_argument('--agent-id', required=True)

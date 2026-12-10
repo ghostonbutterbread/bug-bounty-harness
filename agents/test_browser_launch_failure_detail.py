@@ -20,7 +20,9 @@ def fake_start(monkeypatch, m, tmp_path, *, unit_runs, exit_lines):
     monkeypatch.setattr(m, "admission", lambda *a: {"status": "admitted"})
     monkeypatch.setattr(m.uuid, "uuid4", lambda: BID)
     calls, released = [], []
-    monkeypatch.setattr(m, "unit_active", lambda unit: any(c[0] == "systemd-run" for c in calls) and unit_runs())
+    dispatched = lambda: any(c[0] == "systemd-run" for c in calls)  # noqa: E731
+    monkeypatch.setattr(m, "unit_active", lambda unit: dispatched() and unit_runs())
+    monkeypatch.setattr(m, "unit_inactive", lambda unit: dispatched() and not unit_runs())
 
     def run(command, **kwargs):
         calls.append(command)
@@ -60,6 +62,7 @@ def test_dead_unit_is_reported_early_with_exit_and_phase(monkeypatch, tmp_path, 
         checks.append(unit)
         return len(checks) == 1
     monkeypatch.setattr(m, "unit_active", active)
+    monkeypatch.setattr(m, "unit_inactive", lambda unit: len(checks) >= 1)
     started = time.monotonic()
     with pytest.raises(SystemExit) as exc:
         m.start(start_args())
@@ -149,3 +152,35 @@ def test_pipe_fenced_unit_ends_with_its_launcher(monkeypatch, tmp_path, capsys, 
     launch.write_text(json.dumps(record, indent=2, sort_keys=True))
     result = REAL_RUN(["timeout", "2", "bash", "-c", "true; " + tail], capture_output=True)
     assert (result.returncode == 0) is ends and (result.returncode == 124) is (not ends)
+
+
+def test_unknown_unit_state_is_not_read_as_launcher_exit(monkeypatch, tmp_path, capsys):
+    """A failed systemctl query (neither active nor affirmatively inactive) keeps waiting."""
+    m = load(monkeypatch, tmp_path)
+    monkeypatch.setattr(m, "LAUNCH_WAIT_SECONDS", 0.6)
+    calls, _ = fake_start(monkeypatch, m, tmp_path, unit_runs=lambda: False, exit_lines="")
+    checks = []
+
+    def active(unit):  # passes the post-dispatch check, then systemctl stops answering
+        if not any(c[0] == "systemd-run" for c in calls):
+            return False
+        checks.append(unit)
+        return len(checks) == 1
+    monkeypatch.setattr(m, "unit_active", active)
+    monkeypatch.setattr(m, "unit_inactive", lambda unit: False)
+    with pytest.raises(SystemExit):
+        m.start(start_args())
+    assert json.loads(capsys.readouterr().out)["reason"] == "publication-timeout"
+
+
+@pytest.mark.parametrize("argv", [["status", "--lease-id", "x", "--agent-id", "a"],
+                                  ["release", "--lease-id", "x", "--agent-id", "a", "--disposition", "completed",
+                                   "--profile-health", "healthy"]])
+def test_cleanup_and_status_commands_are_never_blocked_by_the_preflight(monkeypatch, tmp_path, capsys, argv):
+    m = load(monkeypatch, tmp_path)
+    monkeypatch.setattr(m, "missing_runtime_modules", lambda: ["httpx"])
+    monkeypatch.setattr(sys, "argv", ["browser_provisioner.py", *argv])
+    with pytest.raises(SystemExit):
+        m.main()
+    assert json.loads(capsys.readouterr().out)["status"] == "not-owner"
+    assert {"release", "release-run", "maintain", "reap-idle", "status"}.isdisjoint(m.ADAPTER_CLIENT_COMMANDS)

@@ -63,3 +63,15 @@ def test_maintain_reclaims_and_reports_through_reap(monkeypatch, tmp_path):
     args = argparse.Namespace()
     assert m.maintain(args) == 0
     assert args.leases_reclaimed == [lid] and status(m, lid) == "released"
+
+
+def test_a_busy_canonical_store_does_not_end_maintain(monkeypatch, tmp_path):
+    import sqlite3
+    m = provisioner(monkeypatch, tmp_path)
+    expired_manager_lease(m)
+
+    def locked(*_a, **_k):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(m, "_reclaim_unstarted_manager_leases", locked)
+    args = argparse.Namespace()
+    assert m.maintain(args) == 0 and args.leases_reclaimed == []

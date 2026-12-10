@@ -3995,6 +3995,15 @@ def reclaim_unstarted_manager_leases(c):
                 return []
     except sqlite3.Error:
         return []
+    try:
+        return _reclaim_unstarted_manager_leases(c, profiles, path)
+    except sqlite3.Error:
+        # A busy or locked store must not end maintain/watch or skip renewals;
+        # the transaction rolled back, so nothing was released this pass.
+        return []
+
+
+def _reclaim_unstarted_manager_leases(c, profiles, path):
     reclaimed = []
     with profiles.connect(path) as leases:
         profiles.init_db(leases)
@@ -4741,9 +4750,10 @@ def start(args):
                 break
         if launch.exists() and launch.stat().st_size:
             break
-        if not unit_active(unit):
+        if unit_dead(unit):
             # The launcher died before publishing: waiting out the deadline
             # cannot help and would hide why (import error, bind, guard exit).
+            # Affirmative inactive only: a failed systemctl query is not an exit.
             launcher_exited = not (launch.exists() and launch.stat().st_size)
             break
         time.sleep(0.2)
@@ -5867,9 +5877,10 @@ def request(args):
         delay = min(delay * 2, 120)
 
 
-ADAPTER_CLIENT_COMMANDS = frozenset({"start", "request", "touch", "status", "resume", "cleanup",
-                                     "reap-idle", "maintain", "watch", "release", "release-run",
-                                     "team-status", "team-grant", "team-consume", "team-return"})
+# Only commands that launch or supervise a browser need the adapter client up
+# front; cleanup paths (release, release-run, maintain, reap-idle, status)
+# must never be blocked by a missing module.
+ADAPTER_CLIENT_COMMANDS = frozenset({"start", "request", "resume", "watch"})
 
 
 def main():

@@ -2910,37 +2910,58 @@ def team_control_status(lease_id, coordinator_agent_id, coordinator_run_id):
 
 
 def _team_attestation(store, lease_id, coordinator_agent_id=None, coordinator_run_id=None):
-    """Re-read the exact coordinator lease, process and private adapter generation."""
-    from browser_control import activity_control
+    """Re-read the exact coordinator lease, process and private adapter generation.
+
+    The fourth value is None on success, else a fixed reason: not-owner,
+    not-running, canonical-lease-unverified, display-not-headless,
+    not-pipe-fenced, unit-drift, process-drift, canonical-lease-expired,
+    generation-mismatch, control-socket-error or dependency-missing.
+    """
+    try:
+        from browser_control import activity_control
+    except ImportError:
+        return None, None, None, 'dependency-missing'
     row = store.execute('SELECT * FROM browsers WHERE lease_id=?', (lease_id,)).fetchone()
     if not row or (coordinator_agent_id is not None and
                    (row['agent_id'], row['run_id']) != (coordinator_agent_id, coordinator_run_id)):
         return None, None, None, 'not-owner'
     info = record_info(row)
-    if (row['state'] != 'running' or not canonical_owner(row) or not cleanup_headless(row)
-            or info.get('control_mode') != 'pipe-fenced' or not info.get('activity_tracking')
-            or info.get('driving_mode') not in (None, 'agent-driven')
-            or not isinstance(info.get('process_identity'), dict)
-            or not info.get('unit_invocation') or not healthy(row)):
-        return None, None, None, 'unavailable'
+    if row['state'] != 'running' or not healthy(row):
+        return None, None, None, 'not-running'
+    if not canonical_owner(row):
+        return None, None, None, 'canonical-lease-unverified'
+    if not cleanup_headless(row):
+        return None, None, None, 'display-not-headless'
+    if (info.get('control_mode') != 'pipe-fenced' or not info.get('activity_tracking')
+            or info.get('driving_mode') not in (None, 'agent-driven')):
+        return None, None, None, 'not-pipe-fenced'
+    if not isinstance(info.get('process_identity'), dict) or not info.get('unit_invocation'):
+        return None, None, None, 'unit-drift'
     try:
-        if (process_identity(info['process_identity']['pid']) != info['process_identity']
-                or unit_identity(row['unit']) != info['unit_invocation']):
-            return None, None, None, 'unavailable'
+        if unit_identity(row['unit']) != info['unit_invocation']:
+            return None, None, None, 'unit-drift'
+        if process_identity(info['process_identity']['pid']) != info['process_identity']:
+            return None, None, None, 'process-drift'
         with sqlite3.connect(f"file:{STATE.parent / 'browser_profile_leases.sqlite'}?mode=ro", uri=True) as leases:
             canonical = leases.execute('SELECT cdp_url,expires_at FROM browser_profile_leases WHERE lease_id=?',
                                        (lease_id,)).fetchone()
-        if not canonical or canonical[0] != info.get('cdp_url') or canonical[1] <= now():
-            return None, None, None, 'unavailable'
+        if not canonical or canonical[1] <= now():
+            return None, None, None, 'canonical-lease-expired'
+        if canonical[0] != info.get('cdp_url'):
+            return None, None, None, 'generation-mismatch'
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+        return None, None, None, 'canonical-lease-unverified'
+    try:
         observed = activity_control(info['control_socket'], 'identity')
         activity = activity_control(info['control_socket'])
         if (observed.get('available') is not True or observed.get('cdp_url') != info['cdp_url']
-                or observed.get('process_identity') != info['process_identity']
-                or not all(k in activity for k in ('attached_clients', 'inflight', 'reserved_seconds', 'frozen'))):
-            return None, None, None, 'unavailable'
-        return row, info, activity, None
+                or observed.get('process_identity') != info['process_identity']):
+            return None, None, None, 'generation-mismatch'
+        if not all(k in activity for k in ('attached_clients', 'inflight', 'reserved_seconds', 'frozen')):
+            return None, None, None, 'control-socket-error'
     except Exception:
-        return None, None, None, 'unavailable'
+        return None, None, None, 'control-socket-error'
+    return row, info, activity, None
 
 
 def _team_reference(reference, worker_agent_id, worker_run_id, store):
@@ -2974,23 +2995,35 @@ def _team_reference(reference, worker_agent_id, worker_run_id, store):
         return None
 
 
-def _team_worker_url(reference, worker_agent_id, worker_run_id):
+def _team_worker_access(reference, worker_agent_id, worker_run_id):
+    """(worker CDP URL, None) for a current grant, else (None, fixed reason)."""
     with node_lock(STATE):
         with db() as store:
             ref = _team_reference(reference, worker_agent_id, worker_run_id, store)
             if not ref:
-                return None
+                return None, 'reference-not-granted-to-this-run'
             row, info, _, error = _team_attestation(store, ref['lease_id'])
+            if error:
+                return None, error
             grant = store.execute('SELECT * FROM team_grants WHERE lease_id=?', (ref['lease_id'],)).fetchone()
-            if (error or grant['process_identity'] != json.dumps(info['process_identity'], sort_keys=True)
+            if (grant['process_identity'] != json.dumps(info['process_identity'], sort_keys=True)
                     or grant['generation'] != info['cdp_url']):
-                return None
-            return info['cdp_url']
+                return None, 'grant-generation-superseded'
+            return info['cdp_url'], None
+
+
+def _team_worker_url(reference, worker_agent_id, worker_run_id):
+    return _team_worker_access(reference, worker_agent_id, worker_run_id)[0]
 
 
 def team_consume(reference, worker_agent_id, worker_run_id):
     """Safe preflight for the worker CLI; use team_browser() to drive CDP."""
-    return {'status': 'ready' if _team_worker_url(reference, worker_agent_id, worker_run_id) else 'unavailable'}
+    url, reason = _team_worker_access(reference, worker_agent_id, worker_run_id)
+    if url:
+        return {'status': 'ready'}
+    return {'status': 'unavailable', 'reason': reason,
+            **({'next': 'run under the checkout launcher: bbh skills/chromium-test/scripts/browser_provisioner.py ...'}
+               if reason == 'dependency-missing' else {})}
 
 
 @contextlib.contextmanager
@@ -3166,18 +3199,20 @@ def _team_complete(store, lease_id, pending):
 def team_grant(lease_id, coordinator_agent_id, coordinator_run_id, worker_agent_id, worker_run_id):
     """Fence the idle controller at a checkpoint; never transfer profile/proxy ownership."""
     if not worker_agent_id or not worker_run_id or (worker_agent_id, worker_run_id) == (coordinator_agent_id, coordinator_run_id):
-        return {'status': 'unavailable'}
+        return {'status': 'unavailable', 'reason': 'worker-must-differ-from-coordinator'}
     with node_lock(STATE):
         with db() as store:
             pending = _team_pending(store, lease_id)
             if pending:
                 if ((pending['owner'], pending['owner_run'], pending['agent'], pending['run'], pending['kind'])
                         != (coordinator_agent_id, coordinator_run_id, worker_agent_id, worker_run_id, 'grant')):
-                    return {'status': 'busy'}
+                    return {'status': 'busy', 'reason': 'handoff-in-progress'}
                 return _team_complete(store, lease_id, pending)
             row, info, activity, error = _team_attestation(store, lease_id, coordinator_agent_id, coordinator_run_id)
-            if error:
+            if error == 'not-owner':
                 return {'status': error}
+            if error:
+                return {'status': 'unavailable', 'reason': error}
             grant = store.execute('SELECT * FROM team_grants WHERE lease_id=?', (lease_id,)).fetchone()
             if grant:
                 # Lost successful reply: return only the same verified capability.
@@ -3186,9 +3221,9 @@ def team_grant(lease_id, coordinator_agent_id, coordinator_run_id, worker_agent_
                         and grant['process_identity'] == json.dumps(info['process_identity'], sort_keys=True)
                         and _team_reference(grant['reference'], worker_agent_id, worker_run_id, store)):
                     return {'status': 'granted', 'reference': grant['reference'], 'browser_id': row['browser_id']}
-                return {'status': 'busy'}
+                return {'status': 'busy', 'reason': 'granted-to-another-worker'}
             if any(activity[k] for k in ('attached_clients', 'inflight', 'reserved_seconds', 'frozen')):
-                return {'status': 'busy'}
+                return {'status': 'busy', 'reason': 'controller-attached-inflight-or-held'}
             root = STATE.parent / 'team-grants'
             try:
                 root.mkdir(mode=0o700, exist_ok=True)

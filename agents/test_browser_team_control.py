@@ -272,7 +272,7 @@ def test_coordinator_grants_private_reference_and_worker_returns_without_changin
     current['attached'] = 0
     # A disconnected controller may still belong to a thinking worker. No
     # passive idle/detach signal authorizes silently replacing its grant.
-    assert manager.team_grant('team-lease', 'bunny', 'coordinator', 'worker-b', 'run-b') == {'status': 'busy'}
+    assert manager.team_grant('team-lease', 'bunny', 'coordinator', 'worker-b', 'run-b')['status'] == 'busy'
     assert manager.team_consume(ref_a, 'worker-a', 'run-a')['status'] == 'ready'
     assert manager.team_return(ref_a, 'worker-a', 'run-a')['status'] == 'returned'
     monkeypatch.setattr(sys, 'argv', ['browser_provisioner.py', 'team-grant', '--lease-id', 'team-lease',
@@ -335,7 +335,7 @@ def test_lost_grant_reply_retries_same_verified_reference_only(monkeypatch, tmp_
     retry = manager.team_grant('team-lease', 'bunny', 'coordinator', 'worker-a', 'run-a')
     assert retry == sent and current['fences'] == 1
     assert manager.team_consume(retry['reference'], 'worker-a', 'run-a') == {'status': 'ready'}
-    assert manager.team_grant('team-lease', 'bunny', 'coordinator', 'worker-b', 'run-b') == {'status': 'busy'}
+    assert manager.team_grant('team-lease', 'bunny', 'coordinator', 'worker-b', 'run-b')['status'] == 'busy'
     with profiles.connect(canonical) as store:
         store.execute("UPDATE browser_profile_leases SET owner_run_id='replaced'")
     assert manager.team_grant('team-lease', 'bunny', 'coordinator', 'worker-a', 'run-a') != sent
@@ -430,7 +430,7 @@ def test_fenced_publication_is_contained_then_exactly_recovered(monkeypatch, tmp
     assert (current['pending'], current['activations']) == (
         (False, 1) if fault in ('activation-reply', 'activation-expiry',
                               'activation-owner-drift', 'activation-owner-immediate') else (True, 0))
-    assert manager.team_grant('team-lease', 'bunny', 'coordinator', 'worker-b', 'run-b') == {'status': 'busy'}
+    assert manager.team_grant('team-lease', 'bunny', 'coordinator', 'worker-b', 'run-b')['status'] == 'busy'
     if fault == 'activation-owner-drift':
         assert manager.team_grant('team-lease', 'bunny', 'coordinator', 'worker-a', 'run-a') == {
             'status': 'cleanup-incomplete'}
@@ -528,8 +528,8 @@ def test_return_publication_failure_keeps_old_grant_blocked_until_exact_retry(mo
         store.execute("CREATE TRIGGER fail_return BEFORE UPDATE OF cdp_url ON browser_profile_leases "
                       "BEGIN SELECT RAISE(FAIL, 'injected return write loss'); END")
     assert manager.team_return(first['reference'], 'worker-a', 'run-a') == {'status': 'cleanup-incomplete'}
-    assert current['pending'] and manager.team_grant('team-lease', 'bunny', 'coordinator', 'worker-b', 'run-b') == {'status': 'busy'}
-    assert manager.team_consume(first['reference'], 'worker-a', 'run-a') == {'status': 'unavailable'}
+    assert current['pending'] and manager.team_grant('team-lease', 'bunny', 'coordinator', 'worker-b', 'run-b')['status'] == 'busy'
+    assert manager.team_consume(first['reference'], 'worker-a', 'run-a')['status'] == 'unavailable'
     with profiles.connect(canonical) as store:
         store.execute('DROP TRIGGER fail_return')
     assert manager.team_return(first['reference'], 'worker-a', 'run-a') == {'status': 'returned'}
@@ -557,7 +557,7 @@ def test_grant_refuses_controller_attaching_between_snapshot_and_fence(monkeypat
             raise httpx.HTTPStatusError('busy', request=response.request, response=response)
         return {'attached_clients': 0, 'inflight': 0, 'reserved_seconds': 0, 'frozen': False}
     monkeypatch.setattr('browser_control.activity_control', control)
-    assert manager.team_grant('team-lease', 'bunny', 'coordinator', 'worker-a', 'run-a') == {'status': 'busy'}
+    assert manager.team_grant('team-lease', 'bunny', 'coordinator', 'worker-a', 'run-a')['status'] == 'busy'
     assert not list((state.parent / 'team-grants').glob('*/reference.json'))
     assert not list((state.parent / 'team-grants').iterdir())
 

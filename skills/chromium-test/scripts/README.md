@@ -861,8 +861,11 @@ Do not use this command to bypass a refusal with a different account/slot.
 - **Mutates:** The selected task-owned browser profile and processes. Before
   launch it removes `SingletonLock`/`SingletonSocket`/`SingletonCookie` only when
   the lock names this host and a PID that no longer exists; the receipt's
-  `profile_singleton` records `absent`, `removed-stale` or `retained` (another
-  host, live or reused PID, unreadable lock).
+  `profile_singleton` records `absent`, `removed-stale`, `retained` (another
+  host, live or reused PID, unreadable or changed lock) or `partial` (an artifact
+  was replaced mid-cleanup). Provisioner-side refusals that block profile
+  recovery (`stale_singleton_lock` in `browser_provisioner.py`, the row-repair
+  lock check) are separate and unchanged.
 - **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest agents/test_chromium_test_launcher.py agents/test_browser_recovery_extension_legacy.py -q`
 - **Owner/scope:** Chromium Test skill.
 - **Last verified:** 2026-11-24.

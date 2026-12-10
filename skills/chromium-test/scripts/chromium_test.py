@@ -993,11 +993,17 @@ def clear_stale_singleton(profile_dir: Path) -> dict[str, Any]:
         # Re-check the lock just before removal: never remove a fresh owner's files.
         if name != "SingletonLock" and os.path.lexists(lock):
             break
-        if os.path.lexists(path):
-            if name == "SingletonLock" and os.readlink(path) != target:
-                return {"status": "retained", "reason": "lock-changed"}
-            path.unlink()
-            removed.append(name)
+        try:
+            if os.path.lexists(path):
+                if name == "SingletonLock" and os.readlink(path) != target:
+                    return {"status": "retained", "reason": "lock-changed"}
+                path.unlink()
+                removed.append(name)
+        except OSError:
+            # Replaced by a file or directory, or changed underneath us: stop
+            # there and report it; never let cleanup crash the launch.
+            return {"status": "partial" if removed else "retained", "reason": "artifact-changed",
+                    "removed": removed}
     return {"status": "removed-stale", "removed": removed}
 
 

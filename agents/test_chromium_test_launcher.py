@@ -1720,3 +1720,30 @@ def test_loopback_default_port_uses_the_shared_lane_ca(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "DEFAULT_HOSTER_CA_CERT", shared)
 
     assert module.resolve_mitm_ca_cert(str(module.DEFAULT_CA_CERT), "http://127.0.0.1:8080") == shared
+
+
+def test_singleton_cleanup_survives_replaced_artifacts(monkeypatch, tmp_path):
+    module = load_launcher_module()
+    owner = f"{module.socket.gethostname()}-{dead_pid()}"
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    os.symlink(owner, profile / "SingletonLock")
+    (profile / "SingletonSocket").mkdir()  # a directory entry where a symlink was expected
+
+    assert module.clear_stale_singleton(profile) == {
+        "status": "partial", "reason": "artifact-changed", "removed": ["SingletonLock"]}
+    assert (profile / "SingletonSocket").is_dir()
+
+    os.symlink(owner, profile / "SingletonLock")
+    real_readlink, calls = module.os.readlink, []
+
+    def replaced_after_check(path):
+        calls.append(path)
+        if len(calls) > 1:
+            raise OSError(22, "Invalid argument")  # now a regular file
+        return real_readlink(path)
+
+    monkeypatch.setattr(module.os, "readlink", replaced_after_check)
+    assert module.clear_stale_singleton(profile) == {
+        "status": "retained", "reason": "artifact-changed", "removed": []}
+    assert os.path.lexists(profile / "SingletonLock")

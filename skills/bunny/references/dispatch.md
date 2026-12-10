@@ -75,14 +75,16 @@ A worker treats its packet as true, so a stale or unopened premise costs a whole
 segment. Before sending a live packet (collaborative or offhand), the
 coordinator checks:
 
-- **Known blockers.** Run `bbh agents/blockers.py check --program <program>
-  --subject "<exact operation>" --test-scope "<class>:<surface>"` and put the
+- **Known blockers.** Run `bbh agents/blockers.py --family <family> --lane <lane>
+  check --program <program> --subject "<exact operation>" --test-scope
+  "<class>:<surface>"` (family and lane go before the subcommand) and put the
   result in the packet (`Known blockers: none`, or the matching record and its
   unblock condition). Clear a matching open blocker through normal remediation,
   or freshly re-verify it, before dispatching onto it; a brief that says "fixed"
   is not re-verification. Mid-run checks stay optional for workers (`blockers`).
 - **Request shape with the endpoint.** A packet that cites an endpoint also
-  points at a captured request (`proxy_store.py query` record or a MapStore
+  points at a captured request (a
+  `skills/chromium-test/scripts/proxy_store.py query` record or a MapStore
   entry) or lists its method, content type and field names. Rate-capped auth
   endpoints matter most: some answer a wrong field name with 200 and a generic
   failure flag, which looks exactly like a failed sign-in.
@@ -100,8 +102,9 @@ coordinator checks:
 - **Mapper handoffs read back.** Before reassigning a mapper's card, confirm its
   stream holds attempts (`test -s <lane>/attempts/_runs/<stream-id>/attempts.jsonl`)
   and that `bbh agents/coverage.py brief --program <program> --family <family>
-  --lane <lane> --class-name <class> --host <host>` lists an item whose `run_id`
-  is the mapper run. If either is missing, the handoff is unackable as written:
+  --lane <lane> --class-name <class> --host <host>` lists an item whose `run_id`,
+  or one of whose `sources[].run_id` values, is the mapper run (a surface first
+  mapped by another run keeps that run's `run_id`). If either is missing, the handoff is unackable as written:
   send it back to the mapper to write, or record the gap and have the next
   worker re-derive the mapping, rather than citing records that do not exist.
 - **Artifact route named.** A mobile or APK packet says how the worker gets the

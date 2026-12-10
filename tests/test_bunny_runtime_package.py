@@ -167,7 +167,7 @@ def test_coordinator_checks_packet_premises_before_dispatch():
     text = _skn((ROOT / "skills/bunny/references/dispatch.md").read_text())
     section = text.split("## Before dispatch: check the packet's premises", 1)[1].split("## Team communication", 1)[0]
     for phrase in (
-        "bbh agents/blockers.py check --program <program>",  # recorded edge deny was dispatched onto
+        "bbh agents/blockers.py --family <family> --lane <lane> check --program <program>",  # recorded edge deny was dispatched onto
         "Known blockers: none",
         "points at a captured request",  # auth field names were missing
         "field names",
@@ -177,7 +177,8 @@ def test_coordinator_checks_packet_premises_before_dispatch():
         "Reuse: line as a repository- or lane-relative path plus a one-line purpose",
         "never a bare filename",
         "test -s <lane>/attempts/runs/<stream-id>/attempts.jsonl",  # mapper stream never written
-        "lists an item whose runid is the mapper run",
+        "lists an item whose runid, or one of whose sources[].runid values, is the mapper run",
+        "skills/chromium-test/scripts/proxystore.py query",
         "handoff is unackable",
         "quotes the status and submission fields verbatim",  # stale finding state relayed
         "me_ledger.py get".replace("_", ""),

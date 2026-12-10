@@ -107,6 +107,10 @@ class BunnyAgentSourcesTest(unittest.TestCase):
             self.assertIn(phrase, packet)
         collaborative = norm((ROOT / "skills" / "bunny-collaborative" / "SKILL.md").read_text(encoding="utf-8"))
         self.assertIn("its own Scratch: directory (<scratchpad>/<worker-name>/", collaborative)
+        offhand = norm((ROOT / "skills" / "bunny-offhand" / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertIn("their own Scratch: directory (<scratchpad>/<worker-name>/, never the shared scratchpad root)", offhand)
+        router = norm((ROOT / "skills" / "bunny" / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertIn("evidence destination, Scratch: directory (<scratchpad>/<worker-name>/", router)
 
 
 if __name__ == "__main__":

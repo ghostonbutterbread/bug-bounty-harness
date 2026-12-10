@@ -1,5 +1,4 @@
 """Opt-in disposable local stopped-profile experiment; never a production clone path."""
-import contextlib
 from dataclasses import replace
 import http.server
 import json
@@ -94,11 +93,12 @@ def test_stopped_profile_raw_vs_filtered_clone(capsys, persistent):
         def stop(index, graceful=False):
             lease, profile, url, unit, identity = active[index]
             if graceful:
-                import websocket
+                import signal
                 import time
-                browser_ws = json.load(urllib.request.urlopen(url + '/json/version', timeout=5))['webSocketDebuggerUrl']
-                with contextlib.closing(websocket.create_connection(browser_ws, timeout=5)) as ws:
-                    ws.send(json.dumps({'id': 1, 'method': 'Browser.close'}))
+                # The pipe adapter refuses client Browser.close; end this
+                # fixture's own exact root gracefully instead.
+                assert owner_state(identity) == 'active'
+                os.kill(identity['pid'], signal.SIGTERM)
                 deadline = time.monotonic() + 10
                 while time.monotonic() < deadline:
                     try:

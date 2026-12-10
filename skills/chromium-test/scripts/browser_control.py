@@ -31,6 +31,15 @@ PASSIVE_METHODS = {"Browser.getVersion", "Target.getTargets", "Target.getTargetI
 def meaningful(method):
     return method not in PASSIVE_METHODS and not method.endswith((".enable", ".disable"))
 
+
+# A client ends its use of a leased browser by disconnecting; the browser
+# process belongs to the provisioner and is ended only by its release.
+CLIENT_REFUSED_METHODS = {"Browser.close", "Browser.crash", "Browser.crashGpuProcess"}
+
+
+class ReplyTimeout(TimeoutError):
+    """Chromium did not answer one command in time; the pipe itself is intact."""
+
 # The pipe-exec child runs with Chromium's isolated HOME and only needs the
 # standard library; the already-running adapter owns the aiohttp dependency.
 if __name__ != "__main__":
@@ -117,6 +126,10 @@ class PipeBrowser:
             if not future.done():
                 future.set_result(message)
             return
+        if "id" in message:
+            # A reply whose caller already gave up (deadline or cancellation).
+            # Never forward it as an event: clients reject unknown reply ids.
+            return
         session = message.get("sessionId")
         for ws, owned in list(self.clients.items()):
             if session in owned:
@@ -154,7 +167,10 @@ class PipeBrowser:
                     # the write lock; cancellation must not splice messages.
                     await writing
                     raise
-            return await asyncio.wait_for(future, 60)
+            try:
+                return await asyncio.wait_for(future, 60)
+            except TimeoutError as exc:
+                raise ReplyTimeout("CDP reply deadline") from exc
         finally:
             self.pending.pop(identifier, None)
 
@@ -248,6 +264,11 @@ class PipeBrowser:
                         }
                     )
                     return
+                if command["method"] in CLIENT_REFUSED_METHODS:
+                    await ws.send_json({"id": command.get("id"), "error": {
+                        "code": -32000,
+                        "message": "Leased browser: disconnect instead; the provisioner release ends it"}})
+                    return
                 if (generation != self.token or epoch != self.epoch or self.rotating
                         or self.frozen or (self.transfer and not self.transfer_activated) or self.quarantined):
                     raise ConnectionError("Controller unavailable")
@@ -261,6 +282,13 @@ class PipeBrowser:
                     answer = await asyncio.wait_for(self.call(
                         command["method"], command.get("params"), session, generation, epoch
                     ), 120)
+                except ReplyTimeout:
+                    # One slow command (a long awaitPromise, a busy SPA page)
+                    # fails alone; it does not tear down the client's session.
+                    answer = {"id": command["id"], "error": {
+                        "code": -32000, "message": "CDP reply deadline exceeded in browser adapter"}}
+                    if session != root:
+                        answer["sessionId"] = session
                 finally:
                     self.inflight -= 1
                     if activity:

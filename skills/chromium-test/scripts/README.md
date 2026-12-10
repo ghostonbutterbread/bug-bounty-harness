@@ -799,6 +799,12 @@ Do not use this command to bypass a refusal with a different account/slot.
   with command admission. Discovery and passive events do not reset idle time.
   Pipe backpressure is bounded to 60 seconds; an incomplete frame fails only
   the owned browser closed. Dispatch bounds include queuing and cancellation.
+- **Client limits:** a client's `Browser.close`, `Browser.crash` and
+  `Browser.crashGpuProcess` get a CDP error and never reach Chromium; the
+  provisioner release ends the browser. A command Chromium does not answer
+  within 60 s gets a CDP error for that command only, and the client's session
+  stays up. A late reply is dropped rather than forwarded as an event.
+  Reconnect patterns: `../references/cdp-clients.md`.
 - **Inputs:** Internal `PipeBrowser` API from `chromium_test.py`;
   internal `pipe-exec` child adapter. Not an alternate browser launch interface.
 - **Outputs:** Private generation-path CDP URL and a private Unix control socket.

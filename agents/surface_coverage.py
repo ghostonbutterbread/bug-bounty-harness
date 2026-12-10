@@ -16,6 +16,7 @@ from typing import Any
 
 from agents.storage_resolver import resolve_storage
 from agents.coverage_evidence import verify_references
+from agents.map_store import MAP_DIRNAME
 
 STATES = {"no_assessment", "in_progress", "blocked", "bounded_review"}
 # Read old lane-local SQLite rows without rewriting history or changing XSS pressure.
@@ -46,12 +47,27 @@ _SECRET_VALUE_PATTERNS = (
     re.compile(r"(?P<keep>\b[a-z][a-z0-9+.-]*://)(?P<secret>[^\s/@:]+:[^\s/@]+)(?=@)", re.I),
     re.compile(r"(?P<keep>)(?P<secret>\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)"),
 )
-# Identifiers never need security vocabulary, so they keep the broad check too.
+# Identifiers may name a security field ("Cookie header", "Authorization header",
+# cookie flag names); only a separator followed by a value is a header line.
 _IDENTIFIER_SECRET_PATTERNS = (
-    re.compile(r"\b(?:bearer|authorization|set-cookie|cookie)(?:\s+|\s*[:=]\s*)\S+", re.I),
-    re.compile(r"\b(?:(?:access|refresh|client)[_-])?(?:token|secret)\s*[:=]\s*\S+", re.I),
-    re.compile(r"\b(?:password|api[_-]?key)\s*[:=]\s*\S+", re.I),
+    re.compile(r"(?P<keep>\b(?:authorization|set-cookie|cookie)\s*[:=]\s*)(?P<secret>\S+)", re.I),
+    re.compile(r"(?P<keep>\b(?:(?:access|refresh|client)[_-])?(?:token|secret)\s*[:=]\s*)(?P<secret>\S+)", re.I),
+    re.compile(r"(?P<keep>\b(?:password|api[_-]?key)\s*[:=]\s*)(?P<secret>\S+)", re.I),
 )
+_JWT_PATTERN = _SECRET_VALUE_PATTERNS[-1]
+# Typed evidence pointers are parsed structurally: their run IDs and map paths are
+# names (often of the parameter under test), not secret values.
+_POINTER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+_MAP_PATH = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*\Z")
+_AGENT = re.compile(r"[A-Za-z][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._@-]*)?\Z")
+
+
+def _describe_secret(match: re.Match[str]) -> str:
+    """Name what matched without echoing the value itself."""
+    keep = match.group("keep").strip()
+    if keep.endswith("://"):
+        return "credentials embedded in a URL"
+    return f"{keep!r} followed by a value" if keep else "a JWT-shaped token"
 
 
 def _plain(value: Any, label: str, *, required: bool = False) -> str:
@@ -62,9 +78,28 @@ def _plain(value: Any, label: str, *, required: bool = False) -> str:
     if any(c in text for c in ("?", "#", "\n", "\r")):
         raise ValueError(f"{label} must be a stable identifier without a query, fragment, or newline; "
                          "keep that detail in a free-text field")
-    if any(pattern.search(text) for pattern in (*_IDENTIFIER_SECRET_PATTERNS, *_SECRET_VALUE_PATTERNS)):
-        raise ValueError(f"{label} contains authentication material; use an opaque evidence ID")
+    for pattern in (*_IDENTIFIER_SECRET_PATTERNS, *_SECRET_VALUE_PATTERNS):
+        match = pattern.search(text)
+        if match:
+            raise ValueError(f"{label} contains authentication material ({_describe_secret(match)}); "
+                             "name the field without its value, or use an opaque evidence ID")
     return text
+
+
+def _evidence_ref(value: Any) -> str:
+    """Accept attempt:<run-id>:<attempt-id> and map:<maps-relative-path> by shape."""
+    text = str(value or "").strip()
+    kind, _, rest = text.partition(":")
+    if kind == "attempt":
+        run_id, separator, attempt_id = rest.partition(":")
+        typed = bool(separator) and bool(_POINTER_ID.match(run_id)) and bool(_POINTER_ID.match(attempt_id))
+    elif kind == "map":
+        typed = bool(_MAP_PATH.match(rest)) and ".." not in rest.split("/")
+    else:
+        typed = False
+    if typed and not _JWT_PATTERN.search(text):
+        return text
+    return _plain(text, "evidence_ref", required=True)  # legacy opaque reference
 
 
 def _prose(value: Any, label: str, *, required: bool = False) -> str:
@@ -77,12 +112,34 @@ def _prose(value: Any, label: str, *, required: bool = False) -> str:
     return text
 
 
+def _columns(db: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+
+
+_GENERIC_KEY_TOKENS = {"get", "post", "put", "patch", "delete", "head", "options",
+                       "http", "https", "ws", "wss", "www"}
+
+
+def _key_tokens(surface_key: str, host: str) -> set[str]:
+    """Lowercase word set of a surface key, minus method, scheme, and host words."""
+    host_words = set(re.findall(r"[a-z0-9]+", host.lower()))
+    return set(re.findall(r"[a-z0-9]+", surface_key.lower())) - _GENERIC_KEY_TOKENS - host_words
+
+
+def _is_subroute(first: str, second: str) -> bool:
+    """`/users` and `/users/{id}` are distinct routes, not one route spelled twice."""
+    paths = sorted((re.sub(r"^(?:get|post|put|patch|delete|head|options)\s+", "", key.strip(), flags=re.I)
+                    for key in (first, second)), key=len)
+    return paths[1].startswith(paths[0].rstrip("/") + "/")
+
+
 class SurfaceCoverageStore:
     """One lane-local SQLite index; class semantics remain with specialist agents."""
 
     def __init__(self, program: str, *, family: str, lane: str, root_override: str | Path | None = None) -> None:
         layout = resolve_storage(program, family=family, lane=lane, root_override=root_override, create=False)
         self.path = layout.ledgers_root / "surface_coverage.sqlite"
+        self._maps_root = layout.recon_root / MAP_DIRNAME
         self._evidence_scope = (layout.program, layout.family, layout.lane, root_override)
 
     def _connect(self) -> sqlite3.Connection:
@@ -104,7 +161,8 @@ class SurfaceCoverageStore:
                 axes_json TEXT NOT NULL DEFAULT '[]', evidence_json TEXT NOT NULL DEFAULT '[]',
                 reopen_when TEXT NOT NULL DEFAULT '', assessed_fingerprint TEXT NOT NULL DEFAULT '',
                 agent TEXT NOT NULL DEFAULT '', assessment_run_id TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL, PRIMARY KEY(surface_id, class_name)
+                updated_at TEXT NOT NULL, reviewed_version TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(surface_id, class_name)
             );
             CREATE INDEX IF NOT EXISTS coverage_by_class ON assessments(class_name, status);
             CREATE TABLE IF NOT EXISTS previous_fingerprints (
@@ -117,7 +175,7 @@ class SurfaceCoverageStore:
                 reason TEXT NOT NULL, boundary TEXT NOT NULL, axes_json TEXT NOT NULL,
                 evidence_json TEXT NOT NULL, reopen_when TEXT NOT NULL,
                 fingerprint TEXT NOT NULL, agent TEXT NOT NULL, run_id TEXT NOT NULL,
-                recorded_at TEXT NOT NULL
+                recorded_at TEXT NOT NULL, reviewed_version TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS coverage_history_subject
                 ON assessment_history(surface_id, class_name, event_id);
@@ -128,6 +186,13 @@ class SurfaceCoverageStore:
                 PRIMARY KEY(surface_id, source_ref, run_id)
             );
         """)
+        for table in ("assessments", "assessment_history"):  # Indexes created before reviewed_version.
+            if "reviewed_version" not in _columns(db, table):
+                try:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN reviewed_version TEXT NOT NULL DEFAULT ''")
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column" not in str(exc):  # A concurrent writer migrated first.
+                        raise
         return db
 
     def _read_connection(self) -> sqlite3.Connection:
@@ -213,32 +278,100 @@ class SurfaceCoverageStore:
                     raise ValueError(f"inventory line {line_number}: {exc}") from exc
         return ids
 
+    def near_matches(self, surface_ids: list[str], *, per_surface: int = 3,
+                     limit: int = 20) -> list[dict[str, Any]]:
+        """Warn about likely re-spellings: same host and class, overlapping surface key.
+
+        A heuristic hint for the mapper, never a merge: one key's word set contained
+        in the other's (method, scheme and host words ignored), or the same key and
+        input under a different kind. Distinct inputs on one key are siblings.
+        """
+        if not surface_ids or not self.path.exists():
+            return []
+        found: list[dict[str, Any]] = []
+        with self._read_connection() as db:
+            for surface_id in surface_ids:
+                if len(found) >= limit:
+                    break
+                own = db.execute("SELECT * FROM surfaces WHERE id=?", (surface_id,)).fetchone()
+                if own is None:
+                    continue
+                own_tokens = _key_tokens(own["surface_key"], own["host"])
+                candidates = db.execute("""SELECT DISTINCT s.id,s.kind,s.surface_key,s.input_key,s.consumer
+                                           FROM surfaces s JOIN assessments a ON a.surface_id=s.id
+                                           WHERE s.host=? AND s.id!=? AND a.class_name IN
+                                             (SELECT class_name FROM assessments WHERE surface_id=?)
+                                           ORDER BY s.surface_key,s.id""",
+                                        (own["host"], surface_id, surface_id)).fetchall()
+                matches = []
+                for other in candidates:
+                    if other["surface_key"] == own["surface_key"]:
+                        near = other["input_key"] == own["input_key"] and other["kind"] != own["kind"]
+                    else:
+                        other_tokens = _key_tokens(other["surface_key"], own["host"])
+                        small, large = sorted((own_tokens, other_tokens), key=len)
+                        near = len(small) >= 2 and small <= large and not _is_subroute(
+                            own["surface_key"], other["surface_key"])
+                    if near:
+                        matches.append({"surface_id": other["id"], "kind": other["kind"],
+                                        "surface_key": other["surface_key"], "input_key": other["input_key"],
+                                        "consumer": other["consumer"]})
+                if matches:
+                    found.append({"surface_id": surface_id, "matches": matches[:per_surface],
+                                  "match_count": len(matches)})
+        return found
+
+    def _normalize_ref(self, ref: Any, run_id: str) -> str:
+        """Turn provable untyped pointers into typed ones; leave other legacy refs alone."""
+        text = str(ref or "").strip()
+        if text.startswith(("/", "~")):
+            try:
+                relative = Path(text).expanduser().resolve(strict=False).relative_to(
+                    self._maps_root.resolve(strict=False))
+            except ValueError:
+                return text
+            return "map:" + relative.as_posix()
+        if run_id and re.fullmatch(r"A-[A-Za-z0-9._-]+", text) and _POINTER_ID.match(run_id):
+            typed = f"attempt:{run_id}:{text}"
+            program, family, lane, root = self._evidence_scope
+            checked = verify_references(program, family=family, lane=lane,
+                                        root_override=str(root) if root is not None else None, refs=[typed])
+            if checked[0]["status"] == "resolved":
+                return typed
+        return text
+
     def assess(self, surface_id: str, *, class_name: str, status: str, expected_fingerprint: str,
                evidence_refs: list[str],
                reason: str, pressure: str = "", boundary: str = "", axes: list[str] | None = None,
-               reopen_when: str = "", agent: str = "", run_id: str = "") -> dict[str, Any]:
+               reopen_when: str = "", agent: str = "", run_id: str = "",
+               reviewed_version: str = "") -> dict[str, Any]:
         surface_id = _plain(surface_id, "surface_id", required=True)
         class_name = _plain(class_name, "class_name", required=True).lower()
         expected_fingerprint = _plain(expected_fingerprint, "expected_fingerprint")
+        reviewed_version = _plain(reviewed_version, "reviewed_version")
         status = _review_status(status)  # Historical CLI writers remain accepted.
         if status not in STATES - {"no_assessment"}:
             raise ValueError("status must be in_progress, blocked, or bounded_review")
         reason = _prose(reason, "reason", required=True)
-        refs = [_plain(ref, "evidence_ref", required=True) for ref in evidence_refs]
+        run_id = _plain(run_id, "run_id")
+        refs = [_evidence_ref(self._normalize_ref(ref, run_id)) for ref in evidence_refs]
         if not refs:
             raise ValueError("assessment requires at least one evidence reference")
         pressure = _prose(pressure, "pressure")
         boundary = _prose(boundary, "boundary")
         axes = [_prose(axis, "axis", required=True) for axis in (axes or [])]
         reopen_when = _prose(reopen_when, "reopen_when")
-        agent = _plain(agent, "agent")
-        run_id = _plain(run_id, "run_id")
+        agent = str(agent or "").strip()
+        if agent and (not _AGENT.match(agent) or _JWT_PATTERN.search(agent)):
+            raise ValueError("agent must be role or role:worker-id (letters, digits, . _ -), "
+                             "e.g. bunny-hunter:w7; no spaces or parentheses")
         if status == "blocked" and not reopen_when:
             raise ValueError("blocked assessment requires reopen_when")
         if status == "bounded_review" and (not boundary or not axes):
             raise ValueError("bounded_review assessment requires boundary and axes")
         if not self.path.exists():
-            raise ValueError("surface not discovered")
+            raise ValueError(f"surface not discovered: no coverage store at {self.path}; "
+                             "check --family/--lane")
         # New typed pointers must resolve *before* changing the assessment/history.
         # Legacy opaque references remain readable and writable for compatibility.
         typed = [ref for ref in refs if ref.startswith(("attempt:", "map:"))]
@@ -257,63 +390,100 @@ class SurfaceCoverageStore:
                                     (surface_id, class_name)).fetchone()
             if row is None or assessment is None:
                 raise ValueError("surface/class question not discovered")
-            if row["fingerprint"] != expected_fingerprint:
-                raise ValueError("mapped fingerprint changed; review the current surface before assessment")
+            current = row["fingerprint"]
+            mapper_run = "@mapper-run:" + row["run_id"]
+            # Unversioned inventory: brief's assessed_fingerprint for the current run is the same version.
+            if expected_fingerprint != current and not (not current and expected_fingerprint == mapper_run):
+                raise ValueError(
+                    f"--expected-fingerprint {expected_fingerprint!r} does not match the surface's current "
+                    f"mapped fingerprint {current!r} (brief field 'fingerprint', not 'assessed_fingerprint'"
+                    + (f"; unversioned inventory, current mapper run {row['run_id']!r}" if not current else "")
+                    + "); if the surface changed since your review, review the current version first")
             db.execute("""UPDATE assessments SET status=?,pressure=?,reason=?,boundary=?,axes_json=?,
-                          evidence_json=?,reopen_when=?,assessed_fingerprint=?,agent=?,assessment_run_id=?,updated_at=?
+                          evidence_json=?,reopen_when=?,assessed_fingerprint=?,agent=?,assessment_run_id=?,updated_at=?,
+                          reviewed_version=?
                           WHERE surface_id=? AND class_name=?""",
                        (status, pressure, reason, boundary, json.dumps(axes), json.dumps(refs), reopen_when,
-                        row["fingerprint"] or "@mapper-run:" + row["run_id"],
-                        agent, run_id, _now(), surface_id, class_name))
+                        current or mapper_run, agent, run_id, _now(), reviewed_version, surface_id, class_name))
             event = db.execute("""INSERT INTO assessment_history(surface_id,class_name,status,pressure,reason,boundary,
-                          axes_json,evidence_json,reopen_when,fingerprint,agent,run_id,recorded_at)
-                          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                          axes_json,evidence_json,reopen_when,fingerprint,agent,run_id,recorded_at,reviewed_version)
+                          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                        (surface_id, class_name, status, pressure, reason, boundary, json.dumps(axes),
-                        json.dumps(refs), reopen_when, row["fingerprint"], agent, run_id, _now()))
+                        json.dumps(refs), reopen_when, current, agent, run_id, _now(), reviewed_version))
             event_id = event.lastrowid
-        return {"surface_id": surface_id, "class_name": class_name, "status": status,
-                "event_id": event_id}
+        result = {"surface_id": surface_id, "class_name": class_name, "status": status,
+                  "event_id": event_id, "evidence_refs": refs}
+        untyped = [ref for ref in refs if not ref.startswith(("attempt:", "map:"))]
+        if untyped:
+            result["unverified_refs"] = untyped
+            result["warning"] = (f"{len(untyped)} untyped evidence ref(s) were stored as legacy IDs that verify "
+                                 "cannot resolve; use attempt:<attempt-run-id>:<A-id> or map:<maps-relative-path>")
+        return result
 
-    def history(self, surface_id: str, *, class_name: str, limit: int = 50,
+    def history(self, surface_id: str | None = None, *, class_name: str | None = None, limit: int = 50,
                 event_id: int | None = None) -> list[dict[str, Any]]:
+        """Events for one surface/class, or the one event named by event_id."""
         if not 1 <= limit <= 200:
             raise ValueError("limit must be between 1 and 200")
         if event_id is not None and event_id < 1:
             raise ValueError("event_id must be positive")
+        if event_id is None and not (surface_id and class_name):
+            raise ValueError("--surface-id and --class-name are required unless --event-id is given")
+        filters, values = [], []
+        if surface_id:
+            filters.append("surface_id=?")
+            values.append(_plain(surface_id, "surface_id", required=True))
+        if class_name:
+            filters.append("class_name=?")
+            values.append(_plain(class_name, "class_name", required=True).lower())
+        if event_id is not None:
+            filters.append("event_id=?")
+            values.append(event_id)
         if not self.path.exists():
             return []
         with self._read_connection() as db:
-            where = " AND event_id=?" if event_id is not None else ""
-            rows = db.execute("""SELECT * FROM assessment_history WHERE surface_id=? AND class_name=?"""
-                              + where + " ORDER BY event_id DESC LIMIT ?",
-                              (_plain(surface_id, "surface_id", required=True),
-                               _plain(class_name, "class_name", required=True).lower(),
-                               *([event_id] if event_id is not None else []), limit)).fetchall()
-        return [{**dict(row), "status": _review_status(row["status"]), "axes": json.loads(row["axes_json"]),
+            rows = db.execute("SELECT * FROM assessment_history WHERE " + " AND ".join(filters)
+                              + " ORDER BY event_id DESC LIMIT ?", (*values, limit)).fetchall()
+            if not rows and event_id is not None and (surface_id or class_name):
+                other = db.execute("SELECT surface_id,class_name FROM assessment_history WHERE event_id=?",
+                                   (event_id,)).fetchone()
+                if other:
+                    raise ValueError(f"event {event_id} records {other['surface_id']}/{other['class_name']}, "
+                                     "not the given surface/class; omit them to read the event alone")
+        return [{"reviewed_version": "", **dict(row), "status": _review_status(row["status"]),
+                 "axes": json.loads(row["axes_json"]),
                  "evidence_refs": json.loads(row["evidence_json"])} for row in reversed(rows)]
 
     def brief(self, *, class_name: str | None = None, host: str | None = None,
-              limit: int = 50, offset: int = 0) -> dict[str, Any]:
+              surface_id: str | None = None, limit: int = 50, offset: int = 0) -> dict[str, Any]:
         if not 1 <= limit <= 200:
             raise ValueError("limit must be between 1 and 200")
         if offset < 0:
             raise ValueError("offset must be nonnegative")
         if not self.path.exists():
-            return {"counts": {}, "items": [], "total": 0, "unclassified_surfaces": 0,
-                    "mapped_kinds": {}, "coverage_path": str(self.path),
-                    "offset": offset, "next_offset": None}
-        filters = []
-        values = []
+            result = {"counts": {}, "items": [], "total": 0, "unclassified_surfaces": 0,
+                      "mapped_kinds": {}, "coverage_path": str(self.path), "ledger_exists": False,
+                      "offset": offset, "next_offset": None}
+            return {**result, "surface": None} if surface_id else result
+        # Surface-level filters apply to every count; the class filter applies to questions only.
+        surface_filters, surface_values = [], []
+        if host:
+            surface_filters.append("s.host=?")
+            surface_values.append(_plain(host, "host").lower())
+        if surface_id:
+            surface_filters.append("s.id=?")
+            surface_values.append(_plain(surface_id, "surface_id"))
+        filters, values = list(surface_filters), list(surface_values)
         if class_name:
             filters.append("a.class_name=?")
             values.append(_plain(class_name, "class_name").lower())
-        if host:
-            filters.append("s.host=?")
-            values.append(_plain(host, "host").lower())
         where = " WHERE " + " AND ".join(filters) if filters else ""
-        questions = """WITH questions AS (SELECT s.*,a.class_name,a.status,a.pressure,a.reason,a.boundary,
+        with self._read_connection() as db:
+            reviewed = ("a.reviewed_version" if "reviewed_version" in _columns(db, "assessments")
+                        else "'' AS reviewed_version")  # Read older indexes without migrating them.
+            questions = """WITH questions AS (SELECT s.*,a.class_name,a.status,a.pressure,a.reason,a.boundary,
                        a.axes_json,a.evidence_json,a.reopen_when,a.assessed_fingerprint,a.agent,
-                       a.assessment_run_id,a.updated_at,
+                       a.assessment_run_id,a.updated_at,""" + reviewed + """,
                        CASE WHEN a.status NOT IN ('untested','no_assessment') AND a.assessed_fingerprint != ''
                                  AND a.assessed_fingerprint !=
                                      CASE WHEN s.fingerprint != '' THEN s.fingerprint
@@ -322,7 +492,6 @@ class SurfaceCoverageStore:
                             WHEN a.status = 'exhausted' THEN 'bounded_review'
                             ELSE a.status END AS review_status
                        FROM assessments a JOIN surfaces s ON s.id=a.surface_id""" + where + ") "
-        with self._read_connection() as db:
             counts = {row["review_status"]: row["n"] for row in db.execute(
                 questions + "SELECT review_status, COUNT(*) AS n FROM questions GROUP BY review_status", values)}
             rows = db.execute(questions + """SELECT * FROM questions ORDER BY
@@ -330,13 +499,22 @@ class SurfaceCoverageStore:
                               WHEN 'in_progress' THEN 2 WHEN 'no_assessment' THEN 3 ELSE 4 END,
                               host,surface_key,input_key,class_name,id LIMIT ? OFFSET ?""",
                               [*values, limit, offset]).fetchall()
-            host_filter = " WHERE s.host=?" if host else ""
-            host_values = [_plain(host, "host").lower()] if host else []
-            kinds = db.execute("SELECT s.kind, COUNT(*) AS n FROM surfaces s" + host_filter +
-                               " GROUP BY s.kind", host_values).fetchall()
+            surface_where = " AND ".join(surface_filters)
+            kinds = db.execute("SELECT s.kind, COUNT(*) AS n FROM surfaces s" +
+                               (" WHERE " + surface_where if surface_where else "") +
+                               " GROUP BY s.kind", surface_values).fetchall()
             unclassified = db.execute("""SELECT COUNT(*) FROM surfaces s WHERE NOT EXISTS
                                       (SELECT 1 FROM assessments a WHERE a.surface_id=s.id)""" +
-                                      (" AND s.host=?" if host else ""), host_values).fetchone()[0]
+                                      (" AND " + surface_where if surface_where else ""),
+                                      surface_values).fetchone()[0]
+            surface = None
+            if surface_id:
+                found = db.execute("""SELECT id,kind,host,surface_key,input_key,consumer,fingerprint,
+                                      run_id,source_ref FROM surfaces WHERE id=?""",
+                                   (_plain(surface_id, "surface_id"),)).fetchone()
+                if found:
+                    surface = {"surface_id": found["id"], **{key: found[key] for key in found.keys()
+                                                              if key != "id"}}
             sources_by_id = {}
             has_source_table = db.execute("""SELECT 1 FROM sqlite_master WHERE type='table'
                                              AND name='surface_sources'""").fetchone() is not None
@@ -364,8 +542,9 @@ class SurfaceCoverageStore:
             item["evidence_refs"] = json.loads(item.pop("evidence_json"))
             items.append(item)
         total = sum(counts.values())
-        return {"counts": counts, "items": items, "total": total,
-                "unclassified_surfaces": unclassified,
-                "mapped_kinds": {row["kind"]: row["n"] for row in kinds},
-                "coverage_path": str(self.path), "offset": offset,
-                "next_offset": offset + len(items) if offset + len(items) < total else None}
+        result = {"counts": counts, "items": items, "total": total,
+                  "unclassified_surfaces": unclassified,
+                  "mapped_kinds": {row["kind"]: row["n"] for row in kinds},
+                  "coverage_path": str(self.path), "ledger_exists": True, "offset": offset,
+                  "next_offset": offset + len(items) if offset + len(items) < total else None}
+        return {**result, "surface": surface} if surface_id else result

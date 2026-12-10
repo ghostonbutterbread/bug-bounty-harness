@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -10,17 +11,22 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-class CoverageCliTests(unittest.TestCase):
+class _CoverageCliBase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.common = ["--program", "sample", "--family", "web_bounty", "--lane", "web",
                        "--root", self.tmp.name]
+        # assess requires an attributed agent; subprocesses inherit this identity.
+        environment = mock.patch.dict(os.environ, {"ME_AGENT": "coverage-test"})
+        environment.start()
+        self.addCleanup(environment.stop)
 
     def invoke(self, owner: str, command: str, *options: str) -> dict:
         result = subprocess.run(
@@ -30,6 +36,8 @@ class CoverageCliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+
+class CoverageCliTests(_CoverageCliBase):
     def test_both_cli_names_accept_new_and_legacy_review_alias_with_canonical_output(self) -> None:
         surface_id = self.invoke("coverage.py", "discover", "--kind", "route", "--host", "shop.example",
                                  "--surface-key", "GET /search", "--class-name", "xss",
@@ -449,6 +457,175 @@ class CoverageCliTests(unittest.TestCase):
                                      "--class-name", "idor")["references"][0]["status"], "unverified")
         self.assertEqual(legacy.read_bytes(), original)
         self.assertFalse((ledgers / "shared_brain").exists())
+
+
+class CoverageCliContractTests(_CoverageCliBase):
+    """Papercut regressions for the coverage.py command contract."""
+
+    def run_cli(self, command: str, *options: str, common: list[str] | None = None,
+                env: dict | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(REPO_ROOT / "agents/coverage.py"), command,
+                               *(self.common if common is None else common), *options],
+                              cwd=REPO_ROOT, capture_output=True, text=True, check=False, env=env)
+
+    def discover_one(self, *options: str) -> str:
+        return self.invoke("coverage.py", "discover", "--kind", "route", "--host", "shop.example",
+                           "--surface-key", "GET /search", "--input-key", "query:q", "--class-name", "xss",
+                           "--source-ref", "map/routes.jsonl", "--run-id", "map-1", *options)["surface_ids"][0]
+
+    def test_family_and_lane_are_required_and_an_absent_store_is_flagged(self) -> None:
+        self.discover_one()
+        result = self.run_cli("brief", common=["--program", "sample", "--root", self.tmp.name])
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--family", json.loads(result.stdout)["error"])
+        other = self.run_cli("brief", common=["--program", "sample", "--family", "web_bounty",
+                                              "--lane", "api", "--root", self.tmp.name])
+        self.assertEqual(other.returncode, 0, other.stderr)
+        brief = json.loads(other.stdout)
+        self.assertEqual((brief["family"], brief["lane"], brief["ledger_exists"], brief["total"]),
+                         ("web_bounty", "api", False, 0))
+        self.assertIn("no coverage store", other.stderr)
+        self.assertTrue(self.invoke("coverage.py", "brief")["ledger_exists"])
+
+    def test_repeated_class_name_registers_every_class(self) -> None:
+        surface_id = self.discover_one("--class-name", "upload")
+        brief = self.invoke("coverage.py", "brief", "--surface-id", surface_id)
+        self.assertEqual(sorted(item["class_name"] for item in brief["items"]), ["upload", "xss"])
+
+    def test_value_errors_reach_stdout_and_stderr_as_json(self) -> None:
+        surface_id = self.discover_one()
+        result = self.run_cli("assess", "--surface-id", surface_id, "--class-name", "xss", "--status",
+                              "in_progress", "--expected-fingerprint", "", "--reason", "open")
+        self.assertEqual(result.returncode, 2)
+        expected = {"ok": False, "error": "assessment requires at least one evidence reference"}
+        self.assertEqual(json.loads(result.stdout), expected)
+        self.assertEqual(json.loads(result.stderr), expected)
+
+    def test_brief_surface_id_returns_identity_fingerprint_and_class_rows(self) -> None:
+        surface_id = self.discover_one("--fingerprint", "v1", "--consumer", "results-page")
+        for number in range(3):  # Unrelated rows that a class page would sort before it.
+            self.invoke("coverage.py", "discover", "--kind", "route", "--host", "shop.example",
+                        "--surface-key", f"GET /a{number}", "--class-name", "xss",
+                        "--source-ref", "map/routes.jsonl", "--run-id", "map-1")
+        brief = self.invoke("coverage.py", "brief", "--surface-id", surface_id)
+        self.assertEqual(brief["total"], 1)
+        self.assertEqual(brief["surface"], {"surface_id": surface_id, "kind": "route", "host": "shop.example",
+                                            "surface_key": "GET /search", "input_key": "query:q",
+                                            "consumer": "results-page", "fingerprint": "v1",
+                                            "run_id": "map-1", "source_ref": "map/routes.jsonl"})
+        self.assertIsNone(self.invoke("coverage.py", "brief", "--surface-id", "S-absent")["surface"])
+
+    def test_history_and_verify_need_only_event_id_and_verify_shows_stored_status(self) -> None:
+        surface_id = self.discover_one()
+        event_id = self.invoke("coverage.py", "assess", "--surface-id", surface_id, "--class-name", "xss",
+                               "--status", "bounded_review", "--expected-fingerprint", "",
+                               "--reason", "renderer reviewed", "--boundary", "search results text",
+                               "--axis", "quote", "--evidence-ref", "A-1", "--agent", "bunny-hunter:w1",
+                               "--run-id", "review-1")["event_id"]
+        history = self.invoke("coverage.py", "history", "--event-id", str(event_id))
+        self.assertEqual((history["surface_id"], history["class_name"]), (surface_id, "xss"))
+        self.assertEqual([event["event_id"] for event in history["events"]], [event_id])
+        verified = self.invoke("coverage.py", "verify", "--event-id", str(event_id))
+        self.assertEqual((verified["surface_id"], verified["class_name"], verified["status"],
+                          verified["agent"], verified["boundary"], verified["run_id"]),
+                         (surface_id, "xss", "bounded_review", "bunny-hunter:w1", "search results text",
+                          "review-1"))
+        self.assertEqual(verified["references"], [{"ref": "A-1", "status": "unverified"}])
+        mismatch = self.run_cli("verify", "--event-id", str(event_id), "--surface-id", surface_id,
+                                "--class-name", "idor")
+        self.assertEqual(mismatch.returncode, 2)
+        self.assertIn(f"records {surface_id}/xss", json.loads(mismatch.stdout)["error"])
+        self.assertEqual(self.run_cli("history").returncode, 2)
+
+    def test_assess_requires_an_attributed_agent_in_role_form(self) -> None:
+        surface_id = self.discover_one()
+        options = ("--surface-id", surface_id, "--class-name", "xss", "--status", "in_progress",
+                   "--expected-fingerprint", "", "--reason", "open", "--evidence-ref", "A-1")
+        unattributed = self.run_cli("assess", *options,
+                                    env={k: v for k, v in os.environ.items() if k != "ME_AGENT"})
+        self.assertEqual(unattributed.returncode, 2)
+        self.assertIn("--agent is required", json.loads(unattributed.stdout)["error"])
+        freeform = self.run_cli("assess", *options, "--agent", "bunny-hunter h7 (model)")
+        self.assertEqual(freeform.returncode, 2)
+        self.assertIn("role:worker-id", json.loads(freeform.stdout)["error"])
+        self.assertEqual(self.invoke("coverage.py", "assess", *options)["status"], "in_progress")
+        self.assertEqual(self.invoke("coverage.py", "history", "--surface-id", surface_id,
+                                     "--class-name", "xss")["events"][0]["agent"], "coverage-test")
+
+    def test_assess_accepts_brief_mapper_run_value_and_names_the_expected_fingerprint(self) -> None:
+        surface_id = self.discover_one()
+        options = ("--surface-id", surface_id, "--class-name", "xss", "--status", "in_progress",
+                   "--reason", "open", "--evidence-ref", "A-1")
+        self.invoke("coverage.py", "assess", *options, "--expected-fingerprint", "")
+        assessed = self.invoke("coverage.py", "brief", "--surface-id", surface_id)["items"][0]
+        self.assertEqual((assessed["fingerprint"], assessed["assessed_fingerprint"]), ("", "@mapper-run:map-1"))
+        self.invoke("coverage.py", "assess", *options, "--expected-fingerprint", "@mapper-run:map-1")
+        self.discover_one("--fingerprint", "v2")
+        stale = self.run_cli("assess", *options, "--expected-fingerprint", "@mapper-run:map-1")
+        self.assertEqual(stale.returncode, 2)
+        error = json.loads(stale.stdout)["error"]
+        self.assertIn("current mapped fingerprint 'v2'", error)
+        self.assertIn("brief field 'fingerprint'", error)
+
+    def test_reviewed_version_is_stored_apart_from_the_concurrency_fingerprint(self) -> None:
+        surface_id = self.discover_one("--fingerprint", "runtime-old")
+        event_id = self.invoke("coverage.py", "assess", "--surface-id", surface_id, "--class-name", "xss",
+                               "--status", "in_progress", "--expected-fingerprint", "runtime-old",
+                               "--reviewed-version", "build-2026.11.26", "--reason", "open",
+                               "--evidence-ref", "A-1")["event_id"]
+        item = self.invoke("coverage.py", "brief", "--surface-id", surface_id)["items"][0]
+        self.assertEqual((item["assessed_fingerprint"], item["reviewed_version"]),
+                         ("runtime-old", "build-2026.11.26"))
+        self.assertEqual(self.invoke("coverage.py", "verify", "--event-id", str(event_id))["reviewed_version"],
+                         "build-2026.11.26")
+
+    def test_unprefixed_refs_become_typed_when_provable_and_are_reported_otherwise(self) -> None:
+        from agents.attempts import append_attempt, resolve_attempts_path
+        from agents.map_store import MapStore
+
+        path = resolve_attempts_path("sample", family="web_bounty", lane="web",
+                                     root_override=self.tmp.name, run_id="probe-1")
+        attempt = append_attempt(path, {"timestamp": "2026-12-05T00:00:00Z", "tool": "probe",
+                                        "target": "https://shop.example/search", "outcome": "open",
+                                        "stop_reason": "consumer pending"})
+        maps = MapStore("sample", family="web_bounty", lane="web", root=self.tmp.name)
+        observation = maps.write(surface="xss", body="fact", scope="surface", title="Search encoding",
+                                 agent="test", run_id="probe-1")
+        surface_id = self.discover_one()
+        assessed = self.invoke("coverage.py", "assess", "--surface-id", surface_id, "--class-name", "xss",
+                               "--status", "in_progress", "--expected-fingerprint", "", "--reason", "open",
+                               "--run-id", "probe-1", "--evidence-ref", attempt["attempt_id"],
+                               "--evidence-ref", str(observation), "--evidence-ref", "A-elsewhere")
+        map_ref = "map:" + observation.relative_to(maps.maps_root).as_posix()
+        self.assertEqual(assessed["evidence_refs"],
+                         [f"attempt:probe-1:{attempt['attempt_id']}", map_ref, "A-elsewhere"])
+        self.assertEqual(assessed["unverified_refs"], ["A-elsewhere"])
+        self.assertIn("attempt:<attempt-run-id>:<A-id>", assessed["warning"])
+        statuses = [row["status"] for row in self.invoke("coverage.py", "verify", "--event-id",
+                                                         str(assessed["event_id"]))["references"]]
+        self.assertEqual(statuses, ["resolved", "resolved", "unverified"])
+
+    def test_discover_warns_about_a_respelled_existing_surface(self) -> None:
+        first = self.invoke("coverage.py", "discover", "--kind", "rpc_method", "--host", "app.example",
+                            "--surface-key", "_stream/ripple-stream/syncHistoryV2", "--input-key", "serA",
+                            "--class-name", "access-control", "--source-ref", "map/rpc.jsonl", "--run-id", "map-1")
+        self.assertNotIn("near_matches", first)
+        respelled = self.invoke("coverage.py", "discover", "--kind", "websocket_rpc_method",
+                                "--host", "app.example", "--surface-key",
+                                "wss://app.example/_stream rsocket REQUEST_CHANNEL ripple-stream/syncHistoryV2",
+                                "--input-key", "cursor", "--class-name", "access-control",
+                                "--source-ref", "map/rpc.jsonl", "--run-id", "map-1")
+        self.assertEqual(respelled["near_matches"][0]["matches"][0]["surface_id"], first["surface_ids"][0])
+        sibling = self.invoke("coverage.py", "discover", "--kind", "rpc_method", "--host", "app.example",
+                              "--surface-key", "_stream/ripple-stream/syncHistoryV2", "--input-key", "serB",
+                              "--class-name", "access-control", "--source-ref", "map/rpc.jsonl",
+                              "--run-id", "map-1")
+        self.assertNotIn(first["surface_ids"][0], json.dumps(sibling.get("near_matches", [])))
+        subroute = self.invoke("coverage.py", "discover", "--kind", "rpc_method", "--host", "app.example",
+                               "--surface-key", "_stream/ripple-stream/syncHistoryV2/batch",
+                               "--class-name", "access-control", "--source-ref", "map/rpc.jsonl",
+                               "--run-id", "map-1")
+        self.assertNotIn("near_matches", subroute)
 
 
 if __name__ == "__main__":

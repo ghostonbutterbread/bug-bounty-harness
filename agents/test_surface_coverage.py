@@ -10,7 +10,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from agents.surface_coverage import SurfaceCoverageStore
+from agents.surface_coverage import SurfaceCoverageStore, _evidence_ref
 from agents import me_ledger
 
 
@@ -322,6 +322,49 @@ class SurfaceCoverageTests(unittest.TestCase):
                     reopen_when="a new ?redirect consumer appears")
         self.assertEqual(self.stored_reason(surface_id), reason)
 
+    def test_identifiers_may_name_security_fields_and_rejections_name_the_token(self) -> None:
+        surface_id = self.store.discover(kind="route", host="shop.example", surface_key="POST /api/x Cookie header",
+                                         input_key="Authorization header",
+                                         consumer="draft-mode cookie flags HttpOnly Secure SameSite=None",
+                                         class_name="access-control", source_ref="map/routes.jsonl",
+                                         run_id="map-1")
+        self.assertEqual(self.store.brief(surface_id=surface_id)["surface"]["input_key"], "Authorization header")
+        with self.assertRaises(ValueError) as caught:
+            self.store.discover(kind="route", host="shop.example", surface_key="GET /x Cookie: sid=abc123",
+                                class_name="xss", source_ref="map/routes.jsonl", run_id="map-1")
+        self.assertIn("'Cookie:' followed by a value", str(caught.exception))
+        self.assertNotIn("abc123", str(caught.exception))
+
+    def test_typed_evidence_refs_are_parsed_by_shape_not_secret_words(self) -> None:
+        surface_id = self.discover()
+        run_id = "goal-media-accesstoken-original-h25"
+        stream = Path(self.tmp.name) / f"web_bounty/sample/web/attempts/_runs/{run_id}/attempts.jsonl"
+        stream.parent.mkdir(parents=True)
+        stream.write_text(json.dumps({"attempt_id": "A-1"}) + "\n", encoding="utf-8")
+        result = self.assess(surface_id, class_name="xss", status="in_progress",
+                             evidence_refs=[f"attempt:{run_id}:A-1"], reason="token parameter consumer open")
+        self.assertEqual(result["evidence_refs"], [f"attempt:{run_id}:A-1"])
+        self.assertNotIn("unverified_refs", result)
+        self.assertEqual(_evidence_ref("map:xss/media-accesstokens-ids.md"), "map:xss/media-accesstokens-ids.md")
+        with self.assertRaisesRegex(ValueError, "JWT-shaped"):
+            _evidence_ref("attempt:run-1:eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.sig")
+        with self.assertRaisesRegex(ValueError, "authentication material"):
+            _evidence_ref("session_token=abc123")
+
+    def test_reviewed_version_migrates_older_index_on_write_only(self) -> None:
+        surface_id = self.discover()
+        with sqlite3.connect(self.store.path) as db:
+            db.execute("ALTER TABLE assessments DROP COLUMN reviewed_version")
+            db.execute("ALTER TABLE assessment_history DROP COLUMN reviewed_version")
+        before = self.store.path.read_bytes()
+        self.assertEqual(self.store.brief()["items"][0]["reviewed_version"], "")
+        self.assertEqual(self.store.path.read_bytes(), before)
+        self.assess(surface_id, class_name="xss", status="in_progress", evidence_refs=["A-1"],
+                    reason="open", reviewed_version="bundle-v2-local")
+        self.assertEqual(self.store.brief()["items"][0]["reviewed_version"], "bundle-v2-local")
+        self.assertEqual(self.store.history(surface_id, class_name="xss")[0]["reviewed_version"],
+                         "bundle-v2-local")
+
     def test_identifier_with_query_points_to_reason(self) -> None:
         with self.assertRaisesRegex(ValueError, "keep that detail in a free-text field"):
             self.store.discover(kind="route", host="shop.example", surface_key="/search?q=1",
@@ -391,7 +434,7 @@ class SurfaceCoverageTests(unittest.TestCase):
         invoke("surface-assess", *common, "--surface-id", surface_id, "--class-name", "xss",
                "--expected-fingerprint", "schema-v1",
                "--status", "blocked", "--reason", "need owned order", "--reopen-when", "fixture available",
-               "--evidence-ref", "A-123")
+               "--evidence-ref", "A-123", "--agent", "coverage-test")
         self.assertEqual(invoke("surface-brief", *common, "--class-name", "xss")["counts"], {"blocked": 1})
         self.assertEqual(invoke("surface-history", *common, "--surface-id", surface_id,
                                 "--class-name", "xss")["events"][0]["evidence_refs"], ["A-123"])

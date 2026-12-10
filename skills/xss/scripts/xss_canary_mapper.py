@@ -690,6 +690,10 @@ def effective_rate_delay(args: argparse.Namespace) -> float:
 
 
 def allowed_by_live_scope(url: str, allowed_hosts: set[str], scope_validator: Any | None) -> bool:
+    # A saved deny always wins: --allow-host may add hosts the saved scope does
+    # not list, never re-allow one it excludes.
+    if scope_validator is not None and scope_validator.is_out_of_scope(url):
+        return False
     if allowed_host(url, allowed_hosts):
         return True
     if scope_validator is not None:
@@ -1221,7 +1225,7 @@ def parser() -> argparse.ArgumentParser:
     fetch.add_argument("--out-dir", required=True)
     fetch.add_argument("--offline", action="store_true", help="Do not send requests; write empty responses.jsonl.")
     fetch.add_argument("--program", help="Program slug; loads saved scope from ~/Shared/scopes/<program>.")
-    fetch.add_argument("--allow-host", action="append", help="Exact host allowed for live requests.")
+    fetch.add_argument("--allow-host", action="append", help="Exact host allowed for live requests; never overrides a saved --program exclusion.")
     fetch.add_argument("--private-planned", help=f"Private replay artifact. Defaults to {PRIVATE_REPLAY_FILENAME} next to --planned.")
     fetch.add_argument("--allow-sensitive-replay", action="store_true", help="Use private replay URLs when public planned rows are redacted.")
     fetch.add_argument("--max-requests", type=int, default=0,
@@ -1240,7 +1244,7 @@ def parser() -> argparse.ArgumentParser:
     browser_fetch.add_argument("--out-dir", required=True)
     browser_fetch.add_argument("--offline", action="store_true", help="Do not send requests; write empty responses.jsonl.")
     browser_fetch.add_argument("--program", help="Program slug; loads saved scope from ~/Shared/scopes/<program>.")
-    browser_fetch.add_argument("--allow-host", action="append", help="Exact host allowed for live requests.")
+    browser_fetch.add_argument("--allow-host", action="append", help="Exact host allowed for live requests; never overrides a saved --program exclusion.")
     browser_fetch.add_argument("--private-planned", help=f"Private replay artifact. Defaults to {PRIVATE_REPLAY_FILENAME} next to --planned.")
     browser_fetch.add_argument("--allow-sensitive-replay", action="store_true", help="Use private replay URLs when public planned rows are redacted.")
     browser_fetch.add_argument("--storage-state", help="Optional Playwright storage state file.")

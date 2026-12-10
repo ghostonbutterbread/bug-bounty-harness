@@ -365,7 +365,7 @@ explicit `--allow-sensitive-replay` flag.
 
 Safety rules enforced by the script:
 
-- Live modes require saved `--program` scope or one or more `--allow-host` values.
+- Live modes require saved `--program` scope or one or more `--allow-host` values. `--allow-host` only adds hosts the saved scope does not list; a saved exclusion always wins.
 - `--program` loads saved scope from `~/Shared/scopes/<program>/` with legacy
   bounty recon fallback; `--rate-delay` defaults to normalized policy fields
   when present, otherwise `1/15` second (the `bounty-tools` pace ceiling).

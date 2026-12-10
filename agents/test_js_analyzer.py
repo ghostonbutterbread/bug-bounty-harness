@@ -2532,3 +2532,64 @@ def test_inventory_input_rejects_non_public_vendor_host_even_with_provenance(tmp
             "--library-root", str(tmp_path / "lib"), "--integration-index-root", str(tmp_path / "integrations"),
         ]) == 0
     get.assert_not_called()
+
+
+def test_repeated_target_host_and_off_scope_drops_are_counted(tmp_path: Path, capsys):
+    source = tmp_path / "urls.txt"
+    source.write_text("\n".join([
+        "https://app.example.com/a.js",
+        "https://cdn.other.test/b.js",
+        "https://third.test/c.js",
+        "https://third.test/d.js",
+    ]) + "\n")
+    fetched = []
+
+    def fake_get(url, *a, **k):
+        fetched.append(url)
+        return (b"const ok = true;", 200, "application/javascript")
+
+    args = ["inventory", "demo", "--input", str(source), "--target-host", "example.com",
+            "--target-host", "other.test", "--output-root", str(tmp_path / "out"),
+            "--library-root", str(tmp_path / "lib"), "--integration-index-root", str(tmp_path / "integration"),
+            "--source-maps", "off", "--source-map-wayback", "off", "--disk-free-floor-gib", "0"]
+    with patch.object(J, "http_get", side_effect=fake_get):
+        assert J.main(args) == 0
+    manifest = json.loads((tmp_path / "out" / "manifest.json").read_text())
+    assert manifest["scope_hosts"] == ["example.com", "other.test"]
+    assert manifest["excluded_off_scope"] == {"total": 2, "by_host": {"third.test": 2}}
+    assert sorted(fetched) == ["https://app.example.com/a.js", "https://cdn.other.test/b.js"]
+    assert "excluded 2 input URL(s)" in capsys.readouterr().err
+
+
+def test_inventory_page_collects_preloaded_chunks_and_records_limitation(tmp_path: Path):
+    page = "https://app.example.com/"
+    seen = []
+    html = (
+        b'<script src="/_next/static/main.js"></script>'
+        b'<link rel="modulepreload" href="/_next/static/chunk-a.js">'
+        b'<link rel="preload" as="script" href="/_next/static/chunk-b.js">'
+        b'<link rel="preload" as="style" href="/site.css">'
+        b'<link rel="modulepreload" href="https://cdn.vendor.test/v.js">'
+    )
+
+    def fake_get(url: str, timeout: int = 20):
+        seen.append(url)
+        if url == page:
+            return html, 200, "text/html"
+        if url.startswith("https://app.example.com/_next/static/"):
+            return b"const chunk = 1;", 200, "application/javascript"
+        raise AssertionError(f"unexpected fetch: {url}")
+
+    with patch.object(J, "http_get", side_effect=fake_get):
+        assert J.main([
+            "inventory", "demo", "--source-map-wayback", "off", "--page", page, "--target-host", "example.com",
+            "--output-root", str(tmp_path / "out"), "--library-root", str(tmp_path / "library"),
+            "--integration-index-root", str(tmp_path / "integrations"),
+        ]) == 0
+    assert sorted(seen[1:]) == [
+        "https://app.example.com/_next/static/chunk-a.js",
+        "https://app.example.com/_next/static/chunk-b.js",
+        "https://app.example.com/_next/static/main.js",
+    ]
+    manifest = json.loads((tmp_path / "out" / "manifest.json").read_text())
+    assert manifest["coverage_state"]["page_mode_limitation"].startswith("page_mode_initial_scripts_only")

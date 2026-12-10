@@ -57,8 +57,8 @@ contracts); do not create a second downloader or copy bundles into prompts.
    ```
 2. Apply program scope and the normal live-testing policy before any download;
    inventory fetches and source-map retrieval are network requests. Use
-   `--target-host` to constrain fetches; off-host scripts are kept only when an
-   in-scope page ran them. Other third-party URLs are context, not targets.
+   `--target-host` (repeatable) to constrain fetches; off-host scripts are kept only
+   when an in-scope page ran them. Others are context (`excluded_off_scope` counts).
 3. Preserve the page/flow that loaded each JS URL, initiator/referrer, source,
    and nearby scoped requests when available. An inline `#inline-script-N`
    identity is an artifact, **not** a URL to fetch; extensionless script assets
@@ -88,7 +88,7 @@ Shared as bulk fallback or switch a running corpus between roots.
 
 For a scoped page, use `terminal(command="bbh agents/js_analyzer.py inventory
 <program> --page '<scoped-page-url>' --page-context '<flow>' --target-host
-'<approved-host>'")`. For an existing file list, use
+'<approved-host>'")`; it finds initial scripts and preloads only, so add observed lazy chunks via `--input`. For a file list, use
 `terminal(command="bbh agents/js_analyzer.py inventory <program> --input
 '<jsfiles-path>' --target-host '<approved-host>'")`. Read the specific command
 help before changing limits, provenance input, or `--refresh`. If early packet

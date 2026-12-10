@@ -9,7 +9,7 @@ Use for a scheduler, crawler, or scanner implementation that **changes its futur
 
 ## Controller boundary
 
-- Key state by program and target bucket (host or an evidenced shared backend/rate bucket). Independent buckets may proceed only under their respective policy and aggregate program budget. Preserve configured policy cap separately from effective allocation; a recovery ramp never exceeds the cap.
+- Key state by program and target bucket (host or an evidenced shared backend/rate bucket). Independent buckets may proceed only under their respective policy and aggregate program budget; across processes, enforce that budget with `agents/rate_limiter.py` `SharedPacer` / `shared_key` (CLI `pace`), never per-process buckets alone. Preserve configured policy cap separately from effective allocation; a recovery ramp never exceeds the cap.
 - Persist observations and transitions with reason, evidence pointer, timestamp, effective allocation, and cooldown deadline where applicable. Raw run artifacts remain with the owning runner; a summary is not a substitute.
 - Apply persisted state **before** planning/rendering the next job. Block a bucket in cooldown or operator review; do not render a nominal configured rate while the effective allocation is zero.
 - Parse valid `Retry-After` delta seconds and HTTP dates against an injected clock. Reject malformed, expired, nonpositive, or unreasonable values and use a documented conservative fallback rather than an unbounded wait or immediate retry. Soft blocks may reduce the bucket's next rate; CAPTCHA, IP bans, and comparable hard blocks require operator review, not automatic recovery or alternate egress.

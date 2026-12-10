@@ -86,6 +86,18 @@ owning surface; no target traffic, no host configuration change, no package inst
 - Fenced launcher deps (PC-20261108-023557-0d70b01e): derived from pytest's metadata.
 - Bare pytest in skill docs (PC-20261030-223828-05fb097d): converted, plus a hygiene test.
 
+### Goal router (`scripts/goal_router.py`)
+
+- Family validation (PC-20261124-001332-f32109f4 + dup PC-20261202-031917-f7e5cf04,
+  PC-20261126-005219-0e7d40d7): `init` normalizes `--family/--lane` through
+  `normalize_family`/`normalize_lane` and refuses a class such as `ato` or `xss` with a
+  storage-coordinate hint; `checkpoint` compares normalized values and rebinds a run whose
+  stored family was never valid (receipt `rebound_from`). Help text and bug-goals name the
+  storage coordinates (no net SKILL.md lines).
+- Run dir (PC-20261124-070952-ca81ee07): `init` refuses a relative `--run-dir` and one inside
+  the BBH checkout, naming the storage-resolver form; the CLI prints `goal_router: <reason>`
+  and exits 2 instead of a traceback.
+
 ### AGENTS.md (protected file: needs the protected-file approval at integration)
 
 - Truncated sentence (PC-20260825-223955-78c60f84) restored.

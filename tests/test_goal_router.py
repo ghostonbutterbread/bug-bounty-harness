@@ -147,6 +147,55 @@ def test_bound_run_rejects_cross_lane_checkpoint_before_creating_receipt(tmp_pat
     assert receipt["lane"] == "web"
 
 
+@pytest.mark.parametrize("family", ["ato", "xss"])
+def test_init_refuses_a_vulnerability_class_as_storage_family(tmp_path: Path, family: str) -> None:
+    run = tmp_path / "run"
+    plan = goal.build_plan(program="sample", objective="Find ATO", vulnerability_class=family)
+    with pytest.raises(ValueError, match="unsupported family.*storage coordinates.*--class"):
+        goal.initialize_run(plan, run, family=family, lane="web")
+    assert not run.exists()
+
+
+def test_init_stores_normalized_coordinates_that_checkpoint_accepts(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    plan = goal.build_plan(program="sample", objective="Find XSS", vulnerability_class="xss")
+    goal.initialize_run(plan, run, family="web", lane="Web")
+    state = json.loads((run / "goal-state.json").read_text())
+    assert (state["family"], state["lane"]) == ("web_bounty", "web")
+    receipt = goal.record_checkpoint(run, family="web", lane="web", root=tmp_path / "data",
+                                     decision="map", reason="Missing inventory", next_step="Map consumers")
+    assert (receipt["family"], receipt["lane"]) == ("web_bounty", "web")
+
+
+def test_checkpoint_rebinds_a_run_initialized_with_an_invalid_family(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    plan = goal.build_plan(program="sample", objective="Find ATO")
+    goal.initialize_run(plan, run, family="web_bounty", lane="web")
+    state_path = run / "goal-state.json"
+    legacy = json.loads(state_path.read_text())
+    legacy.update(family="ato", lane="web")  # what init accepted before it validated
+    state_path.write_text(json.dumps(legacy))
+    receipt = goal.record_checkpoint(run, family="web_bounty", lane="web", root=tmp_path / "data",
+                                     decision="map", reason="Missing inventory", next_step="Map consumers")
+    assert receipt["rebound_from"] == {"family": "ato", "lane": "web"}
+    state = json.loads(state_path.read_text())
+    assert (state["family"], state["lane"]) == ("web_bounty", "web")
+
+
+def test_init_cli_refuses_relative_or_checkout_run_dirs(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    base = ["init", "--program", "sample", "--objective", "Find XSS", "--family", "web_bounty", "--lane", "web"]
+    assert goal.main([*base, "--run-dir", "sample/web/_runs/r1"]) == 2
+    assert "must be an absolute path" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+    inside = goal.REPO_ROOT / "sample" / "web" / "_runs" / "r1"
+    assert goal.main([*base, "--run-dir", str(inside)]) == 2
+    assert "inside the BBH checkout" in capsys.readouterr().err
+    assert not (goal.REPO_ROOT / "sample").exists()
+    assert goal.main([*base, "--run-dir", str(tmp_path / "abs" / "r1")]) == 0
+    assert (tmp_path / "abs" / "r1" / "goal-state.json").is_file()
+
+
 def test_init_requires_family_and_lane_together(tmp_path: Path) -> None:
     plan = goal.build_plan(program="sample", objective="Find XSS", vulnerability_class="xss")
     with pytest.raises(ValueError, match="family and lane"):

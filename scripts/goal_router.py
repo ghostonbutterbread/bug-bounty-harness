@@ -27,6 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from agents.storage_resolver import normalize_family, normalize_lane
 from agents.surface_coverage import SurfaceCoverageStore, _plain, _prose
 
 
@@ -404,11 +405,43 @@ def completion_contract(mode: str) -> list[str]:
     return []
 
 
+STORAGE_HINT = ("family/lane are storage coordinates (family web_bounty or binaries; lane such as "
+                "web or api); put a vulnerability class in --class")
+
+
+def storage_coordinates(family: str, lane: str) -> tuple[str, str]:
+    """Normalize a storage family/lane the way Coverage will, or explain the mistake."""
+    try:
+        return normalize_family(family), normalize_lane(lane)
+    except ValueError as exc:
+        raise ValueError(f"{exc}; {STORAGE_HINT}") from exc
+
+
+def run_directory(value: Path) -> Path:
+    """Return an absolute run directory outside this checkout, or refuse."""
+    path = value.expanduser()
+    if not path.is_absolute():
+        raise ValueError(
+            f"--run-dir must be an absolute path; {str(value)!r} would resolve against the current "
+            "directory. Use the lane's run directory, for example "
+            "\"$(bbh agents/storage_resolver.py <program> --lane <lane> --key canonical_root)/_runs/<run-id>\""
+        )
+    path = path.resolve()
+    if path == REPO_ROOT or REPO_ROOT in path.parents:
+        raise ValueError(f"--run-dir must not be inside the BBH checkout ({REPO_ROOT}); "
+                         "goal state belongs under the program's storage")
+    return path
+
+
 def initialize_run(plan: dict[str, Any], run_dir: Path, *, family: str | None = None,
                    lane: str | None = None) -> Path:
     """Write routing state only; durable app facts belong in existing stores."""
     if bool(family) != bool(lane):
         raise ValueError("family and lane must be supplied together")
+    if family and lane:
+        # Checkpoints hand these to Coverage as storage coordinates, so a value
+        # Coverage rejects would bind a run that can never checkpoint.
+        family, lane = storage_coordinates(family, lane)
     run_dir.mkdir(parents=True, exist_ok=True)
     state = {
         "created_at": iso_now(),
@@ -456,10 +489,19 @@ def record_checkpoint(
     if not state_path.is_file():
         raise ValueError("initialize an explicit goal run before checkpointing")
     state = json.loads(state_path.read_text(encoding="utf-8"))
-    if (state.get("family") or state.get("lane")) and (
-        state.get("family"), state.get("lane")
-    ) != (family, lane):
-        raise ValueError("checkpoint family/lane must match the initialized run")
+    family, lane = storage_coordinates(family, lane)
+    rebound_from = None
+    if state.get("family") or state.get("lane"):
+        try:
+            bound = storage_coordinates(state.get("family") or "", state.get("lane") or "")
+        except ValueError:
+            # Before init validated them, a run could be bound to a value no
+            # store accepts (a vulnerability class); that binding never named a
+            # store, so rebind it to these coordinates instead of wedging the run.
+            rebound_from = {"family": state.get("family"), "lane": state.get("lane")}
+            state["family"], state["lane"] = bound = family, lane
+        if bound != (family, lane):
+            raise ValueError("checkpoint family/lane must match the initialized run")
     if decision not in {"deepen", "explore", "map", "unblock", "bounded-stop"}:
         raise ValueError("decision must be deepen, explore, map, unblock, or bounded-stop")
     goal_class = state.get("vulnerability_class")
@@ -503,6 +545,8 @@ def record_checkpoint(
         "goal_outcome": "paused_bounded" if decision == "bounded-stop" else "in_progress",
         "eligible_goal_complete": False,
     }
+    if rebound_from:
+        receipt["rebound_from"] = rebound_from
     # One atomic run-state file owns the checkpoint history; Coverage owns target truth.
     state["last_checkpoint"] = receipt
     state.setdefault("checkpoints", []).append(receipt)
@@ -529,14 +573,17 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         command.add_argument("--url")
         command.add_argument("--class", dest="vulnerability_class")
         command.add_argument("--root", type=Path, help="Explicit shared root for the lead store, for isolated fixtures")
-        command.add_argument("--family", help="Lead-store family for the backlog (default web_bounty); on init, also binds the run to that family")
-        command.add_argument("--lane", help="Lead-store lane for the backlog (default web); on init, also binds the run to that lane")
+        command.add_argument("--family", help="Storage family, web_bounty or binaries (default web_bounty), not a "
+                             "vulnerability class (use --class); on init, also binds the run to that family")
+        command.add_argument("--lane", help="Storage lane such as web or api (default web); on init, also binds "
+                             "the run to that lane")
         if name == "init":
-            command.add_argument("--run-dir", type=Path, required=True)
+            command.add_argument("--run-dir", type=Path, required=True,
+                                 help="Absolute run directory under the program's storage, outside the BBH checkout")
     checkpoint = subcommands.add_parser("checkpoint", help="Record a goal-parent Coverage continuation decision")
     checkpoint.add_argument("--run-dir", type=Path, required=True)
-    checkpoint.add_argument("--family", required=True)
-    checkpoint.add_argument("--lane", required=True)
+    checkpoint.add_argument("--family", required=True, help="Storage family the run was initialized with")
+    checkpoint.add_argument("--lane", required=True, help="Storage lane the run was initialized with")
     checkpoint.add_argument("--root", type=Path, help="Explicit local storage root, for isolated fixtures")
     checkpoint.add_argument("--class", dest="vulnerability_class")
     checkpoint.add_argument("--host")
@@ -551,6 +598,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv or sys.argv[1:])
+    try:
+        return run(args)
+    except ValueError as exc:
+        print(f"goal_router: {exc}", file=sys.stderr)
+        return 2
+
+
+def run(args: argparse.Namespace) -> int:
     if args.command == "checkpoint":
         print(json.dumps(record_checkpoint(
             args.run_dir.expanduser().resolve(), family=args.family, lane=args.lane,
@@ -569,7 +624,7 @@ def main(argv: list[str] | None = None) -> int:
         lead_lane=args.lane or "web",
     )
     if args.command == "init":
-        path = initialize_run(plan, args.run_dir.expanduser().resolve(),
+        path = initialize_run(plan, run_directory(args.run_dir),
                               family=args.family, lane=args.lane)
         print(path)
     else:

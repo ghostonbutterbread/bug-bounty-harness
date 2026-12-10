@@ -1,0 +1,18 @@
+# Shipped, NOT installed. See skills/chromium-test/scripts/README.md "Periodic reaper".
+# reap-idle acts only on rows it can prove by their recorded IDs (lease, unit name
+# and invocation, owner identity, lane); it never pattern-kills processes.
+[Unit]
+Description=BBH browser and task-proxy reaper (reap-idle, recorded IDs only)
+
+[Service]
+Type=oneshot
+Nice=10
+# Edit BBH_ROOT if this node's runtime checkout lives elsewhere. Its .venv/bin
+# leads PATH so legacy task captures without a recorded mitmdump are indexed by
+# the checkout's mitmproxy rather than an older system build.
+Environment=BBH_ROOT=%h/projects/bug_bounty_harness-runtime-beta
+Environment=PATH=%h/projects/bug_bounty_harness-runtime-beta/.venv/bin:/usr/local/bin:/usr/bin:/bin
+# Set these only when the interactive environment overrides their defaults.
+#Environment=BROWSER_PROVISIONER_STATE=%h/.local/state/ghost/browser-profile-leases/browser_provisioner.sqlite
+#Environment=HARNESS_BOUNTY_ARTIFACT_ROOT=/mnt/bounty
+ExecStart=/bin/sh -c 'exec "$BBH_ROOT/.venv/bin/python" "$BBH_ROOT/scripts/bbh.py" skills/chromium-test/scripts/browser_provisioner.py reap-idle'

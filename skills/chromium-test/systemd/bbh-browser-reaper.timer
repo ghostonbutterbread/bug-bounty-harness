@@ -1,0 +1,11 @@
+# Shipped, NOT installed. See skills/chromium-test/scripts/README.md "Periodic reaper".
+[Unit]
+Description=Run the BBH browser and task-proxy reaper hourly
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1h
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

@@ -1056,6 +1056,7 @@ def test_finish_stop_failure_keeps_reservation_for_retry(monkeypatch, tmp_path, 
     args = start_args()
     c = proxy_fixture(m, args, tmp_path)
     monkeypatch.setattr(m, "unit_active", lambda _: False)
+    monkeypatch.setattr(m, "unit_inactive", lambda _: False)  # stop not affirmatively proven
     monkeypatch.setattr(m, "port_open", lambda _: True)
     monkeypatch.setattr(m, "stop_unit", lambda _: None)
     with pytest.raises(SystemExit) as exc:

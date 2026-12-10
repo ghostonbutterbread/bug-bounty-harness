@@ -83,7 +83,12 @@ def db():
     for name, definition in (("updated", "REAL NOT NULL DEFAULT 0"),
                              ("owner", "TEXT"), ("invocation", "TEXT"),
                              ("exact_program", "TEXT"), ("flow_path", "TEXT"),
-                             ("capture_identity", "TEXT"), ("admitted", "INTEGER")):
+                             ("capture_identity", "TEXT"), ("admitted", "INTEGER"),
+                             # Reap-only evidence: the requesting agent's process (never used
+                             # for reuse matching), the time the lane was last started (finish
+                             # and recover attempts never move it), and the mitmdump runtime
+                             # that wrote the capture, so finish indexes with the same reader.
+                             ("lifecycle_owner", "TEXT"), ("live_at", "REAL"), ("runtime", "TEXT")):
         if name not in columns:
             c.execute(f"alter table task_proxies add column {name} {definition}")
     c.execute("CREATE TABLE IF NOT EXISTS finished_proxies (agent_id TEXT NOT NULL, run_id TEXT NOT NULL, lane TEXT NOT NULL, finished REAL NOT NULL, PRIMARY KEY(agent_id, run_id))")
@@ -1568,13 +1573,27 @@ def replay_clients_absent(port):
     except (OSError, ValueError, IndexError):
         return False
 
+def unit_dead(unit):
+    """Affirmative proof that a recorded unit holds no process (its cgroup is gone)."""
+    return bool(unit) and not unit_active(unit) and unit_inactive(unit)
+
+
+def proxy_clock(row):
+    """When the lane last started. Failed finish/recover attempts update
+    ``updated`` but never this clock, so a retry cannot postpone reclaim."""
+    return row["live_at"] if row["live_at"] is not None else row["updated"]
+
+
 def proxy_quiet(row):
     path = proxy_metadata(row)["flow_file"]
     if path is None:
         return False
     flow = Path(path)
     cutoff = now() - 7200
-    return (row["updated"] < cutoff and replay_clients_absent(row["port"])
+    # A dead recorded unit cannot carry replay: sockets on its old port then
+    # belong to some other listener (an SSH forward, a standalone lane).
+    return (proxy_clock(row) < cutoff
+            and (replay_clients_absent(row["port"]) or unit_dead(row["unit"]))
             and (not flow.exists() or flow.stat().st_mtime < cutoff))
 
 
@@ -1967,9 +1986,12 @@ def start_proxy(c, args):
         emit({"status": "proxy-unavailable", "detail": "no task MITM port available"}, 2)
     lane = "task-" + uuid.uuid4().hex
     root = STATE.parent / "task-proxies" / lane
-    c.execute("insert into task_proxies(agent_id,run_id,program,account,purpose,lane,port,unit,run_dir,state,updated,owner,exact_program,admitted,capture_identity) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    lifecycle_owner = None if owner else getattr(args, "_lifecycle_owner", None)
+    started_at = now()
+    c.execute("insert into task_proxies(agent_id,run_id,program,account,purpose,lane,port,unit,run_dir,state,updated,owner,exact_program,admitted,capture_identity,lifecycle_owner,live_at) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
               (args.agent_id, args.run_id, slug(args.program), slug(args.account), args.purpose,
-               lane, port, "task-mitm-" + lane, str(root), "starting", now(), json.dumps(owner) if owner else None, args.program, 0, 'allocation-not-started'))
+               lane, port, "task-mitm-" + lane, str(root), "starting", started_at, json.dumps(owner) if owner else None, args.program, 0, 'allocation-not-started',
+               json.dumps(lifecycle_owner) if lifecycle_owner else None, started_at))
     c.execute("insert or replace into proxy_attempts values(?,?,?,?)", (args.agent_id, args.run_id, lane, "starting"))
     c.commit()
     row = proxy_row(c, args)
@@ -2004,7 +2026,10 @@ def start_proxy(c, args):
         c.commit()
         row = proxy_row(c, args)
         verify_task_capture(row)
-        executable, _ = mitm_runtime()
+        executable, interpreter = mitm_runtime()
+        c.execute("update task_proxies set runtime=? where lane=?",
+                  (json.dumps([executable, interpreter]), lane))
+        c.commit()
         cmd = [sys.executable, str(Path(__file__).resolve()), '--verified-capture-launch',
                str(flow), row['capture_identity'], executable, "--listen-host", "127.0.0.1",
                "--listen-port", str(port), "--set", f"confdir={conf}", "--set", "flow_detail=0"]
@@ -2035,7 +2060,7 @@ def start_proxy(c, args):
             time.sleep(.1)
         if not proxy_ready(row):
             raise ProxyStartupError("task MITM listener or CA not ready")
-        c.execute("update task_proxies set state='running',admitted=1,updated=? where lane=?", (now(), lane))
+        c.execute("update task_proxies set state='running',admitted=1,updated=?,live_at=? where lane=?", (now(), now(), lane))
         c.execute("update proxy_attempts set outcome='running' where agent_id=? and run_id=? and lane=?", (args.agent_id, args.run_id, lane))
         c.commit()
         return proxy_row(c, args), True
@@ -3167,8 +3192,15 @@ def proxy_owner_terminal(row, after_seconds=ABANDONED_AFTER):
             return owner_state(json.loads(row["owner"])) == "terminal"
         except ValueError:
             return False
+    if row["lifecycle_owner"]:
+        # The requesting agent's process, recorded without --owner-pid.
+        try:
+            if owner_state(json.loads(row["lifecycle_owner"])) == "terminal":
+                return True
+        except ValueError:
+            pass
     return (bool(row["unit"]) and unit_inactive(row["unit"])
-            and now() - row["updated"] >= after_seconds)
+            and now() - proxy_clock(row) >= after_seconds)
 
 
 def cleanup_unused(c):
@@ -3682,6 +3714,7 @@ def start(args):
     # takes over) to the requesting agent process, so an agent that exits
     # without `release` leaves an exactly terminal owner for maintain/watch.
     derived = None if owner else agent_supervisor_identity()
+    args._lifecycle_owner = derived  # task-proxy reap evidence only; never reuse matching
     lifecycle_owner = {"owner": owner or derived, **({"owner_source": "agent-ancestor"} if derived else {})}
     if getattr(args, "task_owned", False):
         if not owner and getattr(args, "driving_mode", None) == "manual":
@@ -4527,10 +4560,11 @@ def reap(args):
         proxy_blocked = {}
         cutoff = now() - 7200
         abandoned_after = getattr(args, "abandoned_after_seconds", ABANDONED_AFTER)
-        for row in c.execute("select * from task_proxies where updated<?", (cutoff,)).fetchall():
+        for row in c.execute("select * from task_proxies where coalesce(live_at, updated)<?",
+                             (cutoff,)).fetchall():
             if not row["owner"]:
                 if not proxy_owner_terminal(row, abandoned_after):
-                    reason = "task-owner-unrecorded"
+                    reason = "task-owner-not-terminal" if row["lifecycle_owner"] else "task-owner-unrecorded"
                     proxy_blocked[reason] = proxy_blocked.get(reason, 0) + 1
                     continue
                 terminal = True
@@ -4555,6 +4589,7 @@ def reap(args):
             proxy_blocked[reason] = proxy_blocked.get(reason, 0) + 1
         c.commit()
     recovered = []
+    unindexed = []
     for agent_id, run_id, lane in candidates:
         # Running rows require the same explicit finish semantics; terminal
         # owner is proof that this task can no longer issue direct replay.
@@ -4577,20 +4612,26 @@ def reap(args):
                     finish_proxy(argparse.Namespace(agent_id=agent_id, run_id=run_id, expected_lane=lane),
                                  recovery=row["state"] != "running", orphan_proven=True)
             except SystemExit as exc:
-                if exc.code == 0:
+                try:
+                    receipt = json.loads(output.getvalue())
+                    status = receipt.get("status")
+                except ValueError:
+                    receipt, status = {}, None
+                if exc.code == 0 and status == "unindexed":
+                    # Reservation released; the preserved capture still needs indexing.
+                    unindexed.append({"agent_id": agent_id, "run_id": run_id, "lane": lane,
+                                      "flow_file": receipt.get("flow_file"),
+                                      "category": receipt.get("category")})
+                elif exc.code == 0:
                     recovered.append((agent_id, run_id))
                 else:
-                    try:
-                        status = json.loads(output.getvalue()).get("status")
-                    except ValueError:
-                        status = None
                     # Use a fixed category: never copy error details, paths or flows.
                     reason = status if status in ("browser-active", "proxy-conflict",
                                                   "proxy-stop-failed", "proxy-ca-cleanup-failed",
                                                   "proxy-index-failed") else "finish-not-verified"
                     proxy_blocked[reason] = proxy_blocked.get(reason, 0) + 1
     emit({"status": "ok", "idle_stopped": stopped_ids,
-          "proxy_recovered": recovered,
+          "proxy_recovered": recovered, "proxy_unindexed": unindexed,
           "browser_blocked": browser_blocked, "proxy_blocked": proxy_blocked,
           "policy": "tracked-CDP-idle-7200s; task proxy terminal-owner-and-quiet-flow-7200s"})
 
@@ -4719,10 +4760,60 @@ def task_proxy_finish(args):
 def task_proxy_recover(args):
     finish_proxy(args, recovery=True)
 
-def finish_capture_index(row):
+class ProxyIndexFailure(Exception):
+    """A verified capture whose indexer failed; carries the fixed-category receipt."""
+
+    def __init__(self, payload):
+        super().__init__(payload['status'])
+        self.payload = payload
+
+
+def index_runtime(row):
+    """The mitmdump that wrote this capture when still installed, else PATH.
+
+    A finish can run under another PATH than the start (user systemd resolves
+    /usr/bin/mitmdump, a login shell resolves a newer venv/uv build), and an
+    older mitmproxy cannot read a newer flow format.
+    """
+    try:
+        recorded = json.loads(row['runtime']) if row['runtime'] else None
+    except (ValueError, TypeError):
+        recorded = None
+    if (isinstance(recorded, list) and len(recorded) == 2
+            and all(isinstance(part, str) and Path(part).is_file() for part in recorded)):
+        return recorded[0], recorded[1], 'recorded'
+    executable, python = mitm_runtime()
+    return executable, python, 'path'
+
+
+def index_failure_category(stderr):
+    """Fixed category from the indexer's final traceback line; never its text."""
+    tail = (stderr or '').strip().splitlines()[-3:]
+    text = '\n'.join(tail)
+    if 'No space left' in text or 'ENOSPC' in text:
+        return 'disk-full'
+    if 'ModuleNotFoundError' in text or 'ImportError' in text:
+        return 'dependency-missing'
+    if 'cannot read files with flow format version' in text or 'FlowReadException' in text:
+        return 'flow-format-unsupported'
+    if 'database is locked' in text:
+        return 'store-locked'
+    return 'indexer-failed'
+
+
+INDEX_RETRY_HINT = ("the capture is preserved; retry task-proxy-recover with a newer mitmdump first "
+                    "on PATH (for example this checkout's .venv/bin) once the cause is fixed")
+
+
+def finish_capture_index(row, *, raise_index_failure=False):
     """Index bytes from the verified inode while retaining its logical path."""
     flow = Path(proxy_metadata(row)['flow_file'])
     fd = None
+
+    def index_failed(payload):
+        if raise_index_failure:
+            raise ProxyIndexFailure(payload)
+        emit(payload, 2)
     try:
         verify_task_capture(row)
         try:
@@ -4752,10 +4843,11 @@ def finish_capture_index(row):
         indexed_capture = fd is not None and info.st_size > 0
         if indexed_capture:
             try:
-                executable, python = mitm_runtime()
+                executable, python, reader = index_runtime(row)
             except (RuntimeError, OSError):
-                emit({'status': 'proxy-index-failed', 'lane': row['lane'],
-                      'detail': 'mitmdump Python unavailable; reservation retained'}, 2)
+                index_failed({'status': 'proxy-index-failed', 'lane': row['lane'],
+                              'category': 'interpreter-missing', 'reservation': 'retained',
+                              'detail': 'mitmdump Python unavailable; reservation retained'})
             cmd = [python, *(['-s'] if executable == '/usr/bin/mitmdump' else []), str(PROXY_STORE), '--json', 'index-lane', '--lane', row['lane'],
                    '--lane-root', str(Path(row['run_dir']).parent), '--flow-file', str(flow), '--flow-fd', str(fd),
                    '--program', row['exact_program'] or row['program'], '--task', row['purpose'],
@@ -4765,14 +4857,18 @@ def finish_capture_index(row):
             try:
                 indexed = subprocess.run(cmd, capture_output=True, text=True, pass_fds=(fd,))
             except OSError:
-                emit({'status': 'proxy-index-failed', 'lane': row['lane'],
-                      'detail': 'could not start indexer; reservation retained', 'reservation': 'retained'}, 2)
+                index_failed({'status': 'proxy-index-failed', 'lane': row['lane'], 'reader': reader,
+                              'category': 'indexer-spawn-failed',
+                              'detail': 'could not start indexer; reservation retained', 'reservation': 'retained'})
             try:
                 result = json.loads(indexed.stdout)
             except ValueError:
                 result = {}
             if indexed.returncode or result.get('status') != 'indexed':
-                emit({'status': 'proxy-index-failed', 'lane': row['lane'], 'reservation': 'retained'}, 2)
+                index_failed({'status': 'proxy-index-failed', 'lane': row['lane'], 'reservation': 'retained',
+                              'reader': reader,
+                              'category': index_failure_category(getattr(indexed, 'stderr', '')),
+                              'next': INDEX_RETRY_HINT})
         verify_task_capture(row)
         if fd is not None:
             current = os.stat(flow, follow_symlinks=False)
@@ -4804,7 +4900,7 @@ def finish_proxy(args, recovery=False, orphan_proven=False):
             emit({"status": "proxy-conflict", "detail": "task proxy generation mismatch"}, 2)
         if attempt and attempt["outcome"] != "finished":
             c.rollback()
-            terminal = attempt["outcome"] in ("aborted", "admission-unknown")
+            terminal = attempt["outcome"] in ("aborted", "admission-unknown", "unindexed")
             emit({"status": attempt["outcome"] if terminal else "proxy-conflict",
                   "lane": attempt["lane"], "already_finished": False},
                  0 if terminal else 2)
@@ -4869,7 +4965,11 @@ def finish_proxy(args, recovery=False, orphan_proven=False):
     c.commit()
     if unit_active(row["unit"]):
         stop_unit(row["unit"])
-    if unit_active(row["unit"]) or port_open(row["port"]):
+    # An affirmatively dead recorded unit proves our listener is gone; anything
+    # still answering on the port is another process (an SSH forward, a
+    # standalone lane) and must not pin this reservation forever.
+    foreign_listener = port_open(row["port"])
+    if unit_active(row["unit"]) or (foreign_listener and not unit_dead(row["unit"])):
         c.execute("update task_proxies set state='stop-failed',updated=? where lane=?", (now(), row["lane"]))
         c.commit()
         emit({"status": "proxy-stop-failed", "reservation": "retained"}, 2)
@@ -4888,7 +4988,25 @@ def finish_proxy(args, recovery=False, orphan_proven=False):
     if row['capture_identity'] == 'allocation-pending':
         emit({"status": "proxy-capture-unavailable", "lane": row['lane'],
               "reservation": "retained", "detail": PENDING_RECOVERY_DETAIL}, 2)
-    flow, indexed_capture = finish_capture_index(row)
+    try:
+        flow, indexed_capture = (finish_capture_index(row, raise_index_failure=True)
+                                 if orphan_proven else finish_capture_index(row))
+    except ProxyIndexFailure as failure:
+        # Orphan reclaim only (terminal owner, or a dead unit past the floor;
+        # the unit is now stopped and the capture identity was verified). The
+        # capture stays where it is; only the port reservation is given back.
+        try:
+            c.execute("insert or replace into proxy_attempts values(?,?,?,?)",
+                      (row["agent_id"], row["run_id"], row["lane"], "unindexed"))
+            c.execute("delete from task_proxies where lane=?", (row["lane"],))
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
+        emit({"status": "unindexed", "lane": row["lane"], "flow_file": proxy_metadata(row)["flow_file"],
+              "category": failure.payload.get("category"), "reader": failure.payload.get("reader"),
+              "reservation": "released",
+              "next": "index the preserved capture with proxy_store.py index-lane --lane <lane> --flow-file <flow_file>"})
     outcome = "finished" if admitted == 1 else "aborted" if admitted == 0 else "admission-unknown"
     try:
         if admitted == 1:
@@ -4902,7 +5020,7 @@ def finish_proxy(args, recovery=False, orphan_proven=False):
         c.rollback()
         raise
     emit({"status": outcome, "lane": row["lane"], "flow_file": str(flow),
-          "indexed": indexed_capture})
+          "indexed": indexed_capture, **({"foreign_listener": True} if foreign_listener else {})})
 
 
 def managed_profile(path):

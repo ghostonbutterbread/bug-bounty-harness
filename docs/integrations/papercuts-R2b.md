@@ -216,3 +216,11 @@ a bare root run there stops on the `test_catalog.py` collection error:
   AGENTS.md (7cccf080) needs the protected-file approval at integration.
 - 2026-12-10 — review follow-ups landed as new commits (no amend); 24 commits on the branch
   in total. AGENTS.md unchanged since 7cccf080.
+- 2026-12-10 — owner approved AGENTS.md (7cccf080). Merged origin/beta 9aeab271 (R1b, R3c)
+  into this branch as 7bc12635: one `fake_pipe` carrying R1b's flatten parameters and R2b's
+  `socket_dir` plus try-scoped setup; both new hygiene tests kept; R1b's chromium-handoff
+  README verification command converted to the checkout-interpreter form. After the merge,
+  the six focused suites give 221 passed and 1 failed (the size-budget test, whose counts
+  match beta's); the cdp tests pass under a 106-character `--basetemp` (49 passed),
+  including `test_private_bridge_identity_is_passive`, now fixed on beta; bare
+  `pytest --collect-only` gives 7542 collected with 0 errors.

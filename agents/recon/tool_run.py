@@ -11,15 +11,18 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
+from urllib.parse import urlsplit
 
 try:
     from agents.storage_resolver import canonical_program
-except ImportError:  # run as a script with agents/ on sys.path
-    from storage_resolver import canonical_program
+except ImportError:  # run as a script: agents/recon/ is sys.path[0], not the repo root
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from agents.storage_resolver import canonical_program
 
 
 SHARED_BASE = Path.home() / "Shared" / "web_bounty"
@@ -134,18 +137,38 @@ def _output_seen(run_dir: Path, stdout_path: Path, known: set[Path]) -> bool:
     return any(path.is_file() and path not in known and _has_text(path) for path in run_dir.rglob("*"))
 
 
-def _stop_process_group(process: subprocess.Popen) -> None:
-    for sig, grace in ((signal.SIGTERM, WATCHDOG_KILL_GRACE_SECONDS), (signal.SIGKILL, None)):
-        try:
-            os.killpg(process.pid, sig)
-        except ProcessLookupError:
-            return
-        try:
-            process.wait(timeout=grace)
-            return
-        except subprocess.TimeoutExpired:
-            continue
-    process.wait()
+_CLEANUP_SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+
+
+def _stop_child(process: subprocess.Popen, *, group: bool) -> None:
+    """Terminate the child (its whole session when it has one) and wait until it is gone.
+
+    Repeat interrupts are held off until cleanup ends, so a second Ctrl-C or
+    SIGTERM cannot leave a scanner running against the target.
+    """
+    blocked = signal.pthread_sigmask(signal.SIG_BLOCK, _CLEANUP_SIGNALS)
+    try:
+        for sig, grace in ((signal.SIGTERM, WATCHDOG_KILL_GRACE_SECONDS), (signal.SIGKILL, None)):
+            try:
+                if group:
+                    os.killpg(process.pid, sig)
+                else:
+                    process.send_signal(sig)
+            except ProcessLookupError:
+                break
+            try:
+                process.wait(timeout=grace)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if group:
+            try:  # anything the scanner spawned into its session
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        process.wait()
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
 
 
 def run_command(
@@ -156,12 +179,18 @@ def run_command(
     known: set[Path],
     *,
     first_output_timeout: float = 0.0,
+    pass_fds: Sequence[int] = (),
+    on_spawn: Callable[[int], None] | None = None,
 ) -> tuple[int, dict[str, object] | None]:
     """Run command with output streamed to files; optionally stop a silent run.
 
     Returns (exit_code, watchdog) where watchdog is set only when the
-    first-output watchdog stopped the run.
+    first-output watchdog stopped the run. If tool-run is interrupted
+    (KeyboardInterrupt, or SystemExit from main's SIGTERM/SIGHUP handler), the
+    child is stopped before the exception propagates. ``pass_fds`` lets the
+    child inherit the run lock so the lock outlives tool-run if the child does.
     """
+    group = first_output_timeout > 0
     with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
         process = subprocess.Popen(
             list(command),
@@ -169,27 +198,34 @@ def run_command(
             stdout=out,
             stderr=err,
             env=os.environ.copy(),
-            start_new_session=first_output_timeout > 0,
+            start_new_session=group,
+            pass_fds=tuple(pass_fds),
         )
-        if first_output_timeout <= 0:
-            return process.wait(), None
-        started = time.monotonic()
-        while process.poll() is None:
-            if _output_seen(run_dir, stdout_path, known):
+        try:
+            if on_spawn is not None:
+                on_spawn(process.pid)
+            if not group:
                 return process.wait(), None
-            if time.monotonic() - started >= first_output_timeout:
-                _stop_process_group(process)
-                return process.returncode, {
-                    "stopped": True,
-                    "first_output_timeout_seconds": first_output_timeout,
-                    "reason": (
-                        f"no stdout row or non-empty output file within {first_output_timeout:g}s; "
-                        "stopped instead of waiting on a silent run (see the bounty-tools "
-                        "scanner pitfalls for resolver and flag causes)"
-                    ),
-                }
-            time.sleep(WATCHDOG_POLL_SECONDS)
-        return process.returncode, None
+            started = time.monotonic()
+            while process.poll() is None:
+                if _output_seen(run_dir, stdout_path, known):
+                    return process.wait(), None
+                if time.monotonic() - started >= first_output_timeout:
+                    _stop_child(process, group=True)
+                    return process.returncode, {
+                        "stopped": True,
+                        "first_output_timeout_seconds": first_output_timeout,
+                        "reason": (
+                            f"no stdout row or non-empty output file within {first_output_timeout:g}s; "
+                            "stopped instead of waiting on a silent run (see the bounty-tools "
+                            "scanner pitfalls for resolver and flag causes)"
+                        ),
+                    }
+                time.sleep(WATCHDOG_POLL_SECONDS)
+            return process.returncode, None
+        except BaseException:
+            _stop_child(process, group=group)
+            raise
 
 
 def _coerce_path_list(value: object) -> list[str]:
@@ -305,25 +341,65 @@ class RunLockBusy(Exception):
     """Another live run holds the requested host/area lock."""
 
 
+def normalize_lock_area(area: str) -> str:
+    """One lock per host: ``API.example.com``, ``https://api.example.com:443/x`` -> ``api.example.com``."""
+    value = str(area or "").strip()
+    try:
+        host = urlsplit(value if "://" in value else f"//{value}").hostname
+    except ValueError:
+        host = None
+    return (host or value).lower().rstrip(".")
+
+
+def _pid_alive(pid: object) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 class RunLock:
     """flock on recon/tools/.locks/<area>.lock, held for the whole run.
 
-    The kernel drops the lock when the holder exits, so a crashed run leaves
-    no stale lock; the file only records the last holder for diagnostics.
+    The child inherits the lock, so it stays held until both tool-run and
+    the scanner are gone; the kernel then drops it, so no stale lock remains.
+    The file records the live holder and is cleared on release.
     """
 
     def __init__(self, shared_base: Path, program: str, area: str):
-        self.area = area
+        self.area = normalize_lock_area(area)
         # Same directory bounty-tools documents: recon/tools/.locks/
-        self.path = tool_root(shared_base, program, ".locks") / f"{safe_slug(area, default='area')}.lock"
+        self.path = tool_root(shared_base, program, ".locks") / f"{safe_slug(self.area, default='area')}.lock"
         self._handle = None
+        self._holder: dict[str, object] = {}
         self.waited_seconds = 0.0
 
     def holder(self) -> str:
         try:
-            return self.path.read_text(encoding="utf-8").strip() or "unknown holder"
+            text = self.path.read_text(encoding="utf-8").strip()
         except OSError:
-            return "unknown holder"
+            text = ""
+        if not text:
+            return "a run that has not recorded its holder yet"
+        try:
+            record = json.loads(text)
+        except ValueError:
+            return "an unreadable holder record"
+        if not isinstance(record, dict) or not any(
+            _pid_alive(record.get(key)) for key in ("pid", "child_pid")
+        ):
+            return "an unknown process (the recorded holder is no longer running)"
+        return text
+
+    def fileno(self) -> int:
+        if self._handle is None:
+            raise ValueError("run lock is not held")
+        return self._handle.fileno()
 
     def acquire(self, *, wait: bool) -> "RunLock":
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -344,13 +420,17 @@ class RunLock:
     def record_holder(self, **fields: object) -> None:
         if self._handle is None:
             return
+        self._holder.update({"pid": os.getpid(), **fields})
         self._handle.seek(0)
         self._handle.truncate()
-        self._handle.write(json.dumps({"pid": os.getpid(), **fields}, sort_keys=True) + "\n")
+        self._handle.write(json.dumps(self._holder, sort_keys=True) + "\n")
         self._handle.flush()
 
     def release(self) -> None:
         if self._handle is not None:
+            self._handle.seek(0)
+            self._handle.truncate()
+            self._handle.flush()
             fcntl.flock(self._handle, fcntl.LOCK_UN)
             self._handle.close()
             self._handle = None
@@ -395,6 +475,8 @@ def _run_tool(
         stderr_path,
         known_files,
         first_output_timeout=float(getattr(args, "first_output_timeout", 0) or 0),
+        pass_fds=(lock.fileno(),) if lock is not None else (),
+        on_spawn=(lambda pid: lock.record_holder(child_pid=pid)) if lock is not None else None,
     )
     finished_at = utc_now()
 
@@ -509,6 +591,17 @@ def split_argv(argv: Iterable[str] | None) -> tuple[list[str], list[str]]:
     return values[:separator], values[separator + 1 :]
 
 
+def _raise_exit(signum: int, _frame: object) -> None:
+    raise SystemExit(128 + signum)
+
+
+def _install_exit_on_signal() -> dict[int, object]:
+    """Turn SIGTERM/SIGHUP into SystemExit so run_command stops the child first."""
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+    return {sig: signal.signal(sig, _raise_exit) for sig in (signal.SIGTERM, signal.SIGHUP)}
+
+
 def main(argv: Iterable[str] | None = None) -> int:
     parser = build_parser()
     wrapper_argv, command = split_argv(argv)
@@ -518,11 +611,15 @@ def main(argv: Iterable[str] | None = None) -> int:
         parser.error("missing command; use: tool-run <program> -- <command>")
     if args.lock_wait and not args.lock:
         parser.error("--lock-wait requires --lock")
+    previous = _install_exit_on_signal()
     try:
         result = run_tool(args)
     except RunLockBusy as exc:
         print(f"tool-run: {exc}", file=sys.stderr)
         return LOCK_BUSY_EXIT_CODE
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
     print(json.dumps(result, indent=2, sort_keys=True))
     if result.get("status") == "stalled-no-output":
         return STALLED_EXIT_CODE

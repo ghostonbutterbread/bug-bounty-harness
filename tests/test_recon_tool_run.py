@@ -6,8 +6,12 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -223,9 +227,108 @@ class ReconToolRunTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         lock_path = self.shared_base / "flourish" / "web" / "recon" / "tools" / ".locks" / "app.example.com.lock"
         self.assertEqual(manifest["lock"]["path"], str(lock_path))
-        self.assertIn("locked", lock_path.read_text(encoding="utf-8"))
+        # The holder record is cleared on release, so no stale holder is reported.
+        self.assertEqual(lock_path.read_text(encoding="utf-8"), "")
         # Released on exit: the next run takes it without waiting.
         M.RunLock(self.shared_base, "flourish", "app.example.com").acquire(wait=False).release()
+
+    def spawn_tool_run(self, run_id: str, pid_file: Path, *extra: str):
+        child = (
+            "import os, sys, time; from pathlib import Path; "
+            "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(120)"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, str(PROJECT_ROOT / "scripts" / "tool_run.py"), "flourish",
+             "--shared-base", str(self.shared_base), "--tool", "scanner", "--run-id", run_id,
+             "--no-promote", *extra, "--", sys.executable, "-c", child, str(pid_file)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        deadline = time.monotonic() + 30
+        while not (pid_file.exists() and pid_file.read_text()):
+            self.assertIsNone(proc.poll(), "tool-run exited before starting the child")
+            self.assertLess(time.monotonic(), deadline, "child never started")
+            time.sleep(0.05)
+        child_pid = int(pid_file.read_text())
+        self.addCleanup(self.kill_quietly, child_pid)
+        return proc, child_pid
+
+    @staticmethod
+    def kill_quietly(pid: int) -> None:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    @staticmethod
+    def alive(pid: int) -> bool:
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().split(")", 1)[1].split()[0]
+        except (OSError, IndexError):
+            return False
+        return state != "Z"
+
+    def assert_gone(self, pid: int) -> None:
+        deadline = time.monotonic() + 10
+        while self.alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(self.alive(pid), f"scanner child {pid} outlived tool-run")
+
+    def test_interrupting_tool_run_leaves_no_scanner_running(self):
+        cases = [
+            ("group-term", signal.SIGTERM, True, ["--first-output-timeout", "60"]),
+            ("group-int", signal.SIGINT, True, ["--first-output-timeout", "60"]),
+            ("group-hup", signal.SIGHUP, True, ["--first-output-timeout", "60"]),
+            ("pid-term-no-watchdog", signal.SIGTERM, False, []),
+            ("pid-term-watchdog-lock", signal.SIGTERM, False, ["--first-output-timeout", "60", "--lock", "api.example.com"]),
+        ]
+        for name, sig, to_group, extra in cases:
+            with self.subTest(name):
+                pid_file = Path(self.tmp.name) / f"{name}.pid"
+                proc, child_pid = self.spawn_tool_run(name, pid_file, *extra)
+                if to_group:
+                    os.killpg(proc.pid, sig)
+                else:
+                    os.kill(proc.pid, sig)
+                proc.wait(timeout=30)
+                self.assert_gone(child_pid)
+                # The run lock is free once the scanner is gone.
+                M.RunLock(self.shared_base, "flourish", "api.example.com").acquire(wait=False).release()
+
+    def test_lock_stays_held_while_an_orphaned_scanner_runs(self):
+        pid_file = Path(self.tmp.name) / "orphan.pid"
+        proc, child_pid = self.spawn_tool_run("orphan", pid_file, "--lock", "https://API.example.com:8443/x")
+        os.kill(proc.pid, signal.SIGKILL)  # uncatchable: tool-run cannot clean up
+        proc.wait(timeout=30)
+        self.assertTrue(self.alive(child_pid))
+        lock = M.RunLock(self.shared_base, "flourish", "api.example.com")
+        with self.assertRaises(M.RunLockBusy) as raised:
+            lock.acquire(wait=False)
+        self.assertIn(f'"child_pid": {child_pid}', str(raised.exception))
+        os.kill(child_pid, signal.SIGKILL)
+        self.assert_gone(child_pid)
+        lock.acquire(wait=False).release()
+
+    def test_lock_area_is_normalized_and_stale_holder_is_not_reported(self):
+        paths = {M.RunLock(self.shared_base, "flourish", area).path
+                 for area in ("API.example.com", "api.example.com", "https://api.example.com:8443/login")}
+        self.assertEqual(len(paths), 1)
+        holder = M.RunLock(self.shared_base, "flourish", "api.example.com").acquire(wait=False)
+        self.addCleanup(holder.release)
+        holder.path.write_text(json.dumps({"pid": 2 ** 22 + 12345, "tool": "old"}) + "\n")
+        with self.assertRaises(M.RunLockBusy) as raised:
+            M.RunLock(self.shared_base, "flourish", "api.example.com").acquire(wait=False)
+        self.assertIn("no longer running", str(raised.exception))
+        self.assertNotIn('"tool": "old"', str(raised.exception))
+
+    def test_script_mode_runs_without_repo_root_on_path(self):
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        result = subprocess.run(
+            [sys.executable, str(PROJECT_ROOT / "agents" / "recon" / "tool_run.py"), "--help"],
+            cwd=Path(self.tmp.name), env=env, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--first-output-timeout", result.stdout)
 
     def patch_watchdog_timing(self):
         for name, value in (("WATCHDOG_POLL_SECONDS", 0.05), ("WATCHDOG_KILL_GRACE_SECONDS", 1.0)):

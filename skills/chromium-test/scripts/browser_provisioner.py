@@ -2662,7 +2662,14 @@ def quiescent_legacy(c, rows, legacy):
             profiles.physical_profile(r['profile_dir']) == identity and stale_singleton_lock(lock, r)
             for r in [legacy, *rows]):
         return False
-    needle = os.fsencode(path)
+    return not profile_in_use(path, identity)
+
+
+def profile_in_use(path, identity=None):
+    """A live process of this user names this physical profile as its data dir."""
+    import browser_profile_lease as profiles
+    identity = identity or profiles.physical_profile(path)
+    needle = os.fsencode(str(path))
     for proc in Path('/proc').glob('[0-9]*/cmdline'):
         try:
             argv = proc.read_bytes().split(b'\0')
@@ -2671,11 +2678,11 @@ def quiescent_legacy(c, rows, legacy):
         except (OSError, PermissionError):
             continue  # Another user's process cannot own this user's profile.
         if any(arg == needle or arg == b'--user-data-dir=' + needle or
-               (arg.startswith(b'--user-data-dir=') and
+               (identity and arg.startswith(b'--user-data-dir=') and
                 profiles.physical_profile(os.fsdecode(arg.split(b'=', 1)[1])) == identity)
                for arg in argv):
-            return False
-    return True
+            return True
+    return False
 
 
 def legacy_profile_paths(program, alias, domain):
@@ -2694,6 +2701,34 @@ def shifted_legacy_browser_row(row):
     return (row['profile_dir'] == 'browser-' + row['browser_id'] and
             str(row['state']).endswith('.launch.json') and
             str(row['tab_count']) in ('starting', 'running', 'stopped', 'idle-stopped'))
+
+
+def effective_browser_row(row):
+    """A shifted historical row read with its real fields; other rows unchanged.
+
+    The shift moved unit -> profile_dir, profile -> launch_file, launch record
+    -> state and state -> tab_count. Its 'running' projection is history: the
+    row counts as stopped only when the real unit, root and CDP prove it.
+    """
+    if not shifted_legacy_browser_row(row):
+        return row
+    real = dict(row)
+    real.update(unit=row['profile_dir'], profile_dir=row['launch_file'], launch_file=row['state'],
+                state=row['tab_count'], shifted=True)
+    if real['state'] == 'idle-stopped':
+        real['state'] = 'stopped'
+    elif real['state'] == 'running':
+        # Most historical records predate process_identity, so the root proof
+        # is that no live process uses the profile; the unit must be
+        # affirmatively inactive and any recorded root or CDP terminal.
+        import browser_profile_lease as profiles
+        info = record_info(real)
+        identity, cdp = info.get('process_identity'), info.get('cdp_url')
+        if (unit_dead(real['unit']) and (not identity or owner_state(identity) == 'terminal')
+                and not (cdp and profiles.local_cdp_version(cdp)['status'] == 'ready')
+                and not profile_in_use(real['profile_dir'])):
+            real['state'] = 'stopped'
+    return real
 
 
 def unresolved_browser_start(row):
@@ -2716,7 +2751,8 @@ def shared_profile_rows(c, profile, program):
         other = profiles.physical_profile(path)
         if other == identity or (other is None and row['program'] == slug(program) and
                                  row['state'] not in ('stopped', 'deleted', 'handed-off')):
-            shared.append(row)
+            # Shifted rows are judged on their real fields (state, unit, record).
+            shared.append(effective_browser_row(row))
     return shared
 
 

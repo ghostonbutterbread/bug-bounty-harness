@@ -2,8 +2,8 @@
 """Mask secret values in a curl header dump before it is saved as evidence.
 
 Supported input: curl ``-D``/``--dump-header`` and ``-i``/``--include`` header
-blocks, and ``-v`` output (``> `` request lines, ``< `` response lines, and the
-``* [HTTP/2] [n] [name: value]`` lines curl prints for HTTP/2 requests). Other
+blocks, and ``-v`` output (``> `` request lines, ``< `` response lines, and
+``* `` informational lines). Other
 formats (``--trace-ascii``, HAR, proxy exports) are not parsed; do not rely on
 this script for them. Secret values become ``REDACTED``:
 
@@ -17,7 +17,13 @@ this script for them. Secret values become ``REDACTED``:
   ``Refresh``: query- and fragment-parameter values are masked; names are kept.
 - Any header whose name looks secret-bearing (token, secret, session, csrf,
   xsrf, api-key, auth, signature, password): the whole value is masked.
-- A folded continuation line after any of those headers is masked whole.
+- A folded (indented) continuation line after any of those headers is masked
+  whole; other indented lines pass through unchanged.
+- ``* `` informational lines (curl ``-v``): bracketed header pairs
+  (``[HTTP/2] [n] [name: value]``, older ``h2h3 [name: value]``) follow the rules
+  above, cookie-engine notes (``Added cookie sid="..."``) are masked, URL query
+  and fragment values are masked, and any remaining ``=value`` after a ``?`` that
+  cannot be classified masks the whole query.
 
 Status lines and other headers pass through unchanged. Response bodies and
 secrets under unrecognized header names are not detected. Use it so raw session
@@ -36,10 +42,18 @@ MASK = "REDACTED"
 _TOKEN = r":?[!#$%&'*+.^_`|~0-9A-Za-z-]+"
 _SECRET_NAME = re.compile(r"token|secret|session|csrf|xsrf|api[-_]?key|auth|signature|password", re.I)
 _HEADER = re.compile(rf"^(?P<lead>[<>] )?(?P<name>{_TOKEN})(?P<sep>[ \t]*:[ \t]*)(?P<value>[^\r\n]*)(?P<eol>\r?\n?)$")
-_H2_INFO = re.compile(
-    rf"^(?P<lead>\*\s+\[HTTP/[0-9.]+\]\s+\[\d+\]\s+\[)(?P<name>{_TOKEN})(?P<sep>[ \t]*:[ \t]*)"
-    r"(?P<value>[^\r\n]*)(?P<tail>\][ \t]*)(?P<eol>\r?\n?)$"
-)
+# curl -v informational lines ("* ...") carry header pairs in brackets
+# ("* [HTTP/2] [1] [authorization: ...]", older "* h2h3 [cookie: ...]"), cookie-engine
+# notes ('* Added cookie sid="..."'), and URLs ("OPENED stream for https://...?token=",
+# "Issue another request to this URL: '...?code='").
+_INFO_LINE = re.compile(r"^\*[ \t]")
+_BRACKET_PAIR = re.compile(rf"\[(?P<name>{_TOKEN})(?P<sep>[ \t]*:[ \t]*)(?P<value>[^\r\n]*)\]")
+# curl prints 'Added cookie name="VALUE" for domain ...'; VALUE may itself contain quotes.
+_INFO_COOKIE = re.compile(
+    r"(?i)(\bcookie[ \t]+[^\s=;\"']+=)(.*?(?=[ \t]+for[ \t]+domain\b)|\"[^\"]*\"|[^\s;,]*)")
+_INFO_QUERY_VALUE = re.compile(r"([?&;#][^=&#\s'\"\]]+=)[^&#\s'\"\]]*")
+_QUERY_TOKEN = re.compile(r"\?[^\s'\"\]]*")
+_UNMASKED_VALUE = re.compile(r"=(?!REDACTED)[^&#]")
 _REQUEST_LINE = re.compile(r"^(?P<lead>[<>] )?(?P<method>[A-Z]+) (?P<target>\S+) (?P<rest>HTTP/[^\r\n]*)(?P<eol>\r?\n?)$")
 _CONTINUATION = re.compile(r"^(?P<lead>[<>] )?(?P<ws>[ \t]+)(?P<value>\S[^\r\n]*)(?P<eol>\r?\n?)$")
 _QUERY_VALUE = re.compile(r"([?&;#][^=&#\s]+=)[^&#\s]*")
@@ -94,10 +108,35 @@ def mask_value(name: str, value: str) -> str | None:
     return None
 
 
+def _mask_bracket_pair(match: re.Match[str]) -> str:
+    masked = mask_value(match["name"], match["value"])
+    if masked is None:
+        return match.group(0)
+    return f"[{match['name']}{match['sep']}{masked}]"
+
+
+def _fail_closed_query(match: re.Match[str]) -> str:
+    token = match.group(0)
+    return "?" + MASK if _UNMASKED_VALUE.search(token) else token
+
+
+def mask_info_line(line: str) -> str:
+    """Mask a curl -v "* " line: bracketed header pairs, cookie notes, URL values."""
+    line = _BRACKET_PAIR.sub(_mask_bracket_pair, line)
+    line = _INFO_COOKIE.sub(lambda m: m.group(1) + (f'"{MASK}"' if m.group(2).startswith('"') else MASK), line)
+    line = _INFO_QUERY_VALUE.sub(lambda m: m.group(1) + MASK, line)
+    # Anything after a "?" that still carries an unmasked "=value" is masked whole.
+    return _QUERY_TOKEN.sub(_fail_closed_query, line)
+
+
 def mask_text(text: str) -> str:
     out: list[str] = []
     after_sensitive = False
     for line in text.splitlines(keepends=True):
+        if _INFO_LINE.match(line):
+            after_sensitive = False
+            out.append(mask_info_line(line))
+            continue
         continuation = _CONTINUATION.match(line)
         if continuation:
             if after_sensitive:
@@ -113,14 +152,12 @@ def mask_text(text: str) -> str:
             out.append(f"{request['lead'] or ''}{request['method']} {_mask_url(request['target'])} "
                        f"{request['rest']}{request['eol']}")
             continue
-        h2 = _H2_INFO.match(line)
-        header = h2 or _HEADER.match(line)
+        header = _HEADER.match(line)
         if header:
             masked = mask_value(header["name"], header["value"])
             if masked is not None:
                 after_sensitive = True
-                tail = header["tail"] if h2 else ""
-                line = f"{header['lead'] or ''}{header['name']}{header['sep']}{masked}{tail}{header['eol']}"
+                line = f"{header['lead'] or ''}{header['name']}{header['sep']}{masked}{header['eol']}"
         out.append(line)
     return "".join(out)
 

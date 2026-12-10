@@ -95,3 +95,39 @@ def test_folded_lines_joined_cookies_and_empty_values():
         "Set-Cookie: a=REDACTED; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/, b=REDACTED; HttpOnly\r\n")
     empty = "X-Empty:\r\nCookie: sid=nextsecret\r\n"
     assert module.mask_text(empty) == "X-Empty:\r\nCookie: sid=REDACTED\r\n"
+
+
+# curl -v "* " informational lines captured from curl 8.5.0 (and older curl's h2h3 form)
+INFO = (
+    '* Added cookie sid="infocookiesecret" for domain app.example, path /, expire 0\n'
+    '* Added cookie sid=""quotedcookiesecret"" for domain 127.0.0.1, path /, expire 0\n'
+    "* [HTTP/2] [1] OPENED stream for https://app.example/path?token=openedsecret\n"
+    "* Issue another request to this URL: 'https://app.example/next?code=issuesecret'\n"
+    "* h2h3 [authorization: Bearer h2h3bearersecret]\n"
+    "* h2h3 [cookie: sid=h2h3cookiesecret]\n"
+    "* h2h3 [:path: /cb?code=h2h3pathsecret]\n"
+    "* unclassified ?=emptynamesecret\n"
+    "* Connected to app.example (127.0.0.1) port 443\n"
+)
+INFO_SECRETS = ("infocookiesecret", "quotedcookiesecret", "openedsecret", "issuesecret", "h2h3bearersecret",
+                "h2h3cookiesecret", "h2h3pathsecret", "emptynamesecret")
+
+
+def test_curl_verbose_info_lines_are_masked():
+    masked = _module().mask_text(INFO)
+    for secret in INFO_SECRETS:
+        assert secret not in masked, secret
+    assert '* Added cookie sid="REDACTED" for domain app.example, path /, expire 0\n' in masked
+    assert '* Added cookie sid="REDACTED" for domain 127.0.0.1, path /, expire 0\n' in masked
+    assert "* [HTTP/2] [1] OPENED stream for https://app.example/path?token=REDACTED\n" in masked
+    assert "* Issue another request to this URL: 'https://app.example/next?code=REDACTED'\n" in masked
+    assert "* h2h3 [authorization: Bearer REDACTED]\n" in masked
+    assert "* h2h3 [cookie: sid=REDACTED]\n" in masked
+    assert "* h2h3 [:path: /cb?code=REDACTED]\n" in masked
+    assert "* unclassified ?REDACTED\n" in masked
+    assert "* Connected to app.example (127.0.0.1) port 443\n" in masked
+
+
+def test_indented_lines_are_masked_only_after_a_sensitive_header():
+    text = "Cookie: sid=a1secret\r\n folded-secret\r\nAccept: */*\r\n indented-kept\r\n"
+    assert _module().mask_text(text) == "Cookie: sid=REDACTED\r\n REDACTED\r\nAccept: */*\r\n indented-kept\r\n"

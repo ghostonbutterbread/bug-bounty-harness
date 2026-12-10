@@ -652,3 +652,30 @@ def test_recorded_shared_profile_is_never_relocated_or_leased(monkeypatch, tmp_p
     assert result['status'] == 'profile-unavailable'
     with module.connect(state / 'browser_profile_leases.sqlite') as conn:
         assert conn.execute('SELECT profile_dir FROM browser_profile_leases').fetchone()[0] == recorded
+
+
+def test_unleasable_account_reports_raw_lifecycle_and_names_the_blocker(monkeypatch, tmp_path):
+    # PC-20261208-223356-bcf93ea3: the summary showed "active" for a null
+    # lifecycle while `next` blamed health clearance.
+    module = load_module()
+    shared = tmp_path / "shared"
+    state = tmp_path / "state"
+    write_inventory(shared)
+    inventory_path = shared / "demo" / "credentials" / "account_inventory.json"
+    inventory = json.loads(inventory_path.read_text())
+    inventory["accounts"][0]["lifecycle"] = None
+    inventory["accounts"][2]["lifecycle"] = "active"
+    inventory_path.write_text(json.dumps(inventory))
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(shared))
+
+    status = module.cmd_status(args(module, state, "status", account="green"))
+    acquired = module.cmd_acquire(
+        args(module, state, "acquire", account="green", agent_id="agent-a", run_id="run-a", purpose="signup")
+    )
+    disabled = module.cmd_status(args(module, state, "status", account="gray"))
+
+    for result in (status, acquired):
+        assert result["status"] == "account-unavailable"
+        assert result["account"]["lifecycle"] is None
+        assert "lifecycle" in result["next"] and "--task-owned" in result["next"]
+    assert disabled["next"].startswith("inventory browser_lease_enabled is not yes")

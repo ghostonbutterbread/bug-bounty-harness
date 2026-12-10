@@ -40,16 +40,20 @@ try:
         resolve_target_identity,
     )
 except ModuleNotFoundError as exc:
-    # A tool started with a bare python3 lacks the checkout's .venv, which
-    # holds the pinned bounty-core; say how to run it instead.
-    if not (exc.name or "").startswith("bounty_core"):
+    if exc.name == "bounty_core":
+        # A tool started with a bare python3 lacks the checkout's .venv, which
+        # holds the pinned bounty-core; say how to run it instead.
+        hint = ("BBH tools need this checkout's .venv, which has the pinned bounty-core: run "
+                "them as 'bbh <repo-relative-path> ...' (docs/bbh-launcher.md), not with a bare python3.")
+    elif (exc.name or "").startswith("bounty_core."):
+        # bounty_core imports but lacks a module this checkout needs: the venv is
+        # older than requirements.txt, or another bounty-core copy shadows it.
+        hint = ("The installed bounty-core is older than this checkout's pin, or another copy on "
+                "PYTHONPATH shadows it: re-sync the venv with ./setup.sh --install-python-deps "
+                "from this checkout (see docs/bbh-launcher.md if .venv is a shared link).")
+    else:
         raise
-    raise ModuleNotFoundError(
-        f"{exc.msg}. BBH tools need this checkout's .venv, which has the pinned "
-        "bounty-core: run them as 'bbh <repo-relative-path> ...' (docs/bbh-launcher.md), "
-        "not with a bare python3.",
-        name=exc.name,
-    ) from exc
+    raise ModuleNotFoundError(f"{exc.msg}. {hint}", name=exc.name) from exc
 
 
 #: Documented in README.md -- canonical shared bounty root. The default is a

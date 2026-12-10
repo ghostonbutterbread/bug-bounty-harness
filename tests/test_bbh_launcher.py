@@ -378,16 +378,26 @@ class BbhLauncherTests(unittest.TestCase):
         self.assertIn(f"ln -s {main.resolve() / '.venv'} {worktree / '.venv'}", message)
 
     def test_direct_invocation_without_bounty_core_names_the_launcher(self) -> None:
+        # -S skips site-packages, so bounty_core is genuinely absent, as under a bare python3.
+        code = f"import sys; sys.path.insert(0, {str(ROOT)!r}); import agents.storage_resolver"
+        completed = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", code], text=True, capture_output=True, check=False
+        )
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("ModuleNotFoundError", completed.stderr)
+        self.assertIn("bbh <repo-relative-path>", completed.stderr)
+
+    def test_missing_bounty_core_submodule_points_at_a_venv_resync(self) -> None:
         code = (
-            "import sys; sys.modules['bounty_core'] = None; "
+            "import sys; sys.modules['bounty_core.target_identity'] = None; "
             f"sys.path.insert(0, {str(ROOT)!r}); import agents.storage_resolver"
         )
         completed = subprocess.run(
             [sys.executable, "-I", "-c", code], text=True, capture_output=True, check=False
         )
         self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("ModuleNotFoundError", completed.stderr)
-        self.assertIn("bbh <repo-relative-path>", completed.stderr)
+        self.assertIn("--install-python-deps", completed.stderr)
+        self.assertNotIn("bbh <repo-relative-path>", completed.stderr)
 
     def _setup_shell(self, home: Path, script: str) -> subprocess.CompletedProcess[str]:
         # A copy, so this checkout's own .venv (possibly a worktree link) is not involved.

@@ -22,8 +22,8 @@ command -v dalfox || echo "dalfox missing"
 command -v dursgo || echo "dursgo missing"
 ```
 
-Either missing is an install step, not a blocker: `bounty-tools`'
-`references/tool-install.md` has the packaged installs, the Go build, the
+Either missing is an install step, not a blocker:
+`bounty-tools/references/tool-install.md` has the packaged installs, the Go build, the
 Chrome/Chromium prerequisite for DOM mode, and the verify commands. Record the
 tool version and install method in the lane notes; do not let install work
 consume the hunt.

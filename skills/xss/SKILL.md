@@ -22,8 +22,8 @@ Explore a strong source or sink immediately; a full map or inventory is not a
 prerequisite. XSS lanes still own the vulnerability investigation and proof.
 
 Read `general-security-testing-policy` and `live-testing-policy` before live
-action. For a new hunt, use the former's
-`references/opening-and-knowledge.md` for scope and cold-start guidance rather
+action. For a new hunt, use
+`general-security-testing-policy/references/opening-and-knowledge.md` for scope and cold-start guidance rather
 than repeating that procedure here. Observe the current input and render context
 with an inert marker, or trace a plausible consumer from its sink before querying
 prior work; then retrieve only memory relevant to that observed surface. A

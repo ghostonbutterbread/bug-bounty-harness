@@ -108,8 +108,8 @@ not just a canary; treat it as a mutation that needs an owned fixture.
 ## Related skills
 
 - If a CSP is what blocks the parallel script path, load `csp-bypass`.
-- If the sanitizer is a named library, load the XSS lane's
-  `references/technique-packs/sanitizer-library.md` for version and config checks.
+- If the sanitizer is a named library, load
+  `xss/references/technique-packs/sanitizer-library.md` for version and config checks.
 - If a confirmed gadget needs a chain to become a finding, load
   `impact-escalation`.
 - Record a demonstrated-but-not-submittable capability as a `gadget` in

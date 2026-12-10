@@ -131,7 +131,7 @@ Route candidates by evidence, not just name:
   `/access-control`
 - file/path/template fields -> `/lfi` or `/ssti`
 - redirect/return params -> `/bypass` or the relevant open-redirect workflow
-- unknown but promising fields -> `/fuzz` (`references/stack-informed-discovery.md`)
+- unknown but promising fields -> `/fuzz` (`fuzz/references/stack-informed-discovery.md`)
   then `/request-exploration`
 
 Before active testing, query `/url-ingest next` with the right lane, skill, test

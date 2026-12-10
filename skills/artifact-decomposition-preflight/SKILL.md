@@ -14,7 +14,7 @@ hits", "not present", "clean", "no writer", "that symbol is not in the corpus",
 or trusting a scanner you did not write (SCA, secret scanner, linter, SAST).
 
 **Policy:** load `general-security-testing-policy` before recording a negative
-or no-impact conclusion from this work; its `references/conclusion-provenance.md`
+or no-impact conclusion from this work; `general-security-testing-policy/references/conclusion-provenance.md`
 owns the conclusion basis. This skill supplies the instrument half of
 **observed**: a zero is observed only when a control fired in the same command.
 

@@ -38,8 +38,8 @@ It is **not** proof that a platform-wide recon pass is complete, and it does not
 replace the historical, freshness, aggregate, or handoff stages below.
 
 If Ryushe asks to **design** recurring maintenance rather than invoke a full
-pass, consult `/bounty-tools`' on-demand
-`references/recon-maintenance-automation.md`. Its scheduler/queue contract is
+pass, consult the on-demand
+`bounty-tools/references/recon-maintenance-automation.md`. Its scheduler/queue contract is
 explicitly proposed and offline-review-only; do not treat the existing
 `recon_full.py`, `tool-run`, or `watch-runs` as that scheduler or enable a worker.
 
@@ -118,8 +118,8 @@ Doc topics.
 ## Authenticated App Drive
 
 Authenticated mapping is the **default posture** of a `full` pass, not an
-opt-in extra. `/live-map` owns the drive procedure and its
-`references/app-drive.md`; load it with `browser-session-policy` now. Account
+opt-in extra. `/live-map` owns the drive procedure in
+`live-map/references/app-drive.md`; load it with `browser-session-policy` now. Account
 selection, login, keep-alive, burn, and operator handoff stay with
 `account-testing-policy`, `account-management`, and the program's
 `auth-contract.md`; never invent an account or borrow personal state.
@@ -171,8 +171,8 @@ plausible questions in the Hypothesis Ledger with `recon` plus a specific
 surface tag and source/run evidence pointer. Neither is a finding and neither
 starts automatic testing. A concrete lead found during live collection whose
 resolving request is within the program rate, owned, in scope, and non-destructive is sent in
-this run (AI Policies `general-security-testing-policy`,
-`references/testing-posture.md`, *Live-first validation*); record the outcome,
+this run (AI Policies
+`general-security-testing-policy/references/testing-posture.md`, *Live-first validation*); record the outcome,
 not the question. Scheduled fuzzing, parameter mining, and permitted
 service discovery remain a separate maintenance lane. Documentation is
 retrieved later only for a
@@ -462,8 +462,8 @@ execute the following after a named program and published rules are available:
    substitute. No budget or scope approval means stop with a blocker, not an
    offline handoff called complete.
 2. For **full**, dispatch the app drive plus two bounded independent workers with
-   `delegate_task`: `live-app-drive` loads `/live-map` and its
-   `references/app-drive.md`, selects the approved account/`auth-contract.md`,
+   `delegate_task`: `live-app-drive` loads `/live-map` and
+   `live-map/references/app-drive.md`, selects the approved account/`auth-contract.md`,
    and drives each principal host; `full-recon` loads `/recon` and checks
    comparable baseline freshness first; `js-url-acquisition` loads `/js-pull` on
    approved initial seeds. Start them together only when the shared

@@ -113,7 +113,7 @@ not a reason to load the findings `/ledger` skill.
    observation appropriate to the claim: browser evidence for browser behavior,
    or the class-specific server, callback, state, or tool evidence for its claim.
    For the chain-closure decision, load `general-security-testing-policy` and
-   its `references/testing-posture.md`; for browser-mediated work, also follow
+   `general-security-testing-policy/references/testing-posture.md`; for browser-mediated work, also follow
    `browser-session-policy`.
 
    ```bash

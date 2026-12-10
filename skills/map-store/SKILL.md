@@ -302,8 +302,8 @@ Pointers:
 ## Goal-Run Tunnel Guard
 
 For a new-finding hunt **when historical leads start choosing targets instead
-of current app observations**, load Hunter Loop's
-`references/freshness-and-memory.md` to re-ground the next target choice. Do not
+of current app observations**, load
+`hunter-loop/references/freshness-and-memory.md` to re-ground the next target choice. Do not
 load it for ordinary targeted `app-facts`, `dedupe`, or `coverage` queries, or for
 retest, repass, cleanup, duplicate triage, evidence capture, or status review.
 

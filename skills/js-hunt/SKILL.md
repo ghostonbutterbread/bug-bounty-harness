@@ -20,8 +20,8 @@ control, and a minified one is silent about writers.
 - **Default (online):** `/js-hunt` defaults to online. Review the JS offline,
   then live-validate the selected leads through `references/live-validation.md`
   and give each a disposition before ending; this stage is the per-lead model
-  for the *Live-first validation* rule in `general-security-testing-policy`'s
-  `references/testing-posture.md`. Review workers stay offline; live work runs
+  for the *Live-first validation* rule in
+  `general-security-testing-policy/references/testing-posture.md`. Review workers stay offline; live work runs
   in the parent or in separate live validators under the normal scope and
   live-testing gates.
 - **Offline** (`--offline`, or a request for offline or static-only work): use

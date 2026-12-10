@@ -216,6 +216,25 @@ def test_skill_docs_do_not_hardcode_one_machines_home():
         "home-anchored path, or the resolver command:\n  " + "\n  ".join(offenders))
 
 
+# `python3 -m pytest` runs whatever ambient interpreter is first on PATH, which
+# on Hoster and in Hermes has no pytest or bounty_core. Skill docs name the
+# checkout interpreter: `.venv/bin/python -m pytest` or the `uv run --python
+# .venv/bin/python --with pytest python -m pytest` form.
+BARE_PYTEST = re.compile(r"(?<![\w/.-])python3? -m pytest")
+
+
+def test_skill_docs_do_not_run_pytest_with_the_ambient_python():
+    offenders = []
+    for p in sorted(SKILLS.rglob("*.md")):
+        for number, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            if BARE_PYTEST.search(line) and "uv " not in line:
+                offenders.append(f"{p.relative_to(SKILLS).as_posix()}:{number}: {line.strip()[:90]}")
+    assert not offenders, (
+        "skill docs run pytest with the ambient python; use .venv/bin/python -m pytest "
+        "or uv run --python .venv/bin/python --with pytest python -m pytest:\n  "
+        + "\n  ".join(offenders))
+
+
 def test_playbook_citations_carry_the_resolver():
     """A repo-root `prompts/x.md` does not resolve from an agent's cwd, which is a
     target lane -- the read fails and the agent proceeds without the playbook.

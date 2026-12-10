@@ -16,6 +16,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Sequence
 
+try:
+    from agents.storage_resolver import canonical_program
+except ImportError:  # run as a script with agents/ on sys.path
+    from storage_resolver import canonical_program
+
 
 SHARED_BASE = Path.home() / "Shared" / "web_bounty"
 WATCHDOG_POLL_SECONDS = 0.5
@@ -353,7 +358,10 @@ class RunLock:
 
 def run_tool(args: argparse.Namespace) -> dict[str, object]:
     shared_base = Path(args.shared_base).expanduser() if args.shared_base else SHARED_BASE
-    program = safe_slug(args.program, default="program")
+    program = safe_slug(
+        canonical_program(args.program, scopes_base=shared_base.parent / "scopes", family_root=shared_base),
+        default="program",
+    )
     tool = safe_slug(args.tool, default="tool") if args.tool else infer_tool(args.command)
     area = getattr(args, "lock", None)
     if not area:

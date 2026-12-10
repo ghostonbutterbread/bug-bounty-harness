@@ -61,6 +61,44 @@ def wordlists_root() -> Path:
     return Path(os.environ.get(HARNESS_WORDLISTS) or WORDLISTS_DEFAULT).expanduser()
 
 
+def default_scopes_base() -> Path:
+    """``<shared root>/scopes``: the sibling of the family root (``~/Shared/scopes``)."""
+    base = shared_base()
+    return (base.parent if base.name in VALID_FAMILIES else base) / "scopes"
+
+
+def canonical_program(program: str, *, scopes_base: Path | None = None, family_root: Path | None = None) -> str:
+    """Resolve a program alias through its ``scopes/<name>`` symlink.
+
+    ``scopes/anduril -> anduril_industries`` names one program twice; using the
+    spelling literally splits its artifacts into two trees. Returns ``program``
+    unchanged unless ``scopes/<program>`` is a symlink to a sibling program
+    directory, and says so on stderr when it resolves one.
+    """
+    name = str(program or "").strip()
+    base = scopes_base if scopes_base is not None else default_scopes_base()
+    if not name or "/" in name or name in {".", ".."}:
+        return name
+    entry = base / name
+    if not entry.is_symlink():
+        return name
+    try:
+        target = entry.resolve(strict=True)
+        base_dir = base.resolve(strict=True)
+    except OSError:
+        return name
+    if not target.is_dir() or target.parent != base_dir or target.name == name:
+        return name
+    print(f"[storage] program alias {name!r} resolves to {target.name!r} via {entry}; using {target.name!r}",
+          file=sys.stderr)
+    legacy = (family_root if family_root is not None else shared_base()) / name
+    if legacy.is_dir() and not legacy.is_symlink():
+        print(f"[storage] a separate tree still exists at {legacy}; merge it into "
+              f"{legacy.with_name(target.name)} (operator step) so nothing is read from two places",
+              file=sys.stderr)
+    return target.name
+
+
 def resolve(
     program: str,
     *,
@@ -78,7 +116,7 @@ def resolve(
     base = shared_base()
     override = base.parent if base.name in VALID_FAMILIES else base
     return resolve_storage(
-        program, family=family, lane=lane, root_override=override, create=create
+        canonical_program(program), family=family, lane=lane, root_override=override, create=create
     )
 
 

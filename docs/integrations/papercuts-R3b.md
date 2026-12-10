@@ -128,6 +128,17 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
     `page_mode_initial_scripts_only` with the `--input`/`--provenance-input`
     remedy. The js playbook and js-pull (in place) say so. Non-claim: no
     `_buildManifest.js` or webpack chunk-map parsing.
+14. Program alias split (PC-20260930-011648-f86f374f), code half:
+    `agents/storage_resolver.py` `canonical_program()` follows a
+    `scopes/<alias>` symlink to a sibling program directory (for example
+    `anduril -> anduril_industries`), warns on stderr, and also warns when a
+    separate alias tree still exists. `storage_resolver.resolve()`, tool-run
+    and recon_docs use it. Not done (operational, needs approval): merging
+    `~/Shared/web_bounty/anduril/` into `anduril_industries/` and leaving a
+    symlink. Until then, readers that go through `resolve()` see only the
+    canonical tree, and the warning names the leftover one. `bounty_core`'s
+    own `start_run`/`resolve_storage` (a pinned dependency used directly by
+    recon_ry and others) is unchanged.
 
 ## Evidence and review
 

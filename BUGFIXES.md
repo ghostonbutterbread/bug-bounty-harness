@@ -1011,3 +1011,23 @@ correctly, since something is listening. Reclaiming these means reconciling by
 process rather than by record, which is a riskier change than the record fix:
 the port is the only link back to the lane, and ports are reused. Needs an
 explicit decision before anything stops a process by port.
+
+## Four skill-metadata tests fail on beta, unrelated to any one change
+
+**Location:** `tests/test_skill_hygiene.py::test_skill_size_does_not_regress`,
+`tests/test_run_timeline.py::test_lane_and_situational_skills_count_as_the_class_technique`,
+`tests/test_skill_triage_routes.py::test_exact_host_ingest_uses_its_own_project_and_distinct_target`,
+`tests/test_skill_triage_routes.py::test_recon_current_data_routes_select_the_completed_project`.
+
+**Evidence:** observed 2026-12-09 while verifying `fix/close-to-bug-reliability`.
+All four fail identically on a clean `beta` checkout at `7409efe2` with no
+working-tree changes, so they are not caused by that branch. Reproduce with
+`pytest tests/test_run_timeline.py tests/test_skill_hygiene.py
+tests/test_skill_triage_routes.py -k "hygiene or skill or lint or doc"`
+(4 failed, 22 passed).
+
+**Impact:** these are the repository's guards on skill size and triage routing,
+so while they are red they cannot report a real regression in either -- any
+branch that touches a skill gets the same four failures and has no baseline to
+compare against. Deliberately not fixed alongside an unrelated change; each
+needs its own look at whether the skill grew or the expected route moved.

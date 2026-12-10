@@ -186,7 +186,10 @@ CLOSE_GADGET_STEP = (
     "Work the plan's close-to-bug gadgets first, before the lead backlog: re-observe each on the live app, run "
     "its remaining link's test, and close it out as close_gadgets.how_to_work says before the run ends."
 )
-UNTRIED_LINE = re.compile(r"^\s*-\s*untried:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+# A finding ID in this harness is "D" plus digits, so a gadget whose own title leads with one
+# has already been promoted into a finding and is no longer one link from a bug.
+PROMOTED_TITLE = re.compile(r"^\s*(D\d+)\b", re.IGNORECASE)
+PROMOTED_TAG = re.compile(r"^finding-(linked|d\d+)$", re.IGNORECASE)
 
 
 def _close_tag_event(entry: dict[str, Any]) -> dict[str, Any]:
@@ -215,15 +218,15 @@ def collect_close_gadgets(*, program: str, vulnerability_class: str | None = Non
     """
     from urllib.parse import urlsplit
 
-    from agents.map_store import MapStore
+    from agents.map_store import MapStore, UNTRIED_LINE
     vuln_class = normalized(vulnerability_class) or ""
     host = urlsplit(url if "://" in url else "//" + url).netloc.lower() if url else ""
     try:
         store = MapStore(program, family=family, lane=lane, root=root, create=False)
         tagged = store.query(tags=[CLOSE_TAG])
     except Exception as exc:  # the plan must still print when MapStore is unavailable
-        return {"applicable": True, "total": 0, "shown": [], "not_gadget": [], "limit": limit,
-                "unavailable": f"{type(exc).__name__}: {exc}"[:200]}
+        return {"applicable": True, "total": 0, "shown": [], "not_gadget": [], "promoted": [],
+                "limit": limit, "unavailable": f"{type(exc).__name__}: {exc}"[:200]}
 
     def tags_of(entry: dict[str, Any]) -> set[str]:
         return {normalized(str(tag)) for tag in entry.get("tags", [])}
@@ -233,9 +236,22 @@ def collect_close_gadgets(*, program: str, vulnerability_class: str | None = Non
     if host:
         tagged = [e for e in tagged if urlsplit(str(e.get("url", ""))).netloc.lower() == host]
 
-    rows = []
+    def promoted_by(entry: dict[str, Any]) -> str:
+        """Why this entry is already a finding, or empty when it is still one link away."""
+        for tag in entry.get("tags", []):
+            if PROMOTED_TAG.match(str(tag).strip()):
+                return f"tagged {str(tag).strip()}"
+        match = PROMOTED_TITLE.match(str(entry.get("title", "")))
+        return f"title names finding {match.group(1).upper()}" if match else ""
+
+    rows, promoted = [], []
     for entry in tagged:
         if "gadget" not in tags_of(entry):
+            continue
+        reason = promoted_by(entry)
+        if reason:
+            promoted.append({"path": entry.get("path", ""), "title": entry.get("title", ""),
+                             "promoted_by": reason})
             continue
         event = _close_tag_event(entry)
         tagged_at = str(event.get("timestamp") or entry.get("timestamp") or "")
@@ -261,6 +277,7 @@ def collect_close_gadgets(*, program: str, vulnerability_class: str | None = Non
             {"path": e.get("path", ""), "title": e.get("title", "")}
             for e in tagged if "gadget" not in tags_of(e)
         ],
+        "promoted": promoted,
         "how_to_work": (
             "Work these before the lead backlog. Re-observe the gadget on the live app first; if it no longer "
             "reproduces, mark it needs_recheck (map_store.py update-status) with what changed and remove the tag. "
@@ -269,7 +286,8 @@ def collect_close_gadgets(*, program: str, vulnerability_class: str | None = Non
             "then remove the tag (map_store.py tag --remove close-to-bug). Not runnable this run: leave the tag and "
             "say why in the handoff. No remaining link recorded: read the gadget and write its promotion record first. "
             "A not_gadget entry carries the tag without the gadget tag, so the board skips it: rewrite it as a gadget "
-            "or remove the tag."
+            "or remove the tag. A promoted entry already became a finding and the tag outlived it: remove the tag "
+            "(map_store.py tag --remove close-to-bug) rather than reworking submitted work."
         ),
     }
 

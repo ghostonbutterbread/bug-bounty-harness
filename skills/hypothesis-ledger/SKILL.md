@@ -106,13 +106,13 @@ bbh agents/hypothesis_ledger.py complete <program> H-... --agent-id <agent> --ru
 
 First inspect `bbh agents/hypothesis_ledger.py --help`; do not invent a
 command surface. Offline exercises must use the real CLI and a task-scoped
-`--root` (`--root`, `--family` and `--lane` work before or after the command), for example:
+`--root` (before or after the command, like `--family`/`--lane`), for example:
 
 ```bash
 bbh agents/hypothesis_ledger.py --root /tmp/hypothesis-tabletop create <program> ...
 ```
 
-A refusal prints `{"error", "error_type", "remedy"}` JSON and exits 3 (ownership) or 1 (other): for a stale owner, `heartbeat` or `reclaim` and retry. Retain the temporary-root path plus sanitized command/result summaries. Never
+Retain the temporary-root path plus sanitized command/result summaries. Never
 write ledger records directly to SQLite or emulate a missing CLI. To choose an
 active branch after preserving alternatives, run `transition ... --status active`
 and verify it remains private to the current owner.

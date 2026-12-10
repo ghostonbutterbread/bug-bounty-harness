@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1] / "skills" / "bug-goals"
 
 def test_goal_runner_guidance_admits_bounded_and_operator_gated_stops():
     skill = norm((ROOT / "SKILL.md").read_text(encoding="utf-8"))
-    assert "to word a /goal that admits a bounded stop" in skill
+    assert "for goal wording that admits a bounded stop, and for runner re-fires" in skill
     assert "references/goal-runner-stops.md" in skill
     ref = norm((ROOT / "references" / "goal-runner-stops.md").read_text(encoding="utf-8"))
     for phrase in ("name both terminal states", "or reach a bug-goals",

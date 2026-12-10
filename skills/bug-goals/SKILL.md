@@ -29,7 +29,6 @@ and Claude standing-goal commands.
 Use the BBH helper to produce an auditable plan before the first target action:
 
 ```bash
-
 bbh scripts/goal_router.py plan --program <program> --objective "<goal>" \
   [--url "<url>"] [--class <vulnerability-class>]
 ```
@@ -157,9 +156,10 @@ goal; omit `--class` for a broad-goal bounded stop. Follow `next_offset` with
 Coverage `brief` before claiming the mapped frontier was reconciled. Name the
 source inventory checked; a source pointer is not proof that every row was
 reviewed. `bounded-stop` is a **paused, evidence-bounded run**, never success
-for a “find vulnerability” objective. Only independently verified fulfillment
-of the stated objective merits goal completion. This BBH helper does not
-intercept the external goal runner's completion operation; to word a `/goal` that admits a bounded stop, or when that runner keeps re-firing on a bounded or operator-gated stop, follow `references/goal-runner-stops.md`.
+for a “find vulnerability” objective. Only independently verified fulfillment of
+the stated objective merits goal completion. This BBH helper does not intercept
+the external goal runner; for goal wording that admits a bounded stop, and for
+runner re-fires, see `references/goal-runner-stops.md`.
 
 ## Before calling a hunt goal done
 

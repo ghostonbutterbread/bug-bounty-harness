@@ -744,7 +744,35 @@ Do not use this command to bypass a refusal with a different account/slot.
   owner identity, including when a caller omits `--owner-pid`.
   `reap-idle` additionally closes task listeners after 7200 seconds only with
   terminal recorded owner, quiet flow, no live browser, and no connected replay
-  client. Ownerless reservations remain for explicit cleanup; no timer is added.
+  client. Without `--owner-pid` the requesting agent process is recorded as
+  reap-only evidence (never for reuse matching). A lane with no owner evidence
+  is reclaimed once its recorded unit is affirmatively inactive and it started
+  more than `--abandoned-after-seconds` (24h) ago; a failed finish or recover no
+  longer restarts that clock (`live_at`). A socket on the port of a dead unit is
+  another process (`foreign_listener` in the receipt) and does not pin the
+  reservation. Finish indexes with the mitmdump that wrote the capture
+  (recorded at start; legacy rows use PATH) and reports a fixed `category`
+  (`flow-format-unsupported`, `dependency-missing`, `disk-full`, ...). When an
+  orphan's index still fails, reap releases the port, keeps the capture and
+  lists it under `proxy_unindexed` for a later `proxy_store.py index-lane`.
+- **Audit (read-only):** `browser_provisioner.py audit` lists every running or
+  starting manager row with `<unit>.service`, its systemd ActiveState, the
+  canonical lease status, owner state/source, display mode and idle age; every
+  task proxy with port, state, unit state, listener, owner and age; standalone
+  leases (expired, listener, overlap with a task port); loaded `browser-*` /
+  `task-mitm-*` units with no row; and the free task ports. Flags are facts
+  (`row-running-unit-dead`, `canonical-lease-not-active`, `owner-terminal`,
+  `reservation-retained`, `foreign-listener`, `idle-headed-live-owner`), not
+  reap decisions. `idle-headed-live-owner` marks a headed browser idle 2h+
+  whose owner is alive: it is never reclaimed automatically, so the owner or
+  operator releases it. Use this instead of hand-comparing `systemctl` output.
+- **Periodic reaper (shipped, not installed):** `skills/chromium-test/systemd/`
+  holds `bbh-browser-reaper.service` and `.timer`, an hourly `reap-idle` run.
+  Installation is an operator decision. To activate: copy both into
+  `~/.config/systemd/user/`, edit `BBH_ROOT`/`PATH` if the runtime checkout is
+  elsewhere, then `systemctl --user daemon-reload` and
+  `systemctl --user enable --now bbh-browser-reaper.timer`. Inspect first with
+  the read-only `browser_provisioner.py audit`.
   Browser reuse requires a reachable external proxy and the same imported CA
   fingerprint; changed CA bytes at the same path reject reuse.
 - **Reservations:** `touch --work-state awaiting-input --awaiting-seconds N`

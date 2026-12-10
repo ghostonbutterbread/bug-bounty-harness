@@ -3319,6 +3319,164 @@ def cleanup(args):
           "browsers": entries, "stopped": [e["browser_id"] for e in entries if e["result"] == "stopped"]})
 
 
+RETAINED_PROXY_STATES = ("stopped", "stop-failed", "cleanup-failed", "finishing")
+
+
+def audit_units():
+    """ActiveState of every loaded browser/task-MITM unit, or None when unreadable."""
+    try:
+        result = subprocess.run(
+            ["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", "--no-pager",
+             "browser-*.service", "task-mitm-*.service"],
+            capture_output=True, text=True, env=sysenv())
+    except OSError:
+        return None
+    if result.returncode:
+        return None
+    units = {}
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 4 and fields[0].endswith(".service"):
+            units[fields[0]] = fields[2]
+    return units
+
+
+def _audit_read_only(path):
+    if not path.exists():
+        return None
+    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def audit(args):
+    """Read-only cross-run view of manager rows, units, canonical leases and ports.
+
+    It never stops, releases, freezes or renews anything and never prints a CDP
+    URL. Flags state facts for an operator; they are not reap decisions.
+    """
+    stamp = now()
+    units = audit_units()
+
+    def unit_state(unit):
+        name = service_unit_name(unit)
+        if units is None:
+            return "unknown"
+        return units.get(name, "not-loaded")
+
+    leases = {}
+    try:
+        with contextlib.closing(_audit_read_only(STATE.parent / "browser_profile_leases.sqlite")
+                                or sqlite3.connect(":memory:")) as store:
+            if store.execute("select 1 from sqlite_master where name='browser_profile_leases'").fetchone():
+                for lease_row in store.execute("select lease_id,status,service_unit,expires_at from browser_profile_leases"):
+                    leases[lease_row[0]] = {"status": lease_row[1], "service_unit": lease_row[2],
+                                            "expires_at": lease_row[3]}
+    except sqlite3.Error:
+        leases = None
+    browsers, proxies, recorded_units = [], [], set()
+    with contextlib.closing(_audit_read_only(STATE) or sqlite3.connect(":memory:")) as c:
+        c.row_factory = sqlite3.Row
+        tables = {r[0] for r in c.execute("select name from sqlite_master where type='table'")}
+        browser_rows = c.execute("select * from browsers order by created").fetchall() if "browsers" in tables else []
+        proxy_rows = c.execute("select * from task_proxies order by port").fetchall() if "task_proxies" in tables else []
+        for row in browser_rows:
+            recorded_units.add(service_unit_name(row["unit"]))
+            recorded_units.add(service_unit_name(monitor_unit(row["browser_id"])))
+            if row["state"] not in ("running", "starting"):
+                continue
+            info = record_info(row)
+            meta = (json.loads(c.execute("select metadata from lifecycle where lease_id=?",
+                                         (row["lease_id"],)).fetchone()[0])
+                    if "lifecycle" in tables and c.execute("select 1 from lifecycle where lease_id=?",
+                                                           (row["lease_id"],)).fetchone() else {})
+            headless = any(str(flag).startswith("--headless") for flag in info.get("command", []))
+            activity = activity_snapshot(row) if row["state"] == "running" else None
+            idle = (activity.get("idle_seconds") if activity and not activity.get("unavailable")
+                    else max(0, stamp - row["last_activity"]))
+            owner = owner_state(meta.get("owner"))
+            lease_info = (leases or {}).get(row["lease_id"])
+            entry = {"browser_id": row["browser_id"], "lease_id": row["lease_id"],
+                     "unit": service_unit_name(row["unit"]), "unit_state": unit_state(row["unit"]),
+                     "state": row["state"], "program": row["program"], "account": row["account"],
+                     "agent_id": row["agent_id"], "run_id": row["run_id"],
+                     "display": "headless" if headless else ("kasmvnc" if info.get("kasmvnc") else "headed"),
+                     "driving_mode": info.get("driving_mode", "legacy"),
+                     "owner_state": owner, "owner_source": meta.get("owner_source", "recorded" if meta.get("owner") else None),
+                     "canonical_lease": ({"status": lease_info["status"],
+                                          "unit_matches": lease_info["service_unit"] == row["unit"],
+                                          "expired": bool(lease_info["expires_at"]) and lease_info["expires_at"] < stamp}
+                                         if lease_info else ("unknown" if leases is None else "missing")),
+                     "idle_seconds": int(idle) if idle is not None else None,
+                     "lifecycle_error": meta.get("lifecycle_error")}
+            flags = []
+            if row["state"] == "running" and entry["unit_state"] in ("inactive", "failed", "not-loaded"):
+                flags.append("row-running-unit-dead")
+            if isinstance(entry["canonical_lease"], dict) and (entry["canonical_lease"]["status"] != "active"
+                                                               or entry["canonical_lease"]["expired"]):
+                flags.append("canonical-lease-not-active")
+            if owner == "terminal":
+                flags.append("owner-terminal")
+            if not headless and owner == "active" and entry["idle_seconds"] is not None and entry["idle_seconds"] >= 7200:
+                # Never reclaimed automatically: a live owner may still be using its view.
+                flags.append("idle-headed-live-owner")
+            entry["flags"] = flags
+            browsers.append(entry)
+        task_ports = set()
+        for row in map(dict, proxy_rows):  # tolerate a store not yet migrated by a writer
+            recorded_units.add(service_unit_name(row["unit"]))
+            task_ports.add(row["port"])
+            listener = port_open(row["port"])
+            dead = unit_state(row["unit"]) in ("inactive", "failed", "not-loaded")
+            owner_json = row.get("owner") or row.get("lifecycle_owner")
+            try:
+                owner = owner_state(json.loads(owner_json)) if owner_json else None
+            except ValueError:
+                owner = "invalid"
+            clock = row.get("live_at") or row.get("updated")
+            entry = {"lane": row["lane"], "port": row["port"], "state": row["state"],
+                     "unit": service_unit_name(row["unit"]), "unit_state": unit_state(row["unit"]),
+                     "listener": listener, "program": row.get("exact_program") or row["program"],
+                     "agent_id": row["agent_id"], "run_id": row["run_id"],
+                     "owner": "recorded" if row.get("owner") else ("agent-ancestor" if owner_json else "none"),
+                     "owner_state": owner, "age_seconds": int(max(0, stamp - (clock or stamp)))}
+            flags = []
+            if row["state"] == "running" and dead:
+                flags.append("row-running-unit-dead")
+            if row["state"] in RETAINED_PROXY_STATES:
+                flags.append("reservation-retained")
+            if listener and dead:
+                flags.append("foreign-listener")
+            if owner == "terminal":
+                flags.append("owner-terminal")
+            entry["flags"] = flags
+            proxies.append(entry)
+    standalone = []
+    try:
+        with contextlib.closing(_audit_read_only(DEFAULT_STORE) or sqlite3.connect(":memory:")) as store:
+            if store.execute("select 1 from sqlite_master where name='proxy_leases'").fetchone():
+                for lease_row in store.execute("select lane,proxy_port,status,expires_at from proxy_leases order by proxy_port"):
+                    expired = lease_row[3] is not None and lease_row[3] <= stamp
+                    standalone.append({"lane": lease_row[0], "port": lease_row[1], "status": lease_row[2],
+                                       "expired": expired, "listener": port_open(lease_row[1]),
+                                       "overlaps_task_proxy": lease_row[1] in task_ports})
+    except sqlite3.Error:
+        standalone = None
+    orphans = ([{"unit": name, "active_state": state} for name, state in sorted(units.items())
+                if name not in recorded_units and state not in ("inactive",)]
+               if units is not None else None)
+    pool = range(DEFAULT_AGENT_PORT_MIN, TASK_PROXY_OVERFLOW_PORT_MAX + 1)
+    standalone_ports = {lease["port"] for lease in standalone or ()
+                        if lease["status"] == "active" and not lease["expired"]}
+    emit({"status": "ok", "mode": "read-only",
+          "browsers": browsers, "task_proxies": proxies, "orphan_units": orphans,
+          "standalone_leases": standalone,
+          "task_port_pool": {"ports": f"{pool.start}-{pool.stop - 1}",
+                             "reserved": sorted(task_ports),
+                             "free": [port for port in pool if port not in task_ports
+                                      and port not in standalone_ports and not port_open(port)]}})
+
+
 def resume(args):
     # Do not hold the node lock across request: start acquires it in a child.
     with node_lock(STATE):
@@ -5402,6 +5560,8 @@ def main():
         worker.add_argument('--reference', required=True)
         worker.add_argument('--worker-agent-id', required=True)
         worker.add_argument('--worker-run-id', required=True)
+    sub.add_parser("audit", help="Read-only cross-run view: manager rows, <unit>.service state, canonical lease, "
+                                 "owner, idle age, task proxies, standalone leases, orphan units; changes nothing")
     clean = sub.add_parser("cleanup", help="Inspect capacity and eligible terminal idle browsers; dry-run unless --apply")
     clean.add_argument("--apply", action="store_true")
     res = sub.add_parser("resume", help="Reconnect the exact healthy running browser ID or safely reprovision a verified stopped ID")
@@ -5519,6 +5679,8 @@ def main():
         result = (team_consume if args.cmd == 'team-consume' else team_return)(
             args.reference, args.worker_agent_id, args.worker_run_id)
         emit(result, 0 if result['status'] in ('ready', 'returned') else 2)
+    if args.cmd == "audit":
+        audit(args)
     if args.cmd == "cleanup":
         cleanup(args)
     if args.cmd == "resume":

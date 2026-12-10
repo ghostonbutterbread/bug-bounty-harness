@@ -524,9 +524,9 @@ the browser stops. A live listener additionally needs its recorded unit
 generation, 7200 seconds of quiet flow and no connected replay clients; an
 unverified live listener is never stopped. Finish is retryable after stop, CA cleanup,
 or indexing failure and returns `already_finished` for a completed run.
-`reap-idle` can close an orphan listener only after 7200 seconds of quiet flow,
-terminal recorded owner identity, no active browser, and no connected replay
-client; ownerless runs require explicit finish/recovery. No timer is installed.
+`reap-idle` closes an orphan listener after 7200 s quiet flow, terminal owner
+(or a dead unit 24h after start), no active browser and no replay client; see
+`scripts/README.md` for the shipped-but-uninstalled timer and `audit` view.
 Reuse probes the live external endpoint and compares imported CA fingerprints,
 not merely the recorded CA path. If a
 later task replaced the NSS nickname with its different CA, finishing the older

@@ -38,7 +38,7 @@ This skill is a request-shape preservation skill. It does not decide whether a t
    listener for a no-browser run). Execute on its node with `-x
    <task_proxy.proxy_server>` and, for HTTPS origins, `--cacert
    <task_proxy.ca_cert>`. Do not use shared `hoster:8080` or Caido as a fallback.
-8. Do not paste raw cookies, tokens, or generated auth-bearing curl commands into notes, reports, or chat.
+8. Do not paste raw cookies, tokens, or generated auth-bearing curl commands into notes, reports, or chat. To keep auth material off the command line, pass it with `curl -K` from stdin or a private non-synced directory, never a file under `~/Shared`; quoting and cleanup are in `references/secret-curl-config.md`.
 
 ## Stop Conditions
 

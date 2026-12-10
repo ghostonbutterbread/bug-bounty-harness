@@ -23,10 +23,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--family", default="web_bounty")
     parser.add_argument("--lane", default="web")
     parser.add_argument("--ttl-seconds", type=int, default=DEFAULT_TTL_SECONDS)
+    # The same store options are also accepted after the subcommand, as coverage.py and
+    # map_store.py take them. SUPPRESS keeps a subcommand from resetting a value given
+    # before it.
+    store_options = argparse.ArgumentParser(add_help=False)
+    store_options.add_argument("--root", default=argparse.SUPPRESS, help="Shared storage base override (test/local use)")
+    store_options.add_argument("--family", default=argparse.SUPPRESS)
+    store_options.add_argument("--lane", default=argparse.SUPPRESS)
+    store_options.add_argument("--ttl-seconds", type=int, default=argparse.SUPPRESS)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     def program_command(name: str) -> argparse.ArgumentParser:
-        command = subparsers.add_parser(name)
+        command = subparsers.add_parser(name, parents=[store_options])
         command.add_argument("program")
         command.add_argument("--agent-id", required=True)
         command.add_argument("--run-id", required=True)
@@ -200,10 +208,41 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     raise ValueError(f"unsupported command: {args.command}")
 
 
-def main(argv: list[str] | None = None) -> None:
+# Ownership refusals map to the documented recovery, so a caller sees the next step
+# instead of a traceback. Matched on the bounty_core message text.
+_REMEDIES = (
+    ("stale owners cannot", "run `heartbeat` with your --agent-id/--run-id, or `reclaim` the hypothesis, then retry"),
+    ("only a live parent owner may create a child",
+     "create it standalone (omit --parent-id) and report the gap, or ask the parent owner to `delegate` the branch to you"),
+    ("only the current owner may", "ask the current owner to `delegate` it, or `reclaim` it once that owner is stale"),
+    ("still private to a live owner", "wait until the owner is stale, or ask it to `delegate` the hypothesis"),
+)
+EXIT_ERROR = 1
+EXIT_PERMISSION = 3
+
+
+def _error_payload(error: Exception) -> dict[str, str]:
+    message = str(error.args[0]) if isinstance(error, KeyError) and error.args else str(error)
+    payload = {"error": message, "error_type": type(error).__name__}
+    remedy = next((text for needle, text in _REMEDIES if needle in message), None)
+    if remedy:
+        payload["remedy"] = remedy
+    return payload
+
+
+def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    print(json.dumps(run(args), sort_keys=True))
+    try:
+        result = run(args)
+    except PermissionError as error:
+        print(json.dumps(_error_payload(error), sort_keys=True))
+        return EXIT_PERMISSION
+    except (KeyError, ValueError) as error:
+        print(json.dumps(_error_payload(error), sort_keys=True))
+        return EXIT_ERROR
+    print(json.dumps(result, sort_keys=True))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -75,7 +75,7 @@ or a fallback from `list`, `continuation`, or `lead-followup`.
 Use the selected lane's dispatcher:
 
 ```bash
-bbh agents/hypothesis_ledger.py create <program> \
+bbh agents/hypothesis_ledger.py create <program> --family web_bounty --lane web \
   --agent-id <agent> --run-id <run> \
   --title "Worker may fetch signed export URL under a different auth context" \
   --surface export --url "https://app.example/export" \
@@ -106,13 +106,13 @@ bbh agents/hypothesis_ledger.py complete <program> H-... --agent-id <agent> --ru
 
 First inspect `bbh agents/hypothesis_ledger.py --help`; do not invent a
 command surface. Offline exercises must use the real CLI and a task-scoped
-`--root` placed **before** the command, for example:
+`--root` (`--root`, `--family` and `--lane` work before or after the command), for example:
 
 ```bash
 bbh agents/hypothesis_ledger.py --root /tmp/hypothesis-tabletop create <program> ...
 ```
 
-Retain the temporary-root path plus sanitized command/result summaries. Never
+A refusal prints `{"error", "error_type", "remedy"}` JSON and exits 3 (ownership) or 1 (other): for a stale owner, `heartbeat` or `reclaim` and retry. Retain the temporary-root path plus sanitized command/result summaries. Never
 write ledger records directly to SQLite or emulate a missing CLI. To choose an
 active branch after preserving alternatives, run `transition ... --status active`
 and verify it remains private to the current owner.

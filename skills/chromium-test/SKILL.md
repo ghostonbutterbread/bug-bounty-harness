@@ -518,7 +518,7 @@ if startup was interrupted before a lane receipt, independently establish the
 current generation's ownership before recovery rather than adopting it blindly.
 Finish rejects an active/starting browser, verifies listener stop, removes only
 matching task CA trust from stopped persistent profiles, then indexes the
-private flow. Stop/index/CA errors retain the reservation for recovery. If
+private flow. Stop/index/CA errors retain the reservation for recovery (`capture-disk-full`: free space, then `task-proxy-recover`). If
 startup was interrupted or cleanup failed, `task-proxy-recover` retries after
 the browser stops. A live listener additionally needs its recorded unit
 generation, 7200 seconds of quiet flow and no connected replay clients; an

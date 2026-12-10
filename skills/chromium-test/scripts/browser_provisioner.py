@@ -1943,6 +1943,33 @@ def proxy_metadata(row):
 class ProxyStartupError(RuntimeError):
     """A fixed, operator-safe proxy startup diagnostic."""
 
+    def __init__(self, detail, category=None):
+        super().__init__(detail)
+        self.category = category
+
+
+# Refuse a capture that cannot hold even a short session; mitmdump otherwise
+# dies with ENOSPC mid-run and the lane surfaces only as an index failure.
+CAPTURE_MIN_FREE_BYTES = 256 * 1024 * 1024
+
+
+def capture_space_short(path):
+    try:
+        return shutil.disk_usage(path).free < CAPTURE_MIN_FREE_BYTES
+    except OSError:
+        return False
+
+
+def proxy_startup_category(row):
+    """Fixed category for a listener that never became ready (no journal text)."""
+    if capture_space_short(Path(proxy_metadata(row)["flow_file"] or row["run_dir"]).parent):
+        return "capture-disk-full"
+    if not unit_active(row["unit"]):
+        return "port-bound" if port_open(row["port"]) else "unit-exited"
+    if not port_open(row["port"]):
+        return "listener-not-ready"
+    return "ca-timeout"
+
 
 CAPTURE_UNCERTAIN_DETAIL = ("capture or service dispatch is uncertain; reservation retained. "
                             "Do not retry or replace the capture. Use task-proxy-status for the "
@@ -2041,7 +2068,9 @@ def start_proxy(c, args):
                          "select 1 from task_proxies where port=?", (p,)).fetchone() and not port_open(p)), None)
     if port is None:
         c.rollback()
-        emit({"status": "proxy-unavailable", "detail": "no task MITM port available"}, 2)
+        emit({"status": "proxy-unavailable", "detail": "no task MITM port available",
+              "retryable": True, "retry_after_seconds": 60,
+              "next": "request --wait-seconds N waits for a lane; browser_provisioner.py audit lists reserved ports"}, 2)
     lane = "task-" + uuid.uuid4().hex
     root = STATE.parent / "task-proxies" / lane
     lifecycle_owner = None if owner else getattr(args, "_lifecycle_owner", None)
@@ -2084,6 +2113,9 @@ def start_proxy(c, args):
         c.commit()
         row = proxy_row(c, args)
         verify_task_capture(row)
+        if capture_space_short(flow.parent):
+            raise ProxyStartupError("capture filesystem has less than 256 MiB free; free space, then "
+                                    "task-proxy-recover any retained lane and request again", "capture-disk-full")
         executable, interpreter = mitm_runtime()
         c.execute("update task_proxies set runtime=? where lane=?",
                   (json.dumps([executable, interpreter]), lane))
@@ -2117,7 +2149,8 @@ def start_proxy(c, args):
                 break
             time.sleep(.1)
         if not proxy_ready(row):
-            raise ProxyStartupError("task MITM listener or CA not ready")
+            category = proxy_startup_category(row)
+            raise ProxyStartupError(f"task MITM listener or CA not ready ({category})", category)
         c.execute("update task_proxies set state='running',admitted=1,updated=?,live_at=? where lane=?", (now(), now(), lane))
         c.execute("update proxy_attempts set outcome='running' where agent_id=? and run_id=? and lane=?", (args.agent_id, args.run_id, lane))
         c.commit()
@@ -4368,6 +4401,8 @@ def start(args):
             failure = {"status": "proxy-failed"}
             if isinstance(exc, ProxyStartupError):
                 failure["detail"] = str(exc)
+                if exc.category:
+                    failure["category"] = exc.category
             emit(failure, 2)
     elif proxy_row(c, args):
         if got.get("status") == "leased":
@@ -5603,7 +5638,10 @@ def request(args):
         if invalid_json:
             emit(result, 2)
         attempts += 1
-        if cleanup_unverified or proxy_cleanup_unverified or result.get("status") != "queued" or result.get("retryable") is False:
+        # A full task-MITM pool is a wait, like a queued profile.
+        waitable = (result.get("status") == "queued"
+                    or (result.get("status") == "proxy-unavailable" and result.get("retryable") is True))
+        if cleanup_unverified or proxy_cleanup_unverified or not waitable or result.get("retryable") is False:
             result.update(
                 {
                     "attempts": attempts,

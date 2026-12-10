@@ -41,3 +41,45 @@ def test_initializer_explains_the_missing_bac_catalog(monkeypatch, capsys):
     assert "bac_checks.py is not installed" in out
     assert "run --agent fuzz" in out
     assert saved == []
+
+
+def _run_fuzz_with(monkeypatch, tmp_path, failure):
+    monkeypatch.setitem(sys.modules, "bac_checks", None)
+    import run_campaign
+
+    class Agent:
+        def __init__(self, campaign_id, program=""):
+            pass
+
+        def run(self, max_requests):
+            raise failure
+
+    monkeypatch.setattr(run_campaign, "FuzzAgent", Agent)
+    state = SimpleNamespace(CAMPAIGNS_DIR=tmp_path)
+    args = SimpleNamespace(campaign="demo", max_requests=10)
+    campaign = {"program_config": {"program": "synthetic"}}
+    return run_campaign.run_fuzz(args, campaign, state)
+
+
+def test_fuzz_failure_withholds_arbitrary_exception_text(monkeypatch, tmp_path, capsys):
+    marker = "SYNTHETIC-MARKER-7f3a"
+    assert _run_fuzz_with(monkeypatch, tmp_path, RuntimeError(f"upstream said {marker}")) == 1
+
+    out = capsys.readouterr().out
+    assert marker not in out
+    assert "RuntimeError" in out and "withheld" in out
+    logs = list((tmp_path / "demo").glob("fuzz_error_*.log"))
+    assert len(logs) == 1 and str(logs[0]) in out
+    assert logs[0].stat().st_mode & 0o777 == 0o600
+    assert marker in logs[0].read_text()
+
+
+def test_fuzz_failure_keeps_operator_messages(monkeypatch, tmp_path, capsys):
+    from agents.fuzz_runner import operator_error
+
+    failure = operator_error(ValueError("saved scope for program 'synthetic' has no allow entries"))
+    assert _run_fuzz_with(monkeypatch, tmp_path, failure) == 1
+
+    out = capsys.readouterr().out
+    assert "has no allow entries" in out
+    assert not list(tmp_path.glob("demo/fuzz_error_*.log"))

@@ -28,7 +28,9 @@ class AndroidHierarchyGuidanceTests(unittest.TestCase):
             "verified pre-output sanitization",
             "fixed safe schema",
             "fail closed",
-            "does not assert that such a sanitizer exists",
+            "bbh skills/android-adb/scripts/ui_dump_sanitized.py --serial <selected-serial>",
+            "drops text, content-desc and hint on every input node unconditionally",
+            "Never run raw `uiautomator dump` to stdout or a file",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, self.section)

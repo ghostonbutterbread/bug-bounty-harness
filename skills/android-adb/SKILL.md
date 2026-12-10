@@ -63,7 +63,7 @@ output boundary: do not emit or persist raw hierarchy XML or copied values,
 including in tool results, stdout, errors, logs, or artifacts. Use a hierarchy
 producer only if verified pre-output sanitization enforces a fixed safe schema
 before any such output or persistence; otherwise fail closed and do not run it.
-This guidance does not assert that such a sanitizer exists.
+`bbh skills/android-adb/scripts/ui_dump_sanitized.py --serial <selected-serial>` is that producer: it never emits raw XML, deletes its device temp file, and drops text, content-desc and hint on every input node unconditionally (`--labels` adds only clickable non-input labels). Never run raw `uiautomator dump` to stdout or a file.
 
 As an alternative, inspect the emulator screen manually and share only a
 non-sensitive summary without copying displayed values. Screenshots can also
@@ -130,14 +130,14 @@ helper after an emulator, WSL, host, or network restart.
 
 ## Verification And Handoff
 
-1. Record only safe metadata: selected transport, model, host, and whether the
-   tunnel helper reported verification. Do not place APK data, credentials, or
-   target-app secrets in chat or shared notes.
+1. Record only safe metadata: selected transport, model, host, and whether the tunnel helper reported verification.
+   Do not place APK data, credentials, or target-app secrets in chat or shared notes.
 2. Run one non-mutating command before the mobile task, such as:
 
 ```bash
 adb -s <selected-serial> shell getprop ro.product.model
 ```
 
-3. State the selected transport and whether access is local or tunnelled before
-   invoking the next APK/mobile specialist workflow.
+3. State the selected transport and whether access is local or tunnelled before invoking the next APK/mobile specialist workflow.
+
+Scripts: `scripts/README.md` indexes `ui_dump_sanitized.py`.

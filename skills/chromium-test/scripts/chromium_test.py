@@ -42,6 +42,8 @@ DEFAULT_ROUTE_TABLE = Path(
 DEFAULT_HOSTER_CA_CERT = Path(
     "~/.local/state/ghost/mitm-lanes/hoster-default-8080/mitmproxy/mitmproxy-ca-cert.pem"
 ).expanduser()
+MITM_LANE_ROOT = Path("~/.local/state/ghost/mitm-lanes").expanduser()
+LOOPBACK_PROXY_HOSTS = {"127.0.0.1", "localhost", "::1"}
 AUTH_SEED_REF_PREFIXES = ("auth-seed:", "auth_seed:", "file:")
 AUTH_SESSION_MODES = ("browser-bound", "proxy-replayable", "hybrid", "unknown")
 ANONYMOUS_PROFILE_PATTERN = re.compile(r"anon(?:[1-9][0-9]*)?$")
@@ -680,16 +682,69 @@ def resolve_auth_seed_file(args: argparse.Namespace) -> tuple[str | None, dict[s
     return (str(seed_path) if seed_path else None), safe
 
 
-def resolve_mitm_ca_cert(configured: str, proxy_server: str | None) -> Path:
+def proxy_host_port(proxy_server: str | None) -> tuple[str | None, int | None]:
+    if not proxy_server:
+        return None, None
+    try:
+        parts = urllib.parse.urlsplit(proxy_server if "://" in proxy_server else f"http://{proxy_server}")
+        return parts.hostname, parts.port
+    except ValueError:
+        return None, None
+
+
+def lane_ca_for_proxy(proxy_server: str | None) -> Path | None:
+    """CA of the one live local mitm lane serving a loopback proxy port.
+
+    A lane counts only when mitm_lane's own state reader reports it running, its
+    recorded PID is alive and something listens on its port, so a crashed
+    lane's stale `running` record is never trusted.
+    """
+    host, port = proxy_host_port(proxy_server)
+    if host not in LOOPBACK_PROXY_HOSTS or not port:
+        return None
+    import mitm_lane
+
+    found = set()
+    for lane in sorted(path.parent.name for path in MITM_LANE_ROOT.glob("*/state.json")):
+        try:
+            state = mitm_lane.read_state(MITM_LANE_ROOT, lane)
+        except (OSError, ValueError):
+            continue
+        if (not isinstance(state, dict) or state.get("port") != port
+                or state.get("status") not in {"running", "already-running"} or not state.get("ca_cert")
+                or not mitm_lane.pid_alive(state.get("pid")) or mitm_lane.can_bind_localhost(port)):
+            continue
+        ca = Path(str(state["ca_cert"])).expanduser()
+        if ca.is_file():
+            found.add(ca)
+    return found.pop() if len(found) == 1 else None
+
+
+def resolve_mitm_ca(configured: str, proxy_server: str | None) -> tuple[Path, str]:
+    """The CA to import and how it relates to the listener.
+
+    `caller-supplied`: an explicit CA (the provisioner's task CA or --mitm-ca-cert).
+    `listener-lane`: the live local lane serving that loopback port.
+    `shared-lane-assumed`: the shared 8080 lane CA, by port convention only.
+    `default-unmatched`: still ~/.mitmproxy, a CA no managed lane signs with.
+    """
     configured_path = Path(configured).expanduser()
-    if (
-        proxy_server
-        and configured_path == DEFAULT_CA_CERT.expanduser()
-        and re.search(r"^https?://hoster:8080/?$", proxy_server)
-        and DEFAULT_HOSTER_CA_CERT.exists()
-    ):
-        return DEFAULT_HOSTER_CA_CERT
-    return configured_path
+    if configured_path != DEFAULT_CA_CERT.expanduser():
+        return configured_path, "caller-supplied"
+    if not proxy_server:
+        return configured_path, "default-unmatched"
+    lane_ca = lane_ca_for_proxy(proxy_server)
+    if lane_ca:
+        return lane_ca, "listener-lane"
+    host, port = proxy_host_port(proxy_server)
+    if (host in {"hoster", *LOOPBACK_PROXY_HOSTS} and port == 8080
+            and DEFAULT_HOSTER_CA_CERT.exists()):
+        return DEFAULT_HOSTER_CA_CERT, "shared-lane-assumed"
+    return configured_path, "default-unmatched"
+
+
+def resolve_mitm_ca_cert(configured: str, proxy_server: str | None) -> Path:
+    return resolve_mitm_ca(configured, proxy_server)[0]
 
 
 def validate_extension_dirs(paths: Iterable[str] | None) -> list[dict[str, Any]]:
@@ -803,10 +858,16 @@ def build_command(args: argparse.Namespace, port: int, profile_dir: Path) -> lis
     return command
 
 
-def wait_for_cdp_page(port: int | str, timeout: float = 8.0) -> dict[str, Any] | None:
+KASMVNC_CDP_READY_SECONDS = 20.0
+
+
+def wait_for_cdp_page(port: int | str, timeout: float = 8.0, alive: Any = None) -> dict[str, Any] | None:
+    """Wait for a page target; stop early once `alive()` reports the browser gone."""
     deadline = time.time() + timeout
     url = (port if isinstance(port, str) else f"http://127.0.0.1:{port}") + "/json/list"
     while time.time() < deadline:
+        if alive is not None and not alive():
+            return None
         try:
             with urllib.request.urlopen(url, timeout=1) as response:
                 targets = json.loads(response.read().decode("utf-8", errors="replace"))
@@ -821,12 +882,155 @@ def wait_for_cdp_page(port: int | str, timeout: float = 8.0) -> dict[str, Any] |
     return None
 
 
-def cdp_call(ws: Any, method: str, params: dict[str, Any] | None = None, call_id: int = 1) -> dict[str, Any]:
-    ws.send(json.dumps({"id": call_id, "method": method, "params": params or {}}))
-    while True:
-        message = json.loads(ws.recv())
-        if message.get("id") == call_id:
-            return message
+class CDPConnection:
+    """One CDP websocket that answers interception events while it waits."""
+
+    def __init__(self, ws: Any, on_event: Any = None, on_reply: Any = None) -> None:
+        self.ws = ws
+        self.on_event = on_event
+        self.on_reply = on_reply
+        self.last_id = 0
+
+    def send(self, method: str, params: dict[str, Any] | None = None) -> int:
+        self.last_id += 1
+        self.ws.send(json.dumps({"id": self.last_id, "method": method, "params": params or {}}))
+        return self.last_id
+
+    def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        call_id = self.send(method, params)
+        while True:
+            message = json.loads(self.ws.recv())
+            if message.get("id") == call_id:
+                return message
+            if "method" in message and self.on_event:
+                self.on_event(self, message)
+            elif "id" in message and self.on_reply:
+                self.on_reply(message)
+
+
+def url_origin(url: Any) -> str | None:
+    """Return scheme://host[:port] for an http(s) URL, without the default port."""
+    if not isinstance(url, str) or not url:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme not in {"http", "https"} or not host:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    default_port = 443 if scheme == "https" else 80
+    return f"{scheme}://{host}" + (f":{port}" if port and port != default_port else "")
+
+
+def seed_header_origins(seed: dict[str, Any], target_url: str | None) -> tuple[list[str], str]:
+    """Origins that may receive seed headers: the seed's own, else the target's.
+
+    Seed headers are account material. They must never ride requests a target
+    page makes to other origins (third-party APIs, CDNs, cross-origin redirects).
+    """
+    candidates = [seed.get("origin")]
+    if seed.get("source_host"):
+        candidates.append(f"https://{seed['source_host']}/")
+    for cookie in seed.get("cookies") or []:
+        if not isinstance(cookie, dict):
+            continue
+        if cookie.get("url"):
+            candidates.append(cookie["url"])
+        elif cookie.get("domain"):
+            candidates.append(f"https://{str(cookie['domain']).lstrip('.')}/")
+    origins = sorted({origin for origin in map(url_origin, candidates) if origin})
+    if origins:
+        return origins, "seed-origins"
+    target = url_origin(target_url)
+    return ([target], "target-origin") if target else ([], "no-origin")
+
+
+def seed_header_continuation(
+    paused: dict[str, Any], origins: Iterable[str], headers: dict[str, str]
+) -> dict[str, Any]:
+    """Fetch.continueRequest params: seed headers only for a request to a seed origin."""
+    params: dict[str, Any] = {"requestId": paused.get("requestId")}
+    request = paused.get("request") or {}
+    if url_origin(request.get("url")) not in set(origins):
+        return params
+    replaced = {name.lower() for name in headers}
+    merged = [
+        {"name": str(name), "value": str(value)}
+        for name, value in (request.get("headers") or {}).items()
+        if str(name).lower() not in replaced
+    ]
+    merged += [{"name": name, "value": value} for name, value in headers.items()]
+    params["headers"] = merged
+    return params
+
+
+SINGLETON_ARTIFACTS = ("SingletonLock", "SingletonSocket", "SingletonCookie")
+
+
+def clear_stale_singleton(profile_dir: Path) -> dict[str, Any]:
+    """Remove Chromium's singleton artifacts only when their owner is provably dead.
+
+    A killed root leaves SingletonLock -> "<host>-<pid>" (plus SingletonSocket and
+    SingletonCookie), and later launches on the profile fail. Remove them only
+    when the lock names this host and a PID that no longer exists. Another host,
+    a live (or reused) PID or an unreadable lock is retained for Chrome to refuse.
+    """
+    lock = profile_dir / "SingletonLock"
+    if not os.path.lexists(lock):
+        return {"status": "absent"}
+    try:
+        target = os.readlink(lock)
+    except OSError:
+        return {"status": "retained", "reason": "unreadable-lock"}
+    host, _, pid_text = target.rpartition("-")
+    if host != socket.gethostname() or not pid_text.isdigit() or int(pid_text) <= 1:
+        return {"status": "retained", "reason": "not-this-host"}
+    try:
+        os.kill(int(pid_text), 0)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        return {"status": "retained", "reason": "owner-alive"}
+    else:
+        return {"status": "retained", "reason": "owner-alive"}
+    removed = []
+    for name in SINGLETON_ARTIFACTS:
+        path = profile_dir / name
+        # Re-check the lock just before removal: never remove a fresh owner's files.
+        if name != "SingletonLock" and os.path.lexists(lock):
+            break
+        try:
+            if os.path.lexists(path):
+                if name == "SingletonLock" and os.readlink(path) != target:
+                    return {"status": "retained", "reason": "lock-changed"}
+                path.unlink()
+                removed.append(name)
+        except OSError:
+            # Replaced by a file or directory, or changed underneath us: stop
+            # there and report it; never let cleanup crash the launch.
+            return {"status": "partial" if removed else "retained", "reason": "artifact-changed",
+                    "removed": removed}
+    return {"status": "removed-stale", "removed": removed}
+
+
+def refuse_displayless_fallback(reason: str) -> None:
+    """--display-backend auto may fall back only to a display this process has.
+
+    Provisioner units carry no DISPLAY, so a headed default-display Chrome there
+    exits at once and leaves an opaque launch failure.
+    """
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        return
+    raise SystemExit(
+        f"--display-backend auto could not use KasmVNC ({reason}) and no DISPLAY or "
+        "WAYLAND_DISPLAY exists for the default headed fallback; retry the request (the "
+        "provisioner picks a free KasmVNC display), or request --headless when no "
+        "interactive display is needed"
+    )
 
 
 def apply_auth_seed_via_cdp(port: int | str, target_url: str | None, seed: dict[str, Any] | None) -> dict[str, Any]:
@@ -840,57 +1044,114 @@ def apply_auth_seed_via_cdp(port: int | str, target_url: str | None, seed: dict[
     except Exception as exc:
         return {"status": "missing-websocket-client", "error": str(exc)}
 
-    ws = websocket.create_connection(target["webSocketDebuggerUrl"], timeout=5)
-    call_id = 1
-    cookie_count = 0
-    header_names: list[str] = []
+    headers = seed.get("headers")
+    clean_headers = (
+        {str(k): str(v) for k, v in headers.items()} if isinstance(headers, dict) and headers else {}
+    )
+    origins, header_scope = seed_header_origins(seed, target_url) if clean_headers else ([], "none")
+
+    header_continues: set[int] = set()
+
+    def on_event(cdp: CDPConnection, message: dict[str, Any]) -> None:
+        if message.get("method") == "Fetch.requestPaused":
+            # Add headers only once Fetch.enable was accepted for the seed origins.
+            allowed = origins if report["extra_header_names"] else ()
+            params = seed_header_continuation(message.get("params") or {}, allowed, clean_headers)
+            sent = cdp.send("Fetch.continueRequest", params)
+            if "headers" in params:
+                header_continues.add(sent)
+
+    def on_reply(message: dict[str, Any]) -> None:
+        # Count only requests Chrome confirmed continuing with the seed headers.
+        if message.get("id") in header_continues and "error" not in message:
+            report["extra_header_requests"] += 1
+
+    cookies = [c for c in seed.get("cookies") or [] if isinstance(c, dict) and c.get("name")]
+    now = time.time()
+
+    def expired(cookie: dict[str, Any]) -> bool:
+        expires = cookie.get("expires")
+        return isinstance(expires, (int, float)) and 0 < expires < now
+
+    report: dict[str, Any] = {
+        "cookies_offered": len(cookies),
+        "cookies_applied": 0,
+        "cookies_expired": sum(map(expired, cookies)),
+        "extra_header_names": [],
+        "extra_header_scope": header_scope,
+        "extra_header_origin_count": len(origins),
+        "extra_header_requests": 0,
+        "navigated": False,
+    }
+    stage = "connect"
+    ws = None
     try:
-        cdp_call(ws, "Network.enable", call_id=call_id)
-        call_id += 1
-        headers = seed.get("headers")
-        if isinstance(headers, dict) and headers:
-            clean_headers = {str(k): str(v) for k, v in headers.items()}
-            cdp_call(ws, "Network.setExtraHTTPHeaders", {"headers": clean_headers}, call_id=call_id)
-            call_id += 1
-            header_names = sorted(clean_headers.keys())
-        cookies = seed.get("cookies")
-        if isinstance(cookies, list):
-            for cookie in cookies:
-                if not isinstance(cookie, dict) or not cookie.get("name"):
-                    continue
-                params = {
-                    key: cookie[key]
-                    for key in (
-                        "name",
-                        "value",
-                        "url",
-                        "domain",
-                        "path",
-                        "secure",
-                        "httpOnly",
-                        "sameSite",
-                        "expires",
-                    )
-                    if key in cookie
-                }
-                if "url" not in params and "domain" not in params and target_url:
-                    params["url"] = target_url
-                response = cdp_call(ws, "Network.setCookie", params, call_id=call_id)
-                call_id += 1
-                if response.get("result", {}).get("success"):
-                    cookie_count += 1
-        navigated = False
+        ws = websocket.create_connection(target["webSocketDebuggerUrl"], timeout=5)
+        cdp = CDPConnection(ws, on_event, on_reply)
+        stage = "network-enable"
+        cdp.call("Network.enable")
+        if clean_headers and origins:
+            stage = "fetch-enable"
+            # Interception lives only as long as this session, like the
+            # page-wide header override it replaces, but is origin-bound.
+            enabled = cdp.call(
+                "Fetch.enable",
+                {"patterns": [{"urlPattern": f"{origin}/*", "requestStage": "Request"} for origin in origins]},
+            )
+            if "error" in enabled:
+                report["extra_header_error"] = "fetch-enable-rejected"
+            else:
+                report["extra_header_names"] = sorted(clean_headers.keys())
+        stage = "cookies"
+        for cookie in cookies:
+            if expired(cookie):
+                continue
+            params = {
+                key: cookie[key]
+                for key in ("name", "value", "url", "domain", "path", "secure", "httpOnly", "sameSite", "expires")
+                if key in cookie
+            }
+            if "url" not in params and "domain" not in params and target_url:
+                params["url"] = target_url
+            response = cdp.call("Network.setCookie", params)
+            if response.get("result", {}).get("success"):
+                report["cookies_applied"] += 1
         if target_url:
-            cdp_call(ws, "Page.navigate", {"url": target_url}, call_id=call_id)
-            navigated = True
-        return {
-            "status": "applied",
-            "cookies_applied": cookie_count,
-            "extra_header_names": header_names,
-            "navigated": navigated,
-        }
+            stage = "navigate"
+            cdp.call("Page.navigate", {"url": target_url})
+            report["navigated"] = True
+        if report["extra_header_names"]:
+            stage = "fetch-disable"
+            cdp.call("Fetch.disable")
+    except Exception as exc:
+        # A CDP failure after Chrome started must still yield a receipt. Record
+        # the class and stage only; messages may echo URLs or cookie values.
+        return {"status": "error", "stage": stage, "error_class": type(exc).__name__, **report}
     finally:
-        ws.close()
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
+    # Seed headers count as applied only if at least one request carried them.
+    headers_applied = not clean_headers or report["extra_header_requests"] > 0
+    complete = (report["cookies_applied"] == report["cookies_offered"] and not report["cookies_expired"]
+                and headers_applied)
+    return {"status": "applied" if complete else "partial", **report}
+
+
+def auth_application_next_step(application: dict[str, Any], planned: dict[str, Any]) -> dict[str, Any]:
+    """A seed that did not fully apply cannot leave the launch receipt saying ready."""
+    if application.get("status") in {"applied", "none", "dry-run"}:
+        return planned
+    return {
+        "status": "verify-auth",
+        "reason": f"auth-seed-{application.get('status')}",
+        "next": (
+            "check the principal in this browser with the app's own authenticated check before target work; "
+            "if it is anonymous, refresh the seed or use the account's browser-native login"
+        ),
+    }
 
 
 def parse_args() -> argparse.Namespace:
@@ -1084,7 +1345,7 @@ def main() -> int:
         )
     if args.proxy_cert_mode == "import" and not args.proxy_server:
         raise SystemExit("--proxy-cert-mode import requires a task MITM proxy listener")
-    mitm_ca_cert = resolve_mitm_ca_cert(args.mitm_ca_cert, args.proxy_server)
+    mitm_ca_cert, mitm_ca_origin = resolve_mitm_ca(args.mitm_ca_cert, args.proxy_server)
     if not args.dry_run:
         profile_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1102,6 +1363,7 @@ def main() -> int:
                     "home_dir": str(home_dir) if home_dir else None,
                     "ca_cert": str(mitm_ca_cert),
                     "cert_name": args.mitm_cert_name,
+                    "listener_ca": mitm_ca_origin,
                 }
             else:
                 try:
@@ -1131,6 +1393,7 @@ def main() -> int:
             else:
                 import hashlib
                 cert_status["ca_sha256"] = hashlib.sha256(mitm_ca_cert.read_bytes()).hexdigest()
+                cert_status["listener_ca"] = mitm_ca_origin
         elif args.proxy_cert_mode == "ignore":
             cert_status = {"status": "ignored-by-flag"}
             args.ignore_certificate_errors = True
@@ -1262,6 +1525,7 @@ def main() -> int:
                 print("Next: " + "; ".join(auth_next_step.get("steps", [])), file=sys.stderr)
             return 2
         assert_hoster_workload_isolated(runtime)
+        result["profile_singleton"] = clear_stale_singleton(profile_dir)
         if use_kasmvnc:
             try:
                 kasmvnc_session = start_kasmvnc_session(
@@ -1272,6 +1536,7 @@ def main() -> int:
             except KasmVNCSessionError as exc:
                 if requested_display_backend != "auto":
                     raise
+                refuse_displayless_fallback(str(exc))
                 use_kasmvnc = False
                 result["display_backend"] = "default"
                 result["display_fallback"] = {
@@ -1314,10 +1579,11 @@ def main() -> int:
             if kasmvnc_session:
                 stop_kasmvnc_session(args.kasmvnc_display, kasmvnc_state_dir)
             raise
-        if kasmvnc_session and requested_display_backend == "auto" and not wait_for_cdp_page(result['cdp_url'], timeout=4.0):
+        if kasmvnc_session and requested_display_backend == "auto" and not wait_for_cdp_page(
+                result['cdp_url'], timeout=KASMVNC_CDP_READY_SECONDS, alive=lambda: proc.poll() is None):
             # A GUI listener alone is not a usable KasmVNC browser session. Tear
             # down only this task's display, then retry the established Xvfb/
-            # screenshot lane inherited from the caller.
+            # screenshot lane inherited from the caller (never an absent one).
             if bridge:
                 bridge.close()
                 Path(args.control_socket).unlink(missing_ok=True)
@@ -1327,6 +1593,7 @@ def main() -> int:
                 proc.wait(timeout=5)
             stop_kasmvnc_session(args.kasmvnc_display, kasmvnc_state_dir)
             kasmvnc_session = None
+            refuse_displayless_fallback("Chromium CDP did not become ready on the KasmVNC display")
             result.pop("kasmvnc", None)
             result["display_backend"] = "default"
             result["display_fallback"] = {
@@ -1345,6 +1612,7 @@ def main() -> int:
         result["pid"] = proc.pid
         with STARTUP.phase("auth-application"):
             result["auth_application"] = apply_auth_seed_via_cdp(result['cdp_url'], target_url, auth_seed_data)
+            result["auth_next_step"] = auth_application_next_step(result["auth_application"], auth_next_step)
 
     STARTUP.mark("record-publication")
     if args.json or args.dry_run:

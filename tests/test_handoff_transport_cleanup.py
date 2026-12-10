@@ -17,7 +17,8 @@ class HandoffCleanupTests(unittest.TestCase):
         self.dir = Path(self.tmp.name)
         self.log = self.dir / "tailscale.log"
         for name, body in {
-            "tailscale": 'printf "%s\\n" "$*" >> "$STUB_LOG"\n',
+            "tailscale": ('printf "%s\\n" "$*" >> "$STUB_LOG"\n'
+                          'case "$*" in *"status --json"*) printf "%s" "${STUB_STATUS_JSON:-{\\}}" ;; esac\n'),
             "curl": 'printf 200\n',
         }.items():
             stub = self.dir / name
@@ -76,7 +77,7 @@ class HandoffCleanupTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls(), [
             "serve --bg --https=9502 http://127.0.0.1:8463", "serve status",
-            "serve --https=9502 off", "serve status",
+            "serve --https=9502 off", "serve status", "serve status --json",
         ])
 
     def test_documented_screenshot_start_then_stop_ignores_polluted_transport(self):
@@ -102,6 +103,7 @@ class HandoffCleanupTests(unittest.TestCase):
                     "serve --bg --https=443 --set-path=/handoff/9501 http://127.0.0.1:9501",
                     "serve status", "serve status",
                     "serve --https=443 --set-path=/handoff/9501 off", "serve status",
+                    "serve status --json",
                 ])
 
     def test_helper_validation_and_routes_with_offline_stub(self):
@@ -116,16 +118,45 @@ class HandoffCleanupTests(unittest.TestCase):
                 for action in ("start", "stop"):
                     result = self.run_helper(action, **env)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(self.calls(), [start, "serve status", stop, "serve status"])
-        for env in ({"HANDOFF_PORT": "8463", "HANDOFF_HTTPS_PORT": "9502"},
-                    {"HANDOFF_PORT": "9501", "HANDOFF_HTTPS_PORT": "443"},
-                    {"HANDOFF_PORT": "9501", "HANDOFF_PATH": "/../bad"},
-                    {"HANDOFF_PORT": "9501", "HANDOFF_HOST": "0.0.0.0"}):
-            with self.subTest(invalid=env):
+                self.assertEqual(self.calls(), [start, "serve status", stop, "serve status",
+                                                "serve status --json"])
+        for action, env in (("start", {"HANDOFF_PORT": "8463", "HANDOFF_HTTPS_PORT": "9502"}),
+                            ("stop", {"HANDOFF_PORT": "9501", "HANDOFF_HTTPS_PORT": "443"}),
+                            ("stop", {"HANDOFF_PORT": "9501", "HANDOFF_PATH": "/../bad"}),
+                            ("stop", {"HANDOFF_PORT": "9501", "HANDOFF_HOST": "0.0.0.0"}),
+                            ("stop", {})):
+            with self.subTest(invalid=(action, env)):
                 self.log.unlink(missing_ok=True)
-                result = self.run_helper("stop", **env)
+                result = self.run_helper(action, **env)
                 self.assertEqual(result.returncode, 64, result.stderr)
                 self.assertEqual(self.calls(), [])
+
+    def test_stop_needs_only_the_route_identity(self):
+        # The local KasmVNC port (or none at all) must not block removing the route.
+        for env, off in (({"HANDOFF_PORT": "8467", "HANDOFF_HTTPS_PORT": "9502"}, "serve --https=9502 off"),
+                         ({"HANDOFF_HTTPS_PORT": "9502"}, "serve --https=9502 off"),
+                         ({"HANDOFF_PATH": "/handoff/9501"}, "serve --https=443 --set-path=/handoff/9501 off")):
+            with self.subTest(env=env):
+                self.log.unlink(missing_ok=True)
+                result = self.run_helper("stop", **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.calls(), [off, "serve status", "serve status --json"])
+
+    def test_stop_fails_when_the_route_is_still_published(self):
+        still = {
+            "port": ({"HANDOFF_HTTPS_PORT": "9502"},
+                     '{"TCP": {"9502": {"HTTPS": true}}, "Web": {"node.example.ts.net:9502": {}}}'),
+            "path": ({"HANDOFF_PORT": "9501"},
+                     '{"Web": {"node.example.ts.net:443": {"Handlers": {"/handoff/9501": {}}}}}'),
+        }
+        for name, (env, status) in still.items():
+            with self.subTest(route=name):
+                result = self.run_helper("stop", STUB_STATUS_JSON=status, **env)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("still published", result.stderr)
+        other = '{"TCP": {"443": {"HTTPS": true}}, "Web": {"node.example.ts.net:443": {"Handlers": {"/handoff/9599": {}}}}}'
+        self.assertEqual(self.run_helper("stop", STUB_STATUS_JSON=other, HANDOFF_PORT="9501").returncode, 0)
+        self.assertEqual(self.run_helper("stop", STUB_STATUS_JSON="not json", HANDOFF_PORT="9501").returncode, 69)
 
 
 if __name__ == "__main__":

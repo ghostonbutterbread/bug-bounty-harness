@@ -50,7 +50,7 @@ From Hoster only:
 http://ryushespc:3333/mcp
 ```
 
-If the current agent is not running on Hoster, do not try to reach this endpoint directly. Report that Ryushe-lane proxy access is Hoster-only unless Ryushe approves a tunnel or alternate route.
+If the current agent is not running on Hoster, do not try to reach this endpoint directly. Report that Ryushe-lane proxy access is Hoster-only unless Ryushe approves a tunnel or alternate route. Hoster's own local Caido data (`~/.local/share/caido`, the disabled `caido-global.service`) is **not** Ryushe's proxy; never read or start it as the Ryushe lane, which is only this endpoint.
 
 Current boundary note: the Ghost/OpenClaw host, also referred to as `ghostonbread`, cannot currently connect to `http://ryushespc:3333/mcp`. Agents running there must not attempt direct Ryushe-proxy access; they should use `agent-proxy` for Hoster/agent-lane traffic and ask for a Hoster agent or approved tunnel if Ryushe-lane comparison is needed.
 

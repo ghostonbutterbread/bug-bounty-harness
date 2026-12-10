@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import ssl
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +79,35 @@ def import_certificate(profile_dir: Path, ca_cert: Path, certutil: str, cert_nam
         raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or "certutil -A failed")
 
 
+PEM_CERTIFICATE = re.compile(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.S)
+# certutil -D removes one certificate per call; bound repeated deletion.
+MAX_NICKNAME_CERTIFICATES = 16
+
+
+def nickname_certificates(nss_dir: Path, certutil: str, cert_name: str) -> list[bytes]:
+    """DER of every certificate stored under one nickname (several share a subject)."""
+    proc = run_certutil([certutil, "-d", f"sql:{nss_dir}", "-L", "-n", cert_name, "-a"])
+    if proc.returncode:
+        if "Could not find cert:" in proc.stderr:
+            return []
+        raise RuntimeError(f"cannot inspect certificate in {nss_dir}: {proc.stderr.strip()}")
+    blocks = PEM_CERTIFICATE.findall(proc.stdout)
+    try:
+        if not blocks:
+            raise ValueError("no PEM certificate")
+        return [ssl.PEM_cert_to_DER_cert(block) for block in blocks]
+    except ValueError as exc:
+        raise RuntimeError(f"cannot identify certificate in {nss_dir}") from exc
+
+
+def delete_nickname(nss_dir: Path, certutil: str, cert_name: str) -> None:
+    for _ in range(MAX_NICKNAME_CERTIFICATES):
+        if not certificate_exists(nss_dir, certutil, cert_name):
+            return
+        delete_certificate(nss_dir, certutil, cert_name)
+    raise RuntimeError(f"certificate nickname still present in {nss_dir}")
+
+
 def remove_matching_ca(profile_dir: Path, ca_cert: Path, cert_name: str = DEFAULT_CERT_NAME,
                        home_dir: Path | None = None) -> None:
     """Remove this task's CA only; preserve a nickname replaced by another task."""
@@ -90,20 +121,19 @@ def remove_matching_ca(profile_dir: Path, ca_cert: Path, cert_name: str = DEFAUL
     for nss_dir in dbs:
         if not has_nss_db(nss_dir):
             continue
-        proc = run_certutil([certutil, "-d", f"sql:{nss_dir}", "-L", "-n", cert_name, "-a"])
-        if proc.returncode:
-            if "Could not find cert:" in proc.stderr:
-                continue
-            raise RuntimeError(f"cannot inspect certificate in {nss_dir}: {proc.stderr.strip()}")
-        try:
-            actual = ssl.PEM_cert_to_DER_cert(proc.stdout)
-        except ValueError as exc:
-            raise RuntimeError(f"cannot identify certificate in {nss_dir}") from exc
-        if actual != expected:
+        present = nickname_certificates(nss_dir, certutil, cert_name)
+        if expected not in present:
             # A later task can reuse this persistent profile and replace the
             # nickname. Its trust is not ours to delete (nor a cleanup failure).
             continue
-        delete_certificate(nss_dir, certutil, cert_name)
+        # certutil -D by nickname cannot choose among same-nickname certs, so
+        # remove them all and re-import every one that is not this task's CA.
+        delete_nickname(nss_dir, certutil, cert_name)
+        with tempfile.TemporaryDirectory() as scratch:
+            for index, der in enumerate(der for der in present if der != expected):
+                other = Path(scratch) / f"retained-{index}.pem"
+                other.write_text(ssl.DER_cert_to_PEM_cert(der))
+                import_certificate(nss_dir, other, certutil, cert_name)
 
 
 def prepare_nss_db(
@@ -116,7 +146,8 @@ def prepare_nss_db(
     db = ensure_nss_db(nss_dir, certutil)
     existed = certificate_exists(nss_dir, certutil, cert_name)
     if existed and replace:
-        delete_certificate(nss_dir, certutil, cert_name)
+        # One -D leaves older same-nickname CAs trusted in a reused profile.
+        delete_nickname(nss_dir, certutil, cert_name)
         existed = False
     if not existed:
         import_certificate(nss_dir, ca_cert, certutil, cert_name)

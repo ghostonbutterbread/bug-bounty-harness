@@ -218,7 +218,9 @@ ordinary stdout/API receipts and the 45-second publication deadline are unchange
 The owning `browser_lifecycle.py` helper writes atomic mode-0600 snapshots in
 mode-0700 attempt directories (manager, launcher and exec components, maximum
 32 events each). Events contain fixed phase/outcome/error categories, monotonic
-start/elapsed times and, where available, a numeric process return code.
+start/elapsed times and, where available, a numeric process return code. An
+`os-error` event also records its errno symbol (for example `ENOSPC`, `EACCES`,
+`ENAMETOOLONG`); the phase names the operation. Exception text is never kept.
 
 Chromium stderr is drained in 4-KiB chunks and counted up to 64 KiB. **No stderr
 content is collected**: byte counts prove output occurred, not why it failed.
@@ -316,8 +318,13 @@ No host environment, sandbox, installed package or existing route is changed.
   provisioner rather than creating a second direct-launch path.
 
   Its JSON result includes the loopback `kasmvnc.web_url` and an exact scoped
-  `kasmvnc.stop_command`. The default display backend is unchanged; KasmVNC is
-  used only with `--display-backend kasmvnc`.
+  `kasmvnc.stop_command`. `--display-backend auto` (the default) starts KasmVNC
+  first and waits up to 20 s for a page target, stopping early if Chrome exits.
+  It falls back to the default display (recording `display_fallback`) only when
+  the launcher has a `DISPLAY` or `WAYLAND_DISPLAY`. Provisioner units have
+  neither, so there it fails with an explicit reason in the unit journal instead
+  of starting a Chrome that exits at once. `--display-backend kasmvnc` never
+  falls back.
 
 ## `browser_profile_lease.py`
 
@@ -525,11 +532,20 @@ Do not use this command to bypass a refusal with a different account/slot.
   activity-aware ownership, verified cleanup and fenced live handoff.
 - **Inputs:** Existing program/account selectors or `--task-owned`; agent/run,
   purpose, explicit `--proxy mitm|external|none` (default task MITM),
-  display settings; optional `--instance-key SLOT`,
+  display settings; optional `--instance-key <slot>` (1-64 lowercase letters,
+  digits, `_` or `-`, starting with a letter or digit; `Slot-A` is rejected),
   `--idle-seconds N` (claim window, default 300), `--owner-pid` (diagnostics and
   legacy lifecycle), `--recover-profile` and repeatable `--load-extension DIR`
   (both below). Headless task mode does not require a PID; headed task
   mode does, because native input is untracked.
+- **Unavailable reasons:** `account-unavailable` carries a `reason` and a
+  matching `next`. Only unset states get a self-service step:
+  `lifecycle-unknown` (the add-account default; a new account signs up in a
+  `--task-owned` or anon browser first, then is recorded with `--lifecycle
+  active --browser-lease-enabled yes`) and `browser-lease-unset`. Recorded
+  owner decisions (`lifecycle-not-leasable` for inactive, suspended or deleted,
+  and `browser-lease-disabled` for an explicit no) must not be changed; they need
+  the owner's decision. `last-release-<health>` is repaired as below.
 - **Profile recovery:** a non-healthy last release makes ordinary requests
   return `account-unavailable` (its `next` names this path). Retry the same
   request with `--recover-profile` to launch that exact profile for repair. If
@@ -537,7 +553,10 @@ Do not use this command to bypass a refusal with a different account/slot.
   `browser_profile_lease.py acquire --recover-profile` lease for the exact
   account/domain/slot (no manager, no CDP URL or unit), the provisioner adopts
   that lease instead of returning `managed-by-provisioner`; foreign, launched or
-  non-recovery leases are never adopted. Release with the observed health
+  non-recovery leases are never adopted. An ordinary manual
+  `browser_profile_lease.py acquire` before the request is therefore never
+  adopted: the request answers `managed-by-provisioner` until that lease is
+  released, so let the provisioner acquire. Release with the observed health
   (`healthy` only once repaired). A start that fails before registration now
   preserves the previous health instead of recording `healthy`.
 - **Unpacked extensions:** `--load-extension DIR` (repeatable) requires an
@@ -794,6 +813,12 @@ Do not use this command to bypass a refusal with a different account/slot.
   with command admission. Discovery and passive events do not reset idle time.
   Pipe backpressure is bounded to 60 seconds; an incomplete frame fails only
   the owned browser closed. Dispatch bounds include queuing and cancellation.
+- **Client limits:** a client's `Browser.close`, `Browser.crash` and
+  `Browser.crashGpuProcess` get a CDP error and never reach Chromium; the
+  provisioner release ends the browser. A command Chromium does not answer
+  within 60 s gets a CDP error for that command only, and the client's session
+  stays up. A late reply is dropped rather than forwarded as an event.
+  Reconnect patterns: `../references/cdp-clients.md`.
 - **Inputs:** Internal `PipeBrowser` API from `chromium_test.py`;
   internal `pipe-exec` child adapter. Not an alternate browser launch interface.
 - **Outputs:** Private generation-path CDP URL and a private Unix control socket.
@@ -828,7 +853,24 @@ Do not use this command to bypass a refusal with a different account/slot.
   repeatable validated `--load-extension DIR` (provisioner-forwarded).
 - **Outputs:** Browser launch/status receipt with owned process and endpoint
   metadata, plus `load_extensions` when extensions were requested.
-- **Mutates:** The selected task-owned browser profile and processes.
+- **Proxy CA:** `proxy_cert_status.status: trusted` means the CA was imported
+  into the profile, not that the listener signs with it. `listener_ca` says
+  which CA it is: `caller-supplied` (the provisioner's task CA, or an explicit
+  `--mitm-ca-cert`), `listener-lane` (the default `~/.mitmproxy` CA was replaced
+  by the CA of the one live local lane serving that loopback port: running per
+  mitm_lane's state reader, recorded PID alive, port listening),
+  `shared-lane-assumed` (an 8080 proxy got the shared lane CA by port convention
+  only, not by observing the listener), or `default-unmatched` (still
+  `~/.mitmproxy`; pages may fail `ERR_CERT_AUTHORITY_INVALID`).
+  For `--proxy external`, pass the listener's own `mitmproxy-ca-cert.pem`.
+- **Mutates:** The selected task-owned browser profile and processes. Before
+  launch it removes `SingletonLock`/`SingletonSocket`/`SingletonCookie` only when
+  the lock names this host and a PID that no longer exists; the receipt's
+  `profile_singleton` records `absent`, `removed-stale`, `retained` (another
+  host, live or reused PID, unreadable or changed lock) or `partial` (an artifact
+  was replaced mid-cleanup). Provisioner-side refusals that block profile
+  recovery (`stale_singleton_lock` in `browser_provisioner.py`, the row-repair
+  lock check) are separate and unchanged.
 - **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest agents/test_chromium_test_launcher.py agents/test_browser_recovery_extension_legacy.py -q`
 - **Owner/scope:** Chromium Test skill.
 - **Last verified:** 2026-11-24.
@@ -961,7 +1003,11 @@ or discard rows automatically.
 - **Inputs:** Profile directory, CA certificate path, and certificate label.
 - **Outputs:** JSON certificate-import status.
 - **Mutates:** Only the selected Chromium profile's NSS certificate database.
-- **Verification:** `.venv/bin/python -m py_compile skills/chromium-test/scripts/mitm_chromium_profile.py`
+  NSS keeps same-subject CAs under one nickname. Preparing a profile removes
+  every certificate under the nickname before importing the task CA. Task
+  cleanup removes only this task's CA and re-imports any other CA stored under
+  that nickname.
+- **Verification:** `agents/test_chromium_test_launcher.py -k ca_removal` (includes a real `certutil` duplicate-nickname case).
 - **Owner/scope:** Chromium Test skill.
 - **Last verified:** 2026-09-10.
 

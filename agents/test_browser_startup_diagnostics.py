@@ -258,3 +258,16 @@ def test_cleanup_includes_unregistered_launch_only_exact_units(monkeypatch, tmp_
     fixture.stop_fixture_units(tmp_path)
     assert [call[-1] for call in calls if 'stop' in call] == ['browser-' + bid, 'browser-owner-' + bid]
     assert len(calls) == 4
+
+
+def test_os_error_records_errno_symbol_not_text(tmp_path):
+    import errno
+    diag = StartupDiagnostics('launcher', tmp_path / 'private')
+    diag.mark('preparation')
+    diag.failed(OSError(errno.ENOSPC, SECRET))
+    diag.mark('spawn')
+    diag.failed(RuntimeError(SECRET))
+    events = json.loads(diag.path.read_text())['events']
+    assert events[1]['error_category'] == 'os-error' and events[1]['errno'] == 'ENOSPC'
+    assert 'errno' not in events[3]
+    assert SECRET not in json.dumps(events)

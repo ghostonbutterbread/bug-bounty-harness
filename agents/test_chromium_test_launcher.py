@@ -376,28 +376,97 @@ def test_explicit_no_proxy_overrides_ambient_route(monkeypatch):
     assert not any(flag.startswith("--proxy-server=") for flag in command)
 
 
-def test_matching_ca_removal_skips_replaced_nickname(monkeypatch, tmp_path):
+def load_mitm_profile_module():
     root = Path(__file__).resolve().parents[1] / "skills/chromium-test/scripts/mitm_chromium_profile.py"
     spec = importlib.util.spec_from_file_location("mitm_profile_cleanup", root)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    profile = tmp_path / "profile"
-    profile.mkdir()
-    ca = tmp_path / "ca.pem"
-    ca.write_text(ssl.DER_cert_to_PEM_cert(b"task-a"))
+    return module
+
+
+def fake_nss_nickname(monkeypatch, module, certificates):
+    """One nickname holding `certificates` (DER), with certutil -L/-D/-A semantics."""
+    def run(args):
+        if "-L" in args:
+            if not certificates:
+                return argparse.Namespace(returncode=255, stdout="", stderr="Could not find cert: mitmproxy")
+            text = "".join(ssl.DER_cert_to_PEM_cert(der) for der in certificates) if "-a" in args else "mitmproxy"
+            return argparse.Namespace(returncode=0, stdout=text, stderr="")
+        if "-D" in args:
+            certificates.pop()
+        if "-A" in args:
+            certificates.append(ssl.PEM_cert_to_DER_cert(Path(args[args.index("-i") + 1]).read_text()))
+        return argparse.Namespace(returncode=0, stdout="", stderr="")
     monkeypatch.setattr(module, "certutil_path", lambda: "/bin/certutil")
     monkeypatch.setattr(module, "has_nss_db", lambda _: True)
-    monkeypatch.setattr(module, "run_certutil", lambda *_: argparse.Namespace(
-        returncode=0, stdout=ssl.DER_cert_to_PEM_cert(b"task-b"), stderr=""))
-    deleted = []
-    monkeypatch.setattr(module, "delete_certificate", lambda *_: deleted.append(True))
-    module.remove_matching_ca(profile, ca)
-    assert not deleted
-    monkeypatch.setattr(module, "run_certutil", lambda *_: argparse.Namespace(
-        returncode=0, stdout=ca.read_text(), stderr=""))
-    module.remove_matching_ca(profile, ca)
-    assert deleted == [True]
+    monkeypatch.setattr(module, "run_certutil", run)
+
+
+def test_matching_ca_removal_skips_replaced_nickname(monkeypatch, tmp_path):
+    module = load_mitm_profile_module()
+    ca = tmp_path / "ca.pem"
+    ca.write_text(ssl.DER_cert_to_PEM_cert(b"task-a"))
+    store = [b"task-b"]
+    fake_nss_nickname(monkeypatch, module, store)
+    module.remove_matching_ca(tmp_path, ca)
+    assert store == [b"task-b"]
+    store[:] = [b"task-a"]
+    module.remove_matching_ca(tmp_path, ca)
+    assert store == []
+
+
+@pytest.mark.parametrize("order", [["task-a", "task-b"], ["task-b", "task-a"]])
+def test_matching_ca_removal_handles_several_certs_under_one_nickname(monkeypatch, tmp_path, order):
+    module = load_mitm_profile_module()
+    ca = tmp_path / "ca.pem"
+    ca.write_text(ssl.DER_cert_to_PEM_cert(b"task-a"))
+    store = [name.encode() for name in order]
+    fake_nss_nickname(monkeypatch, module, store)
+
+    module.remove_matching_ca(tmp_path, ca)
+
+    # Only this task's CA goes; the other task's trust stays under the nickname.
+    assert store == [b"task-b"]
+
+
+def test_matching_ca_removal_with_real_certutil_duplicate_nickname(tmp_path):
+    import shutil as _shutil
+    if not _shutil.which("certutil"):
+        pytest.skip("certutil unavailable")
+    pytest.importorskip("cryptography")
+    import datetime
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    def ca_pem():
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "mitmproxy")])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+                .serial_number(x509.random_serial_number()).not_valid_before(now)
+                .not_valid_after(now + datetime.timedelta(days=1))
+                .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+                .sign(key, hashes.SHA256()))
+        return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+    module = load_mitm_profile_module()
+    profile = tmp_path / "profile"
+    mine, other = tmp_path / "mine.pem", tmp_path / "other.pem"
+    mine.write_text(ca_pem())
+    other.write_text(ca_pem())
+    certutil = _shutil.which("certutil")
+    module.ensure_nss_db(profile, certutil)
+    module.import_certificate(profile, other, certutil, "mitmproxy")
+    module.import_certificate(profile, mine, certutil, "mitmproxy")
+    assert len(module.nickname_certificates(profile, certutil, "mitmproxy")) == 2
+
+    module.remove_matching_ca(profile, mine)
+
+    remaining = module.nickname_certificates(profile, certutil, "mitmproxy")
+    assert remaining == [ssl.PEM_cert_to_DER_cert(other.read_text())]
 
 
 def test_build_command_allows_custom_remote_allow_origins(monkeypatch):
@@ -1280,6 +1349,7 @@ def test_default_backend_starts_kasmvnc_and_passes_display_to_chromium(monkeypat
 def test_auto_backend_falls_back_to_legacy_display_when_kasmvnc_is_unavailable(monkeypatch, tmp_path, capsys):
     module = load_launcher_module()
     monkeypatch.setattr(module, "detect_nvk_device", lambda: None)
+    monkeypatch.setenv("DISPLAY", ":99")
     authorize_provisioner_child(monkeypatch, module)
 
     class FakeProcess:
@@ -1313,6 +1383,78 @@ def test_auto_backend_falls_back_to_legacy_display_when_kasmvnc_is_unavailable(m
     assert "kasmvnc" not in result
 
 
+def displayless_launcher(monkeypatch, tmp_path):
+    module = load_launcher_module()
+    monkeypatch.setattr(module, "detect_nvk_device", lambda: None)
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    authorize_provisioner_child(monkeypatch, module)
+    monkeypatch.setattr(module, "find_chrome_binary", lambda explicit=None: "/usr/bin/chromium")
+    monkeypatch.setattr(module, "pick_port", lambda requested=None: 9444)
+    monkeypatch.setattr(module, "prepare_profile_ca", lambda *args, **kwargs: {"status": "trusted"})
+    monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(sys, "argv", [
+        "chromium_test.py", "demo", "manual", "--profile-dir", str(tmp_path / "profile"), "--json"])
+    return module
+
+
+def test_auto_backend_refuses_default_fallback_without_a_display(monkeypatch, tmp_path):
+    module = displayless_launcher(monkeypatch, tmp_path)
+    spawned = []
+    monkeypatch.setattr(module, "start_kasmvnc_session", lambda **kwargs: (_ for _ in ()).throw(
+        module.KasmVNCSessionError("KasmVNC display :20 did not open 127.0.0.1:8464")))
+    monkeypatch.setattr(module.subprocess, "Popen", lambda *args, **kwargs: spawned.append(args))
+
+    with pytest.raises(SystemExit) as refused:
+        module.main()
+
+    assert "no DISPLAY or WAYLAND_DISPLAY" in str(refused.value)
+    assert "did not open" in str(refused.value)
+    assert spawned == []
+
+
+def test_auto_backend_cdp_timeout_without_display_stops_kasmvnc_and_refuses(monkeypatch, tmp_path):
+    module = displayless_launcher(monkeypatch, tmp_path)
+    events = []
+
+    class FakeProcess:
+        pid = 12345
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            events.append("terminate")
+
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_popen(command, **kwargs):
+        events.append(("spawn", kwargs["env"].get("DISPLAY")))
+        return FakeProcess()
+
+    waits = []
+    monkeypatch.setattr(module, "start_kasmvnc_session", lambda **kwargs: {
+        "display": ":20", "listener_host": "127.0.0.1", "status": "ready",
+        "web_port": 8463, "web_url": "http://127.0.0.1:8463/"})
+    monkeypatch.setattr(module, "stop_kasmvnc_session", lambda display, state: events.append("stop-kasmvnc"))
+    monkeypatch.setattr(module, "wait_for_cdp_page",
+                        lambda url, timeout=8.0, alive=None: waits.append((timeout, alive())) or None)
+    monkeypatch.setattr(module.subprocess, "Popen", fake_popen)
+
+    with pytest.raises(SystemExit) as refused:
+        module.main()
+
+    assert "CDP did not become ready" in str(refused.value)
+    assert waits == [(module.KASMVNC_CDP_READY_SECONDS, True)]
+    assert events == [("spawn", ":20"), "terminate", "stop-kasmvnc"]
+
+
+def test_wait_for_cdp_page_stops_when_the_browser_exits():
+    module = load_launcher_module()
+    assert module.wait_for_cdp_page("http://127.0.0.1:9", timeout=30, alive=lambda: False) is None
+
+
 def test_kasmvnc_is_not_started_when_auth_validation_blocks_browser_launch(monkeypatch, tmp_path, capsys):
     module = load_launcher_module()
     authorize_provisioner_child(monkeypatch, module)
@@ -1339,3 +1481,328 @@ def test_kasmvnc_is_not_started_when_auth_validation_blocks_browser_launch(monke
 
     assert kasmvnc_started is False
     assert json.loads(capsys.readouterr().out)["auth_seed"]["status"] == "unusable"
+
+
+class FakeSeedPage:
+    """Scripted CDP page target: Page.navigate loads the listed request URLs."""
+
+    def __init__(self, request_urls=(), cookie_success=True, failing=()):
+        self.sent, self.inbox, self.closed = [], [], False
+        self.request_urls = list(request_urls)
+        self.cookie_success = cookie_success
+        self.failing = set(failing)
+
+    def send(self, text):
+        message = json.loads(text)
+        self.sent.append(message)
+        intercepting = any(m["method"] == "Fetch.enable" for m in self.sent) and "Fetch.enable" not in self.failing
+        if message["method"] == "Page.navigate" and intercepting:
+            for index, url in enumerate(self.request_urls):
+                self.inbox.append({"method": "Fetch.requestPaused", "params": {
+                    "requestId": f"r{index}",
+                    "request": {"url": url, "headers": {"Accept": "*/*", "authorization": "page-value"}},
+                }})
+        if message["method"] in self.failing:
+            self.inbox.append({"id": message["id"], "error": {"code": -32000, "message": "fixture refusal"}})
+            return
+        result = {"success": self.cookie_success} if message["method"] == "Network.setCookie" else {}
+        self.inbox.append({"id": message["id"], "result": result})
+
+    def recv(self):
+        return json.dumps(self.inbox.pop(0))
+
+    def close(self):
+        self.closed = True
+
+    def methods(self):
+        return [message["method"] for message in self.sent]
+
+    def continued(self):
+        return {m["params"]["requestId"]: m["params"] for m in self.sent if m["method"] == "Fetch.continueRequest"}
+
+
+def fake_seed_page(monkeypatch, module, page):
+    monkeypatch.setattr(module, "wait_for_cdp_page", lambda port, timeout=8.0: {"webSocketDebuggerUrl": "ws://fixture"})
+    monkeypatch.setitem(sys.modules, "websocket", argparse.Namespace(create_connection=lambda url, timeout: page))
+
+
+def test_auth_seed_headers_reach_only_the_seed_origin(monkeypatch):
+    module = load_launcher_module()
+    page = FakeSeedPage([
+        "https://app.example.test/home",
+        "https://search.third-party.test/q",
+        "https://app.example.test.evil.test/x",
+        "http://app.example.test/insecure",
+    ])
+    fake_seed_page(monkeypatch, module, page)
+    seed = {
+        "cookies": [{"name": "sid", "value": "cookie-fixture", "url": "https://app.example.test/login"}],
+        "headers": {"Authorization": "Bearer header-fixture", "X-Research": "id-fixture"},
+    }
+
+    result = module.apply_auth_seed_via_cdp("http://127.0.0.1:9", "https://app.example.test/home", seed)
+
+    assert "Network.setExtraHTTPHeaders" not in page.methods()
+    enable = next(m for m in page.sent if m["method"] == "Fetch.enable")
+    assert enable["params"]["patterns"] == [{"urlPattern": "https://app.example.test/*", "requestStage": "Request"}]
+    continued = page.continued()
+    same_origin = {header["name"]: header["value"] for header in continued["r0"]["headers"]}
+    assert same_origin == {"Accept": "*/*", "Authorization": "Bearer header-fixture", "X-Research": "id-fixture"}
+    # Cross-origin, look-alike and scheme-changed requests continue untouched.
+    assert continued["r1"] == {"requestId": "r1"}
+    assert continued["r2"] == {"requestId": "r2"}
+    assert continued["r3"] == {"requestId": "r3"}
+    assert page.methods()[-1] == "Fetch.disable" and page.closed
+    assert result["extra_header_scope"] == "seed-origins"
+    assert result["extra_header_origin_count"] == 1
+    assert result["extra_header_requests"] == 1 and result["status"] == "applied"
+    assert result["extra_header_names"] == ["Authorization", "X-Research"]
+    assert "fixture" not in json.dumps(result)
+
+
+def test_auth_seed_headers_without_seed_origin_bind_to_target_origin_only(monkeypatch):
+    module = load_launcher_module()
+    page = FakeSeedPage(["https://lab.example.test/", "https://cdn.example.test/app.js"])
+    fake_seed_page(monkeypatch, module, page)
+
+    result = module.apply_auth_seed_via_cdp(
+        "http://127.0.0.1:9", "https://lab.example.test/", {"headers": {"X-Research": "id-fixture"}})
+
+    assert result["extra_header_scope"] == "target-origin"
+    assert result["extra_header_requests"] == 1
+    assert "headers" in page.continued()["r0"]
+    assert page.continued()["r1"] == {"requestId": "r1"}
+
+
+def test_auth_seed_headers_with_no_origin_are_not_applied(monkeypatch):
+    module = load_launcher_module()
+    page = FakeSeedPage()
+    fake_seed_page(monkeypatch, module, page)
+
+    result = module.apply_auth_seed_via_cdp("http://127.0.0.1:9", None, {"headers": {"X-Research": "id-fixture"}})
+
+    assert result["extra_header_scope"] == "no-origin"
+    assert result["extra_header_names"] == []
+    assert result["status"] == "partial" and result["extra_header_requests"] == 0
+    assert not {"Fetch.enable", "Network.setExtraHTTPHeaders"} & set(page.methods())
+
+
+def test_auth_seed_cdp_timeout_returns_sanitized_error_receipt(monkeypatch):
+    module = load_launcher_module()
+
+    class TimeoutPage(FakeSeedPage):
+        def send(self, text):
+            message = json.loads(text)
+            if message["method"] == "Network.setCookie":
+                self.sent.append(message)
+                raise TimeoutError("timed out setting cookie-fixture for https://app.example.test/?t=secret")
+            super().send(text)
+
+    page = TimeoutPage()
+    fake_seed_page(monkeypatch, module, page)
+    seed = {"cookies": [{"name": "sid", "value": "cookie-fixture", "url": "https://app.example.test/"}]}
+
+    result = module.apply_auth_seed_via_cdp("http://127.0.0.1:9", "https://app.example.test/", seed)
+
+    assert result["status"] == "error"
+    assert result["stage"] == "cookies" and result["error_class"] == "TimeoutError"
+    assert result["cookies_offered"] == 1 and result["cookies_applied"] == 0
+    assert page.closed
+    assert "fixture" not in json.dumps(result) and "secret" not in json.dumps(result)
+
+
+def test_auth_seed_reports_partial_when_cookies_fail_or_expired(monkeypatch):
+    module = load_launcher_module()
+    page = FakeSeedPage(cookie_success=False)
+    fake_seed_page(monkeypatch, module, page)
+    seed = {"cookies": [
+        {"name": "live", "value": "v", "url": "https://app.example.test/", "expires": 4102444800},
+        {"name": "old", "value": "v", "url": "https://app.example.test/", "expires": 1000},
+        {"name": "session", "value": "v", "url": "https://app.example.test/", "expires": -1},
+    ]}
+
+    result = module.apply_auth_seed_via_cdp("http://127.0.0.1:9", "https://app.example.test/", seed)
+
+    assert result["status"] == "partial"
+    assert (result["cookies_offered"], result["cookies_applied"], result["cookies_expired"]) == (3, 0, 1)
+    # The expired cookie is never sent to the browser.
+    assert [m["params"]["name"] for m in page.sent if m["method"] == "Network.setCookie"] == ["live", "session"]
+    step = module.auth_application_next_step(result, {"status": "ready", "source": "stored-auth-seed"})
+    assert step["status"] == "verify-auth" and step["reason"] == "auth-seed-partial"
+    applied = {"status": "applied"}
+    assert module.auth_application_next_step(applied, {"status": "ready"}) == {"status": "ready"}
+
+
+def singleton_profile(tmp_path, owner):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    os.symlink(owner, profile / "SingletonLock")
+    os.symlink(str(tmp_path / "gone" / "SingletonSocket"), profile / "SingletonSocket")
+    os.symlink("1234567890", profile / "SingletonCookie")
+    return profile
+
+
+def dead_pid():
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def test_stale_singleton_from_dead_local_pid_is_removed(tmp_path):
+    module = load_launcher_module()
+    profile = singleton_profile(tmp_path, f"{module.socket.gethostname()}-{dead_pid()}")
+
+    result = module.clear_stale_singleton(profile)
+
+    assert result == {"status": "removed-stale",
+                      "removed": ["SingletonLock", "SingletonSocket", "SingletonCookie"]}
+    assert not any(os.path.lexists(profile / name) for name in module.SINGLETON_ARTIFACTS)
+
+
+@pytest.mark.parametrize("owner,reason", [
+    ("live", "owner-alive"),
+    ("other-host", "not-this-host"),
+    ("garbage", "not-this-host"),
+])
+def test_singleton_with_live_or_foreign_owner_is_retained(tmp_path, owner, reason):
+    module = load_launcher_module()
+    target = {"live": f"{module.socket.gethostname()}-{os.getpid()}",
+              "other-host": f"another-node-{dead_pid()}", "garbage": "not-a-lock"}[owner]
+    profile = singleton_profile(tmp_path, target)
+
+    assert module.clear_stale_singleton(profile) == {"status": "retained", "reason": reason}
+    assert all(os.path.lexists(profile / name) for name in module.SINGLETON_ARTIFACTS)
+
+
+def test_singleton_check_on_clean_profile(tmp_path):
+    module = load_launcher_module()
+    assert module.clear_stale_singleton(tmp_path) == {"status": "absent"}
+
+
+def write_lane(root, name, port, status="running", pid=None):
+    lane = root / name
+    (lane / "mitmproxy").mkdir(parents=True)
+    ca = lane / "mitmproxy" / "mitmproxy-ca-cert.pem"
+    ca.write_text(f"{name}-ca")
+    (lane / "state.json").write_text(json.dumps(
+        {"port": port, "status": status, "ca_cert": str(ca), "pid": os.getpid() if pid is None else pid}))
+    return ca
+
+
+@pytest.fixture
+def listening_port():
+    import socket as _socket
+    with _socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        yield server.getsockname()[1]
+
+
+def free_port():
+    import socket as _socket
+    with _socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+@pytest.mark.parametrize("host", ["http://127.0.0.1:{}", "http://localhost:{}/", "127.0.0.1:{}"])
+def test_default_ca_resolves_to_the_live_listener_lane_ca(monkeypatch, tmp_path, host, listening_port):
+    module = load_launcher_module()
+    monkeypatch.setattr(module, "MITM_LANE_ROOT", tmp_path)
+    monkeypatch.setattr(module, "DEFAULT_HOSTER_CA_CERT", tmp_path / "absent.pem")
+    lane_ca = write_lane(tmp_path, "task-lane", listening_port)
+    write_lane(tmp_path, "stopped-lane", listening_port, status="stopped")
+    write_lane(tmp_path, "crashed-lane", listening_port, pid=dead_pid())
+
+    resolved = module.resolve_mitm_ca(str(module.DEFAULT_CA_CERT), host.format(listening_port))
+
+    assert resolved == (lane_ca, "listener-lane")
+    assert module.resolve_mitm_ca_cert(str(module.DEFAULT_CA_CERT), host.format(listening_port)) == lane_ca
+
+
+def test_stale_running_lane_records_are_not_trusted(monkeypatch, tmp_path, listening_port):
+    module = load_launcher_module()
+    monkeypatch.setattr(module, "MITM_LANE_ROOT", tmp_path)
+    monkeypatch.setattr(module, "DEFAULT_HOSTER_CA_CERT", tmp_path / "absent.pem")
+    closed = free_port()
+    write_lane(tmp_path, "crashed", listening_port, pid=dead_pid())   # port open, PID dead
+    write_lane(tmp_path, "port-closed", closed)                       # PID alive, nothing listening
+    default = str(module.DEFAULT_CA_CERT)
+
+    for port in (listening_port, closed):
+        assert module.resolve_mitm_ca(default, f"http://127.0.0.1:{port}") == (
+            module.DEFAULT_CA_CERT.expanduser(), "default-unmatched")
+
+
+def test_default_ca_without_a_single_listener_lane_is_reported_unmatched(monkeypatch, tmp_path, listening_port):
+    module = load_launcher_module()
+    monkeypatch.setattr(module, "MITM_LANE_ROOT", tmp_path)
+    monkeypatch.setattr(module, "DEFAULT_HOSTER_CA_CERT", tmp_path / "absent.pem")
+    write_lane(tmp_path, "one", listening_port)
+    write_lane(tmp_path, "two", listening_port)
+    default = str(module.DEFAULT_CA_CERT)
+
+    for proxy in (f"http://127.0.0.1:{listening_port}", "http://proxy.example.test:8085"):
+        assert module.resolve_mitm_ca(default, proxy) == (module.DEFAULT_CA_CERT.expanduser(), "default-unmatched")
+    explicit = tmp_path / "explicit.pem"
+    assert module.resolve_mitm_ca(str(explicit), f"http://127.0.0.1:{listening_port}") == (explicit, "caller-supplied")
+
+
+def test_loopback_default_port_falls_back_to_the_assumed_shared_lane_ca(monkeypatch, tmp_path):
+    module = load_launcher_module()
+    monkeypatch.setattr(module, "MITM_LANE_ROOT", tmp_path / "no-lanes")
+    shared = tmp_path / "shared-ca.pem"
+    shared.write_text("shared")
+    monkeypatch.setattr(module, "DEFAULT_HOSTER_CA_CERT", shared)
+
+    for proxy in ("http://127.0.0.1:8080", "http://hoster:8080"):
+        assert module.resolve_mitm_ca(str(module.DEFAULT_CA_CERT), proxy) == (shared, "shared-lane-assumed")
+
+
+def test_singleton_cleanup_survives_replaced_artifacts(monkeypatch, tmp_path):
+    module = load_launcher_module()
+    owner = f"{module.socket.gethostname()}-{dead_pid()}"
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    os.symlink(owner, profile / "SingletonLock")
+    (profile / "SingletonSocket").mkdir()  # a directory entry where a symlink was expected
+
+    assert module.clear_stale_singleton(profile) == {
+        "status": "partial", "reason": "artifact-changed", "removed": ["SingletonLock"]}
+    assert (profile / "SingletonSocket").is_dir()
+
+    os.symlink(owner, profile / "SingletonLock")
+    real_readlink, calls = module.os.readlink, []
+
+    def replaced_after_check(path):
+        calls.append(path)
+        if len(calls) > 1:
+            raise OSError(22, "Invalid argument")  # now a regular file
+        return real_readlink(path)
+
+    monkeypatch.setattr(module.os, "readlink", replaced_after_check)
+    assert module.clear_stale_singleton(profile) == {
+        "status": "retained", "reason": "artifact-changed", "removed": []}
+    assert os.path.lexists(profile / "SingletonLock")
+
+
+@pytest.mark.parametrize("case", ["fetch-enable-rejected", "continue-rejected", "no-matching-request"])
+def test_seed_headers_that_reached_no_request_are_not_reported_applied(monkeypatch, case):
+    module = load_launcher_module()
+    page = {
+        "fetch-enable-rejected": FakeSeedPage(["https://app.example.test/"], failing={"Fetch.enable"}),
+        "continue-rejected": FakeSeedPage(["https://app.example.test/"], failing={"Fetch.continueRequest"}),
+        "no-matching-request": FakeSeedPage(["https://cdn.other.test/app.js"]),
+    }[case]
+    fake_seed_page(monkeypatch, module, page)
+    seed = {"source_host": "app.example.test", "headers": {"Authorization": "Bearer header-fixture"}}
+
+    result = module.apply_auth_seed_via_cdp("http://127.0.0.1:9", "https://app.example.test/", seed)
+
+    assert result["status"] == "partial" and result["extra_header_requests"] == 0
+    if case == "fetch-enable-rejected":
+        assert result["extra_header_error"] == "fetch-enable-rejected"
+        assert result["extra_header_names"] == []
+    step = module.auth_application_next_step(result, {"status": "ready", "source": "stored-auth-seed"})
+    assert step["status"] == "verify-auth"
+    assert "fixture" not in json.dumps(result)

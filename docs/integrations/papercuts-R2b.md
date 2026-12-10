@@ -1,6 +1,6 @@
 # Papercuts R2b integration dossier
 
-- **Status:** feature
+- **Status:** review-ready
 - **Owner:** repair agent R2b (papercut repair pass, 2026-12-10)
 - **Branch:** `fix/papercuts-R2b`
 - **Worktree:** `~/worktrees/bbh-papercuts-R2b`
@@ -122,13 +122,60 @@ owning surface; no target traffic, no host configuration change, no package inst
 
 ## Evidence and review
 
-- Tests and commands: see the per-cause sections and the final run list below.
+- Interpreter: the runtime-beta venv (Python 3.11.16, pytest 9.1.1) through a read-only
+  `.venv` link in this worktree; `agents` imports from the worktree.
+- Focused suites, all green after the change (each new regression test was also run
+  against the pre-fix code and failed there, except the legacy-record compatibility
+  test): `tests/test_scope_import_safety.py` (173; 4 red at base),
+  `tests/test_scope_gate_exclusions.py`, `tests/test_run_campaign_cli.py` (4 new),
+  `tests/test_bbh_launcher.py` (23; 10 new), `tests/test_pytest_config.py` (new),
+  `agents/test_chromium_test_launcher.py` (52, also under a simulated ssh.service
+  cgroup), `agents/test_browser_startup_diagnostics.py` and
+  `agents/test_cdp_handoff_receipt.py` (also under a 106-character `--basetemp`),
+  `agents/test_js_analyzer_wayback.py`, `tests/test_goal_router.py` (30; 5 new),
+  `tests/test_scratch_scripts.py` (18; 4 new), `tests/test_skill_hygiene.py` (1 new),
+  `tests/test_upload_surface_skill.py`, `tests/test_script_policy.py`,
+  `tests/test_production_path_safety.py`, `tests/test_skill_command_lane_safety.py`.
+- Fenced shared-default launcher run with pytest 9.1.1: 125 passed, 1 skipped (base:
+  `ModuleNotFoundError: pygments` before collection).
+- Bare `pytest --collect-only` from the root: 7230 collected, no errors.
+- Full suite: see "Full-suite comparison" below.
 - Independent review: none yet; the coordinator reviews before integrating.
-- Merge/ancestry evidence: branch is based on `origin/beta` 1cc505cd.
+- Merge/ancestry evidence: branch is based on `origin/beta` 1cc505cd; a trial
+  `git merge-tree` against the later `origin/beta` 8747e39b is clean (only shared
+  file: `scripts/README.md`).
 
 ## Blockers and deferred work
 
-(Filled in as causes are classified.)
+- `bbh:capture:no-third-party-identifier-minimization` (PC-20261205-061601-1b54ca08):
+  not fixed. It spans R4-owned writers (`append_attempt`, MapStore) and the lane drivers,
+  and needs a decision on where the per-program list lives. Proposal: a
+  `capture_minimize` list in the lane's `context/target_profile.json`; one helper that
+  masks matching JSON string values at the same byte length; called at write time by the
+  Attempt and MapStore writers and the body-retention paths; documented in
+  attempt-recording-policy and `docs/attempt-recording-contract.md`.
+- Pillow (PC-20261125-060409-49e1207e + dup): `requirements.txt` intentionally
+  unchanged, because no shipped script imports PIL. Only the upload-surface note landed.
+- Pre-existing failures that are not this branch's: see the full-suite comparison.
+
+## Full-suite comparison
+
+Both runs used the same interpreter, with `agents tests skills` explicit at base because
+a bare root run there stops on the `test_catalog.py` collection error:
+
+- Base 1cc505cd: 359 failed, 6757 passed, 101 skipped.
+- Branch before fb24e030: 358 failed, 6783 passed, 101 skipped. Compared
+  with base by node ID, the branch has no new failures except two dispatcher-safety scans,
+  which flagged the literal `python3 scripts/...` in the new guard comment and packet rule.
+  fb24e030 rewords both, and both tests pass. The branch fixes the 3
+  `tests/test_scope_import_safety.py` failures that remain at base.
+- The other ~356 failures are pre-existing. 264 `tests/test_recon_ry_start_ports.py` and 15
+  `agents/test_scope_inventory.py` failures only appear when `agents/` runs first: alone,
+  both files pass (656 passed), and `tests/` alone on the branch has 11 failures, all
+  failing at base too. Others include `tests/test_skill_hygiene.py` size budgets,
+  `agents/test_raw_history_search.py`, `agents/test_browser_auth_site_contract.py`, and
+  `agents/test_cdp_handoff_receipt.py::test_private_bridge_identity_is_passive` (a
+  `browser_control` AttributeError).
 
 ## Interruption / resume handoff
 
@@ -153,4 +200,6 @@ owning surface; no target traffic, no host configuration change, no package inst
 
 ## Decision record
 
-- 2026-12-10 — created.
+- 2026-12-10 — created; 16 commits; 39 of 40 package IDs fixed on the branch,
+  PC-20261205-061601-1b54ca08 not fixed (proposal above). Review-ready for the coordinator.
+  AGENTS.md (7cccf080) needs the protected-file approval at integration.

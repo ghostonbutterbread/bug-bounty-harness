@@ -24,10 +24,17 @@
   declared liveness check, it records the non-secret result in the account's
   `auth_seed_status`; it never rewrites the seed itself. See
   [`../references/auth-seed-health.md`](../references/auth-seed-health.md).
+- **Network:** `resolve` sends one live request to the declared auth-check URL
+  (outside any task MITM) unless `--no-auth-check` is passed. A refresh replaces
+  the stored seed only when the capture has the right PwnFox colour, keeps the
+  stored seed's credential header, is the same principal (`--replace-principal`
+  overrides), and passes the declared auth check (`--no-auth-check` skips it).
+  An unresponsive Caido MCP returns `ryushe-proxy-unresponsive`, and the active
+  Caido project is named when it does not match the program.
 - **Example:** `bbh skills/account-management/scripts/auth_resolver.py resolve --program <program> --account <alias>`
 - **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest skills/account-management/scripts/test_auth_resolver.py agents/test_auth_resolver.py agents/test_auth_seed_health.py agents/test_account_inventory.py -q`
 - **Owner/scope:** Account Management skill; planning-time seed usability lives in `agents/auth_seed_health.py`.
-- **Last verified:** 2026-11-24.
+- **Last verified:** 2026-12-10.
 
 ## `inventory_paths.py`
 

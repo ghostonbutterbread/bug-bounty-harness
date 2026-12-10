@@ -63,11 +63,13 @@ SECRET_VALUE_PATTERN = re.compile(
 
 TRIGGER_WORD_SPLIT = re.compile(r"[\s:=\[\"']")
 
+LEGACY_PWNFOX_COLOR_FILTER = 'req.raw.cont:"X-PwnFox-Color" AND req.raw.cont:"{color}"'
 PWNFOX_CONFIG = {
     "header_name": "X-PwnFox-Color",
     "header_value_format": "lowercase color string",
     "caido_httpql_presence_filter": 'req.raw.cont:"X-PwnFox-Color"',
-    "caido_httpql_color_filter_template": 'req.raw.cont:"X-PwnFox-Color" AND req.raw.cont:"{color}"',
+    # The whole header line: a bare colour also matches paths such as /redirects/.
+    "caido_httpql_color_filter_template": 'req.raw.cont:"X-PwnFox-Color: {color}"',
     "observed_values": [],
 }
 
@@ -142,6 +144,8 @@ def load_inventory(program: str) -> dict[str, Any]:
     data["proxy_identity"].setdefault("pwnfox", dict(PWNFOX_CONFIG))
     for key, value in PWNFOX_CONFIG.items():
         data["proxy_identity"]["pwnfox"].setdefault(key, value)
+    if data["proxy_identity"]["pwnfox"].get("caido_httpql_color_filter_template") == LEGACY_PWNFOX_COLOR_FILTER:
+        data["proxy_identity"]["pwnfox"]["caido_httpql_color_filter_template"] = PWNFOX_CONFIG["caido_httpql_color_filter_template"]
     data.setdefault("notes", [])
     normalized_aliases: set[str] = set()
     for account in data["accounts"]:

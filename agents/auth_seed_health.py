@@ -26,6 +26,10 @@ classify as ``unverified``, never as usable.
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
+import json
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
@@ -267,3 +271,116 @@ def auth_check_url_warning(url: Any) -> str | None:
             "returns 401 or a structured auth error when logged out"
         )
     return None
+
+
+# --- Seed principal (whose session a seed holds), as hashed identifiers only ---
+#
+# A seed's principal is read from generic identity tells: top-level
+# ``user_id``/``email``/``username`` keys, the ``sub`` claim of a bearer JWT,
+# headers named like ``X-App-User``/``X-User-Id`` (plain or base64 JSON), and a
+# Cognito ``*.LastAuthUser`` localStorage entry. Only SHA-256 fingerprints leave
+# this module, so outputs can compare principals without printing identifiers.
+
+IDENTITY_HEADER_NAME_RE = re.compile(r"(?:^|[-_])(?:user|user[-_]?id|uid|account[-_]?id|principal)$", re.IGNORECASE)
+SEED_IDENTITY_KEYS = ("user_id", "email", "username")
+INVENTORY_IDENTITY_KEYS = ("user_id", "email", "username")
+
+
+def identifier_fingerprint(value: Any) -> str:
+    return hashlib.sha256(str(value).strip().lower().encode("utf-8")).hexdigest()[:16]
+
+
+def _b64_json(text: str) -> Any:
+    try:
+        padded = text + "=" * (-len(text) % 4)
+        return json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+    except (ValueError, UnicodeError, binascii.Error):
+        return None
+
+
+def _scalar_parts(value: Any) -> list[str]:
+    if isinstance(value, dict):
+        return [str(item) for item in value.values() if isinstance(item, (str, int)) and str(item).strip()]
+    if isinstance(value, (str, int)) and str(value).strip():
+        return [str(value)]
+    return []
+
+
+def seed_principal(seed: dict[str, Any]) -> dict[str, Any]:
+    """Hashed principal tells of a loaded seed: ``{"sources": {name: fp}, "id_fingerprints": [...]}``.
+
+    ``sources`` maps each tell to a fingerprint of its whole value, for
+    comparing two captures of the same kind; ``id_fingerprints`` holds each
+    identifier part, for matching inventory ``user_id``/``email``/``username``.
+    """
+    sources: dict[str, str] = {}
+    parts: set[str] = set()
+
+    def add(name: str, canonical: str, ids: list[str]) -> None:
+        if ids:
+            sources[name] = identifier_fingerprint(canonical)
+            parts.update(identifier_fingerprint(item) for item in ids)
+
+    for key in SEED_IDENTITY_KEYS:
+        value = seed.get(key)
+        if isinstance(value, str) and value.strip():
+            add(f"seed:{key}", value, [value])
+    headers = seed.get("headers") if isinstance(seed.get("headers"), dict) else {}
+    for name, value in headers.items():
+        text = str(value or "").strip()
+        if not text:
+            continue
+        if str(name).lower() == "authorization" and text.lower().startswith("bearer "):
+            segments = text.split(None, 1)[1].split(".")
+            claims = _b64_json(segments[1]) if len(segments) >= 2 else None
+            if isinstance(claims, dict):
+                add("jwt:sub", str(claims.get("sub") or ""), _scalar_parts(claims.get("sub")))
+        elif IDENTITY_HEADER_NAME_RE.search(str(name)) and not AUTH_HEADER_NAME_RE.search(str(name)):
+            decoded = _b64_json(text) if len(text) >= 8 else None
+            add(f"header:{str(name).lower()}", text, _scalar_parts(decoded) if isinstance(decoded, dict) else [text])
+    origins = seed.get("origins") if isinstance(seed.get("origins"), list) else []
+    for origin in origins:
+        storage = origin.get("localStorage") if isinstance(origin, dict) else None
+        for entry in storage if isinstance(storage, list) else []:
+            if isinstance(entry, dict) and str(entry.get("name", "")).endswith(".LastAuthUser"):
+                value = str(entry.get("value") or "")
+                add("cognito:LastAuthUser", value, _scalar_parts(value))
+    return {"sources": dict(sorted(sources.items())), "id_fingerprints": sorted(parts)}
+
+
+def account_identity_fingerprints(account: dict[str, Any]) -> set[str]:
+    return {
+        identifier_fingerprint(account[key])
+        for key in INVENTORY_IDENTITY_KEYS
+        if isinstance(account.get(key), (str, int)) and str(account.get(key)).strip()
+    }
+
+
+def principal_check(principal: dict[str, Any], account: dict[str, Any], accounts: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """Compare a seed principal with inventory identities (non-secret aliases only).
+
+    ``match``: shares an identifier with this alias's row. ``other-alias``:
+    shares none with this row but one with another row, so the seed likely
+    holds that account's session. ``unconfirmed``: no row shares an identifier
+    (identifier namespaces may simply differ). ``unknown``: no tell in the seed.
+    """
+    ids = set(principal.get("id_fingerprints") or [])
+    if not ids:
+        return {"status": "unknown", "reason": "no-identity-tell-in-seed"}
+    alias = str(account.get("alias", ""))
+    matches = sorted(
+        str(row.get("alias"))
+        for row in accounts
+        if isinstance(row, dict) and row.get("alias") and ids & account_identity_fingerprints(row)
+    )
+    if alias in matches:
+        return {"status": "match", "matches_aliases": matches}
+    if matches:
+        return {"status": "other-alias", "matches_aliases": matches}
+    return {"status": "unconfirmed", "matches_aliases": []}
+
+
+def principal_replacement_conflict(existing: dict[str, Any], incoming: dict[str, Any]) -> list[str]:
+    """Tells present in both captures whose values differ (a different principal)."""
+    old, new = existing.get("sources") or {}, incoming.get("sources") or {}
+    return sorted(name for name in old.keys() & new.keys() if old[name] != new[name])

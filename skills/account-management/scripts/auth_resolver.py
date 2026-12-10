@@ -35,7 +35,10 @@ try:
         iso_utc,
         liveness_from_check,
         parse_utc,
+        principal_check,
+        principal_replacement_conflict,
         seed_auth_material,
+        seed_principal,
         seed_status_snapshot,
         utc_now,
     )
@@ -126,9 +129,17 @@ def auth_session_mode(inventory: dict[str, Any], account: dict[str, Any] | None)
     ``auth_refresh_source`` says where auth evidence can be found. This separate
     policy says whether that material may leave its owning browser.
     """
+    field = "account" if "auth_session_mode" in (account or {}) else "program"
     mode = (account or {}).get("auth_session_mode", inventory.get("auth_session_mode", "hybrid"))
     if mode not in AUTH_SESSION_MODES:
-        raise SystemExit(f"invalid auth_session_mode {mode!r}; expected one of {', '.join(AUTH_SESSION_MODES)}")
+        # A value written outside the enum must not abort every resolve; treat
+        # it as `unknown`, which already fails closed to the browser handoff.
+        print(
+            f"warning: {field} auth_session_mode {mode!r} is not one of {', '.join(AUTH_SESSION_MODES)}; "
+            "treating it as 'unknown' (browser handoff); fix it with account_inventory.py",
+            file=sys.stderr,
+        )
+        return "unknown"
     return mode
 
 
@@ -415,6 +426,8 @@ def inspect_auth_seed(path: Path | None, required_header_names: list[str] | tupl
             if data.get(key) is not None
         },
         **seed_status_snapshot(data, required_header_names, fingerprint=f"{info.st_mtime_ns}:{info.st_size}"),
+        # Hashed identity tells only; compare with principal_check, never print identifiers.
+        "principal": seed_principal(data),
     }
 
 
@@ -633,10 +646,8 @@ def build_pwnfox_httpql(
     required_headers: list[str] | None = None,
     require_cookie: bool = False,
 ) -> str:
-    clauses = [
-        'req.raw.cont:"X-PwnFox-Color"',
-        f'req.raw.cont:"{color}"',
-    ]
+    # Match the whole header line: a bare colour also matches paths such as /redirects/.
+    clauses = [f'req.raw.cont:"X-PwnFox-Color: {color}"']
     if host_filter:
         clauses.append(f'req.host.cont:"{host_filter}"')
     if request_path:
@@ -688,6 +699,16 @@ def mcp_text_json(data: dict[str, Any]) -> dict[str, Any]:
 
 
 PROXY_DISCOVERY_FIELDS = ["id", "request.host", "request.path", "request.method", "request.created_at"]
+STATIC_REQUEST_SUFFIXES = (
+    ".js", ".mjs", ".css", ".map", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp",
+    ".avif", ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".webm", ".mp3",
+)
+# A wedged Caido MCP accepts TCP but never answers; these mean "unresponsive".
+PROXY_UNREACHABLE_ERRORS = (TimeoutError, socket.timeout, urllib.error.URLError, ConnectionError, OSError)
+PROXY_UNRESPONSIVE_NEXT = (
+    "Ryushe's Caido MCP did not answer: ask Ryushe to restart Caido or its MCP server, "
+    "or use the Bitwarden fallback; do not retry in a loop"
+)
 
 
 def request_id_from_proxy_item(item: dict[str, Any]) -> str | None:
@@ -723,19 +744,50 @@ def full_proxy_request_by_id(endpoint: str, request_id: str) -> dict[str, Any] |
     return None
 
 
+def proxy_filters(
+    color: str, host_filter: str | None, request_path: str | None, required_headers: list[str] | None
+) -> list[str]:
+    """HTTPQL filters to try in order: with a Cookie header first, then without."""
+    return [
+        build_pwnfox_httpql(color, host_filter, request_path, required_headers=required_headers, require_cookie=cookie)
+        for cookie in (True, False)
+    ]
+
+
+def proxy_project_name(endpoint: str) -> str | None:
+    """Name of Ryushe's active Caido project; Caido MCP reads only that project.
+
+    A missing tool or malformed answer reads as unknown; a timeout propagates
+    so a wedged MCP is reported before any history query.
+    """
+    try:
+        info = mcp_text_json(mcp_call(endpoint, "get_project_info", {}))
+    except (RuntimeError, ValueError):
+        return None
+    project = info.get("project") if isinstance(info.get("project"), dict) else info
+    name = project.get("name") if isinstance(project, dict) else None
+    return name if isinstance(name, str) and name.strip() else None
+
+
+def project_context(name: str | None, program: str) -> dict[str, Any] | None:
+    if not name:
+        return None
+    normalized = [re.sub(r"[^a-z0-9]", "", value.lower()) for value in (name, program)]
+    matches = bool(all(normalized) and (normalized[0] in normalized[1] or normalized[1] in normalized[0]))
+    return {"name": name[:120], "matches_program": matches}
+
+
 def list_proxy_requests(
     endpoint: str, color: str, host_filter: str | None, request_path: str | None, limit: int,
     required_headers: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     order = {"target": "req", "field": "created_at", "direction": "desc"}
-    for require_cookie in (True, False):
+    for query in proxy_filters(color, host_filter, request_path, required_headers):
         data = mcp_call(
             endpoint,
             "list_requests",
             {
-                "filter": build_pwnfox_httpql(
-                    color, host_filter, request_path, required_headers=required_headers, require_cookie=require_cookie
-                ),
+                "filter": query,
                 "limit": limit,
                 "order": order,
                 "fields": PROXY_DISCOVERY_FIELDS,
@@ -818,12 +870,23 @@ def seed_from_proxy_items(
     program: str,
     required_headers: list[str] | None = None,
 ) -> dict[str, Any]:
+    """Build a seed from the newest usable request of exactly this PwnFox colour.
+
+    Static assets are skipped, and a request carrying a credential header
+    (``Authorization``, a declared required header, or another auth-named
+    header) is preferred over a newer one with cookies only, such as a beacon.
+    """
+    candidates = []
     for item in items:
         request = item.get("request")
         if not isinstance(request, dict):
             continue
         headers = request.get("headers")
         if not isinstance(headers, dict):
+            continue
+        if str(first_header(headers, "X-PwnFox-Color") or "").strip().lower() != color.lower():
+            continue
+        if urllib.parse.urlsplit(str(request.get("path") or "")).path.lower().endswith(STATIC_REQUEST_SUFFIXES):
             continue
         cookies = parse_cookie_header(first_header(headers, "Cookie"), request.get("url"), request.get("host"))
         selected = selected_headers(headers)
@@ -832,6 +895,10 @@ def seed_from_proxy_items(
             continue
         if not cookies and not selected:
             continue
+        has_credential_header = bool(seed_auth_material({"headers": selected}, required_headers or [])["auth_header_names"])
+        candidates.append((not has_credential_header, len(candidates), item, request, cookies, selected))
+    if candidates:
+        _, _, item, request, cookies, selected = min(candidates, key=lambda row: row[:2])
         return {
             "status": "found",
             "seed": {
@@ -853,15 +920,14 @@ def seed_from_proxy_items(
                 "time": request.get("created_at") or item.get("time"),
                 "cookie_count": len(cookies),
                 "header_names": sorted(selected.keys()),
+                "candidates_seen": len(candidates),
             },
         }
     return {"status": "no-usable-auth-material", "items_seen": len(items)}
 
 
 REMOTE_PROXY_QUERY_SCRIPT = r'''
-import base64, json, re, sys, urllib.request
-COOKIE_SPLIT_RE = re.compile(r";\s*")
-REPLAY_HEADER_DENYLIST = {"cookie", "host", "content-length", "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "x-pwnfox-color"}
+import base64, json, socket, sys, urllib.error, urllib.request
 def mcp_call(endpoint, tool_name, arguments):
     payload = {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool_name,"arguments":arguments}}
     req = urllib.request.Request(endpoint, data=json.dumps(payload).encode(), headers={"Content-Type":"application/json","Accept":"application/json, text/event-stream"})
@@ -871,122 +937,81 @@ def mcp_call(endpoint, tool_name, arguments):
     if isinstance(result, dict) and result.get("isError"):
         content = result.get("content")
         text = content[0].get("text", "") if isinstance(content, list) and content and isinstance(content[0], dict) else ""
-        raise SystemExit(json.dumps({"status":"mcp-error","error":text[:500]}))
+        raise RuntimeError(text or "MCP tool " + tool_name + " returned an error")
     return data
 def text_json(data):
-    content = data.get("result", {}).get("content")
+    content = data.get("result", {}).get("content") if isinstance(data, dict) else None
     text = content[0].get("text") if isinstance(content, list) and content and isinstance(content[0], dict) else None
-    return json.loads(text or "{}")
-def filt(color, host_filter, request_path, required_headers, require_cookie):
-    clauses = ['req.raw.cont:"X-PwnFox-Color"', f'req.raw.cont:"{color}"']
-    if host_filter:
-        clauses.append(f'req.host.cont:"{host_filter}"')
-    if request_path:
-        clauses.append(f'req.path.cont:"{request_path}"')
-    for header_name in required_headers:
-        normalized = str(header_name).strip()
-        if normalized and re.fullmatch(r"[A-Za-z0-9-]+", normalized):
-            clauses.append(f'req.raw.cont:"{normalized.title()}:"')
-    if require_cookie:
-        clauses.append('req.raw.cont:"Cookie:"')
-    return " AND ".join(clauses)
-def first_header(headers, name):
-    for key, value in headers.items():
-        if str(key).lower() == name.lower():
-            if isinstance(value, list):
-                return "; ".join(str(part) for part in value if part is not None)
-            return str(value)
-    return None
-def selected_headers(headers):
-    selected = {}
-    for key, value in headers.items():
-        lower = str(key).lower()
-        if lower in REPLAY_HEADER_DENYLIST:
-            continue
-        text = ", ".join(str(part) for part in value if part is not None) if isinstance(value, list) else str(value)
-        if text:
-            selected[str(key)] = text
-    return selected
-def parse_cookie_header(header, request_url, host):
-    if not header:
-        return []
-    cookies = []
-    for part in COOKIE_SPLIT_RE.split(header):
-        if not part or "=" not in part:
-            continue
-        name, value = part.split("=", 1)
-        name = name.strip()
-        if name:
-            cookie = {"name": name, "value": value.strip(), "path": "/", "secure": True}
-            cookie["url"] = request_url or (f"https://{host}/" if host else None)
-            cookies.append({k:v for k,v in cookie.items() if v is not None})
-    return cookies
-def seed_from_items(items, account, color, program, required_headers):
-    for item in items:
-        request = item.get("request") if isinstance(item, dict) else None
-        headers = request.get("headers") if isinstance(request, dict) else None
-        if not isinstance(headers, dict):
-            continue
-        cookies = parse_cookie_header(first_header(headers, "Cookie"), request.get("url"), request.get("host"))
-        selected = selected_headers(headers)
-        names = {str(key).lower() for key in headers}
-        if any(str(name).lower() not in names for name in required_headers):
-            continue
-        if cookies or selected:
-            return {"status":"found","seed":{"account_label":account.get("alias"),"pwnfox_color":color,"program":program,"session_source":"ryushe-proxy","source_request_id":request.get("id") or item.get("id"),"source_host":request.get("host"),"source_path":request.get("path"),"source_time":request.get("created_at") or item.get("time"),"cookies":cookies,"headers":selected},"provenance":{"request_id":request.get("id") or item.get("id"),"host":request.get("host"),"path":request.get("path"),"time":request.get("created_at") or item.get("time"),"cookie_count":len(cookies),"header_names":sorted(selected.keys())}}
-    return {"status":"no-usable-auth-material","items_seen":len(items)}
-args = json.loads(base64.b64decode(sys.argv[1]).decode())
-order = {"target":"req","field":"created_at","direction":"desc"}
-items = []
-for require_cookie in (True, False):
-    data = mcp_call(args["endpoint"], "list_requests", {"filter":filt(args["color"], args.get("host_filter"), args.get("request_path"), args.get("required_headers", []), require_cookie), "limit":args.get("limit", 50), "order":order, "fields":["id", "request.host", "request.path", "request.method", "request.created_at"], "serialization":{"include_body":False,"max_text_body_chars":0}})
-    listed = [item for item in text_json(data).get("items", []) if isinstance(item, dict)]
-    for listed_item in listed:
-        request_id = listed_item.get("id") or (listed_item.get("request") or {}).get("id")
-        if request_id is None:
-            continue
-        detail = text_json(mcp_call(args["endpoint"], "get_requests_by_ids", {"ids":[str(request_id)], "fields":["id", "request"], "serialization":{"include_body":False,"max_text_body_chars":0}}))
-        results = detail.get("results")
-        if not isinstance(results, list):
-            continue
-        for result in results:
-            if not isinstance(result, dict) or str(result.get("id")) != str(request_id):
+    parsed = json.loads(text or "{}")
+    if not isinstance(parsed, dict):
+        raise RuntimeError("MCP response text JSON was not an object")
+    return parsed
+def project_name(endpoint):
+    try:
+        info = text_json(mcp_call(endpoint, "get_project_info", {}))
+    except (RuntimeError, ValueError):
+        return None
+    project = info.get("project") if isinstance(info.get("project"), dict) else info
+    name = project.get("name") if isinstance(project, dict) else None
+    return name if isinstance(name, str) and name.strip() else None
+def fetch(args):
+    endpoint = args["endpoint"]
+    project = project_name(endpoint)
+    order = {"target":"req","field":"created_at","direction":"desc"}
+    items = []
+    for query in args["filters"]:
+        data = mcp_call(endpoint, "list_requests", {"filter":query, "limit":args.get("limit", 50), "order":order, "fields":["id", "request.host", "request.path", "request.method", "request.created_at"], "serialization":{"include_body":False,"max_text_body_chars":0}})
+        listed = [item for item in text_json(data).get("items", []) if isinstance(item, dict)]
+        for listed_item in listed:
+            request_id = listed_item.get("id") or (listed_item.get("request") or {}).get("id")
+            if request_id is None:
                 continue
-            item = result.get("item")
-            if isinstance(item, dict) and str(item.get("id")) == str(request_id):
-                items.append(item)
-                break
-    if items:
-        break
-print(json.dumps(seed_from_items(items, args["account"], args["color"], args["program"], args.get("required_headers", []))))
+            detail = text_json(mcp_call(endpoint, "get_requests_by_ids", {"ids":[str(request_id)], "fields":["id", "request"], "serialization":{"include_body":False,"max_text_body_chars":0}}))
+            results = detail.get("results")
+            for result in results if isinstance(results, list) else []:
+                if not isinstance(result, dict) or str(result.get("id")) != str(request_id):
+                    continue
+                item = result.get("item")
+                if isinstance(item, dict) and str(item.get("id")) == str(request_id):
+                    items.append(item)
+                    break
+        if items:
+            break
+    return {"status":"items","items":items,"project":project}
+args = json.loads(base64.b64decode(sys.argv[1]).decode())
+try:
+    print(json.dumps(fetch(args)))
+except (socket.timeout, TimeoutError, urllib.error.URLError, ConnectionError, OSError) as exc:
+    print(json.dumps({"status":"ryushe-proxy-unresponsive","error_type":exc.__class__.__name__}))
+except (RuntimeError, ValueError) as exc:
+    print(json.dumps({"status":"mcp-error","error":str(exc)[:300]}))
 '''
 
 
-def query_proxy_seed(
-    route: dict[str, Any], account: dict[str, Any], color: str, program: str,
-    host_filter: str | None, request_path: str | None, required_headers: list[str], limit: int,
+def fetch_proxy_items(
+    route: dict[str, Any], color: str, host_filter: str | None, request_path: str | None,
+    required_headers: list[str], limit: int,
 ) -> dict[str, Any]:
+    """Fetch candidate requests from Ryushe's proxy; ``{"status": "items", ...}`` on success."""
     mode = route.get("ryushe_proxy_mode")
     endpoint = route.get("ryushe_proxy_endpoint")
-    payload = {
-        "endpoint": endpoint,
-        "account": safe_account_record(account),
-        "color": color,
-        "program": program,
-        "host_filter": host_filter,
-        "request_path": request_path,
-        "required_headers": required_headers,
-        "limit": limit,
-    }
     if mode in {"direct", "same-host-localhost"}:
         if not endpoint:
             return {"status": "blocked", "reason": "missing-ryushe-proxy-endpoint"}
-        items = list_proxy_requests(str(endpoint), color, host_filter, request_path, limit, required_headers)
-        return seed_from_proxy_items(items, account, color, program, required_headers)
+        try:
+            project = proxy_project_name(str(endpoint))
+            items = list_proxy_requests(str(endpoint), color, host_filter, request_path, limit, required_headers)
+        except PROXY_UNREACHABLE_ERRORS as exc:
+            return {"status": "ryushe-proxy-unresponsive", "error_type": exc.__class__.__name__}
+        except (RuntimeError, ValueError) as exc:
+            return {"status": "mcp-error", "error": str(exc)[:300]}
+        return {"status": "items", "items": items, "project": project}
     if mode == "hoster-ssh":
-        if not endpoint:
-            endpoint = "http://ryushespc:3333/mcp"
-            payload["endpoint"] = endpoint
+        payload = {
+            "endpoint": endpoint or "http://ryushespc:3333/mcp",
+            "filters": proxy_filters(color, host_filter, request_path, required_headers),
+            "limit": limit,
+        }
         encoded = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
         command = [
             "ssh",
@@ -1004,14 +1029,17 @@ def query_proxy_seed(
             "-",
             encoded,
         ]
-        proc = subprocess.run(
-            command,
-            input=REMOTE_PROXY_QUERY_SCRIPT,
-            text=True,
-            capture_output=True,
-            timeout=35,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                command,
+                input=REMOTE_PROXY_QUERY_SCRIPT,
+                text=True,
+                capture_output=True,
+                timeout=35,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return {"status": "ryushe-proxy-unresponsive", "error_type": "TimeoutExpired"}
         if proc.returncode != 0:
             return {
                 "status": "ssh-error",
@@ -1022,10 +1050,23 @@ def query_proxy_seed(
             result = json.loads(proc.stdout)
         except json.JSONDecodeError:
             return {"status": "ssh-output-invalid"}
-        if isinstance(result, dict):
-            return result
-        return {"status": "ssh-output-invalid"}
+        return result if isinstance(result, dict) else {"status": "ssh-output-invalid"}
     return {"status": "blocked", "reason": "runtime-route-does-not-allow-ryushe-proxy", "ryushe_proxy_mode": mode}
+
+
+def query_proxy_seed(
+    route: dict[str, Any], account: dict[str, Any], color: str, program: str,
+    host_filter: str | None, request_path: str | None, required_headers: list[str], limit: int,
+) -> dict[str, Any]:
+    fetched = fetch_proxy_items(route, color, host_filter, request_path, required_headers, limit)
+    if fetched.get("status") != "items":
+        return fetched
+    items = fetched.get("items")
+    result = seed_from_proxy_items(items if isinstance(items, list) else [], account, color, program, required_headers)
+    project = project_context(fetched.get("project"), program)
+    if project:
+        result["proxy_project"] = project
+    return result
 
 
 def write_auth_seed(path: Path, seed: dict[str, Any]) -> None:
@@ -1062,7 +1103,14 @@ def write_auth_seed(path: Path, seed: dict[str, Any]) -> None:
             Path(tmp_name).unlink(missing_ok=True)
 
 
-def refresh_from_ryushe_proxy(args: argparse.Namespace) -> dict[str, Any]:
+def refresh_from_ryushe_proxy(args: argparse.Namespace, *, verify: bool = True) -> dict[str, Any]:
+    """Refresh one account's seed from Ryushe's proxy without degrading a working seed.
+
+    The new capture replaces the stored seed only when it is the same principal,
+    keeps any credential header the stored seed had, and (when the account
+    declares an auth check and ``verify`` is set) passes that check. ``resolve
+    --refresh`` passes ``verify=False`` because it re-checks afterwards itself.
+    """
     inventory = load_inventory(args.program)
     resolution = resolve_account(inventory, args.account, args.program)
     account = resolution.get("account") if resolution.get("status") == "resolved" else None
@@ -1102,40 +1150,86 @@ def refresh_from_ryushe_proxy(args: argparse.Namespace) -> dict[str, Any]:
     request_path = auth_check_capture_path(account, args)
     required_headers = auth_check_required_headers(account)
     query_result = query_proxy_seed(route, account, color, args.program, host_filter, request_path, required_headers, args.limit)
-    if query_result.get("status") != "found":
+    project = query_result.get("proxy_project")
+
+    def refused(status: str, proxy_query: dict[str, Any], next_step: str, **extra: Any) -> dict[str, Any]:
         return {
-            "status": "no-matching-proxy-auth",
+            "status": status,
             "program": args.program,
             "account_selector": args.account,
             "account": safe_account_record(account),
             "runtime_route": route,
-            "proxy_query": {k: v for k, v in query_result.items() if k != "seed"},
+            "proxy_query": proxy_query,
             "host_filter": host_filter,
-            "safe_next": "use Bitwarden fallback or generate fresh traffic in the requested PwnFox color",
+            **extra,
+            "safe_next": next_step,
         }
+
+    if query_result.get("status") == "ryushe-proxy-unresponsive":
+        return refused("ryushe-proxy-unresponsive", dict(query_result), PROXY_UNRESPONSIVE_NEXT)
+    if query_result.get("status") != "found":
+        next_step = "use Bitwarden fallback or generate fresh traffic in the requested PwnFox color"
+        if project and not project["matches_program"]:
+            next_step = (
+                f"Ryushe's active Caido project is {project['name']!r}, not this program, and Caido MCP reads only "
+                "the active project: ask Ryushe to switch projects (agents cannot), then retry; " + next_step
+            )
+        return refused("no-matching-proxy-auth", {k: v for k, v in query_result.items() if k != "seed"}, next_step)
     seed = dict(query_result["seed"])
     source_time = parse_utc(seed.get("source_time"))
     if source_time is not None and source_time <= utc_now():
         # The proxied request is when this material was last seen in use.
         seed["captured_at"] = iso_utc(source_time)
-    if seed_auth_material(seed, required_headers)["auth_material"] != "present":
+    provenance = query_result.get("provenance", {})
+    material = seed_auth_material(seed, required_headers)
+    if material["auth_material"] != "present":
         # Do not replace an existing seed with one that cannot authenticate.
-        return {
-            "status": "no-matching-proxy-auth",
-            "program": args.program,
-            "account_selector": args.account,
-            "account": safe_account_record(account),
-            "runtime_route": route,
-            "proxy_query": {"status": "no-replayable-auth-material", "provenance": query_result.get("provenance", {})},
-            "host_filter": host_filter,
-            "safe_next": "generate fresh authenticated traffic in the requested PwnFox color, or use the Bitwarden fallback",
-        }
+        return refused(
+            "no-matching-proxy-auth",
+            {"status": "no-replayable-auth-material", "provenance": provenance},
+            "generate fresh authenticated traffic in the requested PwnFox color, or use the Bitwarden fallback",
+        )
+    existing = load_auth_seed_values(seed_path) or {}
+    if seed_auth_material(existing, required_headers)["auth_header_names"] and not material["auth_header_names"]:
+        # A cookie-only capture (often a beacon on a broad host filter) would
+        # silently drop the credential header the stored seed authenticates with.
+        return refused(
+            "no-matching-proxy-auth",
+            {"status": "candidate-lacks-credential-header", "provenance": provenance},
+            "narrow --host-filter to the API host that carries the credential header, or generate fresh "
+            "authenticated API traffic in the requested PwnFox color; the stored seed was kept",
+        )
+    incoming_principal = seed_principal(seed)
+    identity = principal_check(incoming_principal, account, inventory.get("accounts") or [])
+    conflicts = principal_replacement_conflict(seed_principal(existing), incoming_principal)
+    if (conflicts or identity["status"] == "other-alias") and not getattr(args, "replace_principal", False):
+        return refused(
+            "principal-mismatch",
+            {"status": "different-principal", "provenance": provenance},
+            "the captured session belongs to a different principal than the stored seed or this alias; the stored "
+            "seed was kept. Check the PwnFox colour/lane, or rerun with --replace-principal only if this alias "
+            "really changed account",
+            principal_check=identity,
+            principal_conflicts=conflicts,
+        )
+    seed.setdefault("captured_at", iso_utc(utc_now()))
+    verification = verify_candidate_seed(account, seed, seed_path, args) if verify else None
+    if verification and verification.get("status") == "failed":
+        return refused(
+            "stale-source",
+            {"status": "candidate-failed-auth-check", "provenance": provenance},
+            "the newest proxy session is already rejected by the declared auth check; the stored seed was kept. "
+            "Ask Ryushe to log in again in the requested PwnFox color, or use the Bitwarden fallback",
+            auth_check=verification,
+        )
     write_auth_seed(seed_path, seed)
     auth_seed = inspect_auth_seed(seed_path, required_headers)
     seed_status = seed_snapshot(auth_seed)
+    if seed_status is not None and verification and liveness_from_check(verification) is not None:
+        seed_status = {**seed_status, **liveness_from_check(verification)}
     ensure_auth_seed_ref(args.program, account.get("alias"), seed_path, seed_status)
     refreshed_account = {**account, "auth_seed_ref": f"auth-seed:{seed_path}", "auth_seed_status": seed_status}
-    return {
+    result = {
         "status": "refreshed",
         "program": args.program,
         "account_selector": args.account,
@@ -1143,10 +1237,39 @@ def refresh_from_ryushe_proxy(args: argparse.Namespace) -> dict[str, Any]:
         "runtime_route": route,
         "auth_seed": auth_seed,
         "auth_seed_usability": classify_seed(refreshed_account),
-        "proxy_provenance": query_result.get("provenance", {}),
+        "principal_check": identity,
+        "proxy_provenance": provenance,
         "host_filter": host_filter,
         "safe_next": "use auth_seed.path through chromium-test/proxy-curl and keep replay on the agent MITM lane",
     }
+    if verify:
+        result["auth_check"] = verification or {"status": "skipped", "reason": "no-declared-auth-check"}
+        result["verified"] = bool(verification and verification.get("status") == "passed")
+    if project:
+        result["proxy_project"] = project
+    return result
+
+
+def verify_candidate_seed(
+    account: dict[str, Any], seed: dict[str, Any], seed_path: Path, args: argparse.Namespace
+) -> dict[str, Any] | None:
+    """Run the account's declared auth check against a not-yet-installed seed.
+
+    Returns None when the account declares no check URL or the caller asked for
+    no target traffic. The candidate lives in a private temporary file next to
+    the seed and is always removed.
+    """
+    if getattr(args, "no_auth_check", False):
+        return {"status": "skipped", "reason": "no-auth-check-requested"}
+    target = auth_check_target(account, target_url=None, method_override=None)
+    if not target["url"]:
+        return None
+    candidate = seed_path.with_name(f".{seed_path.name}.candidate")
+    try:
+        write_auth_seed(candidate, seed)
+        return run_auth_check(target["url"], str(target["method"]), getattr(args, "timeout", 8.0), candidate)
+    finally:
+        candidate.unlink(missing_ok=True)
 
 
 def proxy_refresh_plan(
@@ -1252,7 +1375,14 @@ def resolve(args: argparse.Namespace) -> dict[str, Any]:
     seed = inspect_auth_seed(seed_path, required_headers)
     target = auth_check_target(account, target_url=args.target_url, method_override=args.method)
     declared_check = is_declared_check(account, target)
-    auth_check = gated_auth_check(target, args.timeout, seed_path, seed)
+
+    def check_seed(path: Path | None, meta: dict[str, Any]) -> dict[str, Any]:
+        # The live check is a direct request to the target, outside any task MITM.
+        if getattr(args, "no_auth_check", False):
+            return {"status": "skipped", "reason": "no-auth-check-requested", "url": target.get("url")}
+        return gated_auth_check(target, args.timeout, path, meta)
+
+    auth_check = check_seed(seed_path, seed)
     seed_status, should_record = observed_seed_status(account, seed, auth_check, declared_check=declared_check)
     usability = seed_usability(account, seed, seed_status)
     proxy_plan = proxy_refresh_plan(account, route, auth_check, session_mode)
@@ -1265,11 +1395,11 @@ def resolve(args: argparse.Namespace) -> dict[str, Any]:
         and auth_check.get("status") != "passed"
         and proxy_plan.get("status") == "needs-adapter"
     ):
-        refresh_result = refresh_from_ryushe_proxy(args)
+        refresh_result = refresh_from_ryushe_proxy(args, verify=False)
         if refresh_result.get("status") == "refreshed":
             seed_path = auth_seed_path({**account, "auth_seed_ref": refresh_result["account"].get("auth_seed_ref")})
             seed = inspect_auth_seed(seed_path, required_headers)
-            auth_check = gated_auth_check(target, args.timeout, seed_path, seed)
+            auth_check = check_seed(seed_path, seed)
             seed_status, should_record = observed_seed_status(account, seed, auth_check, declared_check=declared_check)
             usability = seed_usability(account, seed, seed_status)
             proxy_plan = {"status": "completed", "provenance": refresh_result.get("proxy_provenance", {})}
@@ -1326,6 +1456,16 @@ def resolve(args: argparse.Namespace) -> dict[str, Any]:
     }
     if status_record is not None:
         result["auth_seed_status_record"] = status_record
+    if account and seed.get("status") == "available":
+        identity = principal_check(seed.get("principal") or {}, account, inventory.get("accounts") or [])
+        result["principal_check"] = identity
+        if identity["status"] == "other-alias":
+            result["warnings"] = [
+                f"auth seed identity matches inventory alias(es) {', '.join(identity['matches_aliases'])}, not "
+                f"{account.get('alias')!r}: the seed may hold another account's session (do not use it for a "
+                "cross-account comparison), or this row duplicates that account and can be recovered through its "
+                "email/credential_ref"
+            ]
     return result
 
 
@@ -1343,7 +1483,10 @@ def ready_without_check(seed_meta: dict[str, Any], auth_check: dict[str, Any], u
     return (
         seed_meta.get("status") == "available"
         and seed_meta.get("auth_material") == "present"
-        and (auth_check.get("reason") == "no-target-url" or auth_check.get("status") == "inconclusive")
+        and (
+            auth_check.get("reason") in {"no-target-url", "no-auth-check-requested"}
+            or auth_check.get("status") == "inconclusive"
+        )
         and usability.get("state") not in {"stale", "unusable"}
     )
 
@@ -1380,6 +1523,12 @@ def build_parser() -> argparse.ArgumentParser:
     res.add_argument("--timeout", type=float, default=8.0)
     res.add_argument("--limit", type=int, default=80, help="Maximum proxy requests to inspect during refresh.")
     res.add_argument("--refresh", action="store_true", help="If stored auth is not ready, refresh from approved Ryushe-proxy source.")
+    res.add_argument(
+        "--no-auth-check",
+        action="store_true",
+        help="Offline lookup: do not send the live auth-check request to the target (it bypasses any task MITM); "
+        "readiness then comes from seed material and recorded status.",
+    )
     res.add_argument("--runtime")
     res.add_argument("--route-table")
     res.set_defaults(func=resolve)
@@ -1390,6 +1539,17 @@ def build_parser() -> argparse.ArgumentParser:
     refresh.add_argument("--target-url", help="Safe URL used only to derive a host filter when --host-filter is omitted.")
     refresh.add_argument("--host-filter", help="Restrict Ryushe-proxy lookup to a host substring, such as canva.com.")
     refresh.add_argument("--limit", type=int, default=80, help="Maximum proxy requests to inspect.")
+    refresh.add_argument(
+        "--no-auth-check",
+        action="store_true",
+        help="Do not verify the captured session with the declared auth check before replacing the stored seed.",
+    )
+    refresh.add_argument("--timeout", type=float, default=8.0, help="Timeout for the declared auth check.")
+    refresh.add_argument(
+        "--replace-principal",
+        action="store_true",
+        help="Allow replacing a stored seed whose identity differs from the captured session.",
+    )
     refresh.add_argument("--runtime")
     refresh.add_argument("--route-table")
     refresh.set_defaults(func=refresh_from_ryushe_proxy)

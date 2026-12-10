@@ -81,13 +81,12 @@ For named accounts or colors, resolve auth in this order:
 5. Use the resolver script instead of hand-rolling host/proxy decisions:
    ```bash
    bbh skills/account-management/scripts/auth_resolver.py resolve \
-     --program {program} \
-     --account blue \
-     --json
+     --program {program} --account blue [--no-auth-check]
    ```
-   The resolver reads the proxy route table to decide whether this runtime can
-   query Ryushe's proxy directly, must use one-shot Hoster SSH, or must fail
-   closed.
+   Output is always JSON. Without `--no-auth-check` it sends one live request to
+   the declared auth-check URL, outside the task MITM. It reads the proxy route
+   table to decide whether this runtime can query Ryushe's proxy directly, must
+   use one-shot Hoster SSH, or must fail closed.
 6. If Ryushe's proxy cannot be reached, has no matching account evidence, or
    cannot refresh the selected account, try that exact account browser profile's
    existing session or browser-native recorded login.
@@ -161,7 +160,7 @@ Observed in Ryushe's Caido traffic:
 Header name: X-PwnFox-Color
 Value format: lowercase color string, for example blue
 Caido presence filter: req.raw.cont:"X-PwnFox-Color"
-Caido color filter template: req.raw.cont:"X-PwnFox-Color" AND req.raw.cont:"{color}"
+Caido color filter template: req.raw.cont:"X-PwnFox-Color: {color}"
 ```
 
 ## Lifecycle migration

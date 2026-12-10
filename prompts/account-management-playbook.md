@@ -99,7 +99,7 @@ Each registry carries this non-secret PwnFox lookup contract:
 - `proxy_identity.pwnfox.header_name`: `X-PwnFox-Color`
 - `proxy_identity.pwnfox.header_value_format`: lowercase color string
 - `proxy_identity.pwnfox.caido_httpql_presence_filter`: `req.raw.cont:"X-PwnFox-Color"`
-- `proxy_identity.pwnfox.caido_httpql_color_filter_template`: `req.raw.cont:"X-PwnFox-Color" AND req.raw.cont:"{color}"`
+- `proxy_identity.pwnfox.caido_httpql_color_filter_template`: `req.raw.cont:"X-PwnFox-Color: {color}"` (the whole header line; a bare colour also matches paths)
 
 Agents should read this block before querying Caido. Do not invent alternate
 spellings unless live traffic proves a second header exists.

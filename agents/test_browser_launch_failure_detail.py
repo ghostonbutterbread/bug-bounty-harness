@@ -111,3 +111,23 @@ def test_missing_runtime_module_is_named_before_any_lease(monkeypatch, tmp_path,
     assert (result["status"], result["module"]) == ("dependency-missing", "httpx")
     assert result["next"].startswith("run through the checkout launcher: bbh skills/chromium-test/")
 
+
+
+
+@pytest.mark.parametrize("progress,reason", [(True, "auth-seed-unusable"), (False, "publication-timeout")])
+def test_wait_extends_only_while_the_launcher_reports_progress(monkeypatch, tmp_path, capsys, progress, reason):
+    m = load(monkeypatch, tmp_path)
+    monkeypatch.setattr(m, "LAUNCH_WAIT_SECONDS", 0.4)
+    fake_start(monkeypatch, m, tmp_path, unit_runs=lambda: True, exit_lines="")
+    launch = tmp_path / "state" / (BID + ".launch.json")
+
+    def progressing(directory, within=10):
+        # Asked only once the base deadline passed; the record lands during the extension.
+        if progress:
+            launch.write_text(json.dumps({"cdp_url": "http://127.0.0.1:9301",
+                                          "auth_seed": {"status": "unusable"}}))
+        return progress
+    monkeypatch.setattr(m, "launcher_progressing", progressing)
+    with pytest.raises(SystemExit):
+        m.start(start_args())
+    assert json.loads(capsys.readouterr().out)["reason"] == reason

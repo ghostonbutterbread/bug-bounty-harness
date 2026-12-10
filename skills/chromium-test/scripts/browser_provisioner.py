@@ -1551,6 +1551,16 @@ def startup_summary(directory):
     return {"startup_phase": "launcher-not-entered"}
 
 
+def launcher_progressing(directory, within=10):
+    """The launcher's diagnostics receipt changed recently (it is still advancing)."""
+    if not directory:
+        return False
+    try:
+        return time.time() - (Path(directory) / "launcher.json").stat().st_mtime < within
+    except OSError:
+        return False
+
+
 def stop_recorded(row):
     info = record_info(row)
     if unit_active(row["unit"]):
@@ -4506,10 +4516,18 @@ def start(args):
         emit({"status": "launch-failed", "detail": (p.stderr or p.stdout).strip()}, 2)
     diagnostics.mark("publication")
     deadline = time.time() + LAUNCH_WAIT_SECONDS
+    # A loaded host may need longer; keep waiting (at most double) only while
+    # the live launcher is still recording startup progress.
+    hard_deadline = time.time() + 2 * LAUNCH_WAIT_SECONDS
     launcher_exited = False
-    while time.time() < deadline and (
-        not launch.exists() or launch.stat().st_size == 0
-    ):
+    while True:
+        if time.time() >= deadline:
+            if time.time() < hard_deadline and launcher_progressing(diagnostics_dir):
+                deadline = min(hard_deadline, time.time() + 5)
+            else:
+                break
+        if launch.exists() and launch.stat().st_size:
+            break
         if not unit_active(unit):
             # The launcher died before publishing: waiting out the deadline
             # cannot help and would hide why (import error, bind, guard exit).
@@ -4537,7 +4555,7 @@ def start(args):
             {
                 "status": "launch-failed", "reason": "publication-timeout",
                 **startup_summary(diagnostics_dir),
-                "detail": f"launcher still running without a valid private record after {LAUNCH_WAIT_SECONDS:g}s (raise BROWSER_LAUNCH_WAIT_SECONDS if the host is slow)",
+                "detail": f"launcher still running without a valid private record after {LAUNCH_WAIT_SECONDS:g}s (extended to at most {2 * LAUNCH_WAIT_SECONDS:g}s while it reported progress; raise BROWSER_LAUNCH_WAIT_SECONDS if the host is slow)",
             },
             2,
         )

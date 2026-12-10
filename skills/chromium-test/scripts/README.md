@@ -220,8 +220,9 @@ private record, the manager polls the unit: if it exits first, `launch-failed`
 returns at once with `reason: launcher-exited`, systemd's `unit_result` and
 `exit_status`, and the last launcher/exec `startup_phase` with its fixed
 `startup_error_category` (`launcher-not-entered` when no launcher receipt
-exists). Only a still-running launcher at the deadline reports
-`publication-timeout` and suggests raising `BROWSER_LAUNCH_WAIT_SECONDS`.
+exists). The wait extends (at most to double) while the live launcher's
+diagnostics keep advancing; only a launcher still running without progress
+reports `publication-timeout` and suggests raising `BROWSER_LAUNCH_WAIT_SECONDS`.
 Units run `chromium_test.py` (and the lifecycle watcher) with this checkout's
 `.venv/bin/python`, not the caller's interpreter; start/request and the other
 adapter-client commands first check that `aiohttp` and `httpx` import and

@@ -11,6 +11,11 @@ Canonical home for deterministic helper scripts that support the XSS skill.
 | `../../../agents/xss_source_sink_join.py` | static | **which artifact to open first** — ranks the two passes above by input reach x sink consequence, not hit count | no |
 | `~/Shared/tools/jsbundle.py` | static | **what code is even served**, and is my search instrument working | fetch only |
 | `~/Shared/tools/webcrack_batch.sh` | static | **what do the writers look like** (minified code hides `.src = x`) | no |
+| `~/Shared/tools/unify_corpus.py` | static | **is the census even seeing the corpus** — peels `.md` review packets, which no `--ext .js` tool can read | no |
+| `~/Shared/tools/sink_targets.py` | static | **which sink sites are breakpointable**, and `shape` = which rule SETS co-occur | no |
+| `~/Shared/tools/string_index.py` | static | **UI label -> body**: the vocabulary minifiers cannot rename (i18n, telemetry, CSS hashes) | no |
+| `~/Shared/tools/module_graph.py` | static | who defines/requires a webpack module, and whether it was ever collected | no |
+| `~/Shared/tools/cdp/coverage_join.py` | DOM | **which of those sinks actually ran**, on which route | yes |
 | `xss_canary_mapper.py` | reflected | did the canary come back **in the response**, in what HTML context | yes |
 | `domtaint.py` | DOM | did the canary reach a **JS sink at runtime**, from what call stack | yes |
 
@@ -265,6 +270,56 @@ XSS because of what they measured on one 1,187-chunk corpus:
   React/Next internals on top while the one real sink sat fifth with 2 hits. Dropping
   vendor/framework chunks took 280 exec-capable hits in 142 files down to 222 in 138 app
   chunks, of which 55 gained human-readable component names once unminified.
+
+### The reachability chain added 2026-12-09
+
+`unify_corpus.py`, `sink_targets.py`, `string_index.py`, `module_graph.py` and
+`cdp/` join the same `~/Shared/tools/` home for the same reason: a corpus that is
+searchable, attributed, and reachability-filtered serves every class, not just XSS.
+Each carries a `selftest`. What they measured:
+
+- **A `--ext .js` census cannot see JS inside `/js-pull`'s `.md` review packets.**
+  A markdown fence is a wrapper exactly like gzip and produces the same silent
+  zero. Across the local Shared tree **22 of 40 programs** are affected — spacex
+  **100%** (150 packets, 0 `.js`), linktree 99.3%, anduril 91.2%, canva 85.8%,
+  launchdarkly 50.9%. On Canva the two corpora proved **near-disjoint**: 81,650
+  bodies reachable as `.js`, 18,230 inside packets, **overlap 1**. A census
+  called complete covered 82% of the estate. Run `unify_corpus.py` after
+  `/js-pull` and point the census at `unified/bodies`.
+- **A sink family's NAME is not a class label.** A `script_revival` family of six
+  rules produced 47,413 sites on Canva — more than every other execute-class
+  family combined. The one real revival on the estate, found by hand, matches
+  **none of those six rules**: in that body `appendChild(` is 0, `cloneNode(` is
+  0, `MutationObserver` is 0, `.nonce` is 0. Real revival is spelled
+  `createElement("script")` + `querySelector("script")` + `removeChild(` +
+  `.src=` + `.append(`, and those rules live in **four different families**. Both
+  readings of that family were wrong: the 47,413 were not revival, and a zero
+  from it would not have been a negative either.
+- **So a behavioural shape is a set of rules that CO-OCCUR, and its members
+  routinely sit in different families.** Filtering within one family cannot find
+  it. `sink_targets.py shape` takes a rule set, a minimum distinct count and a
+  byte window; with the control passing (5/5 rules on the hand-found body) the
+  estate holds 60 revival bodies, 3,501 `url_to_script`, 568 `message_to_sink`.
+- **Every shape carries the control that proves it fires.** `shape` reports
+  `rules_that_never_fired`; that check immediately caught two misspelled rule
+  names of its own, and fixing them moved `url_to_script` from 2,484 to 3,501.
+  A rule named in a shape but absent from the census is either misspelled or
+  genuinely absent, and until those are told apart the shape's zero is
+  **unmeasured, not negative**.
+- **V8 coverage joins a static census for free, and prunes it.** Both speak byte
+  offsets into the same body, so `Debugger.getScriptSource` + sha256 maps an
+  anonymous `vendor.9f2a1c.js` onto a body whose sinks are already enumerated.
+  V8 emits **nested** ranges — a function range with `count: 5` containing
+  branch ranges with `count: 0` — and the innermost wins; getting that wrong
+  marks dead branches as executed and destroys the only thing the filter is for.
+- **`executed` is not `fired`.** Block coverage proves the containing block ran,
+  not that the sink's dangerous argument materialised. Treat `executed.jsonl` as
+  a necessary condition and `sinks_fired.jsonl` as the evidence.
+- **Measure routes visited, not attribution percentage.** Canva holds 618 HTML
+  app documents covering exactly **one** route; the main app resolves chunks at
+  runtime, so no static route->chunk table exists to read
+  (`__webpack_require__.u`: 0 of 99,879 bodies; control `.p`: 12,892).
+  `Debugger.scriptParsed` **is** that table, and only a browser produces it.
 
 See `~/Shared/tools/xss/README.md` for the same chain from the tooling side, and the
 `artifact-decomposition-preflight` skill for the instrument-control discipline.

@@ -1,11 +1,11 @@
 ---
 name: xss-escalation
-description: "Use after XSS is confirmed, to explore victim actions, account control, and credential impact."
+description: "Use after XSS is confirmed, or in an XSS dry run, to find victim actions, takeover, token theft."
 ---
 
 # XSS Impact Escalation
 
-Load through `impact-escalation` after the initial finding is captured, or when an XSS primitive (self-only, sandboxed, or lacking delivery) needs a link to become exploitable. `xss` and its selected lane own the source/sink, execution, delivery, and consumer proof; this overlay supplies **impact ideas**, not payload recipes, a mandatory checklist, or testing authority. Start with the observed executing origin, victim principal/role, how the victim reaches the content, frame/sandbox restrictions, and what that browser context can actually do. A self-only proof does not become cross-user impact without a delivery path. Revisit the app's normal UI, API operations, auth flows, and targeted MapStore gadgets as evidence appears. Generate novel paths from this application beyond the prompts below.
+Load through `impact-escalation` after the initial finding is captured, when an XSS primitive (self-only, sandboxed, or lacking delivery) needs a link to become exploitable, or from the XSS skill's dry run (`references/xss-value.md`) before depth is spent on a path. For a large catalog of usual chains, each with its MapStore `gives` word, read `references/idea-catalog.md`; it is brainstorming material, not a checklist. `xss` and its selected lane own the source/sink, execution, delivery, and consumer proof; this overlay supplies **impact ideas**, not payload recipes, a mandatory checklist, or testing authority. Start with the observed executing origin, victim principal/role, how the victim reaches the content, frame/sandbox restrictions, and what that browser context can actually do. A self-only proof does not become cross-user impact without a delivery path. Revisit the app's normal UI, API operations, auth flows, and targeted MapStore gadgets as evidence appears. Generate novel paths from this application beyond the prompts below.
 
 ## Ideas: capability → application question
 

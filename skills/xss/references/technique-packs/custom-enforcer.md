@@ -1,0 +1,83 @@
+# Custom Enforcer
+
+**Policy:** `injection-testing-policy` owns sanitizer, filter, and parser-split
+testing; load it before the first deliberate live probe. The selected XSS lane
+still owns proof.
+
+Use when custom code with readable source blocks a path: a home-grown
+sanitizer, escaper, URL validator, or postMessage origin check. For a named
+library such as DOMPurify, start with `references/technique-packs/sanitizer-library.md`.
+Fuzzing the code offline means no WAF, no rate limit, no edge challenge, and
+thousands of inputs a minute; reading it tells you where to aim.
+
+## Running extracted target code: the approved runner
+
+**This is a designated boundary.** Running JavaScript extracted from an in-scope
+target's own bundle is approved in `scripts/enforcer_harness.py`. That harness
+copies the code into an empty temporary directory, runs it in a fresh headless
+Chromium context with networking off (every request is blocked and recorded),
+and never evaluates it in Python or from your working tree. Read the extract
+before running it: it should be the application's own check, not something you
+have not looked at. Chromium's own sandbox stays on where the host allows it;
+where the host blocks it (Ubuntu's restriction on unprivileged user
+namespaces), pass `--no-sandbox`, which keeps networking off and records the
+sandbox state in the summary. Do not run target code any other way (Node, a
+Python eval, your own browser profile).
+
+## Steps
+
+1. **Extract** the check and what it calls (helpers, regex constants) from the
+   deobfuscated bundle (see `scripts/README.md` for the bundle tools). Include
+   everything between the input and the sink: renderer → sanitizer →
+   post-processing such as mention, emoji, or link rewriting. Edits made after
+   sanitizing are where many of these bugs live. Expose it as a global, for
+   example `window.enforce = function (input) { … }`.
+2. **Read.** `hints` prints the regex literals plus the event handlers, tags,
+   and URL schemes the code never mentions; candidates using those go first.
+3. **Run** through the sink the app actually uses:
+
+   ```bash
+   bbh skills/xss/scripts/enforcer_harness.py hints --code enforcer.js
+   bbh skills/xss/scripts/enforcer_harness.py run --code enforcer.js \
+     --call 'enforce(input)' --sink innerHTML --out <lane>/xss/enforcer/<run-id>/
+   ```
+
+   Sinks: `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`,
+   `srcdoc`, `href`, or `none` (inspect the return value). Add your own
+   candidates with `--candidates <file>`, using `__HX__` as the execution marker.
+4. **Read results** in this order: `fired` (executed), `structural` (an
+   executable node left in the live DOM), then `css`. For each, compare the
+   output snippet with the input: what did the check change, and what did the
+   browser's parser do afterwards?
+5. **Aim at the code's own logic.** Write candidates for each branch and regex
+   edge. Common failures in custom checks: a single-pass replace; an event
+   blocklist missing names; `/` as an attribute separator; checking before
+   decoding; `startsWith('http')`-style URL checks against schemes padded with
+   tabs, newlines, or entities; origin checks with unanchored regex,
+   unescaped dots, or `endsWith` without a leading dot.
+6. **Confirm once, live,** through the app's real input and sink, in the task
+   browser as an owned account, to the selected lane's proof standard. A
+   candidate that fires offline but not live means the live path differs
+   (another sanitizer on the server, a different sink, CSP); trace that
+   difference with `references/defense-chain.md`.
+
+## Limits
+
+- The harness tests the client copy only. The server or another view may
+  sanitize differently.
+- Events that need user interaction are reported structurally, never as fired;
+  what fires can vary by browser version, so confirm live.
+- The extract must run on its own: include any helpers or globals it uses.
+- There is no per-call timeout; an extract that loops forever on some input
+  hangs the run.
+- For an origin check, use `--sink none` with candidates aimed at the target's
+  host (for example `https://target.example.evil.test`); the generator does not
+  make those.
+- It uses a string and DOM oracle: a miss is not proof of safety.
+
+## Proof
+
+Controlled input reaches a live executable node or navigable `javascript:` URL
+through the application's own sink, reproduced in a named browser and version.
+Name the link that failed: the check's logic, its configuration, the sink it
+feeds, or an edit made after it ran.

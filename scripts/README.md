@@ -36,6 +36,7 @@ checkout-local interpreter.
 - [Nebula Browser Lane](../skills/nebula-browser-lane/scripts/README.md)
 - [Proxy Curl](../skills/proxy-curl/scripts/README.md)
 - [Stack to Program](../skills/stack-to-program/scripts/README.md)
+- [Trust Map](../skills/trust-map/scripts/README.md)
 - [XSS](../skills/xss/scripts/README.md)
 
 ## `append_attempt.py`

@@ -44,6 +44,29 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
    `counts.secrets` is counted at the source and no longer summed into
    `parsed_records`. The recon-ry skill note changed in place (no net lines).
 
+### Recon tooling
+
+4. `agents/recon/tool_run.py` (d01e5715): output streams to files; opt-in
+   `--first-output-timeout <s>` stops a run (process group) with no stdout row
+   or non-empty file in time (`status: stalled-no-output`, exit 124, no
+   promotion); an exit-0 run with no rows gets `output_check: suspect-empty`
+   plus a stderr warning. Papercuts PC-20260913-212229-d493f6d7 (+dup
+   PC-20261003-012652-80e12e5a), PC-20261003-011138-85e60ed8,
+   PC-20260916-013147-382eb6b1, PC-20261003-013909-a019dcd2 (+dup
+   PC-20261124-034101-088b1b7c), PC-20261003-012652-c879b98e.
+   Non-claim: no automatic CT-log fallback for subfinder; the pitfalls note
+   names crt.sh/certspotter as the manual cross-check.
+5. Docs: `skills/bounty-tools/references/scanner-pitfalls.md` (new) covers
+   httpx (`-t` not `-c`, `-timeout`, `-r`, `-tls-grab`, `-stats`), subfinder,
+   ffuf control word and `-fc 000`, wpscan without a token, DNS under Mullvad
+   (`-r 127.0.0.53`, DoH, zone transfer off-VPN), and host pre-resolution
+   (cap ~30, SERVFAIL/timeout is `unresolved-unknown`). bounty-tools, fuzz and
+   mullvad SKILL.md changed in place with zero net lines (all at budget);
+   `prompts/bounty-tools-playbook.md` updated. Papercuts
+   PC-20260903-232926-3f0a7f03, PC-20260915-232003-129af4e1 (+dups
+   PC-20260927-231750-a9cb8714, PC-20261003-011138-920d550f),
+   PC-20260916-000342-f3ad7c9c.
+
 ## Evidence and review
 
 - Tests and commands: `PY=~/projects/bug_bounty_harness-runtime-beta/.venv/bin/python; $PY -m pytest -q <files>`
@@ -51,12 +74,20 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
   - `skills/xss/scripts/test_xss_canary_mapper.py`: 18 passed (new deny test failed before the fix).
   - `agents/test_recon_ry.py` + `agents/test_scope_path_normalization.py`: all pass, including
     the new `test_ingest_keeps_secrets_and_bulky_dirs_out_of_shared`.
+  - `tests/test_recon_tool_run.py`: 10 passed (5 new; all 5 failed before the fix).
+  - `tests/test_methodology_promotion.py`: the scanner-qualification assertion now
+    checks the new watchdog wording (the old "does not implement a mid-run
+    progress gate" claim became false).
 - Known red at base (not ours): 4 `tests/test_scope_import_safety.py` fuzz_runner
   import tests (R2b owns); `tests/test_skill_hygiene.py::test_skill_size_does_not_regress`
   (xss, chromium-test); 2 `tests/test_skill_triage_routes.py` route-text tests
   (`test_exact_host_ingest_uses_its_own_project_and_distinct_target`,
   `test_recon_current_data_routes_select_the_completed_project`) fail at base on
-  `~/bounties` vs `/home/ryushe/bounties` wording.
+  `~/bounties` vs `/home/ryushe/bounties` wording;
+  `tests/test_methodology_promotion.py::...::test_research_synthesis_is_on_demand_and_recon_schedule_is_inactive`
+  fails at base (`consult /bounty-tools` missing from recon SKILL.md); the size
+  ratchet also fails at base for artifact-decomposition-preflight, bug-goals,
+  js-hunt, js-pull and map-store besides xss and chromium-test.
 
 ## Blockers and deferred work
 

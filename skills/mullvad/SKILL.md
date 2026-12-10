@@ -65,7 +65,7 @@ its daemon during DNS reset; monitor separately and coordinate recovery.
 Optional: load `script-manager` and consult `scripts/README.md` for the read-only
 IPv4 local snapshot `egress_inspect.py`. It does not detect public IP or verify
 DNS, IPv6, ISP exposure or fail-closed protection. If unavailable, continue local
-inspection; do not infer a manager is absent.
+inspection; do not infer a manager is absent. Recon DNS while connected: `/bounty-tools` `references/scanner-pitfalls.md`.
 
 ## Suspected IP-related incident
 

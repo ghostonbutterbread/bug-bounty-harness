@@ -52,11 +52,11 @@ blocks that run until repaired.
 Where the selected runner exposes safe early logs/output, inspect the first
 bounded work item and decide whether to continue, repair, narrow, or stop.
 Do not send an extra live control request merely to satisfy this checkpoint.
-The existing `tool-run` waits for its child to exit and writes its manifest
-and captured output afterward; it does **not** implement a mid-run progress
-gate. A detached run needs separately approved supervision and the applicable
-Hoster lifecycle policy. The receipt and signal-quality questions are in
-`prompts/bounty-tools-playbook.md`; specialist skills still own proof.
+`tool-run --first-output-timeout <s>` stops a run that writes no result row in
+time, and it flags an exit-0 run with no rows as `suspect-empty`, which is not a
+negative. Read `references/scanner-pitfalls.md` (httpx, subfinder, ffuf, wpscan,
+DNS under VPN) before a sweep. Detached runs need approved Hoster supervision.
+Receipt questions: `prompts/bounty-tools-playbook.md`; specialists own proof.
 
 ## Canonical Run Root
 

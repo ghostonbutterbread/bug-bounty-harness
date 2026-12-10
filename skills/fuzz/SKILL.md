@@ -107,7 +107,7 @@ ffuf -u 'https://target.com/api/search?FUZZ=test' \
 | `-u` | Target URL with `FUZZ` marker |
 | `-w` | Wordlist path |
 | `-mc` | Match status codes |
-| `-fc` | Filter status codes |
+| `-fc` | Filter real status codes; never `-fc 000` or `-fc 0` |
 | `-fs` | Filter by response size |
 | `-rate` | Requests per second |
 | `-c` | Colored output |
@@ -126,7 +126,7 @@ ffuf -u 'https://target.com/api/search?FUZZ=test' \
 1. Complete the required preflight reads in shared state order.
 2. Read `prompts/fuzz-playbook.md`.
 3. For tailored or multi-list campaigns, load `/use-wordlists`.
-4. Run `ffuf` with the wordlist set that answers the current question, at the program rate.
+4. Run `ffuf` at the program rate with one known-200 control word added; an empty result, or one missing the control, is a broken run, not dead hosts (`/bounty-tools` `references/scanner-pitfalls.md`).
 5. Record the URL pattern, date, wordlists, output path, and outcome in fuzz history.
 6. Promote only interesting hits into the findings workflow.
 7. Write findings to `agent_shared/findings/fuzz/findings.md`.

@@ -224,8 +224,12 @@ health still acceptable? If it is a no-op, repair or stop instead of waiting
 for a long empty run. Keep the receipt compact: `run ID; preflight; first
 signal or exact absence; output/log pointer; observed count; next action`.
 
-`tool-run` is synchronous; it records output and manifest on exit, so this
-mid-run checkpoint is **not** implemented by that wrapper. A detached worker
+`tool-run` is synchronous; it records the manifest on exit, and its only
+mid-run gate is the opt-in `--first-output-timeout <s>` watchdog, which stops a
+run that writes no result row in time (`status: stalled-no-output`). It flags an
+exit-0 run with no rows as `output_check: suspect-empty`; rerun with a
+known-live control before recording a negative. See
+`skills/bounty-tools/references/scanner-pitfalls.md`. A detached worker
 requires an approved task-owned supervisor, reliable completion evidence, and
 the governing lifecycle policy. Do not infer progress from a PID or launch a
 separate live probe solely to satisfy the checkpoint. For XSS-specific output,

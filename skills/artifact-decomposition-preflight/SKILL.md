@@ -67,10 +67,10 @@ table are in `references/instrument-failures.md`.
 2. **Does the extension match your filter — and your tool's assumptions?**
    Modern chunks are `.mjs`, so a `*.js` glob or `\.js$` filter matches nothing.
    `grep` on dex or binary needs `-a` or it suppresses output silently.
-   Symlinked trees need `find -L`. Globs must recurse. Third-party tools share
-   the blind spot and will not say so: retire.js 6.1.2 reports the identical
-   jQuery 1.6.1 body as 7 vulnerabilities when named `.js` and **zero** when
-   named `.mjs`.
+   Symlinked trees need `find -L` and `rg -L`. `rg -c`/`grep -c` count matching
+   *lines*, so every one-line minified file reads 1: count with `rg -o | wc -l`.
+   Globs must recurse. Third-party tools share
+   the blind spot and will not say so: retire.js 6.1.2 reports the identical jQuery 1.6.1 body as 7 vulnerabilities when named `.js` and **zero** when named `.mjs`.
 3. **Is it minified — and is your needle an assignment?** This one is
    decisive, not cosmetic: **assignment forms are invisible in minified code.**
    The same 1187 chunks, before and after unminifying — `.src =` 0 → 366,
@@ -103,7 +103,7 @@ table are in `references/instrument-failures.md`.
 6. **Is the needle spelled the way the artifact spells it?** A needle list is
    itself an instrument and needs its own control. `new Function` read 0 while
    `Function(` read 103 across 41 files of the same corpus, and that one-token
-   gap hid a live code-compilation sink. Minified output prefers backticks:
+   gap hid a live code-compilation sink, and a minifier alias (`Be=ht.Function; Be(...)`) hides it from both. Minified output prefers backticks:
    `querySelector(` with a backtick appeared in 158 files against 92 for the
    double-quoted form. Substring traps run both ways — `wasm-unsafe-eval`
    contains `unsafe-eval`, bare `eval` matched 602 times against 2 for `eval(`,

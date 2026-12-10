@@ -902,6 +902,8 @@ class MapStore:
         with self._locked():
             existing_entries = self._read_behavior_index()
             existing = next((entry for entry in existing_entries if entry.get("id") == behavior_id), {})
+            if "control" in existing.get("kinds", []) and "control" not in normalized_kinds:
+                raise ValueError(f"{behavior_id} is a control card; update it with `controls.py record`")
             normalized_anchors = (sorted({slugify(value) for value in anchors if value.strip()})
                                   if anchors is not None else existing.get("anchors", []))
             summary_text = summary.strip() if summary is not None else existing.get("summary", "")
@@ -2102,6 +2104,10 @@ def _run_write(store: MapStore, args: argparse.Namespace) -> int:
 
 def _run_behavior(store: MapStore, args: argparse.Namespace) -> int:
     if args.behavior_command == "write":
+        if any(slugify(kind) == "control" for kind in args.kind):
+            print("ERROR: control cards are written with `agents/controls.py record`, which keeps their"
+                  " matrix and families; `behavior write` would drop them", file=sys.stderr)
+            return 2
         body = args.body
         if args.body_file:
             body = Path(args.body_file).read_text(encoding="utf-8").strip()

@@ -128,7 +128,7 @@ def test_matrix_rows_append_and_supersede(controls: ControlStore, store: MapStor
     assert fixed["supersedes"] == wrong["id"]
     card = (store.maps_root / "_behaviors" / "widgets-callback-validator" / "index.md").read_text(encoding="utf-8")
     assert wrong["id"] not in card and fixed["id"] in card
-    with pytest.raises(ValueError, match="unknown row"):
+    with pytest.raises(ValueError, match="unknown matrix row"):
         controls.observe("widgets-callback-validator", input_text="x", outcome="accepted",
                          supersedes="nope", agent="t", run_id=None)
     with pytest.raises(ValueError, match="unknown control"):
@@ -236,3 +236,146 @@ def test_cli_round_trip(store: MapStore, root: Path, capsys: pytest.CaptureFixtu
     assert "markdown-url-sanitizer | sanitizer | impact medium | code | library | walked 0 open 1" in capsys.readouterr().out
     assert controls_cli.main(["record", *base, "--name", "Markdown URL sanitizer", "--layer", "model"]) == 2
     assert "needs --reason" in capsys.readouterr().err
+
+
+# --- review regressions ---------------------------------------------------------
+
+
+def _rows_file(store: MapStore, control_id: str) -> Path:
+    return store.maps_root / "_behaviors" / control_id / "control_rows.jsonl"
+
+
+def test_bad_evidence_writes_nothing(controls: ControlStore, store: MapStore):
+    fields = {"layer": "sanitizer", "consumer": "c", "payoff": "p"}
+    with pytest.raises(ValueError, match="unknown MapStore observation"):
+        controls.record(name="Typo", observation_paths=["xss/nope/index.md"], anchors=None, fields=fields,
+                        mechanisms=None, summary=None, reason=None, agent="t", run_id=None)
+    assert not (store.maps_root / "_behaviors" / "typo").exists()
+    app_only = store.write(url="", surface="xss", scope="app", body="CSP header text.\n", title="csp header")
+    with pytest.raises(ValueError, match="concrete URL"):
+        controls.record(name="App only", observation_paths=[app_only.relative_to(store.maps_root).as_posix()],
+                        anchors=None, fields=fields, mechanisms=None, summary=None, reason=None, agent="t", run_id=None)
+    _callback_control(controls, store)
+    before = (store.maps_root / "_behaviors" / "widgets-callback-validator" / "control.json").read_text()
+    with pytest.raises(ValueError, match="unknown MapStore observation"):
+        controls.record(name="Widgets callback validator", observation_paths=["xss/typo/index.md"], anchors=None,
+                        fields={}, mechanisms=None, summary=None, reason=None, agent="t", run_id=None)
+    assert (store.maps_root / "_behaviors" / "widgets-callback-validator" / "control.json").read_text() == before
+    controls.observe("widgets-callback-validator", input_text="still writable", outcome="accepted",
+                     agent="t", run_id=None)
+
+
+def test_failed_publish_rolls_back_the_row(controls: ControlStore, store: MapStore, monkeypatch):
+    _callback_control(controls, store)
+    rows_before = _rows_file(store, "widgets-callback-validator").read_text() if _rows_file(
+        store, "widgets-callback-validator").exists() else ""
+
+    def refuse(**_kwargs):
+        raise ValueError("refused")
+
+    monkeypatch.setattr(store, "write_behavior", refuse)
+    with pytest.raises(ValueError, match="refused"):
+        controls.observe("widgets-callback-validator", input_text="x", outcome="accepted", agent="t", run_id=None)
+    with pytest.raises(ValueError, match="refused"):
+        controls.family("widgets-callback-validator", name="f", state="open", next_check="n", agent="t", run_id=None)
+    after = _rows_file(store, "widgets-callback-validator")
+    assert (after.read_text() if after.exists() else "") == rows_before
+
+
+def test_slug_collision_needs_adopt_and_controls_resist_behavior_write(controls: ControlStore, store: MapStore,
+                                                                       root: Path):
+    obs = _observation(store)
+    store.write_behavior(name="Renderer", kinds=["defense"], observation_paths=[obs], body="Prior notes here.\n",
+                         anchors=["csp"])
+    fields = {"layer": "csp", "consumer": "c", "payoff": "p"}
+    with pytest.raises(ValueError, match="--adopt"):
+        controls.record(name="Renderer", observation_paths=[], anchors=None, fields=fields, mechanisms=None,
+                        summary=None, reason=None, agent="t", run_id=None)
+    controls.record(name="Renderer", observation_paths=[], anchors=None, fields=fields, mechanisms=None,
+                    summary=None, reason=None, agent="t", run_id=None, adopt=True)
+    detail = controls.detail("renderer")
+    assert detail["observation_paths"] == [obs] and detail["anchors"] == ["csp"]
+    card = (store.maps_root / "_behaviors" / "renderer" / "index.md").read_text(encoding="utf-8")
+    assert "Adopted from behavior kinds defense." in card and "Prior notes here." in card
+    with pytest.raises(ValueError, match="is a control card"):
+        store.write_behavior(name="Renderer", kinds=["renderer"], observation_paths=[obs], body="x\n")
+    from agents import map_store as map_store_cli
+    assert map_store_cli.main(["behavior", "write", "--program", "testprog", "--root", str(root),
+                               "--name", "New thing", "--kind", "control", "--observation", obs,
+                               "--body", "x"]) == 2
+
+
+def test_torn_row_line_is_skipped(controls: ControlStore, store: MapStore):
+    _callback_control(controls, store)
+    controls.observe("widgets-callback-validator", input_text="kept", outcome="accepted", agent="t", run_id=None)
+    with _rows_file(store, "widgets-callback-validator").open("a", encoding="utf-8") as handle:
+        handle.write('{"id": "torn", "type": "obs\n')
+    assert [row["input"] for row in controls.matrix("widgets-callback-validator")] == ["kept"]
+    assert [row["id"] for row in controls.queue()] == ["widgets-callback-validator"]
+
+
+def test_text_fields_are_one_line_and_cells_escape(controls: ControlStore, store: MapStore):
+    _callback_control(controls, store)
+    with pytest.raises(ValueError, match="--name must not be empty"):
+        controls.family("widgets-callback-validator", name=" ", state="open", next_check="n", agent="t", run_id=None)
+    with pytest.raises(ValueError, match="one line"):
+        controls.family("widgets-callback-validator", name="f", state="walked-negative", result="a\nb",
+                        agent="t", run_id=None)
+    with pytest.raises(ValueError, match="one line"):
+        controls.observe("widgets-callback-validator", input_text="a\rb", outcome="accepted", agent="t", run_id=None)
+    controls.observe("widgets-callback-validator", input_text="a\\|b", outcome="accepted", note="seen twice",
+                     agent="t", run_id=None)
+    card = (store.maps_root / "_behaviors" / "widgets-callback-validator" / "index.md").read_text(encoding="utf-8")
+    assert "| a\\\\\\|b |" in card and "| seen twice |" in card
+
+
+def test_supersede_accepts_only_matrix_rows(controls: ControlStore, store: MapStore):
+    _callback_control(controls, store)
+    family = controls.family("widgets-callback-validator", name="f", state="open", next_check="n",
+                             agent="t", run_id=None)
+    with pytest.raises(ValueError, match="unknown matrix row"):
+        controls.observe("widgets-callback-validator", input_text="x", outcome="accepted",
+                         supersedes=family["id"], agent="t", run_id=None)
+
+
+def test_reads_do_not_create_a_program_and_unknown_ids_leave_nothing(controls: ControlStore, store: MapStore,
+                                                                     root: Path, capsys):
+    assert controls_cli.main(["queue", "--program", "typoprog", "--root", str(root)]) == 2
+    assert "no MapStore behaviors" in capsys.readouterr().err
+    assert not (root / "web_bounty" / "typoprog").exists()
+    with pytest.raises(ValueError, match="unknown control"):
+        controls.observe("ghost-control", input_text="x", outcome="accepted", agent="t", run_id=None)
+    assert not (store.maps_root / "_behaviors" / "ghost-control").exists()
+
+
+def test_two_controls_publish_concurrently(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    errors: list[Exception] = []
+
+    def make(name: str) -> None:
+        try:
+            controls.record(name=name, observation_paths=[obs], anchors=None,
+                            fields={"layer": "sanitizer", "consumer": "c", "payoff": "p"}, mechanisms=None,
+                            summary=None, reason=None, agent=name, run_id=None)
+            for index in range(4):
+                controls.observe(name, input_text=f"{name}-{index}", outcome="accepted", agent=name, run_id=None)
+        except Exception as exc:  # pragma: no cover - surfaced by the assertion
+            errors.append(exc)
+
+    threads = [threading.Thread(target=make, args=(name,)) for name in ("alpha", "beta", "gamma")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors
+    assert sorted(entry["id"] for entry in store.query_behaviors(kind="control")) == ["alpha", "beta", "gamma"]
+    assert all(len(controls.matrix(name)) == 4 for name in ("alpha", "beta", "gamma"))
+
+
+def test_queue_puts_open_before_not_bypassed(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    for name, status in (("Walked out", "not-bypassed"), ("Fresh", "open")):
+        controls.record(name=name, observation_paths=[obs], anchors=None,
+                        fields={"layer": "sanitizer", "consumer": "c", "payoff": "p", "impact": "high",
+                                "status": status}, mechanisms=None, summary=None, reason=None, agent="t", run_id=None)
+    assert [row["id"] for row in controls.queue()] == ["fresh", "walked-out"]

@@ -13,9 +13,13 @@ holds the record requirement; this file holds the method.
 layer, a consumer and a payoff; `unknown` is a valid consumer or payoff.
 
 - **layer** — the part that acted, using the attribution in `bypass`'s
-  `references/enforcer-index.md`: `edge-waf`, `route-matcher`, `authorization`,
+  `references/enforcer-index.md`: `edge-waf`, `route-matcher`,
   `input-validator`, `sanitizer`, `output-encoder`, `csp`, `browser`,
-  `framework`, `model`, `third-party`, or `unknown`.
+  `framework`, `model`, `third-party`, or `unknown`. Authorization checks are
+  not controls (see the owner's definition).
+- **existing behavior** — if the name matches an existing Application Behavior,
+  `record` refuses; pass `--adopt` to turn that behavior into this card. Its
+  evidence and anchors carry over and its old body is kept under *Background*.
 - **mechanism** — `allowlist`, `blocklist`, `strip`, `encode`, `canonicalize`,
   `truncate`, `length-cap`, `reject`, `rewrite` (repeat for several).
 - **origin and visibility** — `custom`, `library` or `vendor` (name it with
@@ -37,6 +41,25 @@ Correct a wrong row with `observe --supersedes <row-id>`; the old row stays in
 history and drops off the card. Change a classification with `record --reason`;
 the old value is kept as a revision on the card. Do not append a retraction to a
 note instead.
+
+## Status
+
+- `open` (default): in the queue.
+- `not-bypassed`: every logged family came back negative and nobody has a new
+  one. It stays in the queue, after the open controls, so a new family reopens
+  work without a new card.
+- `bypassed`: a family worked. Record the finding through its owner and link it
+  from a walked-positive family row; the card leaves the queue.
+- `retired`: the control was removed or changed beyond this card; give the
+  reason with `--reason`. It leaves the queue.
+
+## Open families are public; reasoning stays private
+
+An open family is the public "untested boundary" MapStore already allows for a
+tested direction: the family's name and the check that would test it, nothing
+more. The exploit reasoning behind it and who owns the branch stay in Hypothesis
+Ledger. When a family is worth a goal run, create a Lead with `--control`; the
+lead's next discriminator names the family instead of restating it.
 
 ## One home per fact
 

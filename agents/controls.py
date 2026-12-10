@@ -39,7 +39,9 @@ CONTROL_FILE = "control.json"
 ROWS_FILE = "control_rows.jsonl"
 LOCK_FILE = ".control.lock"
 
-LAYERS = ("edge-waf", "route-matcher", "authorization", "input-validator", "sanitizer",
+# Authorization checks are deliberately absent: they are not bypass targets here and stay
+# as MapStore observations under the access-control and IDOR owners.
+LAYERS = ("edge-waf", "route-matcher", "input-validator", "sanitizer",
           "output-encoder", "csp", "browser", "framework", "model", "third-party", "unknown")
 MECHANISMS = ("allowlist", "blocklist", "strip", "encode", "canonicalize", "truncate",
               "length-cap", "reject", "rewrite", "unknown")
@@ -59,6 +61,7 @@ CLOSED_STATUSES = ("bypassed", "retired")
 IMPACT_RANK = {"high": 0, "medium": 1, "": 2, "low": 3}
 VISIBILITY_RANK = {"code": 0, "black-box": 1, "": 2}
 ORIGIN_RANK = {"custom": 0, "library": 1, "unknown": 2, "": 2, "vendor": 3}
+STATUS_RANK = {"open": 0, "not-bypassed": 1}
 
 
 def _choice(value: str | None, allowed: tuple[str, ...], field: str) -> str | None:
@@ -70,12 +73,22 @@ def _choice(value: str | None, allowed: tuple[str, ...], field: str) -> str | No
     return normalized
 
 
-def _one_line(value: str | None, field: str) -> str | None:
+def _one_line(value: str | None, field: str, *, required: bool = False) -> str | None:
     if value is None:
+        if required:
+            raise ValueError(f"{field} is required")
         return None
     if "\n" in value or "\r" in value:
         raise ValueError(f"{field} must be one line")
+    if required and not value.strip():
+        raise ValueError(f"{field} must not be empty")
     return value.strip()
+
+
+def _behavior_body(text: str) -> str:
+    """The free-text body of a behavior file, without MapStore's generated header."""
+    _, marker, rest = text.partition("\nUpdated: ")
+    return rest.partition("\n")[2].strip() if marker else text.strip()
 
 
 class ControlStore:
@@ -112,8 +125,12 @@ class ControlStore:
             return []
         rows = []
         for line in path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                rows.append(json.loads(line))
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # a torn line from a synced copy must not hide every other row
+            if isinstance(row, dict) and row.get("id"):
+                rows.append(row)
         return rows
 
     def _append_row(self, control_id: str, row: dict) -> dict:
@@ -121,6 +138,32 @@ class ControlStore:
         with (self._dir(control_id) / ROWS_FILE).open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
         return row
+
+    @contextmanager
+    def _rows_rollback(self, control_id: str):
+        """Undo rows appended in this block if publishing the card then fails."""
+        path = self._dir(control_id) / ROWS_FILE
+        size = path.stat().st_size if path.exists() else 0
+        try:
+            yield
+        except Exception:
+            if path.exists():
+                with path.open("r+b") as handle:
+                    handle.truncate(size)
+            raise
+
+    def _check_evidence(self, paths: list[str]) -> None:
+        """Fail before any write when evidence is unknown or carries no URL."""
+        index = {str(entry.get("path")): entry for entry in self.store.query(include_archived=True)}
+        missing = [path for path in paths if path not in index]
+        if missing:
+            raise ValueError("unknown MapStore observation path(s): " + ", ".join(missing))
+        if paths and not any(index[path].get("url") for path in paths):
+            raise ValueError("a control needs at least one evidencing observation with a concrete URL;"
+                             " app-wide observations can be added alongside one")
+
+    def _behavior_entry(self, control_id: str) -> dict:
+        return next((entry for entry in self.store.query_behaviors() if entry.get("id") == control_id), {})
 
     def require(self, control_id: str) -> dict:
         key = slugify(control_id)
@@ -134,7 +177,7 @@ class ControlStore:
     def record(self, *, name: str, observation_paths: list[str], anchors: list[str] | None,
                fields: dict, mechanisms: list[str] | None, summary: str | None,
                reason: str | None, agent: str, run_id: str | None,
-               model_id: str | None = None) -> Path:
+               model_id: str | None = None, adopt: bool = False) -> Path:
         """Create a control, or update its classification in place.
 
         Changing a field that already has a value needs a reason; the old and new
@@ -145,6 +188,7 @@ class ControlStore:
         if not control_id:
             raise ValueError("control name is required")
         unknown_fields = set(fields) - set(SCALAR_FIELDS)
+        fields = {key: _one_line(value, key) if isinstance(value, str) else value for key, value in fields.items()}
         if unknown_fields:
             raise ValueError("unknown control field(s): " + ", ".join(sorted(unknown_fields)))
         values = {key: value for key, value in fields.items() if value is not None}
@@ -154,66 +198,98 @@ class ControlStore:
                 values[key] = _choice(values[key], allowed, key)
         if mechanisms is not None:
             values["mechanisms"] = list(dict.fromkeys(_choice(m, MECHANISMS, "mechanism") for m in mechanisms))
-        with self._locked(control_id):
-            existing = self._read_record(control_id)
+        reason = _one_line(reason, "--reason")
+        requested_paths = [path.strip() for path in observation_paths if path.strip()]
+        plain = self._behavior_entry(control_id)
+        if plain and CONTROL_KIND in plain.get("kinds", []):
+            plain = {}
+        if plain and not self._read_record(control_id) and not adopt:
+            raise ValueError(f"{control_id} is an existing application behavior ({', '.join(plain.get('kinds', []))});"
+                             " pass --adopt to turn it into a control card, or choose another name")
+
+        def prepare(existing: dict) -> list[str]:
+            """Validate before anything is written; returns the full evidence list."""
+            adopted = plain.get("observation_paths", []) if plain and not existing else []
+            paths = list(dict.fromkeys([*existing.get("observation_paths", []), *adopted, *requested_paths]))
             if not existing:
                 missing = [flag for flag, key in (("--layer", "layer"), ("--consumer", "consumer"),
                                                   ("--payoff", "payoff")) if not values.get(key)]
-                if missing or not observation_paths:
-                    raise ValueError("a new control needs " + ", ".join(missing + (
-                        [] if observation_paths else ["--observation"]))
-                        + " (use 'unknown' for a consumer or payoff not yet known)")
+                if missing or not paths:
+                    raise ValueError("a new control needs " + ", ".join(missing + ([] if paths else ["--observation"]))
+                                     + " (use 'unknown' for a consumer or payoff not yet known)")
+            self._check_evidence(paths)
+            return paths
+
+        prepare(self._read_record(control_id))  # fail before the lock creates anything
+        with self._locked(control_id):
+            existing = self._read_record(control_id)
+            all_paths = prepare(existing)
+            if plain and not existing:
+                anchors = [*(plain.get("anchors") or []), *(anchors or [])]
+                values.setdefault("background", "Adopted from behavior kinds "
+                                  + ", ".join(plain.get("kinds", [])) + ".\n" + _behavior_body(
+                                      (self.store.maps_root / plain["path"]).read_text(encoding="utf-8")))
             changes = {key: (existing[key], value) for key, value in values.items()
-                       if existing.get(key) not in (None, "", [], value)}
-            if changes and not (reason or "").strip():
+                       if key != "background" and existing.get(key) not in (None, "", [], value)}
+            if changes and not reason:
                 raise ValueError("changing " + ", ".join(sorted(changes))
                                  + " on an existing control needs --reason")
             record = {"id": control_id, "name": name.strip(), "status": "open", **existing, **values}
-            record["observation_paths"] = list(dict.fromkeys(
-                [*existing.get("observation_paths", []), *(path.strip() for path in observation_paths if path.strip())]))
+            record["observation_paths"] = all_paths
             if anchors is not None:
                 record["anchors"] = sorted({*existing.get("anchors", []), *(slugify(a) for a in anchors if a.strip())})
             if summary is not None:
                 record["summary"] = summary
             record["updated"] = iso_now()
             record.setdefault("created", record["updated"])
-            for key, (old, new) in changes.items():
-                self._append_row(control_id, {"type": "revision", "field": key, "old": old, "new": new,
-                                              "reason": reason.strip(), "agent": agent, "run_id": run_id or ""})
-            return self._publish(record, agent=agent, run_id=run_id, model_id=model_id)
+            with self._rows_rollback(control_id):
+                for key, (old, new) in changes.items():
+                    self._append_row(control_id, {"type": "revision", "field": key, "old": old, "new": new,
+                                                  "reason": reason, "agent": agent, "run_id": run_id or ""})
+                return self._publish(record, agent=agent, run_id=run_id, model_id=model_id)
 
     def observe(self, control_id: str, *, input_text: str, outcome: str, output: str = "",
                 context: str = "", attempt: str = "", note: str = "", supersedes: str = "",
                 agent: str, run_id: str | None) -> dict:
         """Append one input -> outcome row to the behavior matrix."""
         key = slugify(control_id)
+        self.require(key)  # before locking, so an unknown ID leaves nothing behind
+        outcome = _choice(outcome, OUTCOMES, "outcome")
+        texts = {"input": _one_line(input_text, "--input", required=True), "output": _one_line(output, "--output"),
+                 "context": _one_line(context, "--context"), "attempt": _one_line(attempt, "--attempt"),
+                 "note": _one_line(note, "--note")}
         with self._locked(key):
             record = self.require(key)
-            outcome = _choice(outcome, OUTCOMES, "outcome")
-            if supersedes and supersedes not in {row["id"] for row in self._read_rows(key)}:
-                raise ValueError(f"unknown row to supersede: {supersedes}")
-            row = self._append_row(key, {"type": "observe", "input": input_text, "outcome": outcome,
-                                         "output": output, "context": context, "attempt": attempt,
-                                         "note": note, "supersedes": supersedes,
-                                         "agent": agent, "run_id": run_id or ""})
-            self._publish(record, agent=agent, run_id=run_id)
+            if supersedes and supersedes not in {row["id"] for row in self._read_rows(key)
+                                                 if row.get("type") == "observe"}:
+                raise ValueError(f"unknown matrix row to supersede: {supersedes}")
+            with self._rows_rollback(key):
+                row = self._append_row(key, {"type": "observe", **texts, "outcome": outcome,
+                                             "supersedes": supersedes, "agent": agent, "run_id": run_id or ""})
+                self._publish(record, agent=agent, run_id=run_id)
             return row
 
     def family(self, control_id: str, *, name: str, state: str, result: str = "",
                next_check: str = "", attempt: str = "", agent: str, run_id: str | None) -> dict:
         """Log a bypass family as open (with its next check) or walked (with its result)."""
         key = slugify(control_id)
+        self.require(key)  # before locking, so an unknown ID leaves nothing behind
         state = _choice(state, FAMILY_STATES, "family state")
-        if state == "open" and not next_check.strip():
+        name = _one_line(name, "--name", required=True)
+        result = _one_line(result, "--result") or ""
+        next_check = _one_line(next_check, "--next") or ""
+        attempt = _one_line(attempt, "--attempt") or ""
+        if state == "open" and not next_check:
             raise ValueError("an open family needs --next: the discriminator that would test it")
-        if state != "open" and not result.strip():
+        if state != "open" and not result:
             raise ValueError("a walked family needs --result: what came back")
         with self._locked(key):
             record = self.require(key)
-            row = self._append_row(key, {"type": "family", "family": name.strip(), "state": state,
-                                         "result": result.strip(), "next": next_check.strip(),
-                                         "attempt": attempt, "agent": agent, "run_id": run_id or ""})
-            self._publish(record, agent=agent, run_id=run_id)
+            with self._rows_rollback(key):
+                row = self._append_row(key, {"type": "family", "family": name, "state": state,
+                                             "result": result, "next": next_check,
+                                             "attempt": attempt, "agent": agent, "run_id": run_id or ""})
+                self._publish(record, agent=agent, run_id=run_id)
             return row
 
     # -- reads -----------------------------------------------------------------
@@ -251,9 +327,10 @@ class ControlStore:
     def queue(self, *, include_closed: bool = False) -> list[dict]:
         """Controls worth a bypass campaign, best first.
 
-        Order: impact of getting past it, then whether we hold its code, then how
-        custom it is (hand-rolled before library before vendor), then the most open
-        families. A control with no family logged yet is open by definition.
+        Order: open before not-bypassed, then impact of getting past it, then whether
+        we hold its code, then how custom it is (hand-rolled before library before
+        vendor), then the most open families. Bypassed and retired controls leave the
+        queue unless asked for.
         """
         rows = []
         for entry in self.store.query_behaviors(kind=CONTROL_KIND):
@@ -264,7 +341,8 @@ class ControlStore:
             open_families = [row for row in families if row["state"] == "open"]
             walked = [row for row in families if row["state"] != "open"]
             rows.append({**record, "open_families": open_families, "walked_count": len(walked)})
-        rows.sort(key=lambda row: (IMPACT_RANK.get(row.get("impact", ""), 2),
+        rows.sort(key=lambda row: (STATUS_RANK.get(row.get("status", "open"), 2),
+                                   IMPACT_RANK.get(row.get("impact", ""), 2),
                                    VISIBILITY_RANK.get(row.get("visibility", ""), 2),
                                    ORIGIN_RANK.get(row.get("origin", ""), 2),
                                    -len(row["open_families"]), row["walked_count"], row["id"]))
@@ -276,17 +354,19 @@ class ControlStore:
                  model_id: str | None = None) -> Path:
         """Save the record and re-render the MapStore behavior card from it."""
         control_id = record["id"]
-        _atomic_write_text(self._dir(control_id) / CONTROL_FILE,
-                           json.dumps(record, indent=2, ensure_ascii=False) + "\n")
         tags = [CONTROL_KIND, record.get("layer", "")]
         if record.get("impact"):
             tags.append(f"impact-{record['impact']}")
-        return self.store.write_behavior(
+        path = self.store.write_behavior(
             name=record["name"], kinds=[CONTROL_KIND, record.get("layer") or "unknown"],
             observation_paths=record["observation_paths"], body=self.render(record),
             tags=[tag for tag in tags if tag], anchors=record.get("anchors") or None,
             summary=record.get("summary") or self._summary(record),
             agent=agent, run_id=run_id, model_id=model_id)
+        # The card is written first: a refused card leaves control.json unchanged.
+        _atomic_write_text(self._dir(control_id) / CONTROL_FILE,
+                           json.dumps(record, indent=2, ensure_ascii=False) + "\n")
+        return path
 
     @staticmethod
     def _summary(record: dict) -> str:
@@ -297,7 +377,8 @@ class ControlStore:
         key = record["id"]
 
         def cell(value: object) -> str:
-            return str(value or "").replace("|", "\\|").replace("\n", " ")
+            text = str(value or "").replace("\\", "\\\\").replace("|", "\\|")
+            return " ".join(text.splitlines())
 
         lines = [
             "Control:",
@@ -317,11 +398,11 @@ class ControlStore:
         ]
         matrix = self.matrix(key)
         if matrix:
-            lines += ["| row | input | context | outcome | output | attempt | by |",
-                      "|---|---|---|---|---|---|---|"]
+            lines += ["| row | input | context | outcome | output | note | attempt | by |",
+                      "|---|---|---|---|---|---|---|---|"]
             lines += [f"| {row['id']} | {cell(row['input'])} | {cell(row.get('context'))} | {row['outcome']} | "
-                      f"{cell(row.get('output'))} | {cell(row.get('attempt'))} | {cell(row.get('agent'))} |"
-                      for row in matrix]
+                      f"{cell(row.get('output'))} | {cell(row.get('note'))} | {cell(row.get('attempt'))} | "
+                      f"{cell(row.get('agent'))} |" for row in matrix]
         else:
             lines.append("(no rows yet)")
         families = self.families(key).values()
@@ -337,12 +418,17 @@ class ControlStore:
             lines += ["", "Revisions:"]
             lines += [f"- {row['timestamp']} {row['field']}: {row['old']} -> {row['new']} ({row['reason']})"
                       for row in revisions]
+        if record.get("background"):
+            lines += ["", "Background (notes from the behavior this card adopted):", record["background"]]
         return "\n".join(lines) + "\n"
 
 
-def _store(args: argparse.Namespace) -> ControlStore:
-    store = MapStore(args.program, family=args.family, lane=args.lane, root=args.root, create=True)
-    store.init()
+def _store(args: argparse.Namespace, *, write: bool) -> ControlStore:
+    store = MapStore(args.program, family=args.family, lane=args.lane, root=args.root, create=write)
+    if write:
+        store.init()
+    elif not store.behavior_index_path.exists():
+        raise ValueError(f"no MapStore behaviors for program {args.program!r} at {store.maps_root}")
     return ControlStore(store)
 
 
@@ -381,6 +467,8 @@ def parser() -> argparse.ArgumentParser:
     record.add_argument("--status", choices=STATUSES)
     record.add_argument("--summary", help="One-line card summary; generated when omitted")
     record.add_argument("--reason", help="Required when changing a field that already has a value")
+    record.add_argument("--adopt", action="store_true",
+                        help="Turn an existing application behavior with this name into a control card")
     record.add_argument("--model-id", default=None)
 
     observe = subs.add_parser("observe", help="Append one input -> outcome row to a control's matrix")
@@ -392,7 +480,7 @@ def parser() -> argparse.ArgumentParser:
     observe.add_argument("--context", default="", help="Position or parameter, e.g. 'callback param'")
     observe.add_argument("--attempt", default="", help="Attempt ID holding the exact request")
     observe.add_argument("--note", default="")
-    observe.add_argument("--supersedes", default="", help="Row ID this row corrects; the old row is hidden")
+    observe.add_argument("--supersedes", default="", help="Matrix row ID this row corrects; the old row is hidden")
 
     family = subs.add_parser("family", help="Log a bypass family as open or walked")
     common(family); author(family)
@@ -418,8 +506,8 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
-    controls = _store(args)
     try:
+        controls = _store(args, write=args.command in ("record", "observe", "family"))
         if args.command == "record":
             fields = {"layer": args.layer, "origin": args.origin, "library": _one_line(args.library, "--library"),
                       "visibility": args.visibility, "code_ref": _one_line(args.code_ref, "--code-ref"),
@@ -429,7 +517,8 @@ def main(argv: list[str] | None = None) -> int:
             path = controls.record(name=args.name, observation_paths=args.observation, anchors=args.anchor,
                                    fields=fields, mechanisms=args.mechanism,
                                    summary=_one_line(args.summary, "--summary"), reason=args.reason,
-                                   agent=args.agent, run_id=args.run_id, model_id=args.model_id)
+                                   agent=args.agent, run_id=args.run_id, model_id=args.model_id,
+                                   adopt=args.adopt)
             print(path.relative_to(controls.store.maps_root).as_posix())
         elif args.command == "observe":
             row = controls.observe(args.id, input_text=args.input, outcome=args.outcome, output=args.output,

@@ -7,12 +7,12 @@
 - **Intended integration target:** `beta`
 - **Last updated:** 2026-12-10
 - **Owning feature branch/ref:** `feat/control-records`
-- **Latest immutable recovery checkpoint:** none yet
-- **Feature implementation commit(s):** none yet
+- **Latest immutable recovery checkpoint:** `cd72cc30`
+- **Feature implementation commit(s):** `cd72cc30` (initial), review fixes in the next commit
 - **Inspiration / canonical references:** Ryushe asked for a way to go back and
   attack blockers (filters, sanitizers, WAF rules) instead of losing them in prose,
   built on the existing stores so one item is not kept in many places. Companion
-  policy commit on AI Policies `beta/grant-policies`: `e703937`.
+  policy commits on AI Policies `beta/grant-policies`: `e703937`, `fb083b1`.
 
 ## Intent
 
@@ -76,14 +76,28 @@ owners and formats.
   `agents/test_map_store.py`): same 21 pre-existing failures, plus
   `test_nebula_disconnect_lock` once under load; it passes 3/3 alone on both
   this branch and clean beta (timing flake, untouched area).
-- Independent review: pending.
+- Independent review (fresh subagent, complete diff): 6 important, 6 nits. All
+  addressed in the review-fix commit: evidence is validated before any write
+  and a failed publish rolls back its rows; control/behavior slug collisions are
+  refused both ways, with `record --adopt` to convert a behavior; the control
+  definition lives once in map-store (authorization excluded, `authorization`
+  layer removed) and the policies defer to it; open families are scoped as
+  MapStore's public untested boundary with reasoning left in Hypothesis Ledger;
+  observation-vs-card overlap reconciled in map-store; statuses documented,
+  `not-bypassed` ranks after `open`; torn row lines skipped; reads never init a
+  program; unknown IDs leave no lock dir; one-line text fields, backslash
+  escaping, note column; supersede limited to matrix rows. 9 regression tests
+  added (20 total). Reviewer re-check of the fixes: pending.
 - End-to-end: real CLI against the Pinterest MapStore seeded 7 control cards
   (www script-src intersection, widgets JSONP callback validator, markdown-to-jsx
   URL sanitizer, pidgets text encoder, profile location write sanitizer, www
   request-state cookie scrubber, carousel link scheme validator) from existing
   observations; `queue`, `show` and `map_store.py behavior query --kind control`
-  all read them back. Seed script and pre-seed index backup are in the session
-  scratchpad, not the repository.
+  all read them back. After the fixes every card was re-published through the
+  new code, and the CSP card's X-Requested-With family now points at the
+  existing `pws-document-csp-emitter` behavior instead of restating it. Seed
+  script and pre-seed index backup are in the session scratchpad, not the
+  repository.
 - Merge/ancestry evidence: pending.
 
 ## Blockers and deferred work
@@ -102,4 +116,4 @@ owners and formats.
 - **Owning feature branch/ref:** `feat/control-records`
 - **Latest immutable recovery checkpoint:** none yet
 - **Feature implementation commit(s):** none yet
-- **Exact resume point:** independent review, then Pinterest seeding, then merge.
+- **Exact resume point:** reviewer re-check of the fix commit, then merge into `beta` (see blocker).

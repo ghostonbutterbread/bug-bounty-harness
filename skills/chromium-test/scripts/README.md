@@ -537,6 +537,11 @@ Do not use this command to bypass a refusal with a different account/slot.
   legacy lifecycle), `--recover-profile` and repeatable `--load-extension DIR`
   (both below). Headless task mode does not require a PID; headed task
   mode does, because native input is untracked.
+- **Unavailable reasons:** `account-unavailable` carries a `reason` and a
+  matching `next`: `lifecycle-not-eligible` (inventory lifecycle is not
+  `active`; a new account signs up in a `--task-owned` or anon browser first,
+  then is recorded with `--lifecycle active --browser-lease-enabled yes`),
+  `browser-lease-disabled`, or `last-release-<health>` (repair below).
 - **Profile recovery:** a non-healthy last release makes ordinary requests
   return `account-unavailable` (its `next` names this path). Retry the same
   request with `--recover-profile` to launch that exact profile for repair. If

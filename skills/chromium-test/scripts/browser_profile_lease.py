@@ -727,6 +727,31 @@ def adoptable_recovery_lease(existing: sqlite3.Row, args: argparse.Namespace) ->
                 and existing["cdp_url"] is None and existing["service_unit"] is None)
 
 
+SIGNUP_NEXT = (
+    "run signup in a run-scoped browser (browser_provisioner.py request --task-owned, or an "
+    "anon slot), then record the account with account_inventory.py add-account --lifecycle "
+    "active --browser-lease-enabled yes and export its auth seed before requesting this profile"
+)
+
+
+def ineligibility(account: dict[str, Any], release: sqlite3.Row | None) -> tuple[str, str] | None:
+    """The actual gate keeping this account's profile from being leased, if any."""
+    lifecycle = str(account.get("lifecycle", "unknown")).lower()
+    disabled = account.get("browser_lease_enabled") is not True
+    # An explicit opt-out is deliberate: report it before the lifecycle gate.
+    if lifecycle not in {"active", "live"} and account.get("browser_lease_enabled") is not False:
+        return "lifecycle-not-eligible", (
+            f"account lifecycle is {lifecycle!r}, but leasing needs active; a new account: {SIGNUP_NEXT}; "
+            "an existing account: set --lifecycle active with account_inventory.py add-account")
+    if disabled:
+        return "browser-lease-disabled", (
+            "the inventory does not enable browser leasing for this account; set "
+            "--browser-lease-enabled yes with account_inventory.py add-account if it is intended")
+    if release is not None and release["profile_health"] != "healthy":
+        return f"last-release-{release['profile_health'] or 'unknown'}", RECOVERY_NEXT
+    return None
+
+
 def profile_available(account: dict[str, Any], release: sqlite3.Row | None) -> bool:
     """A released profile needs an explicit healthy disposition before reuse."""
     return account_lease_eligible(account) and (release is None or release["profile_health"] == "healthy")
@@ -864,15 +889,17 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
         if account is not None:
             account_status, lease, last_release = lease_availability(conn, args.program, account, timestamp, requested_domain)
             if account_status == "unavailable":
+                reason, next_step = ineligibility(account, last_release) or ("unavailable", RECOVERY_NEXT)
                 return {
                     "status": "account-unavailable",
+                    "reason": reason,
                     "program": slug(args.program),
                     "account": account_summary(account, inventory),
                     "lease": safe_lease(lease),
                     "last_release": safe_lease(last_release),
                     "browser_probe": None,
                     "available_alternatives": alternatives(conn, args.program, inventory, timestamp, requested_domain),
-                    "next": "a current explicit health clearance is required before this profile may be leased",
+                    "next": next_step,
                 }
             browser_probe = None
             if lease is not None:
@@ -1056,12 +1083,14 @@ def cmd_acquire(args: argparse.Namespace) -> dict[str, Any]:
     if not account_lease_eligible(account):
         with connect(state_db(args)) as conn:
             init_db(conn)
+            reason, next_step = ineligibility(account, None)
             return {
                 "status": "account-unavailable",
+                "reason": reason,
                 "program": slug(args.program),
                 "account": account_summary(account, inventory),
                 "available_alternatives": alternatives(conn, args.program, inventory, timestamp, auth_domain),
-                "next": "choose an explicitly eligible account; do not override inventory availability",
+                "next": next_step + "; never substitute another account or override inventory availability",
             }
     alias = str(account["alias"])
     with connect(state_db(args)) as conn:
@@ -1080,6 +1109,7 @@ def cmd_acquire(args: argparse.Namespace) -> dict[str, Any]:
             conn.commit()
             return {
                 "status": "account-unavailable",
+                "reason": (ineligibility(account, release) or ("unavailable", ""))[0],
                 "program": slug(args.program),
                 "account": account_summary(account, inventory),
                 "last_release": safe_lease(release),

@@ -652,3 +652,35 @@ def test_recorded_shared_profile_is_never_relocated_or_leased(monkeypatch, tmp_p
     assert result['status'] == 'profile-unavailable'
     with module.connect(state / 'browser_profile_leases.sqlite') as conn:
         assert conn.execute('SELECT profile_dir FROM browser_profile_leases').fetchone()[0] == recorded
+
+
+def test_unavailable_account_reports_the_gate_that_actually_blocks_it(monkeypatch, tmp_path):
+    module = load_module()
+    shared = tmp_path / "shared"
+    state = tmp_path / "state"
+    write_inventory(shared)
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(shared))
+    inventory_path = shared / "demo" / "credentials" / "account_inventory.json"
+    inventory = json.loads(inventory_path.read_text())
+    inventory["accounts"].append({"alias": "teal-new", "pwnfox_color": "teal", "lifecycle": "unknown",
+                                  "browser_lease_enabled": True})
+    inventory_path.write_text(json.dumps(inventory))
+
+    new_status = module.cmd_status(args(module, state, "status", account="teal"))
+    new_acquire = module.cmd_acquire(
+        args(module, state, "acquire", account="teal", agent_id="agent-a", run_id="run-a", purpose="signup"))
+    disabled = module.cmd_acquire(
+        args(module, state, "acquire", account="gray", agent_id="agent-a", run_id="run-a", purpose="role-check"))
+    lease = module.cmd_acquire(
+        args(module, state, "acquire", account="pink", agent_id="agent-a", run_id="run-a", purpose="idor"))
+    module.cmd_release(args(module, state, "release", lease_id=lease["lease"]["lease_id"], agent_id="agent-a",
+                            disposition="completed", profile_health="needs-cleanup"))
+    unhealthy = module.cmd_status(args(module, state, "status", account="pink"))
+
+    for result in (new_status, new_acquire):
+        assert result["status"] == "account-unavailable"
+        assert result["reason"] == "lifecycle-not-eligible"
+        assert "--task-owned" in result["next"] and "health clearance" not in result["next"]
+    assert disabled["reason"] == "browser-lease-disabled"
+    assert unhealthy["reason"] == "last-release-needs-cleanup"
+    assert "--recover-profile" in unhealthy["next"]

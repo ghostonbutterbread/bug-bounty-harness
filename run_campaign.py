@@ -343,10 +343,11 @@ def _report_fuzz_failure(campaign_id, state, exc):
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
             path = directory / f"fuzz_error_{stamp}.log"
             descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            # backslashreplace: exception text can hold lone surrogates.
+            with os.fdopen(descriptor, "w", encoding="utf-8", errors="backslashreplace") as handle:
                 handle.write("".join(traceback.format_exception(exc)))
             where = str(path)
-        except OSError as log_error:
+        except Exception as log_error:  # never let the log write re-raise the withheld text
             where = f"not recorded ({type(log_error).__name__})"
     print(f"   ❌ Fuzz failed with {type(exc).__name__}. Its message is withheld because it "
           f"may contain request data; owner-only traceback: {where}")

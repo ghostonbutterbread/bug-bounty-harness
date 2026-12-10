@@ -83,3 +83,26 @@ def test_fuzz_failure_keeps_operator_messages(monkeypatch, tmp_path, capsys):
     out = capsys.readouterr().out
     assert "has no allow entries" in out
     assert not list(tmp_path.glob("demo/fuzz_error_*.log"))
+
+
+def test_fuzz_failure_log_survives_unencodable_text(monkeypatch, tmp_path, capsys):
+    marker = "SYNTHETIC-MARKER-surrogate \udcff"
+    assert _run_fuzz_with(monkeypatch, tmp_path, RuntimeError(marker)) == 1
+
+    out = capsys.readouterr().out
+    assert "SYNTHETIC-MARKER" not in out and "RuntimeError" in out
+    logs = list((tmp_path / "demo").glob("fuzz_error_*.log"))
+    assert len(logs) == 1 and "SYNTHETIC-MARKER-surrogate \\udcff" in logs[0].read_text()
+
+
+def test_fuzz_failure_falls_back_to_type_only_when_the_log_write_fails(monkeypatch, tmp_path, capsys):
+    import run_campaign
+
+    def broken_format(exc):
+        raise ValueError("synthetic formatter failure")
+
+    monkeypatch.setattr(run_campaign.traceback, "format_exception", broken_format)
+    assert _run_fuzz_with(monkeypatch, tmp_path, RuntimeError("SYNTHETIC-MARKER-x")) == 1
+    out = capsys.readouterr().out
+    assert "SYNTHETIC-MARKER" not in out
+    assert "RuntimeError" in out and "not recorded (ValueError)" in out

@@ -67,6 +67,20 @@ function paneIdentity() {
     control_mode: launchReceipt.control_mode || 'legacy' };
 }
 
+// Chromium rewrites its process title on Linux, so a live root can expose its
+// whole command line as one space-joined /proc cmdline field. Match whole
+// space-delimited arguments there; keep exact element matching otherwise.
+function commandLine(raw) {
+  const fields = raw.split('\0');
+  while (fields.length && fields[fields.length - 1] === '') fields.pop();
+  const joined = fields.length === 1 ? ` ${fields[0]} ` : null;
+  return {
+    has: (arg) => (joined === null ? fields.includes(arg) : joined.includes(` ${arg} `)),
+    hasPrefix: (prefix) => (joined === null
+      ? fields.some((arg) => arg.startsWith(prefix)) : joined.includes(` ${prefix}`)),
+  };
+}
+
 function validateLiveBrowser(receipt) {
   if (!Number.isInteger(receipt.pid) || receipt.pid <= 1) {
     throw new Error('BROWSER_LAUNCH_RECEIPT must record a live browser pid');
@@ -87,7 +101,7 @@ function validateLiveBrowser(receipt) {
     if (procStat.uid !== process.getuid()) {
       throw new Error('browser pid is not owned by the handoff user');
     }
-    proc = fs.readFileSync(`/proc/${receipt.pid}/cmdline`, 'utf8').split('\0');
+    proc = commandLine(fs.readFileSync(`/proc/${receipt.pid}/cmdline`, 'utf8'));
   } catch (error) {
     throw new Error(`could not verify live browser pid: ${error.message}`);
   }
@@ -96,9 +110,9 @@ function validateLiveBrowser(receipt) {
     if (!sameIdentity(receipt.process_identity, liveIdentity(receipt.pid))) {
       throw new Error('receipt process_identity does not match live PID/start/boot/node');
     }
-    if (!proc.includes('--remote-debugging-pipe') ||
-        proc.some((arg) => arg.startsWith('--remote-debugging-port=')) ||
-        !proc.includes(`--user-data-dir=${receipt.profile_dir}`)) {
+    if (!proc.has('--remote-debugging-pipe') ||
+        proc.hasPrefix('--remote-debugging-port=') ||
+        !proc.has(`--user-data-dir=${receipt.profile_dir}`)) {
       throw new Error('live pipe browser does not match receipt profile/control mode');
     }
     if (!/^\/[A-Za-z0-9_-]{43}$/.test(cdp.pathname)) {
@@ -115,9 +129,9 @@ function validateLiveBrowser(receipt) {
     if (!socket.isSocket() || socket.uid !== process.getuid() || (socket.mode & 0o077)) {
       throw new Error('control_socket must be a private owned Unix socket');
     }
-  } else if (!proc.includes(`--remote-debugging-port=${cdp.port}`) ||
-      !proc.includes('--remote-debugging-address=127.0.0.1') ||
-      !proc.includes(`--user-data-dir=${receipt.profile_dir}`)) {
+  } else if (!proc.has(`--remote-debugging-port=${cdp.port}`) ||
+      !proc.has('--remote-debugging-address=127.0.0.1') ||
+      !proc.has(`--user-data-dir=${receipt.profile_dir}`)) {
     throw new Error('live browser pid does not match the receipt CDP endpoint and profile');
   }
 }

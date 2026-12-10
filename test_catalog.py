@@ -15,8 +15,11 @@ BAC_CHECKS_MISSING = (
     "The BAC test catalog module bac_checks.py is not installed. It came from the "
     "bounty-tools repository, which no longer ships it, and BBH does not vendor it. "
     "Only `run_campaign.py run --agent initializer` needs it; init, status, report, "
-    "list and `run --agent fuzz` work without it. To use the initializer, put a "
-    "bac_checks.py that defines P0_TESTS, P1_TESTS and P2_TESTS on PYTHONPATH."
+    "list and `run --agent fuzz` work without it. To use the initializer, supply a "
+    "bac_checks.py that defines P0_TESTS, P1_TESTS and P2_TESTS and run the CLI with "
+    "the checkout interpreter and that module's directory on PYTHONPATH (bbh replaces "
+    "PYTHONPATH): PYTHONPATH=<checkout>:<module-dir> <checkout>/.venv/bin/python "
+    "<checkout>/run_campaign.py run --agent initializer --campaign <id>."
 )
 
 
@@ -40,21 +43,6 @@ PRIORITY_MAP = {
     "escalation": "P1",
     "info": "P2",
 }
-
-
-def _assign_priority(test: dict) -> str:
-    """Assign priority based on category from bac_checks."""
-    # P0_TESTS = auth_bypass (account takeover related)
-    # P1_TESTS = idor, escalation, auth_bypass (HTTP-level)
-    # P2_TESTS = idor, escalation, auth_bypass (config/informational)
-    # We use position in the original lists as a tiebreaker
-    if test in P0_TESTS:
-        return "P0"
-    elif test in P1_TESTS:
-        return "P1"
-    elif test in P2_TESTS:
-        return "P2"
-    return "P2"
 
 
 def _make_test_id(priority: str, index: int) -> str:

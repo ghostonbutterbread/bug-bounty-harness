@@ -42,11 +42,31 @@ state; no host unit was installed; no package was installed.
 | `ec784f5c` | PC-20261002-200748-251fb8d6 (+1) | maintain reclaims expired manager leases with no live browser (proven unit/CDP/lock absence); reap reports leases_reclaimed. |
 | `8d7ee5a6` | PC-20260924-212316-2c9d39dc (+1) | Shifted history rows judged on their real fields with a terminal + profile-in-use check. |
 
+## Review round (independent review: "merge after fixes", 1 blocker)
+
+`origin/beta` (with R1b, `9aeab271`) was merged in as `8f0858de` (merge, no rebase,
+no conflicts). New commits, no amends:
+
+| Commit | Review item | Change |
+|---|---|---|
+| `5e0a8dfa` | 1 (blocker), 2a | control-url under node lock; refuses during team grant/pending or pending_transfer; canonical cdp_url must equal the record; healthy browser; recorded owner process must match the caller (agent ancestor or `--owner-pid`). One test per case. |
+| `5667f7e2` | 6 | Launcher's resolved display_backend no longer overwritten; omitted/auto display request matches any browser. |
+| `995a9926` | 7 | account-unavailable reuses R1b's `profiles.ineligibility()`; never suggests reviving inactive/suspended/disabled accounts. |
+| `63e6c5de` | 2b, 10 | audit omits run_id; survives a failed adapter-client import. |
+| `526fe1b1` | 3, 4, 5 | Reclaim write phase catches sqlite3.Error; launcher-exited needs an affirmatively inactive unit; preflight only for start/request/resume/watch. |
+| `011db4bc` | 8 | StartupDiagnostics creates its dir once and never recreates it after removal (minimal `browser_lifecycle.py` edit); failed-start dirs older than 7 days pruned. |
+| `94db8c5f` | 9 | Ad-hoc forward range 9700-9799 (outside CDP 9223-9500 and handoff 9501-9599); reaper PATH derived from BBH_ROOT. |
+
+The owner-process match (item 2a) is applied to control-url only, the one command
+that reveals a control secret; release/touch/status keep their existing gates so a
+resumed agent can still clean up.
+
 ## Touched shared files
 
 - `skills/chromium-test/scripts/chromium_test.py` (R1b area): route-table path and
   recorded `runtime_route.browser_proxy` only (`9b40f2f3`).
 - `skills/chromium-test/SKILL.md` (R1b docs area): in-place rewrites only, no net lines.
+- `skills/chromium-test/scripts/browser_lifecycle.py`: StartupDiagnostics directory creation only (`011db4bc`).
 - `skills/agent-proxy/SKILL.md`, `skills/nebula-browser-lane/SKILL.md`: one line each, in place.
 - `agents/test_browser_team_control.py`, `agents/test_proxy_store.py`,
   `agents/test_browser_provisioner.py`: assertions updated to the new contracts.
@@ -94,3 +114,4 @@ state; no host unit was installed; no package was installed.
 ## Decision record
 
 - 2026-12-10 — created; all package causes fixed on the branch.
+- 2026-12-10 — review round: merged origin/beta (R1b); 7 follow-up commits for review items 1-10.

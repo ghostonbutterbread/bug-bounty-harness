@@ -190,7 +190,7 @@ why it matters, prerequisite, and current owner. The recipient acknowledges only
 after opening that exact reference and checking relevance and access; an ACK
 names the pointer and the next discriminator, not the full evidence. A missing,
 stale, inaccessible, or mismatched reference is a blocker, not a picked-up task.
-Recon and hunter send these messages directly. If direct messaging is unavailable,
+Recon and hunter send these messages directly. If direct messaging is unavailable (under Claude Code a worker's `SendMessage` reaches only `main`, so checkpoints go to `main` and peer messages through the relay),
 Bunny relays the unchanged message; a relay is not direct communication. A send is
 not a delivery receipt. Evidence authorship stays with the producer after
 pickup; receiving facts is not an implicit surface-lease transfer. The hunter

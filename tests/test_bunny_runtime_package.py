@@ -150,3 +150,14 @@ def test_blunt_challenge_is_not_followed_by_motivational_disclaimers():
     text = _skn((ROOT / "skills/bunny-collaborative/SKILL.md").read_text())
     assert "Do not append a motivational disclaimer" in text
     assert "internal evidence rule" in text
+
+
+def test_claude_code_workers_address_main_and_relay_peers():
+    # A subagent's SendMessage resolves only "main"; a role or peer name is unreachable.
+    dispatch = _skn((ROOT / "skills/bunny/references/dispatch.md").read_text())
+    for phrase in ("Under Claude Code, address main", "resolves only main",
+                   'Checkpoints: SendMessage to "main"; peer messages go through the coordinator relay',
+                   "retries it to main"):
+        assert phrase in dispatch
+    collaborative = _skn((ROOT / "skills/bunny-collaborative/SKILL.md").read_text())
+    assert "under Claude Code a worker's SendMessage reaches only main" in collaborative

@@ -77,6 +77,14 @@ First checkpoint: list the skills you loaded.
   promptly and verify the exact evidence pointer; report a missing pointer rather than
   substituting a different observation. Say that it was relayed; do not call the
   relay direct. The recipient chooses its own investigation.
+- **Under Claude Code, address `main`.** A subagent's `SendMessage` resolves
+  only `main` (the coordinator's conversation); the coordinator's role name or
+  a sibling worker's name returns "no agent reachable", and subagents have no
+  `ListAgents`. So in a Claude Code campaign the packet says
+  `Checkpoints: SendMessage to "main"; peer messages go through the coordinator
+  relay` instead of granting direct peer messaging by name, and the coordinator
+  relays recon-hunter messages as above. A worker whose send fails retries it to
+  `main`; it never treats a failed checkpoint send as done or skipped.
 - Workers do not allocate other workers or transfer scope, ownership, or
   authority by talking to each other.
 - In explicit offhand mode, use ordinary scoped workers under `bunny-offhand`.

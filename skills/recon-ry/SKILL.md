@@ -186,7 +186,7 @@ Ingest writes:
 └── manifest.json
 ```
 
-Use ingest/indexing for manifests, counts, and small parsed artifacts. Do not copy 10GB+ raw recon trees by default when agents can read the recon-ry location directly.
+Ingest copies only small result lists into `parsed/`. It never copies `secrets.txt`, `history/` or `eyewitness/` into Shared: `manifest.json` `kept_out_of_shared` records each one's count and its recon-ry source path, so read them in place there.
 
 ## Role In The Advanced Recon Baseline
 
@@ -197,7 +197,7 @@ extra stages are justified and approved. Use the approved profile and target
 set as the durable broad collector: a wildcard baseline may use one broad run, while
 approved exact-host-only scope requires one distinct project per eligible host,
 started sequentially after the previous detached run completes. A grant
-limited to one origin or path does not authorize that active profile. Recon-Ry
+limited to one origin or path does not authorize that active profile, and any saved path exclusion makes the wrapper refuse the whole run (vimeo, epicgames and zooplus after a `/pullscope` re-pull; fail-closed by design). Recon-Ry
 already owns GAU/Wayback/archive URL collection and its own aggregate promotion
 path; do not start overlapping GAU, Wayback, or archive-URL jobs against the same
 scope merely because those tools are available.

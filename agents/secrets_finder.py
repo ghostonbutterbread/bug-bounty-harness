@@ -37,18 +37,25 @@ if str(REPO_ROOT) not in sys.path:
 
 try:
     if __package__:
-        from .scope_validator import ScopeValidator
+        from .scope_validator import OutOfScopeError, ScopeFileReadError, ScopeValidator
     else:
-        from scope_validator import ScopeValidator
+        from scope_validator import OutOfScopeError, ScopeFileReadError, ScopeValidator
 except ImportError as exc:
     ScopeValidator = None
+
+    class OutOfScopeError(Exception):  # type: ignore[no-redef]
+        """Placeholder; network paths raise RuntimeError before using it."""
+
+    class ScopeFileReadError(OSError):  # type: ignore[no-redef]
+        """Placeholder; never raised without the validator."""
     _scope_import_error = exc
 else:
     _scope_import_error = None
 try:
-    from rate_limiter import RateLimiter
+    from rate_limiter import RateLimiter, create_api_limiter
 except ImportError:
     RateLimiter = None
+    create_api_limiter = None
 
 try:
     from harness_core import CampaignState
@@ -81,6 +88,10 @@ except ImportError:  # pragma: no cover - optional integration
 
 SCRIPT_BLOCK_RE = re.compile(r"<script\b[^>]*>(?P<body>.*?)</script>", re.IGNORECASE | re.DOTALL)
 URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
+
+
+class SavedScopeRefused(ValueError):
+    """A network mode was asked to run without a usable saved scope."""
 
 
 @dataclass(slots=True)
@@ -228,19 +239,48 @@ class SecretsFinder:
         else:
             self.scope = None
 
-        # Setup rate limiter
-        self.limiter = RateLimiter(requests_per_second=5) if RateLimiter else None
+        # The only paced traffic is Wayback/CDX, so use its provider budget.
+        self.limiter = create_api_limiter("web.archive.org") if RateLimiter and create_api_limiter else None
 
     def _require_scope_validator(self) -> None:
         if ScopeValidator is None:
             raise RuntimeError("Scope validator unavailable; provision dependencies from requirements.txt and retry") from _scope_import_error
 
     def is_in_scope(self, url: str) -> bool:
-        """Check if URL is in scope. Skip if no scope loaded."""
+        """Check URL against the program's saved scope; no scope means refuse."""
         self._require_scope_validator()
         if not self.scope:
-            return True
+            return False
         return self.scope.is_in_scope(url)
+
+    def _require_saved_scope(self, operation: str) -> Any:
+        """Return the loaded saved scope or refuse network work (fail closed)."""
+        self._require_scope_validator()
+        if not self.scope:
+            raise SavedScopeRefused(
+                f"{operation} sends network traffic and requires a saved-scope program; "
+                "pass --program <program> with a pulled scope"
+            )
+        # is_empty() re-raises a caught scope-file read failure.
+        if self.scope.is_empty():
+            raise SavedScopeRefused(
+                f"saved scope for program {self.program!r} has no allow entries; "
+                f"pull the program's scope before running {operation}"
+            )
+        return self.scope
+
+    def _require_wayback_domain_in_scope(self, domain: str) -> Any:
+        """Refuse a Wayback domain the saved scope excludes or does not cover."""
+        scope = self._require_saved_scope("Wayback scan")
+        if scope.is_out_of_scope(domain) or not (
+            scope.is_in_scope(domain) or scope.is_wildcard_scope(domain)
+        ):
+            raise OutOfScopeError(
+                f"[scope] Wayback domain {domain!r} is not in saved scope for program "
+                f"{self.program!r}; refusing the archive lookup. In-scope entries: "
+                f"{scope.scope_summary()}"
+            )
+        return scope
 
     @staticmethod
     def _normalize_pattern_filter(pattern_filter: str | Iterable[str] | None) -> set[str]:
@@ -1084,7 +1124,7 @@ class SecretsFinder:
         return [finding.to_dict() for finding in findings]
 
     def _wayback_cdx_records(self, domain: str, limit: int) -> list[dict[str, str]]:
-        self._require_scope_validator()
+        self._require_wayback_domain_in_scope(domain)
         encoded = urllib.parse.quote(f"*.{domain}/*.js", safe="*./:")
         cdx_url = (
             "https://web.archive.org/cdx/search/cdx"
@@ -1129,6 +1169,7 @@ class SecretsFinder:
         domain = domain.strip().lower()
         if not domain:
             raise ValueError("domain is required for scan_wayback")
+        scope = self._require_wayback_domain_in_scope(domain)
 
         findings: list[FindingRecord] = []
         try:
@@ -1137,8 +1178,13 @@ class SecretsFinder:
             self.logger.warning(f"Wayback lookup failed for {domain}: {exc}")
             return []
 
+        skipped_out_of_scope = 0
         for record in records:
             original = record.get("original", "")
+            # The CDX wildcard also returns excluded or unscoped hosts and paths.
+            if not scope.is_in_scope(original):
+                skipped_out_of_scope += 1
+                continue
             timestamp = record.get("timestamp", "")
             archived_url = f"https://web.archive.org/web/{timestamp}id_/{original}"
             self._register_source(archived_url)
@@ -1182,6 +1228,10 @@ class SecretsFinder:
             if self.wayback_delay:
                 time.sleep(self.wayback_delay)
 
+        if skipped_out_of_scope:
+            self.logger.info(
+                f"Wayback: skipped {skipped_out_of_scope} archived URL(s) outside saved scope for {domain}"
+            )
         for finding in findings:
             self._add_finding(finding)
         return [finding.to_dict() for finding in findings]
@@ -1193,11 +1243,15 @@ class SecretsFinder:
         It uses entropy analysis + pattern matching for high-accuracy results.
         
         scan_type: 'filesystem' (local dir) or 'git' (remote repo URL)
+        A git scan of anything but a local repository clones over the network,
+        so its URL must be allowed by the saved scope (OutOfScopeError otherwise).
         """
         self._require_scope_validator()
         import subprocess
 
         path = str(path)
+        if scan_type != "filesystem" and not (path.startswith("file://") or Path(path).expanduser().exists()):
+            self._require_saved_scope("trufflehog git scan").validate_or_fail(path)
         binary = "/home/ryushe/go/bin/trufflehog"
 
         if not Path(binary).exists():
@@ -1331,8 +1385,9 @@ class SecretsFinder:
         exposed credentials, API keys, and config leaks at scale.
         
         Requires nuclei binary and nuclei-templates (or ~300 cred templates).
+        Refuses (OutOfScopeError) unless the saved scope allows ``target``.
         """
-        self._require_scope_validator()
+        self._require_saved_scope("nuclei credential scan").validate_or_fail(target)
         import subprocess
 
         nuclei = next(
@@ -1795,22 +1850,26 @@ def main(argv: list[str] | None = None) -> int:
     if not any([args.js_dir, args.urls_file, args.wayback]):
         parser.error("At least one input source is required: --js-dir, --urls-file, or --wayback")
 
-    finder = SecretsFinder(
-        program=args.program,
-        campaign_id=args.campaign_id,
-        max_workers=args.threads,
-        pattern_filter=args.pattern or None,
-        wayback_delay=args.wayback_delay,
-    )
-    results = finder.run(
-        js_dir=args.js_dir,
-        urls_file=args.urls_file,
-        wayback=args.wayback,
-        source=args.source,
-        extensions=args.extensions,
-        output_dir=args.output_dir,
-        wayback_limit=args.wayback_limit,
-    )
+    try:
+        finder = SecretsFinder(
+            program=args.program,
+            campaign_id=args.campaign_id,
+            max_workers=args.threads,
+            pattern_filter=args.pattern or None,
+            wayback_delay=args.wayback_delay,
+        )
+        results = finder.run(
+            js_dir=args.js_dir,
+            urls_file=args.urls_file,
+            wayback=args.wayback,
+            source=args.source,
+            extensions=args.extensions,
+            output_dir=args.output_dir,
+            wayback_limit=args.wayback_limit,
+        )
+    except (OutOfScopeError, SavedScopeRefused, ScopeFileReadError) as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
 
     if args.json:
         print(json.dumps(results, indent=2))

@@ -727,6 +727,48 @@ def adoptable_recovery_lease(existing: sqlite3.Row, args: argparse.Namespace) ->
                 and existing["cdp_url"] is None and existing["service_unit"] is None)
 
 
+SIGNUP_NEXT = (
+    "run signup in a run-scoped browser (browser_provisioner.py request --task-owned, or an "
+    "anon slot), then record the account with account_inventory.py add-account --lifecycle "
+    "active --browser-lease-enabled yes and export its auth seed before requesting this profile"
+)
+
+
+DELIBERATE_NEXT = (
+    "this account is deliberately not leasable; do not change its inventory record or substitute "
+    "another account. Ask the account owner (Ryushe) to decide"
+)
+
+
+def ineligibility(account: dict[str, Any], release: sqlite3.Row | None) -> tuple[str, str] | None:
+    """The actual gate keeping this account's profile from being leased, if any.
+
+    Self-service steps are offered only for unset states: the add-account default
+    lifecycle `unknown` and a missing lease flag. A recorded decision (inactive,
+    suspended or deleted lifecycle, or browser_lease_enabled false) is the owner's;
+    reviving it would reopen a decommissioned account's profile and seed.
+    """
+    lifecycle = str(account.get("lifecycle", "unknown")).lower()
+    flag = account.get("browser_lease_enabled")
+    if flag is False or (isinstance(flag, str) and flag.lower() in {"no", "false"}):
+        return "browser-lease-disabled", f"browser leasing is recorded as disabled: {DELIBERATE_NEXT}"
+    if lifecycle not in {"active", "live", "unknown"}:
+        return "lifecycle-not-leasable", f"account lifecycle is {lifecycle!r}: {DELIBERATE_NEXT}"
+    if lifecycle == "unknown":
+        return "lifecycle-unknown", (
+            "account lifecycle is still the add-account default 'unknown'. A new account: "
+            f"{SIGNUP_NEXT}. An existing account you set up and verified: record --lifecycle active "
+            "with account_inventory.py add-account. Never substitute another account")
+    if flag is not True:
+        return "browser-lease-unset", (
+            "the inventory has no browser-lease decision for this account; if it is meant for "
+            "browser use, record --browser-lease-enabled yes with account_inventory.py add-account; "
+            "never substitute another account")
+    if release is not None and release["profile_health"] != "healthy":
+        return f"last-release-{release['profile_health'] or 'unknown'}", RECOVERY_NEXT
+    return None
+
+
 def profile_available(account: dict[str, Any], release: sqlite3.Row | None) -> bool:
     """A released profile needs an explicit healthy disposition before reuse."""
     return account_lease_eligible(account) and (release is None or release["profile_health"] == "healthy")
@@ -864,15 +906,17 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
         if account is not None:
             account_status, lease, last_release = lease_availability(conn, args.program, account, timestamp, requested_domain)
             if account_status == "unavailable":
+                reason, next_step = ineligibility(account, last_release) or ("unavailable", RECOVERY_NEXT)
                 return {
                     "status": "account-unavailable",
+                    "reason": reason,
                     "program": slug(args.program),
                     "account": account_summary(account, inventory),
                     "lease": safe_lease(lease),
                     "last_release": safe_lease(last_release),
                     "browser_probe": None,
                     "available_alternatives": alternatives(conn, args.program, inventory, timestamp, requested_domain),
-                    "next": "a current explicit health clearance is required before this profile may be leased",
+                    "next": next_step,
                 }
             browser_probe = None
             if lease is not None:
@@ -1056,12 +1100,14 @@ def cmd_acquire(args: argparse.Namespace) -> dict[str, Any]:
     if not account_lease_eligible(account):
         with connect(state_db(args)) as conn:
             init_db(conn)
+            reason, next_step = ineligibility(account, None)
             return {
                 "status": "account-unavailable",
+                "reason": reason,
                 "program": slug(args.program),
                 "account": account_summary(account, inventory),
                 "available_alternatives": alternatives(conn, args.program, inventory, timestamp, auth_domain),
-                "next": "choose an explicitly eligible account; do not override inventory availability",
+                "next": next_step,
             }
     alias = str(account["alias"])
     with connect(state_db(args)) as conn:
@@ -1080,6 +1126,7 @@ def cmd_acquire(args: argparse.Namespace) -> dict[str, Any]:
             conn.commit()
             return {
                 "status": "account-unavailable",
+                "reason": (ineligibility(account, release) or ("unavailable", ""))[0],
                 "program": slug(args.program),
                 "account": account_summary(account, inventory),
                 "last_release": safe_lease(release),
@@ -1404,7 +1451,7 @@ def build_parser() -> argparse.ArgumentParser:
     release.add_argument("--profile-health", required=True, choices=("healthy", "needs-refresh", "needs-cleanup", "unknown"), help="Non-secret handoff status of the persistent account profile.")
     release.set_defaults(func=cmd_release)
     acquire.add_argument("--task-owned", action="store_true")
-    acquire.add_argument("--instance-key")
+    acquire.add_argument("--instance-key", help="Isolated profile slot: 1-64 lowercase letters, digits, _ or -.")
     acquire.add_argument("--automatic-instance", action="store_true", help=argparse.SUPPRESS)
     acquire.add_argument("--selection-proof-stdin", action="store_true", help=argparse.SUPPRESS)
     acquire.add_argument("--stopped-legacy-lease-id", help=argparse.SUPPRESS)

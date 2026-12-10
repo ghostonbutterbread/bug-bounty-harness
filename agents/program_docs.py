@@ -287,7 +287,7 @@ def build_parser() -> argparse.ArgumentParser:
     body.add_argument("--body")
     body.add_argument("--body-file")
     body.add_argument("--body-stdin", action="store_true")
-    write.add_argument("--tag", action="append", required=True, help="Discovery tag; repeatable or comma-separated")
+    write.add_argument("--tag", "--tags", dest="tag", action="append", required=True, help="Discovery tag; repeatable or comma-separated (--tags is an alias, as in map_store.py)")
     write.add_argument("--alias", action="append", default=[], help="Alternative identifier agents may use; repeatable or comma-separated")
     write.add_argument("--surface", action="append", default=[], help="Relevant surface such as auth, xss, or api; repeatable or comma-separated")
     write.add_argument("--technology", action="append", default=[], help="SDK, provider, framework, or protocol identifier; repeatable or comma-separated")

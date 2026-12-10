@@ -6,8 +6,12 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -152,6 +156,223 @@ class ReconToolRunTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.code, 0)
         self.assertIn("Run a recon tool", stdout.getvalue())
+
+    def run_py(self, tool: str, run_id: str, code: str, *extra: str) -> tuple[int, dict, str]:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code_rc = self.invoke(
+                ["flourish", "--shared-base", str(self.shared_base), "--tool", tool,
+                 "--run-id", run_id, "--no-promote", *extra, "--", sys.executable, "-c", code]
+            )
+        run_dir = self.run_dir("flourish", tool, run_id)
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        return code_rc, manifest, stderr.getvalue()
+
+    def test_exit_zero_with_no_rows_is_flagged_suspect_empty(self):
+        rc, manifest, err = self.run_py("httpx", "empty-run", "import sys; sys.stderr.write('banner\\n')")
+        self.assertEqual(rc, 0)
+        self.assertEqual(manifest["output_check"]["verdict"], "suspect-empty")
+        self.assertIn("known-live control", manifest["output_check"]["reason"])
+        self.assertIn("suspect-empty", err)
+
+    def test_empty_ffuf_results_json_is_suspect_empty(self):
+        code = "from pathlib import Path; Path('out.json').write_text('{\"results\": [], \"config\": {}}')"
+        rc, manifest, _ = self.run_py("ffuf", "ffuf-empty", code)
+        self.assertEqual(rc, 0)
+        self.assertEqual(manifest["output_check"]["verdict"], "suspect-empty")
+
+    def test_rows_are_not_flagged(self):
+        rc, manifest, err = self.run_py("subfinder", "rows", "print('a.example.com')")
+        self.assertEqual(rc, 0)
+        self.assertEqual(manifest["output_check"], {"verdict": "has-output"})
+        self.assertNotIn("suspect-empty", err)
+
+    def test_first_output_watchdog_stops_silent_run(self):
+        self.patch_watchdog_timing()
+        code = "import sys, time; sys.stderr.write('banner only\\n'); sys.stderr.flush(); time.sleep(60)"
+        rc, manifest, err = self.run_py("httpx", "hang", code, "--first-output-timeout", "0.5")
+        self.assertEqual(rc, M.STALLED_EXIT_CODE)
+        self.assertEqual(manifest["status"], "stalled-no-output")
+        self.assertTrue(manifest["watchdog"]["stopped"])
+        self.assertLess(manifest["duration_seconds"], 20)
+        self.assertNotIn("output_check", manifest)
+        self.assertIn("stalled", err)
+
+    def test_first_output_watchdog_lets_productive_run_finish(self):
+        self.patch_watchdog_timing()
+        code = "import time; print('row', flush=True); time.sleep(1.0); print('row2')"
+        rc, manifest, _ = self.run_py("httpx", "productive", code, "--first-output-timeout", "0.5")
+        self.assertEqual(rc, 0)
+        self.assertEqual(manifest["status"], "ok")
+        self.assertNotIn("watchdog", manifest)
+        run_dir = self.run_dir("flourish", "httpx", "productive")
+        self.assertEqual((run_dir / "stdout.txt").read_text(encoding="utf-8"), "row\nrow2\n")
+
+    def test_lock_refuses_while_another_run_holds_it(self):
+        lock = M.RunLock(self.shared_base, "flourish", "app.example.com").acquire(wait=False)
+        self.addCleanup(lock.release)
+        lock.record_holder(tool="httpx", run_dir="/synthetic/run")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            rc = self.invoke(
+                ["flourish", "--shared-base", str(self.shared_base), "--tool", "ffuf", "--run-id", "blocked",
+                 "--no-promote", "--lock", "app.example.com", "--", sys.executable, "-c", "print('x')"]
+            )
+        self.assertEqual(rc, M.LOCK_BUSY_EXIT_CODE)
+        self.assertIn("/synthetic/run", stderr.getvalue())
+        self.assertFalse((self.shared_base / "flourish" / "web" / "recon" / "tools" / "ffuf").exists())
+
+    def test_lock_is_recorded_and_released(self):
+        rc, manifest, _ = self.run_py("httpx", "locked", "print('row')", "--lock", "app.example.com")
+        self.assertEqual(rc, 0)
+        lock_path = self.shared_base / "flourish" / "web" / "recon" / "tools" / ".locks" / "app.example.com.lock"
+        self.assertEqual(manifest["lock"]["path"], str(lock_path))
+        # The holder record is cleared on release, so no stale holder is reported.
+        self.assertEqual(lock_path.read_text(encoding="utf-8"), "")
+        # Released on exit: the next run takes it without waiting.
+        M.RunLock(self.shared_base, "flourish", "app.example.com").acquire(wait=False).release()
+
+    def spawn_tool_run(self, run_id: str, pid_file: Path, *extra: str, wrapper: bool = False):
+        child = (
+            "import os, sys, time; from pathlib import Path; "
+            "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(120)"
+        )
+        scanner = [sys.executable, "-c", child, str(pid_file)]
+        if wrapper:
+            # sh stays the direct child (the trailing `; true` stops it exec-ing),
+            # so the scanner is a grandchild of tool-run.
+            scanner = ["sh", "-c", '"$0" "$@"; true', *scanner]
+        proc = subprocess.Popen(
+            [sys.executable, str(PROJECT_ROOT / "scripts" / "tool_run.py"), "flourish",
+             "--shared-base", str(self.shared_base), "--tool", "scanner", "--run-id", run_id,
+             "--no-promote", *extra, "--", *scanner],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        deadline = time.monotonic() + 30
+        while not (pid_file.exists() and pid_file.read_text()):
+            self.assertIsNone(proc.poll(), "tool-run exited before starting the child")
+            self.assertLess(time.monotonic(), deadline, "child never started")
+            time.sleep(0.05)
+        child_pid = int(pid_file.read_text())
+        self.addCleanup(self.kill_quietly, child_pid)
+        return proc, child_pid
+
+    @staticmethod
+    def kill_quietly(pid: int) -> None:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    @staticmethod
+    def alive(pid: int) -> bool:
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().split(")", 1)[1].split()[0]
+        except (OSError, IndexError):
+            return False
+        return state != "Z"
+
+    def assert_gone(self, pid: int) -> None:
+        deadline = time.monotonic() + 10
+        while self.alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(self.alive(pid), f"scanner child {pid} outlived tool-run")
+
+    def test_interrupting_tool_run_leaves_no_scanner_running(self):
+        lock = ["--lock", "api.example.com"]
+        cases = [
+            ("group-term", signal.SIGTERM, True, ["--first-output-timeout", "60"], False),
+            ("group-int", signal.SIGINT, True, ["--first-output-timeout", "60"], False),
+            ("group-hup", signal.SIGHUP, True, ["--first-output-timeout", "60"], False),
+            ("pid-term-no-watchdog", signal.SIGTERM, False, [], False),
+            ("pid-term-watchdog-lock", signal.SIGTERM, False, ["--first-output-timeout", "60", *lock], False),
+            # A wrapper makes the scanner a grandchild; it must die too.
+            ("pid-term-no-watchdog-wrapper-lock", signal.SIGTERM, False, lock, True),
+            ("pid-hup-no-watchdog-wrapper", signal.SIGHUP, False, [], True),
+            ("group-int-no-watchdog-wrapper", signal.SIGINT, True, [], True),
+            ("pid-term-watchdog-wrapper", signal.SIGTERM, False, ["--first-output-timeout", "60"], True),
+        ]
+        for name, sig, to_group, extra, wrapper in cases:
+            with self.subTest(name):
+                pid_file = Path(self.tmp.name) / f"{name}.pid"
+                proc, child_pid = self.spawn_tool_run(name, pid_file, *extra, wrapper=wrapper)
+                if to_group:
+                    os.killpg(proc.pid, sig)
+                else:
+                    os.kill(proc.pid, sig)
+                proc.wait(timeout=30)
+                self.assert_gone(child_pid)
+                # The run lock is free once the scanner is gone.
+                M.RunLock(self.shared_base, "flourish", "api.example.com").acquire(wait=False).release()
+
+    def test_lock_stays_held_while_an_orphaned_scanner_runs(self):
+        pid_file = Path(self.tmp.name) / "orphan.pid"
+        proc, child_pid = self.spawn_tool_run("orphan", pid_file, "--lock", "https://API.example.com:8443/x")
+        os.kill(proc.pid, signal.SIGKILL)  # uncatchable: tool-run cannot clean up
+        proc.wait(timeout=30)
+        self.assertTrue(self.alive(child_pid))
+        lock = M.RunLock(self.shared_base, "flourish", "api.example.com")
+        with self.assertRaises(M.RunLockBusy) as raised:
+            lock.acquire(wait=False)
+        self.assertIn(f'"child_pid": {child_pid}', str(raised.exception))
+        os.kill(child_pid, signal.SIGKILL)
+        self.assert_gone(child_pid)
+        lock.acquire(wait=False).release()
+
+    def test_lock_area_is_normalized_and_stale_holder_is_not_reported(self):
+        paths = {M.RunLock(self.shared_base, "flourish", area).path
+                 for area in ("API.example.com", "api.example.com", "https://api.example.com:8443/login")}
+        self.assertEqual(len(paths), 1)
+        holder = M.RunLock(self.shared_base, "flourish", "api.example.com").acquire(wait=False)
+        self.addCleanup(holder.release)
+        holder.path.write_text(json.dumps({"pid": 2 ** 22 + 12345, "tool": "old"}) + "\n")
+        with self.assertRaises(M.RunLockBusy) as raised:
+            M.RunLock(self.shared_base, "flourish", "api.example.com").acquire(wait=False)
+        message = str(raised.exception)
+        # Dead recorded pids while the lock is held mean a descendant holds it.
+        self.assertIn(f"descendant of pid {2 ** 22 + 12345}", message)
+        self.assertIn(f"fuser {holder.path}", message)
+        self.assertNotIn("delet", message.lower())
+        self.assertNotIn("remov", message.lower())
+
+    def test_holder_names_the_run_when_only_a_grandchild_scanner_holds_the_lock(self):
+        pid_file = Path(self.tmp.name) / "grandchild.pid"
+        proc, scanner_pid = self.spawn_tool_run("grandchild", pid_file, "--lock", "api.example.com", wrapper=True)
+        lock = M.RunLock(self.shared_base, "flourish", "api.example.com")
+        record = json.loads(lock.path.read_text())
+        self.addCleanup(self.kill_quietly, record["child_pid"])
+        os.kill(proc.pid, signal.SIGKILL)  # tool-run gone, uncatchably
+        proc.wait(timeout=30)
+        os.kill(record["child_pid"], signal.SIGKILL)  # the wrapper shell gone too
+        deadline = time.monotonic() + 10
+        while self.alive(record["child_pid"]) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(self.alive(scanner_pid))
+        with self.assertRaises(M.RunLockBusy) as raised:
+            lock.acquire(wait=False)
+        message = str(raised.exception)
+        self.assertIn(f"descendant of pid {proc.pid}", message)
+        self.assertIn("fuser", message)
+        self.assertNotIn("no longer running", message)
+        os.kill(scanner_pid, signal.SIGKILL)
+        self.assert_gone(scanner_pid)
+        lock.acquire(wait=False).release()
+
+    def test_script_mode_runs_without_repo_root_on_path(self):
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        result = subprocess.run(
+            [sys.executable, str(PROJECT_ROOT / "agents" / "recon" / "tool_run.py"), "--help"],
+            cwd=Path(self.tmp.name), env=env, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--first-output-timeout", result.stdout)
+
+    def patch_watchdog_timing(self):
+        for name, value in (("WATCHDOG_POLL_SECONDS", 0.05), ("WATCHDOG_KILL_GRACE_SECONDS", 1.0)):
+            original = getattr(M, name)
+            setattr(M, name, value)
+            self.addCleanup(setattr, M, name, original)
 
     def invoke(self, argv: list[str]) -> int:
         with contextlib.redirect_stdout(io.StringIO()):

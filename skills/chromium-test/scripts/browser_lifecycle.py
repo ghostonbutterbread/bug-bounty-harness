@@ -2,6 +2,7 @@
 """Node-local process identity and serialized provisioner lifecycle primitives."""
 
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -121,7 +122,8 @@ def private_json(path, data):
 class StartupDiagnostics:
     """Opt-in bounded metadata, never exception messages or raw browser output.
 
-    One private snapshot per component, at most 32 events. stderr is drained but
+    One private snapshot per component, at most 32 events; an OSError adds its
+    errno symbol. stderr is drained but
     only the first 64 KiB is counted; no byte content is retained or persisted.
     Counting rather than regex redaction makes arbitrary secrets safe by design.
     Diagnostics are best-effort and must not change the launch result.
@@ -159,6 +161,11 @@ class StartupDiagnostics:
                      "error_category": category}
             if type(returncode) is int:
                 event["returncode"] = returncode
+            # The errno symbol (ENOSPC, EACCES, ENAMETOOLONG...) is a fixed,
+            # non-sensitive name; the phase is the operation label. Never the
+            # exception text, which can carry paths.
+            if isinstance(error, OSError) and error.errno in errno.errorcode:
+                event["errno"] = errno.errorcode[error.errno]
             self.events.append(event)
             self._save()
 

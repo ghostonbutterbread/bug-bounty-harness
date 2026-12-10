@@ -66,7 +66,7 @@ move, such as one baseline retry, one request-shape comparison, `/live-map`,
 
 ## Evidence
 
-Write notes under `$HARNESS_SHARED_BASE/{program}/ghost/error-triage/` or the owning finding lane.
+Record deliberate tests in the lane's Attempts stream (`attempt-recording-policy`), reusable behavior in `/map-store`, the handoff in `/bounty-notes`, and findings through `/ledger`; error fingerprints go through `/error-intelligence`.
 
 Record the current task goal, full URL, status, auth state, owned resource decision, loaded reference pack, classification, route/stop decision, and next safe test.
 

@@ -17,7 +17,12 @@ HANDOFF_HTTPS_PORT="${HANDOFF_HTTPS_PORT:-}"
 usage() {
   cat <<'USAGE'
 Usage: HANDOFF_PORT=<port> handoff_transport.sh start|stop
+       HANDOFF_HTTPS_PORT=<port> | HANDOFF_PATH=<path> handoff_transport.sh stop
        handoff_transport.sh status
+
+stop needs only the route identity it removes (HANDOFF_HTTPS_PORT, HANDOFF_PATH,
+or HANDOFF_PORT for the default /handoff/<port> path) and exits non-zero when
+`tailscale serve status --json` still shows that route afterwards.
 
 Environment overrides:
   HANDOFF_HOST      loopback host only (default: 127.0.0.1)
@@ -51,8 +56,12 @@ if [[ ! "$HANDOFF_PORT_MIN" =~ ^[0-9]+$ ]] || [[ ! "$HANDOFF_PORT_MAX" =~ ^[0-9]
 fi
 
 if [[ "$ACTION" == start || "$ACTION" == stop ]]; then
-  if [[ ! "$HANDOFF_PORT" =~ ^[0-9]+$ ]] ||
-     (( HANDOFF_PORT < HANDOFF_PORT_MIN || HANDOFF_PORT > HANDOFF_PORT_MAX )); then
+  # Stop removes a route by its identity (dedicated HTTPS port, or path) and
+  # never reaches the local UI, so only start range-checks the local port.
+  if [[ "$ACTION" == stop && ( -n "$HANDOFF_HTTPS_PORT" || -n "$HANDOFF_PATH" ) ]]; then
+    :
+  elif [[ ! "$HANDOFF_PORT" =~ ^[0-9]+$ ]] ||
+     { [[ "$ACTION" == start ]] && (( HANDOFF_PORT < HANDOFF_PORT_MIN || HANDOFF_PORT > HANDOFF_PORT_MAX )); }; then
     printf 'HANDOFF_PORT must be in %s-%s: %s\n' "$HANDOFF_PORT_MIN" "$HANDOFF_PORT_MAX" "$HANDOFF_PORT" >&2
     exit 64
   fi
@@ -73,6 +82,35 @@ command -v tailscale >/dev/null || {
   exit 69
 }
 
+# Exit 0 when this task's route is absent from `tailscale serve status --json`,
+# 1 when it is still published, 69 when status cannot be read.
+route_published() {
+  local status
+  if ! status="$(tailscale serve status --json)"; then
+    printf 'could not read tailscale serve status; route removal unverified\n' >&2
+    return 69
+  fi
+  STATUS_JSON="$status" python3 - "$HANDOFF_HTTPS_PORT" "$HANDOFF_PATH" <<'PY'
+import json, os, sys
+port, path = sys.argv[1], sys.argv[2]
+try:
+    text = os.environ["STATUS_JSON"].strip()
+    config = json.loads(text) if text else {}
+    web = config.get("Web") or {}
+    if port:
+        live = port in (config.get("TCP") or {}) or any(key.rsplit(":", 1)[-1] == port for key in web)
+    else:
+        live = any(key.rsplit(":", 1)[-1] == "443" and path in ((site or {}).get("Handlers") or {})
+                   for key, site in web.items())
+except (ValueError, AttributeError):
+    print("could not parse tailscale serve status; route removal unverified", file=sys.stderr)
+    sys.exit(69)
+if live:
+    print("handoff route is still published after serve off", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
 case "$ACTION" in
   start)
     # Refuse to publish a dead or misbound handoff server. KasmVNC correctly
@@ -91,13 +129,15 @@ case "$ACTION" in
     tailscale serve status
     ;;
   stop)
-    # A missing route is already the desired state.
+    # A missing route is already the desired state, so an `off` error alone is
+    # not a failure; a route that is still published afterwards is.
     if [[ -n "$HANDOFF_HTTPS_PORT" ]]; then
       tailscale serve --https="$HANDOFF_HTTPS_PORT" off 2>/dev/null || true
     else
       tailscale serve --https=443 --set-path="$HANDOFF_PATH" off 2>/dev/null || true
     fi
     tailscale serve status
+    route_published || exit $?
     ;;
   status)
     tailscale serve status

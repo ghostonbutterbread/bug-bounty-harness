@@ -255,6 +255,32 @@ class CoverageStoreTests(unittest.TestCase):
             coverage["src/a.js"]["notes"], "Bridge reviewed; no unsafe HTML sink"
         )
 
+    def test_legacy_live_rows_file_is_moved_aside_not_read_as_empty(self) -> None:
+        """A hand-seeded {rows} coverage.json is preserved, never merged or silently emptied."""
+        self._write_shared_brain(files={"src/a.js": _brain_file("sha-a")})
+        coverage_path = self._coverage_path()
+        coverage_path.parent.mkdir(parents=True, exist_ok=True)
+        original = json.dumps({"version": 1, "vuln_class": "xss", "status_legend": "legacy",
+                               "rows": [{"id": "search", "status": "exhausted"}]}).encode()
+        coverage_path.write_bytes(original)
+
+        with self.assertLogs("agents.coverage_store", level="WARNING") as logs:
+            store = CoverageStore(self.program, self.target_dir)
+        preserved = coverage_path.parent / "coverage.legacy-rows.json"
+        self.assertEqual(preserved.read_bytes(), original)
+        self.assertIn("1 hand-seeded live-surface rows", "\n".join(logs.output))
+        payload = json.loads(coverage_path.read_text(encoding="utf-8"))
+        self.assertIn("snapshots", payload)
+        self.assertNotIn("rows", payload)
+        store.mark_examined("dom-xss", ["src/a.js"], method="agent-static")
+        self.assertEqual(set(store.get_coverage("dom-xss")), {"src/a.js"})
+
+        coverage_path.write_bytes(original)  # A second legacy file never overwrites the first.
+        with self.assertLogs("agents.coverage_store", level="WARNING"):
+            CoverageStore(self.program, self.target_dir)
+        self.assertEqual((coverage_path.parent / "coverage.legacy-rows.1.json").read_bytes(), original)
+        self.assertEqual(preserved.read_bytes(), original)
+
     def test_sha1_invalidation(self) -> None:
         self._write_shared_brain(files={"src/a.js": _brain_file("sha-old")})
         store = CoverageStore(self.program, self.target_dir)

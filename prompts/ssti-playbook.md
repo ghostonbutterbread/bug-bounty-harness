@@ -29,14 +29,14 @@ Start with a unique marker and capture baseline status, body length, rendered lo
 
 Then try safe expression probes in the exact rendered location:
 
-- `{{7*7}}`
-- `${7*7}`
-- `#{7*7}`
-- `<%= 7*7 %>`
-- `{7*7}`
-- `@(7*7)`
+- `{{1337*7331}}`
+- `${1337*7331}`
+- `#{1337*7331}`
+- `<%= 1337*7331 %>`
+- `{1337*7331}`
+- `@(1337*7331)`
 
-Expected signal: the response contains the computed result such as `49`, or the response changes in an engine-specific way.
+Expected signal: the computed result `9801547` (or a locale-grouped form such as FreeMarker's `9,801,547` / `9.801.547`) appears with the payload and is absent from the no-payload baseline, or the response changes in an engine-specific way. Do not use `7*7`: a bare `49` occurs naturally in large bodies such as minified bundles.
 
 Use syntax-error probes only when arithmetic is inconclusive and the program allows low-noise testing. Record the error family, not just that an error occurred.
 
@@ -64,10 +64,10 @@ Client-side template context:
 
 Use behavior, errors, and small expression differences:
 
-- `{{7*7}}` works in multiple engines, so it is not enough to name one.
+- `{{1337*7331}}` works in multiple engines, so it is not enough to name one.
 - `{{7*'7'}}` can help separate Jinja-style string multiplication from Twig-style numeric behavior.
-- `${7*7}` may indicate Java, Mako, Groovy, or other dollar-expression engines.
-- `<%= 7*7 %>` points toward ERB-style syntax if evaluated.
+- `${1337*7331}` may indicate Java, Mako, Groovy, or other dollar-expression engines.
+- `<%= 1337*7331 %>` points toward ERB-style syntax if evaluated.
 - Engine names, stack traces, template file extensions, and framework headers are supporting evidence.
 
 State the engine as an inference unless the application explicitly reveals it.

@@ -337,3 +337,28 @@ def test_invalid_allow_authority_does_not_grant(validator):
 def test_invalid_exclusion_refuses_wildcard_promotion(validator):
     validator.add_domain("xn--a.example.test", is_out_of_scope=True)
     assert not validator.is_wildcard_scope("example.test")
+
+
+@pytest.mark.parametrize("rule", ["example.test/*", "example.test/"])
+def test_schemeless_whole_host_rule_is_the_bare_host(tmp_path, rule):
+    scope = tmp_path / "scopes" / "syn"
+    scope.mkdir(parents=True)
+    (scope / "in-scope.txt").write_text(f"{rule}\n*.other.test\n")
+    (scope / "out-of-scope.txt").write_text("api.other.test/*\n")
+    v = ScopeValidator("syn", scopes_base=tmp_path / "scopes", include_legacy=False)
+    assert v.is_in_scope("https://example.test/any/path")
+    assert not v.is_in_scope("https://www.example.test/")  # no www widening
+    # As an exclusion it denies that host only, instead of refusing everything.
+    assert not v.is_in_scope("https://api.other.test/x")
+    assert v.is_in_scope("https://app.other.test/")
+
+
+@pytest.mark.parametrize("rule", ["10.0.0.0/*", "2001:db8::/*", "[2001:db8::]/*", "192.0.2.1/"])
+def test_ip_literal_whole_host_exclusion_keeps_refusing_broadly(tmp_path, rule):
+    scope = tmp_path / "scopes" / "syn"
+    scope.mkdir(parents=True)
+    (scope / "in-scope.txt").write_text("10.0.0.0/8\n2001:db8::/32\n192.0.2.0/24\n")
+    (scope / "out-of-scope.txt").write_text(f"{rule}\n")
+    v = ScopeValidator("syn", scopes_base=tmp_path / "scopes", include_legacy=False)
+    for target in ("http://10.0.0.7/", "http://[2001:db8::7]/", "http://192.0.2.9/"):
+        assert not v.is_in_scope(target), (rule, target)

@@ -52,11 +52,11 @@ blocks that run until repaired.
 Where the selected runner exposes safe early logs/output, inspect the first
 bounded work item and decide whether to continue, repair, narrow, or stop.
 Do not send an extra live control request merely to satisfy this checkpoint.
-The existing `tool-run` waits for its child to exit and writes its manifest
-and captured output afterward; it does **not** implement a mid-run progress
-gate. A detached run needs separately approved supervision and the applicable
-Hoster lifecycle policy. The receipt and signal-quality questions are in
-`prompts/bounty-tools-playbook.md`; specialist skills still own proof.
+`tool-run --first-output-timeout <s>` stops a run that writes no result row in
+time, and it flags an exit-0 run with no rows as `suspect-empty`, which is not a
+negative. Read `references/scanner-pitfalls.md` (httpx, subfinder, ffuf, wpscan,
+DNS under VPN) before a sweep. Detached runs need approved Hoster supervision.
+Receipt questions: `prompts/bounty-tools-playbook.md`; specialists own proof.
 
 ## Canonical Run Root
 
@@ -116,7 +116,7 @@ If the program is silent and the target is stable, use `15 rps` as the maximum
 live HTTP budget for the current host or app area.
 
 - hard cap: `min(program_rate_limit, 15 rps)` per host or app area
-- default scheduler: one noisy live tool at a time per host or app area
+- default scheduler: one noisy live tool at a time per host or app area; a sweep left running (tmux, or past a tool timeout) still holds it, so send no other target traffic until it ends; share pace across processes with `bbh agents/rate_limiter.py pace`
 - separate root domains or clearly independent app areas may run in parallel
   when each has its own rate budget and run root
 - passive/offline parsers can run in parallel because they do not touch the
@@ -133,9 +133,9 @@ Use a run lock before starting live target traffic:
 ~/Shared/<family>/<program>/<lane>/recon/tools/.locks/<host-or-area>.lock
 ```
 
-If a live run lock exists for the same host or app area, queue the next noisy
-tool until the active one finishes. Release stale locks only after checking the
-manifest and process state.
+`tool-run --lock <host-or-area>` holds that lock (flock) for the whole run and
+refuses with the holder's run dir (exit 75) while another run holds it, or waits
+with `--lock-wait`. The kernel frees it on exit, so no stale lock remains.
 
 Do not stop on a single noisy response. Slow down, add better scoping, or switch
 mode when appropriate. Stop and report when the run hits a repeated-block

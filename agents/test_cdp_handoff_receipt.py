@@ -82,6 +82,7 @@ import select
 import socket
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -90,8 +91,22 @@ sys.path.insert(0, str(ROOT / "skills/chromium-test/scripts"))
 from browser_lifecycle import process_identity
 
 
+def flattened_process(argv):
+    """A live process whose /proc cmdline is one space-joined field, as a
+    Chromium root shows after rewriting its process title."""
+    title = " ".join(argv)
+    proc = subprocess.Popen(["bash", "-c", 'exec -a "$0" cat', title], stdin=subprocess.PIPE)
+    cmdline = Path(f"/proc/{proc.pid}/cmdline")
+    for _ in range(200):
+        if cmdline.read_bytes().rstrip(b"\0") == title.encode():
+            return proc
+        time.sleep(0.01)
+    proc.kill()
+    raise AssertionError("flattened fixture process did not exec")
+
+
 @contextlib.contextmanager
-def fake_pipe(tmp_path, socket_dir):
+def fake_pipe(tmp_path, socket_dir, flatten=False, extra_args=(), recorded=None, live_prefix=()):
     """Run a fake pipe-fenced browser child and its control socket.
 
     The socket lives in socket_dir (see the short_socket_dir fixture) because
@@ -99,6 +114,9 @@ def fake_pipe(tmp_path, socket_dir):
     starts is inside the try, so a setup failure such as a bind error still
     stops the child.
     """
+    args = ["--remote-debugging-pipe", f"--user-data-dir={tmp_path / 'profile'}", *extra_args]
+    # The launcher records argv; Chromium's title starts with the resolved exe.
+    command = ["/usr/bin/chromium-link", "--no-first-run", *args, "about:blank"]
     path = socket_dir / "control.sock"
     identity = {}
 
@@ -119,16 +137,18 @@ def fake_pipe(tmp_path, socket_dir):
 
     proc = server = thread = None
     try:
-        proc = subprocess.Popen([
-            sys.executable, "-c", "import time; time.sleep(60)",
-            "--remote-debugging-pipe", f"--user-data-dir={tmp_path / 'profile'}",
-        ])
+        if flatten:
+            proc = flattened_process(["/opt/fixture/chrome", *live_prefix, *command[1:]])
+        else:
+            proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *args])
         receipt = trusted_fallback_receipt() | {
             "pid": proc.pid, "profile_dir": str(tmp_path / "profile"),
             "control_mode": "pipe-fenced", "process_identity": process_identity(proc.pid),
             "control_socket": str(path), "cdp_url": "http://127.0.0.1:9224/" + "a" * 43,
             "instance_id": str(uuid.uuid4()),
         }
+        if flatten:
+            receipt["command"] = command if recorded is None else recorded(command)
         receipt["pane_id"] = receipt["instance_id"]
         identity.update({"process_identity": receipt["process_identity"].copy(),
                          "cdp_url": receipt["cdp_url"], "available": True})
@@ -146,6 +166,8 @@ def fake_pipe(tmp_path, socket_dir):
         if proc is not None:
             proc.terminate()
             proc.wait(5)
+            if proc.stdin:
+                proc.stdin.close()
 
 
 def test_fake_pipe_stops_its_child_when_socket_setup_fails(tmp_path, monkeypatch):
@@ -245,6 +267,41 @@ def test_pipe_receipt_rejects_mismatch(tmp_path, short_socket_dir, playwright_st
         assert error in result.stderr
 
 
+def test_pipe_receipt_accepts_flattened_chromium_cmdline(tmp_path, short_socket_dir, playwright_stub):
+    with fake_pipe(tmp_path, short_socket_dir, flatten=True) as (receipt, _):
+        with running_handoff(handoff_env(tmp_path, receipt, playwright_stub)) as (_, ready, _url):
+            assert ready["pane_id"] == receipt["pane_id"]
+
+
+def merged_flags(command):
+    """Recorded argv whose flags hide inside one space-containing argument."""
+    return [*command[:2], " ".join(command[2:])]
+
+
+@pytest.mark.parametrize("change,extra_args,recorded,live_prefix", [
+    ("profile", (), None, ()),
+    ("profile-prefix", (), None, ()),
+    ("raw-port", ("--remote-debugging-port=9224",), None, ()),
+    ("spaced-argument", (), merged_flags, ()),
+    ("unrecorded", (), lambda command: None, ()),
+    ("other-recorded", (), lambda command: command[:-1], ()),
+    ("extra-live-flag", (), None, ("--remote-debugging-port=9224",)),
+])
+def test_pipe_receipt_flattened_cmdline_keeps_identity_checks(
+        tmp_path, short_socket_dir, playwright_stub, change, extra_args, recorded, live_prefix):
+    with fake_pipe(tmp_path, short_socket_dir, flatten=True, extra_args=extra_args, recorded=recorded,
+                   live_prefix=live_prefix) as (receipt, _):
+        if change == "profile":
+            receipt["profile_dir"] = "/tmp/wrong-profile"
+        elif change == "profile-prefix":
+            receipt["profile_dir"] = receipt["profile_dir"][:-1]
+        result = subprocess.run(["node", str(SERVER)],
+                                env=handoff_env(tmp_path, receipt, playwright_stub),
+                                capture_output=True, text=True, timeout=10)
+        assert result.returncode == 1
+        assert "profile/control mode" in result.stderr
+
+
 @pytest.mark.parametrize("change", ["url", "identity", "frozen", "public-socket", "nonloopback"])
 def test_pipe_control_rejects_wrong_adapter(tmp_path, short_socket_dir, playwright_stub, change):
     with fake_pipe(tmp_path, short_socket_dir) as (receipt, identity):
@@ -311,10 +368,12 @@ def test_private_bridge_identity_is_passive():
     from browser_control import PipeBrowser
 
     bridge = SimpleNamespace(process=SimpleNamespace(pid=os.getpid()), port=9224,
-                             token="fixture-generation", rotating=False, frozen=False)
+                             token="fixture-generation", rotating=False, frozen=False,
+                             transfer=None, quarantined=False, team_pending=False)
     result = json.loads(asyncio.run(PipeBrowser.identity(bridge, None)).text)
     assert result == {"process_identity": process_identity(os.getpid()),
-                      "cdp_url": "http://127.0.0.1:9224/fixture-generation", "available": True}
+                      "cdp_url": "http://127.0.0.1:9224/fixture-generation", "available": True,
+                      "team_pending": False, "quarantined": False}
     # No activity or browser-call methods exist on this fixture: identity must
     # be a passive process/generation observation, never a liveness heartbeat.
     bridge.token = "next-generation"

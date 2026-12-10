@@ -122,8 +122,8 @@ The command prints the canonical relative pointer, for example:
 MapStore pointer: docs/integrations/poster-sdk-export-flow.md
 ```
 
-Use that pointer in the matching concise MapStore observation. Use `--overwrite`
-only when intentionally replacing a document rather than extending it.
+Use that pointer in the matching concise MapStore observation. Never hand-edit a
+topic; to extend or correct one, follow `references/extending-a-topic.md`.
 
 ## Required Content
 

@@ -22,7 +22,7 @@ if str(_AGENT_DIR) not in sys.path:
 
 
 from bounty_core.recon import start_run, write_manifest
-from scope_validator import _extract_host
+from scope_validator import _ScopeEntry, _extract_host
 
 from .models import AssetGraphRecord, EvidenceSource, GraphEdge, make_graph_id, utc_now
 
@@ -86,8 +86,13 @@ class AssetIntelligenceGraph:
         self.records: dict[tuple[str, str], AssetGraphRecord] = {}
         self.in_scope_patterns: list[str] = []
         self.out_of_scope_patterns: list[str] = []
+        # Exclusions as ScopeValidator parses them, so a URL path deny covers
+        # every scheme, query and path continuation, and the bare host.
+        self._exclusion_rules: list[_ScopeEntry] = []
 
     def add_scope_pattern(self, value: str, *, in_scope: bool) -> None:
+        if not in_scope and (rule := clean_line(value)):
+            self._exclusion_rules.append(_ScopeEntry(rule, exclusion=True))
         normalized = normalize_scope_pattern(value)
         if not normalized:
             return
@@ -117,6 +122,11 @@ class AssetIntelligenceGraph:
             return "out-of-scope"
         if any(scope_matches(pattern, value) for pattern in self.out_of_scope_patterns):
             return "out-of-scope"
+        if infer_kind(str(value)) in {"url", "domain", "ip"}:
+            scheme, separator, rest = str(value).strip().partition("://")
+            target = f"{scheme.lower()}://{rest}" if separator else scheme  # schemes are case-insensitive
+            if any(rule.matches(target, exclusion=True) for rule in self._exclusion_rules):
+                return "out-of-scope"
         if any(scope_matches(pattern, value) for pattern in self.in_scope_patterns):
             return "in-scope"
         target = self.target.lower()

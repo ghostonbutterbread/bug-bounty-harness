@@ -26,6 +26,11 @@ mandatory. Ordinary UI use does not waive these gates. `LISTEN_HOST` is now
 explicitly restricted to `127.0.0.1` before any browser connection or listener.
 
 - Raw-port legacy receipts retain their live command-line checks.
+- A live Chromium root often shows its rewritten process title, one
+  space-joined `/proc` cmdline field. That form passes only when the title is
+  the executable followed by exactly the receipt's recorded `command[1:]`. The
+  flag checks then use the recorded elements, so an argument containing spaces
+  cannot pose as a flag. A receipt without `command` fails closed.
 - `control_mode: pipe-fenced` requires the actual pipe flag (not a raw debug
   port), matching Linux PID/start tick/boot/node identity, profile, stable UUID
   `instance_id == pane_id`, and a private owned Unix `control_socket`.
@@ -67,14 +72,19 @@ claimed by the synthetic fixtures.
 
 - **Purpose:** Publish or remove one loopback handoff UI through private
   Tailscale Serve routing.
-- **Inputs:** `start`, `status`, or `stop` plus task-owned handoff ports.
-- **Outputs:** Tailscale Serve status.
+- **Inputs:** `start`, `status`, or `stop` plus task-owned handoff ports. `start`
+  range-checks the local UI port (`HANDOFF_PORT_MIN`/`MAX`, default 9501-9599;
+  KasmVNC web ports are 8463-8499). `stop` needs only the route identity:
+  `HANDOFF_HTTPS_PORT`, `HANDOFF_PATH`, or `HANDOFF_PORT` for the default path.
+- **Outputs:** Tailscale Serve status. `stop` then reads `tailscale serve status
+  --json` and exits 1 if the route is still published (69 if the status cannot be
+  read).
 - **Mutates:** The selected private Serve route for `start` and `stop`; never
   publishes Chrome CDP or uses Funnel.
 - **Example:** `bbh skills/chromium-handoff/scripts/handoff_transport.sh --help`
-- **Verification:** `scripts/bbh skills/chromium-handoff/scripts/handoff_transport.sh --help`
+- **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest tests/test_handoff_transport_cleanup.py -q` (offline `tailscale` stub)
 - **Owner/scope:** Chromium Handoff skill.
-- **Last verified:** 2026-09-10.
+- **Last verified:** 2026-12-10.
 
 These helpers expose only the selected live handoff. They do not enumerate or
 prove the state of other browser sessions.

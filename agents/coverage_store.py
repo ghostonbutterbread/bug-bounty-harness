@@ -20,6 +20,9 @@ from agents.storage_resolver import resolve_storage
 LOGGER = logging.getLogger(__name__)
 
 COVERAGE_FILENAME = "coverage.json"
+# Hand-seeded live-surface rows ({version, rows, ...}, no snapshots) once squatted on
+# coverage.json. They are not file/snapshot reviews; they are moved here, intact.
+LEGACY_ROWS_FILENAME = "coverage.legacy-rows.json"
 COVERAGE_VERSION = 1
 VALID_STATUSES = {"done", "partial", "error", "manual-skip"}
 LEGACY_AUTO_MARK_METHODS = {"manual-hunter", "sync-reports"}
@@ -488,7 +491,24 @@ class CoverageStore:
             LOGGER.warning("Coverage payload in %s is not a JSON object; recreating", self.path)
             self._backup_corrupt_file_locked()
             return self._default_payload()
+        if "rows" in payload and "snapshots" not in payload:
+            self._move_legacy_rows_locked(payload)
+            return self._default_payload()
         return payload
+
+    def _move_legacy_rows_locked(self, payload: dict[str, Any]) -> None:
+        """Preserve an ad-hoc live-rows file instead of reading it as empty static coverage."""
+        target, number = self.coverage_dir / LEGACY_ROWS_FILENAME, 1
+        while target.exists():  # Never overwrite an earlier preserved file.
+            target, number = self.coverage_dir / f"coverage.legacy-rows.{number}.json", number + 1
+        self.path.replace(target)
+        rows = payload.get("rows")
+        LOGGER.warning(
+            "%s held %s hand-seeded live-surface rows (rows, no snapshots), not static file "
+            "coverage; moved it unchanged to %s. Reconcile those live statuses into "
+            "ledgers/surface_coverage.sqlite with agents/coverage.py; static coverage starts empty.",
+            self.path, len(rows) if isinstance(rows, list) else "unknown", target,
+        )
 
     def _save_locked(self, payload: dict[str, Any]) -> None:
         self.coverage_dir.mkdir(parents=True, exist_ok=True)

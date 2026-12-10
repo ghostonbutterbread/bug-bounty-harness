@@ -85,5 +85,16 @@ class CspBypassSkillTests(unittest.TestCase):
                 self.assertIn(guidance, skill)
 
 
+    def test_host_census_follows_redirects_to_the_final_document(self):
+        # A 307-to-200 app host was filed as NO_CSP and made "all app hosts carry a nonce" false.
+        skill = (ROOT / "skills/csp-bypass/SKILL.md").read_text(encoding="utf-8")
+        for guidance in (
+            "**Host census:** a multi-host CSP census follows same-site redirects to the final 200 document",
+            "a 3xx, static or error row is not evidence of \"no CSP\"",
+        ):
+            with self.subTest(guidance=guidance):
+                self.assertIn(guidance, skill)
+
+
 if __name__ == "__main__":
     unittest.main()

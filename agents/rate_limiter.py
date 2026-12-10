@@ -22,14 +22,27 @@ Usage:
     # Pre-configured API limiters
     limiter = create_api_limiter("crt.sh")
     limiter = create_http_limiter(program="superdrug", target="api.superdrug.com")
+
+    # Cross-process: every process passing the same shared_key shares one pace
+    limiter = RateLimiter(requests_per_second=2, shared_key="superdrug/api.superdrug.com")
+
+CLI (shell loops and multi-worker campaigns; blocks until this caller's slot):
+    bbh agents/rate_limiter.py pace --key <program>/<host> --rps 2
 """
 
+import argparse
 import asyncio
+import fcntl
+import math
+import os
 import random
+import re
+import sys
 import threading
 import time
 from contextlib import asynccontextmanager
-from typing import Optional
+from pathlib import Path
+from typing import Callable, Optional
 
 # ---------------------------------------------------------------------------
 # Token Bucket
@@ -107,6 +120,75 @@ class _TokenBucket:
 
 
 # ---------------------------------------------------------------------------
+# Cross-process pacer
+# ---------------------------------------------------------------------------
+
+PACER_DIR_ENV = "BBH_PACER_DIR"
+
+
+def pacer_dir() -> Path:
+    """Local (never synced) state directory: pacing is per egress machine."""
+    return Path(os.environ.get(PACER_DIR_ENV) or Path.home() / ".cache" / "bbh" / "pacer")
+
+
+class SharedPacer:
+    """Minimum gap between requests that share a key, across processes.
+
+    Thread buckets only pace one process, so parallel workers or a sweep left
+    running in the background each got the whole budget. Every caller of the
+    same key (for example ``<program>/<host>``) takes an flock, waits until
+    ``interval`` seconds after the last stamp, and atomically writes a new one.
+    A garbled or future stamp is treated as "just now" (a full wait), never as
+    "long ago" (no wait).
+    """
+
+    def __init__(
+        self,
+        key: str,
+        *,
+        state_dir: Path | None = None,
+        clock: Callable[[], float] = time.time,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", str(key)).strip("._-") or "default"
+        base = Path(state_dir) if state_dir else pacer_dir()
+        base.mkdir(parents=True, exist_ok=True)
+        self.key = key
+        self.lock_path = base / f"{safe}.lock"
+        self.state_path = base / f"{safe}.last"
+        self._clock = clock
+        self._sleep = sleep
+
+    def _last_stamp(self, now: float, interval: float) -> float:
+        try:
+            value = float(self.state_path.read_text(encoding="utf-8").strip())
+        except FileNotFoundError:
+            return float("-inf")
+        except (OSError, ValueError):
+            return now
+        if not math.isfinite(value) or value > now + interval:
+            return now
+        return value
+
+    def wait(self, interval: float) -> float:
+        """Block for this key's next slot; return the seconds slept."""
+        interval = max(0.0, float(interval))
+        with open(self.lock_path, "a", encoding="utf-8") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                now = self._clock()
+                delay = max(0.0, self._last_stamp(now, interval) + interval - now)
+                if delay:
+                    self._sleep(delay)
+                tmp = self.state_path.with_name(f"{self.state_path.name}.{os.getpid()}.tmp")
+                tmp.write_text(f"{self._clock():.6f}\n", encoding="utf-8")
+                os.replace(tmp, self.state_path)
+                return delay
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+# ---------------------------------------------------------------------------
 # Main RateLimiter
 # ---------------------------------------------------------------------------
 
@@ -138,8 +220,18 @@ class RateLimiter:
         limiter.wait_for_host("api.example.com")
     """
 
-    def __init__(self, requests_per_second: float = 10, burst: int = 20):
+    def __init__(
+        self,
+        requests_per_second: float = 10,
+        burst: int = 20,
+        *,
+        shared_key: str | None = None,
+        shared_state_dir: Path | None = None,
+    ):
         self._rps = requests_per_second
+        # Optional cross-process pace at the current rate (no burst) for every
+        # process that passes the same key.
+        self._pacer = SharedPacer(shared_key, state_dir=shared_state_dir) if shared_key else None
         # The ceiling the caller asked for. Adaptation may only ever go below
         # it: the headers adaptation reads come from the target, so an
         # unclamped raise would let a target -- or anything on the path -- set
@@ -174,10 +266,15 @@ class RateLimiter:
 
     # ── Blocking sync ─────────────────────────────────────────────────────
 
+    def _wait_shared(self) -> None:
+        if self._pacer is not None:
+            self._pacer.wait(1.0 / self._rps)
+
     def wait(self) -> None:
         """Blocking wait for a global token. Call before every request."""
         self._wait_cooldown()
         self._bucket.consume()
+        self._wait_shared()
 
     def wait_for_host(self, host: str) -> None:
         """
@@ -190,6 +287,7 @@ class RateLimiter:
         self._wait_cooldown()
         self._bucket.consume()
         self._host_bucket(host).consume()
+        self._wait_shared()
 
     def _wait_cooldown(self) -> None:
         """Block until any active cooldown period expires."""
@@ -217,6 +315,8 @@ class RateLimiter:
             await asyncio.sleep(remaining)
 
         await self._bucket.consume_async()
+        if self._pacer is not None:
+            await asyncio.to_thread(self._wait_shared)
         yield
 
     # ── Response adaptation ───────────────────────────────────────────────
@@ -439,8 +539,10 @@ _API_LIMITS: dict[str, dict] = {
     "api.tavily.com":      {"rps": 2.0,   "burst": 5},
     "perplexity":          {"rps": 1.0,   "burst": 3},   # varies by plan
     "api.perplexity.ai":   {"rps": 1.0,   "burst": 3},
-    "wayback":             {"rps": 5.0,   "burst": 10},
-    "web.archive.org":     {"rps": 5.0,   "burst": 10},
+    # Wayback/CDX 429s at modest parallelism and the lockout lasts 15+ minutes:
+    # one request at a time, about one every 5 s.
+    "wayback":             {"rps": 0.2,   "burst": 1},
+    "web.archive.org":     {"rps": 0.2,   "burst": 1},
     "rdap":                {"rps": 10.0,  "burst": 20},
     "rdap.org":            {"rps": 10.0,  "burst": 20},
     "hackertarget":        {"rps": 1.0,   "burst": 3},
@@ -462,7 +564,7 @@ def create_api_limiter(api_name: str) -> RateLimiter:
         censys          → 2 req/s
         virustotal      → 0.25 req/s (free tier)
         securitytrails  → 2 req/s
-        wayback         → 5 req/s
+        wayback         → 0.2 req/s (one request per 5 s, burst 1)
 
     Falls back to a conservative 2 req/s for unknown APIs.
 
@@ -488,3 +590,33 @@ def host_from_url(url: str) -> str:
     """Extract hostname from a URL string."""
     from urllib.parse import urlparse
     return urlparse(url).hostname or url
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="BBH rate limiting helpers.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    pace = sub.add_parser(
+        "pace",
+        help="Block until this caller's slot in a pace shared across processes, then exit 0.",
+    )
+    pace.add_argument("--key", required=True, help="Shared pace key, for example <program>/<host>.")
+    rate = pace.add_mutually_exclusive_group(required=True)
+    rate.add_argument("--rps", type=float, help="Aggregate requests per second for the key.")
+    rate.add_argument("--interval", type=float, help="Minimum seconds between requests for the key.")
+    pace.add_argument("--state-dir", help=f"Override the state directory (default ${PACER_DIR_ENV} or ~/.cache/bbh/pacer).")
+    args = parser.parse_args(argv)
+    if args.rps is not None and args.rps <= 0:
+        parser.error("--rps must be positive")
+    interval = args.interval if args.interval is not None else 1.0 / args.rps
+    if interval < 0:
+        parser.error("--interval must not be negative")
+    SharedPacer(args.key, state_dir=Path(args.state_dir) if args.state_dir else None).wait(interval)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

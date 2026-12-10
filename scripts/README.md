@@ -29,6 +29,7 @@ checkout-local interpreter.
 - [Account Management](../skills/account-management/scripts/README.md)
 - [Agent Audit](../skills/agent-audit/scripts/README.md)
 - [Analyze Endpoint](../skills/analyze-endpoint/scripts/README.md)
+- [Android ADB](../skills/android-adb/scripts/README.md)
 - [Bounty Tools categories](../skills/bounty-tools/scripts/README.md)
 - [BountyLens](../skills/bountylens/scripts/README.md)
 - [Chromium Handoff](../skills/chromium-handoff/scripts/README.md)
@@ -36,6 +37,8 @@ checkout-local interpreter.
 - [Nebula Browser Lane](../skills/nebula-browser-lane/scripts/README.md)
 - [Proxy Curl](../skills/proxy-curl/scripts/README.md)
 - [Stack to Program](../skills/stack-to-program/scripts/README.md)
+- [Temporary Email](../skills/temporary-email/scripts/README.md)
+- [Trust Map](../skills/trust-map/scripts/README.md)
 - [XSS](../skills/xss/scripts/README.md)
 
 ## `append_attempt.py`

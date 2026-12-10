@@ -621,3 +621,27 @@ def test_fetch_403_is_inconclusive_not_a_negative_reflection(tmp_path: Path) -> 
         server.shutdown()
         thread.join(timeout=2)
         server.server_close()
+
+
+def test_allow_host_never_overrides_saved_deny(tmp_path: Path) -> None:
+    module = load_module()
+    repo_root = Path(__file__).resolve().parents[3]
+    sys.path.insert(0, str(repo_root / "agents"))
+    from scope_validator import ScopeValidator
+
+    scope_dir = tmp_path / "scopes" / "demo"
+    scope_dir.mkdir(parents=True)
+    (scope_dir / "in-scope.txt").write_text("*.example.test\n", encoding="utf-8")
+    (scope_dir / "out-of-scope.txt").write_text(
+        "admin.example.test\nhttps://www.example.test/private/\n", encoding="utf-8"
+    )
+    validator = ScopeValidator("demo", scopes_base=tmp_path / "scopes", include_legacy=False)
+    allow = {"admin.example.test", "www.example.test", "extra.test"}
+
+    # Saved denies (host and path) win over a matching --allow-host.
+    assert not module.allowed_by_live_scope("https://admin.example.test/x", allow, validator)
+    assert not module.allowed_by_live_scope("https://www.example.test/private/x", allow, validator)
+    # --allow-host still adds a host the saved scope does not list.
+    assert module.allowed_by_live_scope("https://extra.test/x", allow, validator)
+    assert module.allowed_by_live_scope("https://www.example.test/public", allow, validator)
+    assert not module.allowed_by_live_scope("https://other.test/x", allow, validator)

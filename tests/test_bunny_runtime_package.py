@@ -150,3 +150,58 @@ def test_blunt_challenge_is_not_followed_by_motivational_disclaimers():
     text = _skn((ROOT / "skills/bunny-collaborative/SKILL.md").read_text())
     assert "Do not append a motivational disclaimer" in text
     assert "internal evidence rule" in text
+
+
+def test_claude_code_workers_address_main_and_relay_peers():
+    # A subagent's SendMessage resolves only "main"; a role or peer name is unreachable.
+    dispatch = _skn((ROOT / "skills/bunny/references/dispatch.md").read_text())
+    for phrase in ("Under Claude Code, address main", "resolves only main",
+                   'Checkpoints: SendMessage to "main"; peer messages go through the coordinator relay',
+                   "retries it to main"):
+        assert phrase in dispatch
+    collaborative = _skn((ROOT / "skills/bunny-collaborative/SKILL.md").read_text())
+    assert "under Claude Code a worker's SendMessage reaches only main" in collaborative
+
+
+def test_coordinator_checks_packet_premises_before_dispatch():
+    text = _skn((ROOT / "skills/bunny/references/dispatch.md").read_text())
+    section = text.split("## Before dispatch: check the packet's premises", 1)[1].split("## Team communication", 1)[0]
+    for phrase in (
+        "bbh agents/blockers.py --family <family> --lane <lane> check --program <program>",  # recorded edge deny was dispatched onto
+        "Known blockers: none",
+        "points at a captured request",  # auth field names were missing
+        "field names",
+        "agent-readable under email-access-policy",  # mail tests went to an unreadable inbox
+        "operator-relayed",
+        "Every pointer opened",  # reuse script named by a colliding filename
+        "Reuse: line as a repository- or lane-relative path plus a one-line purpose",
+        "never a bare filename",
+        "test -s <lane>/attempts/runs/<stream-id>/attempts.jsonl",  # mapper stream never written
+        "lists an item whose runid, or one of whose sources[].runid values, is the mapper run",
+        "skills/chromium-test/scripts/proxystore.py query",
+        "handoff is unackable",
+        "quotes the status and submission fields verbatim",  # stale finding state relayed
+        "me_ledger.py get".replace("_", ""),
+        "re-reads that record before acting",
+    ):
+        assert phrase in section, phrase
+
+
+def test_shared_fixture_settings_stay_session_scoped():
+    # A sibling's ALTER ROLE preload setting locked every lane out at connect time.
+    text = _skn((ROOT / "skills/bunny-collaborative/SKILL.md").read_text())
+    for phrase in ("Shared fixtures:", "settings at session scope only",
+                   "never ALTER ROLE/ALTER DATABASE/ALTER SYSTEM",
+                   "reaches every sibling's next connection",
+                   "coordinator fixture lease or a per-worker fixture, a revert after use"):
+        assert phrase in text, phrase
+
+
+def test_segment_end_runs_a_names_only_retained_capability_sweep():
+    collaborative = _skn((ROOT / "skills/bunny-collaborative/SKILL.md").read_text())
+    assert "(references/retained-capability-sweep.md)" in collaborative
+    sweep = _skn((ROOT / "skills/bunny-collaborative/references/retained-capability-sweep.md").read_text())
+    for phrase in ("rg -l --hidden --binary", "prints paths only", "SQLite stores and other binary files", "X-Amz-Signature=", "--key canonicalroot",
+                   "proofs/", "do not edit or delete them in bulk", "his decision",
+                   "matched, redacted, kept as proof, and left for the operator", "Never record a value"):
+        assert phrase in sweep, phrase

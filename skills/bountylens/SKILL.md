@@ -60,7 +60,7 @@ BOUNTYLENS_URL=https://bountylens.com
 
 ## Workflow
 
-1. Verify the helper can load configuration without exposing secrets:
+1. Check config and credentials (one authenticated `GET /stats`; no secrets printed):
    ```bash
    bbh skills/bountylens/scripts/bountylens_api.py --check
    ```
@@ -133,4 +133,4 @@ The process expects `BOUNTYLENS_API_KEY` and optionally `BOUNTYLENS_URL` in its 
 - A BountyLens write was not explicitly requested by Ryushe as a BountyLens-specific operation.
 - A requested write would include secrets, cookies, tokens, private customer data, or unreviewed sensitive files.
 - A requested delete or `submitted` status change was not explicitly approved by Ryushe in the current task.
-- The API returns an ownership, subscription, authentication, or rate-limit error that changes the expected workflow.
+- The API returns an ownership, subscription, authentication, or rate-limit error that changes the expected workflow. On `Unauthorized` (or `--check` exit 2): stop BountyLens use, continue with `/pullscope` as the scope source, and record a blocker asking the operator to rotate `BOUNTYLENS_API_KEY` in `~/.env` (also read by `bountylens-mcp`).

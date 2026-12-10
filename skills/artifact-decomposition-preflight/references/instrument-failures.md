@@ -56,6 +56,13 @@ recognizable text is an unresolved decode, not an input to a search.
   warning. Count what the command printed, not what you expected it to print.
 - `find` across a symlinked view needs `-L`. A glob that does not recurse
   measures one directory level.
+- `rg` skips symlinked files and directories unless given `-L` (`--follow`), so
+  a symlinked corpus silently reads zero. Plant the control inside the
+  symlinked tree to see it.
+- `rg -c` and `grep -c` count matching **lines**, not occurrences. A minified
+  bundle is one line, so every file reads 1 however many hits it holds, and a
+  census of counts flattens to a list of files. Count occurrences with
+  `rg -o PATTERN | wc -l`, or `rg --count-matches`.
 - Third-party tools carry the same filter and will not tell you: retire.js
   6.1.2 reports the identical jQuery 1.6.1 body with 7 vulnerabilities as `.js`
   and zero as `.mjs`. Build a `.js` view with symlinks and plant a control;
@@ -135,6 +142,7 @@ whole behavior family, not only the spellings you thought of first.
 | Trap | Measured | What to do |
 | --- | --- | --- |
 | `new X` versus `X(` | `new Function` 0 hits; `Function(` 103 hits across 41 files, same corpus | Search the call form as well as the construction form. Minifiers drop `new`. |
+| Aliased constructor | lodash `template` compiled through `Be(...)` where `Be=ht.Function`; invisible to both `new Function(` and `Function(` | For an evaluator census also search `.Function` property reads (`[.\]]Function\b` not followed by `(`) and constructor chains (`.constructor(`, `constructor.constructor`), or use AST tooling that resolves the alias. |
 | Quote style | `querySelector(` with a backtick in 158 files; with a double quote in 92 | Backticks are the majority form in esbuild/Vite output. Search all three quote styles, or match the paren only. |
 | Substring, too broad | bare `eval` 602 hits; `eval(` 2 hits | Anchor on the call, or classify the preceding token. |
 | Substring, false positive | `wasm-unsafe-eval` contains `unsafe-eval`; `toSVG` matched `toSVGPath` and `toSVGProperties` in an unrelated library | A match is a candidate until the surrounding token is read. That `toSVG` hit produced a fabricated caller. |

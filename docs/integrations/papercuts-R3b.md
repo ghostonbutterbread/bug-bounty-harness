@@ -80,6 +80,12 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
    path exclusions to a host deny only in the Recon-Ry host-filter files, which
    is stricter, and rework those tests. Saved scope data was not re-pulled
    (`~/Shared/scopes` is off limits); vimeo needs a `/pullscope` re-pull.
+7. `agents/scope_puller.py` `TextExtractor` (PC-20261124-045941-108a828f):
+   drops text inside `style`, `script`, `noscript`, `svg` and `template`;
+   `save_scope` warns when `program-policy.md` exceeds 100 KB. Non-claim: the
+   Intigriti rules text is still extracted from the whole page, not from a
+   policy container. That is no longer polluted by CSS/JS, and the size
+   warning catches the remaining chrome.
 
 ## Evidence and review
 

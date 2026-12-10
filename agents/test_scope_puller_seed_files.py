@@ -646,3 +646,20 @@ def test_path_scoped_exclusion_stays_a_path_deny(monkeypatch, tmp_path: Path) ->
     assert validator.is_in_scope("https://www.example.test/")
     assert not validator.is_in_scope("https://www.example.test/blog/post")
     assert not validator.is_in_scope("https://cdn.example.test/x")
+
+
+def test_html_to_text_drops_style_script_and_svg_text() -> None:
+    page = (
+        "<html><head><style>.nsm-dialog{color:red}</style>"
+        "<script>var x = 1;</script><noscript>enable js</noscript></head>"
+        "<body><svg><text>logo</text></svg><template><p>hidden</p></template>"
+        "<p>Policy</p><svg/><p>Rules apply</p></body></html>"
+    )
+    assert scope_puller.html_to_text(page).split() == ["Policy", "Rules", "apply"]
+
+
+def test_oversized_program_policy_warns(monkeypatch, tmp_path: Path, capsys) -> None:
+    monkeypatch.setattr(scope_puller.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(scope_puller, "POLICY_SIZE_WARN_BYTES", 10)
+    scope_puller.save_scope("demo", {"domains": {"example.test"}, "urls": set()}, legacy=False)
+    assert "program-policy.md for 'demo'" in capsys.readouterr().out

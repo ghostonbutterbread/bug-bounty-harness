@@ -30,22 +30,35 @@ PLATFORMS = {
 }
 
 RULE_SCHEMA_VERSION = 1
+# Real program policies are a few tens of KB; far larger means captured page chrome.
+POLICY_SIZE_WARN_BYTES = 100_000
 
 
 class TextExtractor(HTMLParser):
     """Small HTML-to-text helper for public program brief fragments."""
 
     BLOCK_TAGS = {"p", "div", "li", "br", "h1", "h2", "h3", "h4", "ol", "ul", "tr"}
+    # Their text is CSS, JS, markup or vector data, never policy prose.
+    SKIP_TAGS = {"style", "script", "noscript", "svg", "template"}
 
     def __init__(self):
         super().__init__()
         self.parts = []
+        self._skip_depth = 0
 
     def handle_starttag(self, tag, attrs):
-        if tag in self.BLOCK_TAGS:
+        if tag in self.SKIP_TAGS:
+            self._skip_depth += 1
+        elif tag in self.BLOCK_TAGS:
             self.parts.append("\n")
 
+    def handle_endtag(self, tag):
+        if tag in self.SKIP_TAGS and self._skip_depth:
+            self._skip_depth -= 1
+
     def handle_data(self, data):
+        if self._skip_depth:
+            return
         text = data.strip()
         if text:
             self.parts.append(text)
@@ -1049,6 +1062,13 @@ def save_scope(program: str, scope_data: dict, *, legacy: bool = True, release_c
     for entry in sorted(strict_out_of_scope):
         out_of_scope += f"{entry}\n"
 
+    policy_body = render_program_policy(scope_data)
+    if len(policy_body.encode("utf-8")) > POLICY_SIZE_WARN_BYTES:
+        print(
+            f"[!] program-policy.md for '{slug}' is {len(policy_body.encode('utf-8')) // 1024} KB; "
+            "a page-wide text extraction may have captured site chrome. Review its Rules Text."
+        )
+
     # Build every body and expand seeds before touching either scope tree.
     files = [
         (base / "in-scope.txt", in_scope),
@@ -1056,7 +1076,7 @@ def save_scope(program: str, scope_data: dict, *, legacy: bool = True, release_c
         (base / "out-of-scope.json", json.dumps(scope_data.get("platform_exclusions_verbatim") or scope_data.get("out_of_scope", []), indent=2, sort_keys=True) + "\n"),
         (base / "assets.json", json.dumps(scope_data.get("assets", []), indent=2, sort_keys=True) + "\n"),
         (base / "rules-of-engagement.json", json.dumps(scope_data.get("rules", {}), indent=2, sort_keys=True) + "\n"),
-        (base / "program-policy.md", render_program_policy(scope_data)),
+        (base / "program-policy.md", policy_body),
     ]
     if asset_descriptions := render_asset_descriptions(scope_data):
         files.append((base / "asset-descriptions.md", asset_descriptions))

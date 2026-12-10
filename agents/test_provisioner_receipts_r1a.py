@@ -47,3 +47,20 @@ def test_idle_seconds_help_states_range_and_default(monkeypatch, tmp_path, capsy
     assert invoke(monkeypatch, m, ["request", "--help"]) == 0
     text = " ".join(capsys.readouterr().out.split())
     assert "1-7199 (default 300)" in text and "lowercase letters" in text
+
+
+def test_launch_receipt_carries_preflight_and_sanitized_auth_outcome(monkeypatch, tmp_path):
+    m = load(monkeypatch, tmp_path)
+    info = {"cdp_url": "http://127.0.0.1:1/secret", "auth_seed": {"status": "loaded", "path": "/seed"},
+            "auth_application": {"status": "missing-cdp-page", "error": "secret"},
+            "proxy_cert_status": {"status": "trusted", "ca_sha256": "ab" * 32, "ca_cert": "/ca.pem"}}
+    receipt = m.launch_receipt(info, "/profiles/demo")
+    assert receipt == {"profile_dir": "/profiles/demo",
+                       "proxy_cert_status": {"status": "trusted", "ca_sha256": "ab" * 32},
+                       "auth_application": {"status": "missing-cdp-page"},
+                       "auth_warning": "auth-seed-resolved-but-not-applied"}
+    applied = dict(info, auth_application={"status": "applied", "cookies_applied": 3, "navigated": True,
+                                           "extra_header_names": ["x"]})
+    assert "auth_warning" not in m.launch_receipt(applied, "/p")
+    assert m.launch_receipt(applied, "/p")["auth_application"] == {"status": "applied", "cookies_applied": 3,
+                                                                    "navigated": True}

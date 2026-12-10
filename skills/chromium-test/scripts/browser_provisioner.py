@@ -2274,6 +2274,24 @@ def safe(row):
     return result
 
 
+def launch_receipt(info, profile_dir):
+    """Preflight fields an owner needs from its launch record, sanitized.
+
+    Profile path, CA trust status/fingerprint and the auth-seed outcome (status
+    and counts only); never cookies, headers, seed paths or the CDP URL.
+    """
+    applied = info.get("auth_application") or {}
+    cert = info.get("proxy_cert_status") or {}
+    seed = (info.get("auth_seed") or {}).get("status")
+    result = {"profile_dir": profile_dir,
+              "proxy_cert_status": {"status": cert.get("status"), "ca_sha256": cert.get("ca_sha256")},
+              "auth_application": {key: applied[key] for key in ("status", "cookies_applied", "navigated")
+                                   if key in applied} or {"status": "unknown"}}
+    if seed == "loaded" and applied.get("status") != "applied":
+        result["auth_warning"] = "auth-seed-resolved-but-not-applied"
+    return result
+
+
 def release_lease(c, lease_id, agent, disp="cancelled", health: str | None = "healthy", expected_run=None):
     """Release a failed start while the entry point holds the node lock.
 
@@ -4316,7 +4334,8 @@ def start(args):
         if recorded_extensions(record_info(row)) != requested_extensions(args):
             emit({"status": "locked", "reason": "extension-mismatch", **safe(row),
                   "next": "release this browser, then request again with the intended --load-extension set"}, 2)
-        emit({"status": "already-running", **safe(row), "task_proxy": proxy_metadata(proxy_row(c, args))})
+        emit({"status": "already-running", **launch_receipt(record_info(row), row["profile_dir"]), **safe(row),
+              "task_proxy": proxy_metadata(proxy_row(c, args))})
     task = None
     created = False
     if args.proxy == "mitm":
@@ -4669,6 +4688,7 @@ def start(args):
         {
             "status": "started",
             "task_proxy": proxy_metadata(task),
+            **launch_receipt(info, out["profile_dir"]),
             **safe(out),
             "profile_lifetime": "persistent",
             "owner_state": lifecycle_state(c, out),
@@ -4765,6 +4785,7 @@ def status(args):
             "activity": activity_snapshot(r),
             "owner_process_state": owner_state(metadata(c, r).get("owner")),
             "lifecycle_error": metadata(c, r).get("lifecycle_error"),
+            **launch_receipt(record_info(r), r["profile_dir"]),
         }
     )
 

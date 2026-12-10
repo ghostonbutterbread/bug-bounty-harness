@@ -536,7 +536,7 @@ external routing; use `--proxy none` for explicit direct traffic (Chromium
 receives `--no-proxy-server`). Neither mode consumes a task listener. A running
 browser cannot be hot-rerouted. No shared Caido/default proxy fallback is
 permitted for a failed task listener. Verify browser-origin HTTPS flow capture
-and the root/renderer cgroup before declaring a host runtime active.
+(`flows.mitm` is buffered: parse it after a short delay or after stop; a zero-size file right after traffic does not prove no capture) and the root/renderer cgroup before declaring a host runtime active.
 
 The launcher should trust the proxy CA inside each isolated Chromium profile.
 Do not use blanket certificate-ignore mode as the normal path.

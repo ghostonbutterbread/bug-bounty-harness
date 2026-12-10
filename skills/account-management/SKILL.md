@@ -137,7 +137,8 @@ The structured result lists primary IDOR accounts first with every mapped
 `color_availability` row (`available`, `locked`, or `unavailable`), then eligible
 normal-account fallbacks. Pick an available primary first; if none is available,
 select a listed fallback explicitly, then acquire its profile. The helper never
-auto-switches accounts. When login needs Ryushe, retain the lease as
+auto-switches accounts. Never sign a captured session out (web or mobile app) to
+get a second identity: sign-out can revoke it server-side; use another profile/emulator user. When login needs Ryushe, retain the lease as
 `awaiting-input`, start the exact profile's private `chromium-handoff`, and give
 Ryushe its Tailnet/Tailscale Serve URL plus scoped SSH-loopback fallback. Never
 expose CDP or publish a public route. On terminal completion, release the same

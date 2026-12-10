@@ -928,61 +928,85 @@ def apply_auth_seed_via_cdp(port: int | str, target_url: str | None, seed: dict[
                 seed_header_continuation(message.get("params") or {}, origins, clean_headers),
             )
 
-    ws = websocket.create_connection(target["webSocketDebuggerUrl"], timeout=5)
-    cdp = CDPConnection(ws, on_event)
-    cookie_count = 0
-    header_names: list[str] = []
+    cookies = [c for c in seed.get("cookies") or [] if isinstance(c, dict) and c.get("name")]
+    now = time.time()
+
+    def expired(cookie: dict[str, Any]) -> bool:
+        expires = cookie.get("expires")
+        return isinstance(expires, (int, float)) and 0 < expires < now
+
+    report: dict[str, Any] = {
+        "cookies_offered": len(cookies),
+        "cookies_applied": 0,
+        "cookies_expired": sum(map(expired, cookies)),
+        "extra_header_names": [],
+        "extra_header_scope": header_scope,
+        "extra_header_origin_count": len(origins),
+        "navigated": False,
+    }
+    stage = "connect"
+    ws = None
     try:
+        ws = websocket.create_connection(target["webSocketDebuggerUrl"], timeout=5)
+        cdp = CDPConnection(ws, on_event)
+        stage = "network-enable"
         cdp.call("Network.enable")
         if clean_headers and origins:
+            stage = "fetch-enable"
             # Interception lives only as long as this session, like the
             # page-wide header override it replaces, but is origin-bound.
             cdp.call(
                 "Fetch.enable",
                 {"patterns": [{"urlPattern": f"{origin}/*", "requestStage": "Request"} for origin in origins]},
             )
-            header_names = sorted(clean_headers.keys())
-        cookies = seed.get("cookies")
-        if isinstance(cookies, list):
-            for cookie in cookies:
-                if not isinstance(cookie, dict) or not cookie.get("name"):
-                    continue
-                params = {
-                    key: cookie[key]
-                    for key in (
-                        "name",
-                        "value",
-                        "url",
-                        "domain",
-                        "path",
-                        "secure",
-                        "httpOnly",
-                        "sameSite",
-                        "expires",
-                    )
-                    if key in cookie
-                }
-                if "url" not in params and "domain" not in params and target_url:
-                    params["url"] = target_url
-                response = cdp.call("Network.setCookie", params)
-                if response.get("result", {}).get("success"):
-                    cookie_count += 1
-        navigated = False
+            report["extra_header_names"] = sorted(clean_headers.keys())
+        stage = "cookies"
+        for cookie in cookies:
+            if expired(cookie):
+                continue
+            params = {
+                key: cookie[key]
+                for key in ("name", "value", "url", "domain", "path", "secure", "httpOnly", "sameSite", "expires")
+                if key in cookie
+            }
+            if "url" not in params and "domain" not in params and target_url:
+                params["url"] = target_url
+            response = cdp.call("Network.setCookie", params)
+            if response.get("result", {}).get("success"):
+                report["cookies_applied"] += 1
         if target_url:
+            stage = "navigate"
             cdp.call("Page.navigate", {"url": target_url})
-            navigated = True
-        if header_names:
+            report["navigated"] = True
+        if report["extra_header_names"]:
+            stage = "fetch-disable"
             cdp.call("Fetch.disable")
-        return {
-            "status": "applied",
-            "cookies_applied": cookie_count,
-            "extra_header_names": header_names,
-            "extra_header_scope": header_scope,
-            "extra_header_origin_count": len(origins),
-            "navigated": navigated,
-        }
+    except Exception as exc:
+        # A CDP failure after Chrome started must still yield a receipt. Record
+        # the class and stage only; messages may echo URLs or cookie values.
+        return {"status": "error", "stage": stage, "error_class": type(exc).__name__, **report}
     finally:
-        ws.close()
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
+    complete = report["cookies_applied"] == report["cookies_offered"] and not report["cookies_expired"]
+    return {"status": "applied" if complete else "partial", **report}
+
+
+def auth_application_next_step(application: dict[str, Any], planned: dict[str, Any]) -> dict[str, Any]:
+    """A seed that did not fully apply cannot leave the launch receipt saying ready."""
+    if application.get("status") in {"applied", "none", "dry-run"}:
+        return planned
+    return {
+        "status": "verify-auth",
+        "reason": f"auth-seed-{application.get('status')}",
+        "next": (
+            "check the principal in this browser with the app's own authenticated check before target work; "
+            "if it is anonymous, refresh the seed or use the account's browser-native login"
+        ),
+    }
 
 
 def parse_args() -> argparse.Namespace:
@@ -1437,6 +1461,7 @@ def main() -> int:
         result["pid"] = proc.pid
         with STARTUP.phase("auth-application"):
             result["auth_application"] = apply_auth_seed_via_cdp(result['cdp_url'], target_url, auth_seed_data)
+            result["auth_next_step"] = auth_application_next_step(result["auth_application"], auth_next_step)
 
     STARTUP.mark("record-publication")
     if args.json or args.dry_run:

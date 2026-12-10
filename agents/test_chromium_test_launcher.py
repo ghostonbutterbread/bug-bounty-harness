@@ -1435,3 +1435,49 @@ def test_auth_seed_headers_with_no_origin_are_not_applied(monkeypatch):
     assert result["extra_header_scope"] == "no-origin"
     assert result["extra_header_names"] == []
     assert not {"Fetch.enable", "Network.setExtraHTTPHeaders"} & set(page.methods())
+
+
+def test_auth_seed_cdp_timeout_returns_sanitized_error_receipt(monkeypatch):
+    module = load_launcher_module()
+
+    class TimeoutPage(FakeSeedPage):
+        def send(self, text):
+            message = json.loads(text)
+            if message["method"] == "Network.setCookie":
+                self.sent.append(message)
+                raise TimeoutError("timed out setting cookie-fixture for https://app.example.test/?t=secret")
+            super().send(text)
+
+    page = TimeoutPage()
+    fake_seed_page(monkeypatch, module, page)
+    seed = {"cookies": [{"name": "sid", "value": "cookie-fixture", "url": "https://app.example.test/"}]}
+
+    result = module.apply_auth_seed_via_cdp("http://127.0.0.1:9", "https://app.example.test/", seed)
+
+    assert result["status"] == "error"
+    assert result["stage"] == "cookies" and result["error_class"] == "TimeoutError"
+    assert result["cookies_offered"] == 1 and result["cookies_applied"] == 0
+    assert page.closed
+    assert "fixture" not in json.dumps(result) and "secret" not in json.dumps(result)
+
+
+def test_auth_seed_reports_partial_when_cookies_fail_or_expired(monkeypatch):
+    module = load_launcher_module()
+    page = FakeSeedPage(cookie_success=False)
+    fake_seed_page(monkeypatch, module, page)
+    seed = {"cookies": [
+        {"name": "live", "value": "v", "url": "https://app.example.test/", "expires": 4102444800},
+        {"name": "old", "value": "v", "url": "https://app.example.test/", "expires": 1000},
+        {"name": "session", "value": "v", "url": "https://app.example.test/", "expires": -1},
+    ]}
+
+    result = module.apply_auth_seed_via_cdp("http://127.0.0.1:9", "https://app.example.test/", seed)
+
+    assert result["status"] == "partial"
+    assert (result["cookies_offered"], result["cookies_applied"], result["cookies_expired"]) == (3, 0, 1)
+    # The expired cookie is never sent to the browser.
+    assert [m["params"]["name"] for m in page.sent if m["method"] == "Network.setCookie"] == ["live", "session"]
+    step = module.auth_application_next_step(result, {"status": "ready", "source": "stored-auth-seed"})
+    assert step["status"] == "verify-auth" and step["reason"] == "auth-seed-partial"
+    applied = {"status": "applied"}
+    assert module.auth_application_next_step(applied, {"status": "ready"}) == {"status": "ready"}

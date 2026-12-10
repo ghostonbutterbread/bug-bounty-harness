@@ -28,8 +28,8 @@ owning surface; no target traffic, no host configuration change, no package inst
 
 - `bbh:fuzz:legacy-campaign-cli-import-broken` (PC-20261029-202830-46a68014), plus the
   beta regression from c4dc46c2: `agents/fuzz_runner.py` imported `storage_resolver` as a
-  top-level module, so `import agents.fuzz_runner` failed and 4 cases in
-  `tests/test_scope_import_safety.py` went red. It now imports
+  top-level module, so `import agents.fuzz_runner` failed and 3 cases in
+  `tests/test_scope_import_safety.py` went red (the brief said 4; the base run shows 3). It now imports
   `agents.storage_resolver` (the repo root is already on `sys.path` in both package and
   script mode). `test_catalog.py` imports the external `bac_checks` catalog lazily inside
   `build_test_catalog()` and raises a `ModuleNotFoundError` that names what is missing and
@@ -40,7 +40,10 @@ owning surface; no target traffic, no host configuration change, no package inst
 - `bbh:fuzz:campaign-cli-unredacted-exception` (PC-20261029-204345-6330a705):
   `run_campaign.py run_fuzz` prints only messages that `fuzz_runner.operator_error()`
   marks as BBH-composed, through `safe_text()`; any other exception prints its type and
-  an owner-only (0600) traceback file under the campaign directory.
+  an owner-only (0600) traceback file under the campaign directory. Review follow-up
+  3997d40a: the file is written with `errors="backslashreplace"`, and any failure while
+  writing it falls back to the type-only message. 7641a79f removes the dead
+  `_assign_priority` and gives a missing-catalog hint that survives bbh replacing PYTHONPATH.
 - `bbh:fuzz:ffuf-transport-retry-accounting` (PC-20261029-214411-c5acb9f2): Request
   Accounting section in `prompts/use-wordlists-playbook.md`; `run_campaign.py` labels its
   figure "candidates submitted". Doc and label only.
@@ -52,14 +55,19 @@ owning surface; no target traffic, no host configuration change, no package inst
   `.venv/.bbh-requirements.sha256`; the launcher compares that hash when present
   (exact) and otherwise falls back to the mtime screen against the site-packages of
   the venv's own Python version from `pyvenv.cfg` (the stale `lib/python3.12` on
-  Hoster's runtime-beta venv is ignored).
+  Hoster's runtime-beta venv is ignored). Review follow-up 9530383d (blocking): when
+  `.venv` is a symlink, the warning names the shared target and gives the
+  unlink-then-install remedy, never the installer command; without a record it compares
+  the worktree manifest with the linked checkout's `requirements.txt`. `setup.sh` refuses
+  to install through a linked `.venv`, and writes the record via a temp file and `mv`.
 - Path hints (PC-20260927-193419-fbad8eed, PC-20260829-011513-e5498af0,
   PC-20261124-065511-b847ce73 + dup PC-20261124-074434-f440aba1): a missing path or
   bare tool name gets "did you mean bbh <path>" from same-named files under `agents/`,
   `scripts/`, `skills/*/scripts/`; the absolute-path error prints the
   `PYTHONPATH=<root> <root>/.venv/bin/python <path>` form.
 - Direct invocation (PC-20261124-101208-887df3f4): `agents/storage_resolver.py` turns a
-  missing `bounty_core` into a message naming `bbh <repo-relative-path>`; Bunny
+  missing `bounty_core` into a message naming `bbh <repo-relative-path>`. A missing
+  `bounty_core.*` submodule instead points to re-syncing the venv (ddfe54d7). Bunny
   `dispatch.md` packets must copy helper commands verbatim in the `bbh` form.
 - Linked worktrees: a missing `.venv` error names `ln -s <main>/.venv <worktree>/.venv`;
   `.gitignore` now ignores a `.venv` symlink as well as a directory.
@@ -74,7 +82,7 @@ owning surface; no target traffic, no host configuration change, no package inst
 
 - `bbh:tests:root-pytest-config` (PC-20260829-003826-4da4517b, PC-20260827-181216-80feeb1e):
   root `pytest.ini` with `pythonpath = .` and `testpaths = agents tests skills`; bare
-  `pytest --collect-only` from the root now collects 7230 with no error (base: 1 error on
+  `pytest --collect-only` from the root now collects 7248 with no error (base: 1 error on
   `test_catalog.py`; `pytest tests/` failed on `No module named agents`).
 
 - Host cgroup (PC-20261014-015535-287c98ff): `authorize_provisioner_child` also stubs
@@ -93,7 +101,7 @@ owning surface; no target traffic, no host configuration change, no package inst
   `normalize_family`/`normalize_lane` and refuses a class such as `ato` or `xss` with a
   storage-coordinate hint; `checkpoint` compares normalized values and rebinds a run whose
   stored family was never valid (receipt `rebound_from`). Help text and bug-goals name the
-  storage coordinates (no net SKILL.md lines).
+  storage coordinates as `--family web_bounty --lane <web|api>` (78809799; no net SKILL.md lines).
 - Run dir (PC-20261124-070952-ca81ee07): `init` refuses a relative `--run-dir` and one inside
   the BBH checkout, naming the storage-resolver form; the CLI prints `goal_router: <reason>`
   and exits 2 instead of a traceback.
@@ -126,9 +134,9 @@ owning surface; no target traffic, no host configuration change, no package inst
   `.venv` link in this worktree; `agents` imports from the worktree.
 - Focused suites, all green after the change (each new regression test was also run
   against the pre-fix code and failed there, except the legacy-record compatibility
-  test): `tests/test_scope_import_safety.py` (173; 4 red at base),
-  `tests/test_scope_gate_exclusions.py`, `tests/test_run_campaign_cli.py` (4 new),
-  `tests/test_bbh_launcher.py` (23; 10 new), `tests/test_pytest_config.py` (new),
+  test): `tests/test_scope_import_safety.py` (173; 3 red at base),
+  `tests/test_scope_gate_exclusions.py`, `tests/test_run_campaign_cli.py` (6 new),
+  `tests/test_bbh_launcher.py` (27; 13 new), `tests/test_pytest_config.py` (new),
   `agents/test_chromium_test_launcher.py` (52, also under a simulated ssh.service
   cgroup), `agents/test_browser_startup_diagnostics.py` and
   `agents/test_cdp_handoff_receipt.py` (also under a 106-character `--basetemp`),
@@ -138,9 +146,12 @@ owning surface; no target traffic, no host configuration change, no package inst
   `tests/test_production_path_safety.py`, `tests/test_skill_command_lane_safety.py`.
 - Fenced shared-default launcher run with pytest 9.1.1: 125 passed, 1 skipped (base:
   `ModuleNotFoundError: pygments` before collection).
-- Bare `pytest --collect-only` from the root: 7230 collected, no errors.
+- Bare `pytest --collect-only` from the root: 7248 collected, no errors (7242 at the
+  review; the follow-ups added 6 tests).
 - Full suite: see "Full-suite comparison" below.
-- Independent review: none yet; the coordinator reviews before integrating.
+- Independent review: coordinator's reviewer, 2026-12-10, merge after one blocking fix
+  (linked-venv installer remedy); that fix and the six other findings are in 9530383d,
+  3997d40a, ddfe54d7, 7641a79f, 78809799 and this dossier refresh.
 - Merge/ancestry evidence: branch is based on `origin/beta` 1cc505cd; a trial
   `git merge-tree` against the later `origin/beta` 8747e39b is clean (only shared
   file: `scripts/README.md`).
@@ -196,10 +207,12 @@ a bare root run there stops on the `test_catalog.py` collection error:
 - Run `./setup.sh --install-python-deps` once in each live checkout (runtime-beta on
   Hoster and Ghost, stable) after merge so `.venv/.bbh-requirements.sha256` exists;
   until then the launcher uses the corrected mtime screen. Worktrees that link the
-  runtime venv inherit the stamp through the link.
+  runtime venv read the stamp through the link but never write it (setup.sh refuses).
 
 ## Decision record
 
-- 2026-12-10 — created; 16 commits; 39 of 40 package IDs fixed on the branch,
+- 2026-12-10 — created; 39 of 40 package IDs fixed on the branch,
   PC-20261205-061601-1b54ca08 not fixed (proposal above). Review-ready for the coordinator.
   AGENTS.md (7cccf080) needs the protected-file approval at integration.
+- 2026-12-10 — review follow-ups landed as new commits (no amend); 24 commits on the branch
+  in total. AGENTS.md unchanged since 7cccf080.

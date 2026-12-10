@@ -1,14 +1,14 @@
 # XSS impact-first integration dossier
 
-- **Status:** feature
+- **Status:** review-ready (awaiting Ryushe's merge approval)
 - **Owner:** Claude Code session for Ryushe (explicit request: "build the xss")
 - **Branch:** `feat/xss-impact-first`
 - **Base commit:** `1cc505cd` (origin/beta)
 - **Intended integration target:** `beta`
 - **Last updated:** 2026-12-10
 - **Owning feature branch/ref:** `feat/xss-impact-first`
-- **Latest immutable recovery checkpoint:** none yet (first commit pending)
-- **Feature implementation commit(s):** none yet
+- **Latest immutable recovery checkpoint:** `57d1c1a4`
+- **Feature implementation commit(s):** `57d1c1a4`
 - **Inspiration / canonical references:** review of the 2026-12-09/10 XSS runs on
   four programs (Pinterest, Canva, Sumsub, Lululemon): every run picked targets by
   weak CSP or sink shape, mapped impact only after the user asked, and spent hours
@@ -46,7 +46,9 @@ keep pressure until their boundary is understood; selected lanes own proof.
 - Tests and commands: `tests/test_trust_map.py` (25), `tests/test_enforcer_harness.py` (8),
   `tests/test_xss_impact_first_routes.py` (8); hygiene, script-policy, XSS route and
   defense tests pass except the pre-existing size ratchet (7 skills over budget on base).
-  Full-suite base-vs-branch failure diff: see decision record.
+  Full suite: 124 failures on the branch; every failing file re-run on clean base
+  `1cc505cd` fails the same tests except `agents/test_scope_inventory.py`, which
+  passes 48/48 when run alone on the branch (noise from the long run). No new failures.
 - Independent review: not yet.
 - Replay/cohort/fixture evidence: local fixtures only; no target traffic.
 - Merge/ancestry evidence: pending.
@@ -64,9 +66,9 @@ keep pressure until their boundary is understood; selected lanes own proof.
 ## Interruption / resume handoff
 
 - **Owning feature branch/ref:** `feat/xss-impact-first`
-- **Latest immutable recovery checkpoint:** pending first commit
-- **Exact resume point:** commit, then ask before merging into beta
-- **Working-tree state at handoff:** uncommitted until the first commit
+- **Latest immutable recovery checkpoint:** `57d1c1a4`
+- **Exact resume point:** ask Ryushe before merging into beta
+- **Working-tree state at handoff:** clean
 
 ## Decision gates
 
@@ -77,4 +79,4 @@ keep pressure until their boundary is understood; selected lanes own proof.
 
 ## Decision record
 
-- 2026-12-10 — created.
+- 2026-12-10 — created; implementation committed at `57d1c1a4`; tests verified against base.

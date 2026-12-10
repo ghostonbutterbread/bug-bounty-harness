@@ -26,7 +26,9 @@ def test_audit_is_read_only_and_flags_cross_run_drift(monkeypatch, tmp_path, cap
     monkeypatch.setattr(m, "audit_units", lambda: units)
     monkeypatch.setattr(m, "port_open", lambda port: port == 8082)
     monkeypatch.setattr(m, "owner_state", lambda identity: "active" if identity else "unknown")
-    monkeypatch.setattr(m, "activity_snapshot", lambda _row: None)
+    def no_adapter(_row):
+        raise ImportError("No module named 'aiohttp'")
+    monkeypatch.setattr(m, "activity_snapshot", no_adapter)  # audit still answers
     for forbidden in ("stop_unit", "retire", "release_lease", "freeze_idle", "lease", "finish_proxy"):
         monkeypatch.setattr(m, forbidden, lambda *_a, **_k: pytest.fail("audit must not act"))
     before = (tmp_path / "state" / "manager.sqlite").read_bytes()
@@ -34,7 +36,7 @@ def test_audit_is_read_only_and_flags_cross_run_drift(monkeypatch, tmp_path, cap
         m.audit(argparse.Namespace())
     assert exc.value.code == 0
     out = capsys.readouterr().out
-    assert "secret" not in out and "cdp_url" not in out
+    assert "secret" not in out and "cdp_url" not in out and "run_id" not in out
     result = json.loads(out)
     assert (tmp_path / "state" / "manager.sqlite").read_bytes() == before
     by_id = {entry["lease_id"]: entry for entry in result["browsers"]}

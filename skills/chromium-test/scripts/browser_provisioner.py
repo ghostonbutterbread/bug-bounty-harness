@@ -3601,7 +3601,10 @@ def audit(args):
                     if "lifecycle" in tables and c.execute("select 1 from lifecycle where lease_id=?",
                                                            (row["lease_id"],)).fetchone() else {})
             headless = any(str(flag).startswith("--headless") for flag in info.get("command", []))
-            activity = activity_snapshot(row) if row["state"] == "running" else None
+            try:
+                activity = activity_snapshot(row) if row["state"] == "running" else None
+            except ImportError:  # adapter client unavailable: fall back to the row's activity
+                activity = None
             idle = (activity.get("idle_seconds") if activity and not activity.get("unavailable")
                     else max(0, stamp - row["last_activity"]))
             owner = owner_state(meta.get("owner"))
@@ -3609,7 +3612,7 @@ def audit(args):
             entry = {"browser_id": row["browser_id"], "lease_id": row["lease_id"],
                      "unit": service_unit_name(row["unit"]), "unit_state": unit_state(row["unit"]),
                      "state": row["state"], "program": row["program"], "account": row["account"],
-                     "agent_id": row["agent_id"], "run_id": row["run_id"],
+                     "agent_id": row["agent_id"],
                      "display": "headless" if headless else ("kasmvnc" if info.get("kasmvnc") else "headed"),
                      "driving_mode": info.get("driving_mode", "legacy"),
                      "owner_state": owner, "owner_source": meta.get("owner_source", "recorded" if meta.get("owner") else None),
@@ -3647,7 +3650,7 @@ def audit(args):
             entry = {"lane": row["lane"], "port": row["port"], "state": row["state"],
                      "unit": service_unit_name(row["unit"]), "unit_state": unit_state(row["unit"]),
                      "listener": listener, "program": row.get("exact_program") or row["program"],
-                     "agent_id": row["agent_id"], "run_id": row["run_id"],
+                     "agent_id": row["agent_id"],
                      "owner": "recorded" if row.get("owner") else ("agent-ancestor" if owner_json else "none"),
                      "owner_state": owner, "age_seconds": int(max(0, stamp - (clock or stamp)))}
             flags = []

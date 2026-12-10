@@ -184,3 +184,13 @@ def test_coordinator_checks_packet_premises_before_dispatch():
         "re-reads that record before acting",
     ):
         assert phrase in section, phrase
+
+
+def test_shared_fixture_settings_stay_session_scoped():
+    # A sibling's ALTER ROLE preload setting locked every lane out at connect time.
+    text = _skn((ROOT / "skills/bunny-collaborative/SKILL.md").read_text())
+    for phrase in ("Shared fixtures:", "settings at session scope only",
+                   "never ALTER ROLE/ALTER DATABASE/ALTER SYSTEM",
+                   "reaches every sibling's next connection",
+                   "coordinator fixture lease or a per-worker fixture, a revert after use"):
+        assert phrase in text, phrase

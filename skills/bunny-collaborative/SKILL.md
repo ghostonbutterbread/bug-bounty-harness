@@ -58,7 +58,7 @@ credentials or writable profile to the worker.
 
 Inspect a conflicting resource's owner before acting. Do not take over another
 worker's controller, account session, port, or live process; allocate an isolated
-alternative or keep the affected slice blocked with a named wake condition.
+alternative or keep the affected slice blocked with a named wake condition. **Shared fixtures:** on an owned fixture that parallel workers share (a database, tenant, org, or project), a worker changes settings at session scope only (for Postgres, `SET` or `PGOPTIONS`, never `ALTER ROLE`/`ALTER DATABASE`/`ALTER SYSTEM`). A persistent role-, database-, system- or global-config change, or a shared extension install, reaches every sibling's next connection, so it needs a coordinator fixture lease or a per-worker fixture, a revert after use, and a campaign-record entry.
 Keep unrelated productive work moving while a prerequisite is resolved. Record
 the resource owner and next decision in the existing campaign record, not a
 new evidence store. Re-admit changed scope, account, location, rate, or ownership

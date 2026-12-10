@@ -232,15 +232,20 @@ class ReconToolRunTests(unittest.TestCase):
         # Released on exit: the next run takes it without waiting.
         M.RunLock(self.shared_base, "flourish", "app.example.com").acquire(wait=False).release()
 
-    def spawn_tool_run(self, run_id: str, pid_file: Path, *extra: str):
+    def spawn_tool_run(self, run_id: str, pid_file: Path, *extra: str, wrapper: bool = False):
         child = (
             "import os, sys, time; from pathlib import Path; "
             "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(120)"
         )
+        scanner = [sys.executable, "-c", child, str(pid_file)]
+        if wrapper:
+            # sh stays the direct child (the trailing `; true` stops it exec-ing),
+            # so the scanner is a grandchild of tool-run.
+            scanner = ["sh", "-c", '"$0" "$@"; true', *scanner]
         proc = subprocess.Popen(
             [sys.executable, str(PROJECT_ROOT / "scripts" / "tool_run.py"), "flourish",
              "--shared-base", str(self.shared_base), "--tool", "scanner", "--run-id", run_id,
-             "--no-promote", *extra, "--", sys.executable, "-c", child, str(pid_file)],
+             "--no-promote", *extra, "--", *scanner],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
         )
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
@@ -275,17 +280,23 @@ class ReconToolRunTests(unittest.TestCase):
         self.assertFalse(self.alive(pid), f"scanner child {pid} outlived tool-run")
 
     def test_interrupting_tool_run_leaves_no_scanner_running(self):
+        lock = ["--lock", "api.example.com"]
         cases = [
-            ("group-term", signal.SIGTERM, True, ["--first-output-timeout", "60"]),
-            ("group-int", signal.SIGINT, True, ["--first-output-timeout", "60"]),
-            ("group-hup", signal.SIGHUP, True, ["--first-output-timeout", "60"]),
-            ("pid-term-no-watchdog", signal.SIGTERM, False, []),
-            ("pid-term-watchdog-lock", signal.SIGTERM, False, ["--first-output-timeout", "60", "--lock", "api.example.com"]),
+            ("group-term", signal.SIGTERM, True, ["--first-output-timeout", "60"], False),
+            ("group-int", signal.SIGINT, True, ["--first-output-timeout", "60"], False),
+            ("group-hup", signal.SIGHUP, True, ["--first-output-timeout", "60"], False),
+            ("pid-term-no-watchdog", signal.SIGTERM, False, [], False),
+            ("pid-term-watchdog-lock", signal.SIGTERM, False, ["--first-output-timeout", "60", *lock], False),
+            # A wrapper makes the scanner a grandchild; it must die too.
+            ("pid-term-no-watchdog-wrapper-lock", signal.SIGTERM, False, lock, True),
+            ("pid-hup-no-watchdog-wrapper", signal.SIGHUP, False, [], True),
+            ("group-int-no-watchdog-wrapper", signal.SIGINT, True, [], True),
+            ("pid-term-watchdog-wrapper", signal.SIGTERM, False, ["--first-output-timeout", "60"], True),
         ]
-        for name, sig, to_group, extra in cases:
+        for name, sig, to_group, extra, wrapper in cases:
             with self.subTest(name):
                 pid_file = Path(self.tmp.name) / f"{name}.pid"
-                proc, child_pid = self.spawn_tool_run(name, pid_file, *extra)
+                proc, child_pid = self.spawn_tool_run(name, pid_file, *extra, wrapper=wrapper)
                 if to_group:
                     os.killpg(proc.pid, sig)
                 else:
@@ -318,8 +329,35 @@ class ReconToolRunTests(unittest.TestCase):
         holder.path.write_text(json.dumps({"pid": 2 ** 22 + 12345, "tool": "old"}) + "\n")
         with self.assertRaises(M.RunLockBusy) as raised:
             M.RunLock(self.shared_base, "flourish", "api.example.com").acquire(wait=False)
-        self.assertIn("no longer running", str(raised.exception))
-        self.assertNotIn('"tool": "old"', str(raised.exception))
+        message = str(raised.exception)
+        # Dead recorded pids while the lock is held mean a descendant holds it.
+        self.assertIn(f"descendant of pid {2 ** 22 + 12345}", message)
+        self.assertIn(f"fuser {holder.path}", message)
+        self.assertNotIn("delet", message.lower())
+        self.assertNotIn("remov", message.lower())
+
+    def test_holder_names_the_run_when_only_a_grandchild_scanner_holds_the_lock(self):
+        pid_file = Path(self.tmp.name) / "grandchild.pid"
+        proc, scanner_pid = self.spawn_tool_run("grandchild", pid_file, "--lock", "api.example.com", wrapper=True)
+        lock = M.RunLock(self.shared_base, "flourish", "api.example.com")
+        record = json.loads(lock.path.read_text())
+        self.addCleanup(self.kill_quietly, record["child_pid"])
+        os.kill(proc.pid, signal.SIGKILL)  # tool-run gone, uncatchably
+        proc.wait(timeout=30)
+        os.kill(record["child_pid"], signal.SIGKILL)  # the wrapper shell gone too
+        deadline = time.monotonic() + 10
+        while self.alive(record["child_pid"]) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(self.alive(scanner_pid))
+        with self.assertRaises(M.RunLockBusy) as raised:
+            lock.acquire(wait=False)
+        message = str(raised.exception)
+        self.assertIn(f"descendant of pid {proc.pid}", message)
+        self.assertIn("fuser", message)
+        self.assertNotIn("no longer running", message)
+        os.kill(scanner_pid, signal.SIGKILL)
+        self.assert_gone(scanner_pid)
+        lock.acquire(wait=False).release()
 
     def test_script_mode_runs_without_repo_root_on_path(self):
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}

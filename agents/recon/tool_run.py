@@ -140,8 +140,8 @@ def _output_seen(run_dir: Path, stdout_path: Path, known: set[Path]) -> bool:
 _CLEANUP_SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
 
 
-def _stop_child(process: subprocess.Popen, *, group: bool) -> None:
-    """Terminate the child (its whole session when it has one) and wait until it is gone.
+def _stop_child(process: subprocess.Popen) -> None:
+    """Terminate the child's whole session (it always has one) and wait until it is gone.
 
     Repeat interrupts are held off until cleanup ends, so a second Ctrl-C or
     SIGTERM cannot leave a scanner running against the target.
@@ -150,10 +150,7 @@ def _stop_child(process: subprocess.Popen, *, group: bool) -> None:
     try:
         for sig, grace in ((signal.SIGTERM, WATCHDOG_KILL_GRACE_SECONDS), (signal.SIGKILL, None)):
             try:
-                if group:
-                    os.killpg(process.pid, sig)
-                else:
-                    process.send_signal(sig)
+                os.killpg(process.pid, sig)
             except ProcessLookupError:
                 break
             try:
@@ -161,11 +158,10 @@ def _stop_child(process: subprocess.Popen, *, group: bool) -> None:
                 break
             except subprocess.TimeoutExpired:
                 continue
-        if group:
-            try:  # anything the scanner spawned into its session
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        try:  # anything the scanner spawned into its session
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         process.wait()
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
@@ -190,28 +186,29 @@ def run_command(
     child is stopped before the exception propagates. ``pass_fds`` lets the
     child inherit the run lock so the lock outlives tool-run if the child does.
     """
-    group = first_output_timeout > 0
     with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
+        # Always its own session, so cleanup can stop a scanner that a wrapper
+        # (sh -c, a script) started as a grandchild, not just the direct child.
         process = subprocess.Popen(
             list(command),
             cwd=str(run_dir),
             stdout=out,
             stderr=err,
             env=os.environ.copy(),
-            start_new_session=group,
+            start_new_session=True,
             pass_fds=tuple(pass_fds),
         )
         try:
             if on_spawn is not None:
                 on_spawn(process.pid)
-            if not group:
+            if first_output_timeout <= 0:
                 return process.wait(), None
             started = time.monotonic()
             while process.poll() is None:
                 if _output_seen(run_dir, stdout_path, known):
                     return process.wait(), None
                 if time.monotonic() - started >= first_output_timeout:
-                    _stop_child(process, group=True)
+                    _stop_child(process)
                     return process.returncode, {
                         "stopped": True,
                         "first_output_timeout_seconds": first_output_timeout,
@@ -224,7 +221,7 @@ def run_command(
                 time.sleep(WATCHDOG_POLL_SECONDS)
             return process.returncode, None
         except BaseException:
-            _stop_child(process, group=group)
+            _stop_child(process)
             raise
 
 
@@ -390,10 +387,17 @@ class RunLock:
             record = json.loads(text)
         except ValueError:
             return "an unreadable holder record"
-        if not isinstance(record, dict) or not any(
-            _pid_alive(record.get(key)) for key in ("pid", "child_pid")
-        ):
-            return "an unknown process (the recorded holder is no longer running)"
+        if not isinstance(record, dict):
+            return f"an unreadable holder record; check which process holds it with `fuser {self.path}`"
+        if not any(_pid_alive(record.get(key)) for key in ("pid", "child_pid")):
+            # The lock is held (acquire just failed), so a descendant of that
+            # run inherited it and is still running.
+            return (
+                f"a descendant of pid {record.get('pid')} (tool {record.get('tool')}, run "
+                f"{record.get('run_dir')}); the recorded processes exited but a process they "
+                f"started still holds it. Check with `fuser {self.path}` and stop that process; "
+                "the kernel frees the lock when it exits"
+            )
         return text
 
     def fileno(self) -> int:

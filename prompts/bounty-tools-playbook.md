@@ -200,7 +200,10 @@ normalized to a host (`https://API.example.com:443/x` and `api.example.com`
 share one lock). The scanner inherits the lock, so it stays held until
 tool-run and the scanner have both exited; the kernel then releases it, so
 there is no stale lock to clean up. Interrupting tool-run (Ctrl-C, SIGTERM,
-SIGHUP) stops the scanner before tool-run exits. For a
+SIGHUP) stops the scanner's whole session, including processes a wrapper
+started, before tool-run exits. If the refusal names "a descendant of pid N",
+a process that run started still holds the lock: find it with
+`fuser <lockfile>` and stop that process. For a
 tool launched outside tool-run, write the same holder fields by hand and queue
 the new run until the active manifest reaches `completed`, `stopped`, or
 `failed`.

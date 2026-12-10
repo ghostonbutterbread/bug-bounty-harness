@@ -189,6 +189,20 @@ R9. Recon-Ry refusal, stated plainly (docs commit): any saved path exclusion
     `skills/recon-ry/SKILL.md` (in place), `prompts/recon-ry-playbook.md`, and
     `skills/bounty-tools/references/scanner-pitfalls.md`.
 
+### Re-check follow-ups (verdict "merge")
+
+F1. tool-run always starts the scanner in a new session and stops the whole
+    session on cleanup, with or without the watchdog. Before, with the
+    watchdog off, a signal to tool-run reached only the direct child, so a
+    scanner started by `sh -c` survived and the lock freed while it ran.
+    `test_interrupting_tool_run_leaves_no_scanner_running` now has four
+    wrapper cases, two of which fail on the previous code.
+F2. `RunLock.holder()`: when the recorded pids are dead but the lock is held,
+    it reports "a descendant of pid X (tool, run)" and says to check with
+    `fuser <lockfile>` and stop that process. It never suggests removing the
+    file. New test: SIGKILL tool-run and its wrapper shell, leaving only the
+    grandchild scanner holding the lock.
+
 ## Evidence and review
 
 - Tests and commands: `PY=~/projects/bug_bounty_harness-runtime-beta/.venv/bin/python; $PY -m pytest -q <files>`
@@ -294,3 +308,4 @@ the skills symlink to the runtime checkout. `SharedPacer` writes state under
   a trial merge into the current origin/beta (8747e39b) is clean.
 - 2026-12-10 — independent review said "merge after fixes"; R1-R9 addressed in
   new commits (no amend or rebase).
+- 2026-12-10 — re-check said "merge"; follow-ups F1-F2 landed as new commits.

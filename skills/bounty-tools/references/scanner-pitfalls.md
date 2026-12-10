@@ -19,12 +19,15 @@ reads exactly like "nothing is there".
   <command>` stops the whole process group when no stdout row or non-empty
   output file appears within 120 s. The manifest gets
   `status = "stalled-no-output"` plus a `watchdog` block, and the wrapper exits
-  124. Interrupting tool-run (Ctrl-C, SIGTERM, SIGHUP) also stops the scanner's
-  process group before tool-run exits. Banners and progress on stderr do not
-  count as output. Use it for
+  124. Banners and progress on stderr do not count as output. Use it for
   streaming tools (`httpx`, `subfinder`, `dnsx`, `nuclei`). Skip it, or pick a
   long timeout, for tools that write results only at exit (for example
   `ffuf -o` with few matches).
+
+- **Interrupts.** tool-run always starts the scanner in its own session.
+  Interrupting tool-run (Ctrl-C, SIGTERM, SIGHUP), with or without the watchdog,
+  stops that whole session before tool-run exits. That includes a scanner a
+  wrapper such as `sh -c` started.
 
 ## httpx
 

@@ -159,6 +159,26 @@ six bugs in its own implementation — one of which would have corrupted a whole
 corpus on first use. Read its header for the edge-case list a change must not
 remove, and fix the canonical copy rather than forking it.
 
+`~/Shared/tools/unify_corpus.py` answers question 1 for a container this
+skill did not previously name: **a `.md` review packet**. `/js-pull` writes JS
+bodies inside ```` ```javascript ```` fences, and a `--ext .js` census cannot
+read one — the same silent zero as gzip, from a file that looks like prose.
+Measured across the local Shared tree, **22 of 40 programs** have JS no census
+can see (spacex **100%**, linktree 99.3%, anduril 91.2%, launchdarkly 50.9%),
+and on one estate the `.js` and packet corpora were **near-disjoint**: 81,650
+bodies as `.js`, 18,230 in packets, **overlap 1**. It also answers question 4 by
+construction, since it unions every container into one content-addressed corpus
+and reports the unique-body denominator.
+
+A note on question 6, from the same corpus: **a signature family's name is not
+evidence that it matches the pattern it is named for.** A `script_revival`
+family of six rules produced 47,413 sites, while the one real revival — found by
+hand — matched **none** of them (`appendChild(` 0, `cloneNode(` 0,
+`MutationObserver` 0, `.nonce` 0 in that body). Both readings failed at once:
+the hits were not the pattern, and a zero would not have been a negative. The
+control is what distinguishes those, and `sink_targets.py shape` reports
+`rules_that_never_fired` for exactly that reason.
+
 Reach it from a per-program directory through a **real-file shim that execs it,
 never a symlink**. In a Syncthing- or Resilio-backed shared tree, sync
 materializes a symlink into a frozen copy: a stale snapshot of the scanner

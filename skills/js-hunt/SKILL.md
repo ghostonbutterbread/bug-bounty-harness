@@ -198,3 +198,25 @@ other roles to an owned workspace member; an observed request and a bounded
 owned-account comparison would belong to `/analyze-endpoint` and then
 `/access-control`. The default mode runs that comparison and records the
 disposition; in offline mode the status stays **requires server confirmation**.
+
+## Script map
+
+Reachability helpers for the stage between a ranked static lead and live
+validation. Canonical copies live in `~/Shared/tools/`, indexed with their
+measurements in [`../xss/scripts/README.md`](../xss/scripts/README.md).
+
+- `unify_corpus.py` — one deduplicated corpus from every container; run it
+  before any census, or `.md` packet bodies stay unsearchable.
+- `sink_targets.py` — `run` funnels a census by sink class and converts byte
+  offset to (line, column), which minified bodies require. `shape` finds where a
+  rule SET co-occurs: a behavioural shape's rules routinely sit in different
+  families, so filtering within one family cannot find it, and a family named
+  for a pattern it cannot match yields neither findings nor a negative.
+- `string_index.py` — i18n keys, telemetry names, messages and CSS-module
+  hashes: the vocabulary minifiers cannot rename, and the only practical bridge
+  from a label on screen back to a body.
+- `module_graph.py` — module define/require edges, and which ids were never
+  collected. Index each build separately; ids are per-build.
+- `cdp/coverage_join.py` + `cdp/sink_recorder.js` — **live.** Which of those
+  sinks actually ran, on which route. Needs the normal live chain.
+

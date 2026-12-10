@@ -193,3 +193,15 @@ limits and examples are in `prompts/js-playbook.md`.
   and return relevant evidence to the
   calling specialist; do not silently stop at a list of URLs or start a broad
   campaign solely because collection was needed.
+
+## Script map
+
+- `~/Shared/tools/unify_corpus.py` — **run after collection.** Peels every
+  container (`.js`/`.mjs`/`.cjs` plus the `.md` review-packet fences this skill
+  writes) into one content-addressed, deduplicated corpus with provenance in
+  `manifest.jsonl`. A `--ext .js` census cannot read a packet body, so without
+  this step the packets this skill produces are invisible to every later sink
+  pass: **22 of 40 local programs** are affected, and on Canva the `.js` and
+  packet corpora were **near-disjoint** (overlap 1 of ~100k bodies). Indexed in
+  [`../xss/scripts/README.md`](../xss/scripts/README.md).
+

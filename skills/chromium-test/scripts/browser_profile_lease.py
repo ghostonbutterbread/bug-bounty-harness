@@ -734,19 +734,36 @@ SIGNUP_NEXT = (
 )
 
 
+DELIBERATE_NEXT = (
+    "this account is deliberately not leasable; do not change its inventory record or substitute "
+    "another account. Ask the account owner (Ryushe) to decide"
+)
+
+
 def ineligibility(account: dict[str, Any], release: sqlite3.Row | None) -> tuple[str, str] | None:
-    """The actual gate keeping this account's profile from being leased, if any."""
+    """The actual gate keeping this account's profile from being leased, if any.
+
+    Self-service steps are offered only for unset states: the add-account default
+    lifecycle `unknown` and a missing lease flag. A recorded decision (inactive,
+    suspended or deleted lifecycle, or browser_lease_enabled false) is the owner's;
+    reviving it would reopen a decommissioned account's profile and seed.
+    """
     lifecycle = str(account.get("lifecycle", "unknown")).lower()
-    disabled = account.get("browser_lease_enabled") is not True
-    # An explicit opt-out is deliberate: report it before the lifecycle gate.
-    if lifecycle not in {"active", "live"} and account.get("browser_lease_enabled") is not False:
-        return "lifecycle-not-eligible", (
-            f"account lifecycle is {lifecycle!r}, but leasing needs active; a new account: {SIGNUP_NEXT}; "
-            "an existing account: set --lifecycle active with account_inventory.py add-account")
-    if disabled:
-        return "browser-lease-disabled", (
-            "the inventory does not enable browser leasing for this account; set "
-            "--browser-lease-enabled yes with account_inventory.py add-account if it is intended")
+    flag = account.get("browser_lease_enabled")
+    if flag is False or (isinstance(flag, str) and flag.lower() in {"no", "false"}):
+        return "browser-lease-disabled", f"browser leasing is recorded as disabled: {DELIBERATE_NEXT}"
+    if lifecycle not in {"active", "live", "unknown"}:
+        return "lifecycle-not-leasable", f"account lifecycle is {lifecycle!r}: {DELIBERATE_NEXT}"
+    if lifecycle == "unknown":
+        return "lifecycle-unknown", (
+            "account lifecycle is still the add-account default 'unknown'. A new account: "
+            f"{SIGNUP_NEXT}. An existing account you set up and verified: record --lifecycle active "
+            "with account_inventory.py add-account. Never substitute another account")
+    if flag is not True:
+        return "browser-lease-unset", (
+            "the inventory has no browser-lease decision for this account; if it is meant for "
+            "browser use, record --browser-lease-enabled yes with account_inventory.py add-account; "
+            "never substitute another account")
     if release is not None and release["profile_health"] != "healthy":
         return f"last-release-{release['profile_health'] or 'unknown'}", RECOVERY_NEXT
     return None
@@ -1090,7 +1107,7 @@ def cmd_acquire(args: argparse.Namespace) -> dict[str, Any]:
                 "program": slug(args.program),
                 "account": account_summary(account, inventory),
                 "available_alternatives": alternatives(conn, args.program, inventory, timestamp, auth_domain),
-                "next": next_step + "; never substitute another account or override inventory availability",
+                "next": next_step,
             }
     alias = str(account["alias"])
     with connect(state_db(args)) as conn:

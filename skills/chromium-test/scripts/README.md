@@ -539,10 +539,13 @@ Do not use this command to bypass a refusal with a different account/slot.
   (both below). Headless task mode does not require a PID; headed task
   mode does, because native input is untracked.
 - **Unavailable reasons:** `account-unavailable` carries a `reason` and a
-  matching `next`: `lifecycle-not-eligible` (inventory lifecycle is not
-  `active`; a new account signs up in a `--task-owned` or anon browser first,
-  then is recorded with `--lifecycle active --browser-lease-enabled yes`),
-  `browser-lease-disabled`, or `last-release-<health>` (repair below).
+  matching `next`. Only unset states get a self-service step:
+  `lifecycle-unknown` (the add-account default; a new account signs up in a
+  `--task-owned` or anon browser first, then is recorded with `--lifecycle
+  active --browser-lease-enabled yes`) and `browser-lease-unset`. Recorded
+  owner decisions (`lifecycle-not-leasable` for inactive, suspended or deleted,
+  and `browser-lease-disabled` for an explicit no) must not be changed; they need
+  the owner's decision. `last-release-<health>` is repaired as below.
 - **Profile recovery:** a non-healthy last release makes ordinary requests
   return `account-unavailable` (its `next` names this path). Retry the same
   request with `--recover-profile` to launch that exact profile for repair. If

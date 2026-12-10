@@ -531,8 +531,9 @@ Reuse probes the live external endpoint and compares imported CA fingerprints,
 not merely the recorded CA path. If a
 later task replaced the NSS nickname with its different CA, finishing the older
 task skips that nickname without deleting later trust. Use
-`--proxy external --proxy-server <listener> [--mitm-ca-cert <CA>]` only for explicitly managed
-external routing; use `--proxy none` for explicit direct traffic (Chromium
+`--proxy external --proxy-server <listener> --mitm-ca-cert <its CA>` only for managed external
+routing; `trusted` means imported, `proxy_cert_status.listener_ca` says whose
+CA (scripts README). Use `--proxy none` for explicit direct traffic (Chromium
 receives `--no-proxy-server`). Neither mode consumes a task listener. A running
 browser cannot be hot-rerouted. No shared Caido/default proxy fallback is
 permitted for a failed task listener. Verify browser-origin HTTPS flow capture
@@ -822,6 +823,5 @@ confirm CDP is closed, and recheck disposable directory absence.
   does not provide intercept on/off or a Tamper API. Replay safely or stop.
 - Stay inside the program scope, account authorization, and rate limits.
 - For state-changing tasks, confirm the action is allowed and non-destructive before proceeding.
-
 
 For the shared 8080 listener, `ensure-default` observes or starts under user-systemd supervision; uncertain outcomes require inspection without retry or stop. Existing task-proxy commands retain their legacy behavior; no allocator safety migration is implied.

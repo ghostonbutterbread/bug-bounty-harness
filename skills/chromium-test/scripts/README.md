@@ -833,6 +833,14 @@ Do not use this command to bypass a refusal with a different account/slot.
   repeatable validated `--load-extension DIR` (provisioner-forwarded).
 - **Outputs:** Browser launch/status receipt with owned process and endpoint
   metadata, plus `load_extensions` when extensions were requested.
+- **Proxy CA:** `proxy_cert_status.status: trusted` means the CA was imported
+  into the profile, not that the listener signs with it. `listener_ca` says
+  which CA it is: `caller-supplied` (the provisioner's task CA, or an explicit
+  `--mitm-ca-cert`), `listener-lane` (the default `~/.mitmproxy` CA was replaced
+  by the CA of the one running local lane recorded for that loopback proxy port,
+  or the shared 8080 lane CA), or `default-unmatched` (still `~/.mitmproxy`;
+  nothing tied it to the listener, so pages may fail `ERR_CERT_AUTHORITY_INVALID`).
+  For `--proxy external`, pass the listener's own `mitmproxy-ca-cert.pem`.
 - **Mutates:** The selected task-owned browser profile and processes. Before
   launch it removes `SingletonLock`/`SingletonSocket`/`SingletonCookie` only when
   the lock names this host and a PID that no longer exists; the receipt's

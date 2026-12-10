@@ -42,6 +42,8 @@ DEFAULT_ROUTE_TABLE = Path(
 DEFAULT_HOSTER_CA_CERT = Path(
     "~/.local/state/ghost/mitm-lanes/hoster-default-8080/mitmproxy/mitmproxy-ca-cert.pem"
 ).expanduser()
+MITM_LANE_ROOT = Path("~/.local/state/ghost/mitm-lanes").expanduser()
+LOOPBACK_PROXY_HOSTS = {"127.0.0.1", "localhost", "::1"}
 AUTH_SEED_REF_PREFIXES = ("auth-seed:", "auth_seed:", "file:")
 AUTH_SESSION_MODES = ("browser-bound", "proxy-replayable", "hybrid", "unknown")
 ANONYMOUS_PROFILE_PATTERN = re.compile(r"anon(?:[1-9][0-9]*)?$")
@@ -680,16 +682,62 @@ def resolve_auth_seed_file(args: argparse.Namespace) -> tuple[str | None, dict[s
     return (str(seed_path) if seed_path else None), safe
 
 
+def proxy_host_port(proxy_server: str | None) -> tuple[str | None, int | None]:
+    if not proxy_server:
+        return None, None
+    try:
+        parts = urllib.parse.urlsplit(proxy_server if "://" in proxy_server else f"http://{proxy_server}")
+        return parts.hostname, parts.port
+    except ValueError:
+        return None, None
+
+
+def lane_ca_for_proxy(proxy_server: str | None) -> Path | None:
+    """CA of the one running local mitm lane recorded for a loopback proxy port."""
+    host, port = proxy_host_port(proxy_server)
+    if host not in LOOPBACK_PROXY_HOSTS or not port:
+        return None
+    found = set()
+    for state_file in MITM_LANE_ROOT.glob("*/state.json"):
+        try:
+            state = json.loads(state_file.read_text())
+        except (OSError, ValueError):
+            continue
+        if (isinstance(state, dict) and state.get("port") == port
+                and state.get("status") in {"running", "already-running"} and state.get("ca_cert")):
+            ca = Path(str(state["ca_cert"])).expanduser()
+            if ca.is_file():
+                found.add(ca)
+    return found.pop() if len(found) == 1 else None
+
+
 def resolve_mitm_ca_cert(configured: str, proxy_server: str | None) -> Path:
+    """The CA to import: an explicit one, else the listener's own lane CA.
+
+    The ~/.mitmproxy default is a different CA from every managed lane, so an
+    unmatched default would import a CA the listener never signs with.
+    """
     configured_path = Path(configured).expanduser()
-    if (
-        proxy_server
-        and configured_path == DEFAULT_CA_CERT.expanduser()
-        and re.search(r"^https?://hoster:8080/?$", proxy_server)
-        and DEFAULT_HOSTER_CA_CERT.exists()
-    ):
+    if not proxy_server or configured_path != DEFAULT_CA_CERT.expanduser():
+        return configured_path
+    lane_ca = lane_ca_for_proxy(proxy_server)
+    if lane_ca:
+        return lane_ca
+    host, port = proxy_host_port(proxy_server)
+    if (host in {"hoster", *LOOPBACK_PROXY_HOSTS} and port == 8080
+            and DEFAULT_HOSTER_CA_CERT.exists()):
         return DEFAULT_HOSTER_CA_CERT
     return configured_path
+
+
+def mitm_ca_source(configured: str, resolved: Path) -> str:
+    """How the imported CA relates to the listener; `trusted` alone means imported."""
+    configured_path = Path(configured).expanduser()
+    if resolved != configured_path:
+        return "listener-lane"
+    if configured_path == DEFAULT_CA_CERT.expanduser():
+        return "default-unmatched"
+    return "caller-supplied"
 
 
 def validate_extension_dirs(paths: Iterable[str] | None) -> list[dict[str, Any]]:
@@ -1283,6 +1331,7 @@ def main() -> int:
                     "home_dir": str(home_dir) if home_dir else None,
                     "ca_cert": str(mitm_ca_cert),
                     "cert_name": args.mitm_cert_name,
+                    "listener_ca": mitm_ca_source(args.mitm_ca_cert, mitm_ca_cert),
                 }
             else:
                 try:
@@ -1312,6 +1361,7 @@ def main() -> int:
             else:
                 import hashlib
                 cert_status["ca_sha256"] = hashlib.sha256(mitm_ca_cert.read_bytes()).hexdigest()
+                cert_status["listener_ca"] = mitm_ca_source(args.mitm_ca_cert, mitm_ca_cert)
         elif args.proxy_cert_mode == "ignore":
             cert_status = {"status": "ignored-by-flag"}
             args.ignore_certificate_errors = True

@@ -1600,3 +1600,54 @@ def test_singleton_with_live_or_foreign_owner_is_retained(tmp_path, owner, reaso
 def test_singleton_check_on_clean_profile(tmp_path):
     module = load_launcher_module()
     assert module.clear_stale_singleton(tmp_path) == {"status": "absent"}
+
+
+def write_lane(root, name, port, status="running"):
+    lane = root / name
+    (lane / "mitmproxy").mkdir(parents=True)
+    ca = lane / "mitmproxy" / "mitmproxy-ca-cert.pem"
+    ca.write_text(f"{name}-ca")
+    (lane / "state.json").write_text(json.dumps({"port": port, "status": status, "ca_cert": str(ca)}))
+    return ca
+
+
+@pytest.mark.parametrize("proxy", ["http://127.0.0.1:8085", "http://localhost:8085/", "127.0.0.1:8085"])
+def test_default_ca_resolves_to_the_listener_lane_ca(monkeypatch, tmp_path, proxy):
+    module = load_launcher_module()
+    monkeypatch.setattr(module, "MITM_LANE_ROOT", tmp_path)
+    monkeypatch.setattr(module, "DEFAULT_HOSTER_CA_CERT", tmp_path / "absent.pem")
+    lane_ca = write_lane(tmp_path, "task-lane", 8085)
+    write_lane(tmp_path, "stopped-lane", 8086, status="stopped")
+
+    resolved = module.resolve_mitm_ca_cert(str(module.DEFAULT_CA_CERT), proxy)
+
+    assert resolved == lane_ca
+    assert module.mitm_ca_source(str(module.DEFAULT_CA_CERT), resolved) == "listener-lane"
+
+
+def test_default_ca_without_a_single_listener_lane_is_reported_unmatched(monkeypatch, tmp_path):
+    module = load_launcher_module()
+    monkeypatch.setattr(module, "MITM_LANE_ROOT", tmp_path)
+    monkeypatch.setattr(module, "DEFAULT_HOSTER_CA_CERT", tmp_path / "absent.pem")
+    write_lane(tmp_path, "one", 8087)
+    write_lane(tmp_path, "two", 8087)
+    write_lane(tmp_path, "stopped", 8088, status="stopped")
+    default = str(module.DEFAULT_CA_CERT)
+
+    for proxy in ("http://127.0.0.1:8087", "http://127.0.0.1:8088", "http://proxy.example.test:8085"):
+        resolved = module.resolve_mitm_ca_cert(default, proxy)
+        assert resolved == module.DEFAULT_CA_CERT.expanduser()
+        assert module.mitm_ca_source(default, resolved) == "default-unmatched"
+    explicit = tmp_path / "explicit.pem"
+    assert module.mitm_ca_source(str(explicit), module.resolve_mitm_ca_cert(str(explicit), "http://127.0.0.1:8087")) \
+        == "caller-supplied"
+
+
+def test_loopback_default_port_uses_the_shared_lane_ca(monkeypatch, tmp_path):
+    module = load_launcher_module()
+    monkeypatch.setattr(module, "MITM_LANE_ROOT", tmp_path / "no-lanes")
+    shared = tmp_path / "shared-ca.pem"
+    shared.write_text("shared")
+    monkeypatch.setattr(module, "DEFAULT_HOSTER_CA_CERT", shared)
+
+    assert module.resolve_mitm_ca_cert(str(module.DEFAULT_CA_CERT), "http://127.0.0.1:8080") == shared

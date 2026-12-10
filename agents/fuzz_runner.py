@@ -34,7 +34,7 @@ from pathlib import Path
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from harness_core import CampaignState, HarnessConstraints, HarnessViolation
-from storage_resolver import HARNESS_WORDLISTS, wordlists_root
+from agents.storage_resolver import HARNESS_WORDLISTS, wordlists_root
 
 try:
     from subagent_logger import SubagentLogger
@@ -109,6 +109,16 @@ def _safe_log_span(logger, **fields) -> None:
         pass
 
 
+def operator_error(exc: Exception) -> Exception:
+    """Mark an exception whose message BBH composed for the operator.
+
+    The campaign CLI prints only marked messages, through safe_text(); any other
+    exception text may carry request data, so it is withheld from output.
+    """
+    exc.bbh_operator_message = True
+    return exc
+
+
 class FuzzAgent:
     def __init__(self, campaign_id: str, program: str = ""):
         self.campaign_id = campaign_id
@@ -122,9 +132,9 @@ class FuzzAgent:
         # Load scope. HarnessConstraints carries no exclusions, so fuzzing
         # without the program's saved scope would ignore them; refuse instead.
         if ScopeValidator is None:
-            raise RuntimeError("Scope validator unavailable; provision dependencies from requirements.txt and retry") from _scope_import_error
+            raise operator_error(RuntimeError("Scope validator unavailable; provision dependencies from requirements.txt and retry")) from _scope_import_error
         if not program:
-            raise ValueError("Fuzz requires the campaign's saved-scope program; create a campaign with `run_campaign.py init --program <program>`")
+            raise operator_error(ValueError("Fuzz requires the campaign's saved-scope program; create a campaign with `run_campaign.py init --program <program>`"))
         self.program = program
         self.scope = ScopeValidator(program)
 
@@ -145,10 +155,10 @@ class FuzzAgent:
     def run(self, max_requests: int = 500) -> dict:
         if self.scope.is_empty():
             # Otherwise every target is skipped and the run looks successful.
-            raise ValueError(
+            raise operator_error(ValueError(
                 f"saved scope for program {self.program!r} has no allow entries; "
                 "pull the program's scope (scripts/program_init.py <program> --platform <platform>) and retry"
-            )
+            ))
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         raw_path = self.campaign_dir / f"fuzz_raw_{timestamp}.txt"
         findings_path = self.campaign_dir / f"fuzz_findings_{timestamp}.txt"
@@ -179,14 +189,14 @@ class FuzzAgent:
                 wordlists = self._resolve_wordlists()
                 if not wordlists:
                     root = wordlists_root()
-                    raise FileNotFoundError(
+                    raise operator_error(FileNotFoundError(
                         f"No wordlists found. Looked for {', '.join(DEFAULT_WORDLISTS)} "
                         f"under {root} and its "
                         f"{', '.join(s for s in WORDLIST_SUBDIRS if s)} subdirectories. "
                         f"Set {HARNESS_WORDLISTS} to the directory holding them "
                         f"(print the current value with "
                         f"'bbh agents/storage_resolver.py --wordlists')."
-                    )
+                    ))
 
                 fuzz_state["wordlist_paths"] = [str(path) for path in wordlists]
                 targets = self._resolve_targets(campaign)
@@ -302,9 +312,9 @@ class FuzzAgent:
             print(f"[SKIP] Out of scope: {target}")
             return result
         if not constraints.check_scope(target):
-            raise HarnessViolation(f"SCOPE VIOLATION: {target} is not in scope")
+            raise operator_error(HarnessViolation(f"SCOPE VIOLATION: {target} is not in scope"))
         if not constraints.check_budget():
-            raise HarnessViolation("BUDGET EXHAUSTED: no requests remaining")
+            raise operator_error(HarnessViolation("BUDGET EXHAUSTED: no requests remaining"))
         if constraints.should_defer(target):
             return result
 

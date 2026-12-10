@@ -229,7 +229,7 @@ class BbhLauncherTests(unittest.TestCase):
         self.assertIn("mtime is only a heuristic", completed.stderr)
         self.assertIn("compare installed dependencies", completed.stderr.lower())
         self.assertIn("if mismatched", completed.stderr)
-        self.assertIn("warning may persist", completed.stderr)
+        self.assertIn("persists until setup.sh records an install", completed.stderr)
         self.assertIn("bbh --root", completed.stderr)
         self.assertIn("bbh --print-command docs/bbh-launcher.md", completed.stderr)
         self.assertIn("BBH_SKIP_DEP_CHECK=1", completed.stderr)
@@ -253,6 +253,184 @@ class BbhLauncherTests(unittest.TestCase):
         completed = self._dispatch_dummy(root)
         self.assertEqual(completed.returncode, 7, completed.stderr)
         self.assertEqual(completed.stderr, "")
+
+    def test_drift_check_reads_the_interpreter_site_packages_not_a_stale_one(self) -> None:
+        root = self._drift_warning_checkout(manifest_newer=False)
+        (root / ".venv" / "pyvenv.cfg").write_text("home = /usr/bin\nversion_info = 3.11.16\n")
+        stale = root / ".venv" / "lib" / "python3.12" / "site-packages"
+        stale.mkdir(parents=True)
+        old = (root / "requirements.txt").stat().st_mtime - 3600
+        os.utime(stale, (old, old))
+        self.assertEqual(M.venv_site_packages(root / ".venv"), root / ".venv" / "lib" / "python3.11" / "site-packages")
+        completed = self._dispatch_dummy(root)
+        self.assertEqual(completed.returncode, 7, completed.stderr)
+        self.assertEqual(completed.stderr, "")
+
+    def test_recorded_install_hash_replaces_the_mtime_screen(self) -> None:
+        import hashlib
+
+        root = self._drift_warning_checkout(manifest_newer=True)
+        digest = hashlib.sha256((root / "requirements.txt").read_bytes()).hexdigest()
+        stamp = root / ".venv" / M.REQUIREMENTS_STAMP
+        stamp.write_text(digest + "\n")
+        completed = self._dispatch_dummy(root)
+        self.assertEqual(completed.returncode, 7, completed.stderr)
+        self.assertEqual(completed.stderr, "")
+
+        stamp.write_text("0" * 64 + "\n")
+        completed = self._dispatch_dummy(root)
+        self.assertIn("changed since this checkout's .venv was last installed", completed.stderr)
+        self.assertEqual(completed.stdout, '{"ok": true}\n')
+
+    def _linked_venv_checkout(self, manifest: str) -> tuple[Path, Path]:
+        shared = self._drift_warning_checkout(manifest_newer=False)
+        worktree = Path(tempfile.mkdtemp())
+        (worktree / "scripts").mkdir()
+        shutil.copy2(ROOT / "scripts" / "bbh.py", worktree / "scripts" / "bbh.py")
+        (worktree / "tools").mkdir()
+        (worktree / "tools" / "dummy.py").write_text("# dummy dispatched tool\n")
+        (worktree / "requirements.txt").write_text(manifest)
+        (worktree / ".venv").symlink_to(shared / ".venv")
+        return worktree, shared
+
+    def test_linked_venv_with_the_same_manifest_stays_silent(self) -> None:
+        worktree, shared = self._linked_venv_checkout(
+            "bounty-core @ git+https://example.invalid/bounty-core\n"
+        )
+        completed = self._dispatch_dummy(worktree)
+        self.assertEqual(completed.returncode, 7, completed.stderr)
+        self.assertEqual(completed.stderr, "")
+
+    def test_linked_venv_drift_never_points_the_installer_through_the_link(self) -> None:
+        import hashlib
+
+        worktree, shared = self._linked_venv_checkout("bounty-core @ git+https://example.invalid/other\n")
+        for stamp in (None, "0" * 64):
+            if stamp:
+                (shared / ".venv" / M.REQUIREMENTS_STAMP).write_text(stamp + "\n")
+            completed = self._dispatch_dummy(worktree)
+            self.assertEqual(completed.returncode, 7, completed.stderr)
+            self.assertIn("do not install through it", completed.stderr)
+            self.assertIn(str((shared / ".venv").resolve()), completed.stderr)
+            self.assertIn(f"unlink {worktree / '.venv'}", completed.stderr)
+            self.assertNotIn('"$(bbh --root)"', completed.stderr)
+        digest = hashlib.sha256((worktree / "requirements.txt").read_bytes()).hexdigest()
+        (shared / ".venv" / M.REQUIREMENTS_STAMP).write_text(digest + "\n")
+        self.assertEqual(self._dispatch_dummy(worktree).stderr, "")
+
+    def test_setup_refuses_to_install_through_a_linked_venv(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            shared_venv = Path(tmp) / "shared" / ".venv"
+            shared_venv.mkdir(parents=True)
+            checkout = Path(tmp) / "worktree"
+            checkout.mkdir()
+            shutil.copy2(ROOT / "setup.sh", checkout / "setup.sh")
+            (checkout / "requirements.txt").write_text("requests\n")
+            (checkout / ".venv").symlink_to(shared_venv)
+            completed = subprocess.run(
+                ["bash", "-c", 'source "$1"; set +e; install_python_dependencies; echo "rc=$?"', "--",
+                 str(checkout / "setup.sh")],
+                env={"HOME": tmp, "PATH": "/usr/bin:/bin"}, text=True, capture_output=True, check=False,
+            )
+            self.assertIn("rc=1", completed.stdout)
+            self.assertIn("Refusing to install through it", completed.stdout)
+            self.assertEqual(list(shared_venv.iterdir()), [])
+
+    def _main_stderr(self, args: list[str]) -> tuple[int, str]:
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            status = M.main(args)
+        return status, stderr.getvalue()
+
+    def test_missing_script_points_at_a_same_named_sibling(self) -> None:
+        status, err = self._main_stderr(["agents/goal_router.py", "--help"])
+        self.assertEqual(status, 2)
+        self.assertIn("did you mean bbh scripts/goal_router.py?", err)
+
+    def test_bare_tool_name_points_at_the_repository_relative_form(self) -> None:
+        status, err = self._main_stderr(["coverage"])
+        self.assertEqual(status, 2)
+        self.assertIn("did you mean bbh agents/coverage.py?", err)
+        status, err = self._main_stderr(["no_such_tool_anywhere"])
+        self.assertIn("repository-relative path", err)
+
+    def test_absolute_path_error_names_the_checkout_interpreter_form(self) -> None:
+        status, err = self._main_stderr(["/tmp/scratch/helper.py"])
+        self.assertEqual(status, 2)
+        self.assertIn(f"{ROOT / '.venv' / 'bin' / 'python'} /tmp/scratch/helper.py", err)
+        self.assertIn(f"PYTHONPATH={ROOT}", err)
+
+    def test_missing_venv_in_a_linked_worktree_names_the_main_checkout_venv(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            main, worktree = Path(tmp) / "main", Path(tmp) / "wt"
+            gitdir = main / ".git" / "worktrees" / "wt"
+            gitdir.mkdir(parents=True)
+            (gitdir / "commondir").write_text("../..\n")
+            (main / ".venv" / "bin").mkdir(parents=True)
+            (main / ".venv" / "bin" / "python").write_text("")
+            worktree.mkdir()
+            (worktree / ".git").write_text(f"gitdir: {gitdir}\n")
+            with patch.object(M, "REPO_ROOT", worktree):
+                with self.assertRaises(RuntimeError) as raised:
+                    M.runtime_python()
+        message = str(raised.exception)
+        self.assertIn("--install-python-deps", message)
+        self.assertIn(f"ln -s {main.resolve() / '.venv'} {worktree / '.venv'}", message)
+
+    def test_direct_invocation_without_bounty_core_names_the_launcher(self) -> None:
+        # -S skips site-packages, so bounty_core is genuinely absent, as under a bare python3.
+        code = f"import sys; sys.path.insert(0, {str(ROOT)!r}); import agents.storage_resolver"
+        completed = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", code], text=True, capture_output=True, check=False
+        )
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("ModuleNotFoundError", completed.stderr)
+        self.assertIn("bbh <repo-relative-path>", completed.stderr)
+
+    def test_missing_bounty_core_submodule_points_at_a_venv_resync(self) -> None:
+        code = (
+            "import sys; sys.modules['bounty_core.target_identity'] = None; "
+            f"sys.path.insert(0, {str(ROOT)!r}); import agents.storage_resolver"
+        )
+        completed = subprocess.run(
+            [sys.executable, "-I", "-c", code], text=True, capture_output=True, check=False
+        )
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("--install-python-deps", completed.stderr)
+        self.assertNotIn("bbh <repo-relative-path>", completed.stderr)
+
+    def _setup_shell(self, home: Path, script: str) -> subprocess.CompletedProcess[str]:
+        # A copy, so this checkout's own .venv (possibly a worktree link) is not involved.
+        checkout = home / "checkout"
+        checkout.mkdir(exist_ok=True)
+        shutil.copy2(ROOT / "setup.sh", checkout / "setup.sh")
+        (checkout / "requirements.txt").write_text("requests\n")
+        return subprocess.run(
+            ["bash", "-c", f'source "$1"; set +e; {script}', "--", str(checkout / "setup.sh")],
+            env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    def test_setup_finds_uv_outside_a_minimal_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            uv = home / ".local" / "bin" / "uv"
+            uv.parent.mkdir(parents=True)
+            uv.write_text("#!/bin/sh\n")
+            uv.chmod(0o755)
+            completed = self._setup_shell(home, "resolve_uv")
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(completed.stdout.strip(), str(uv))
+
+    def test_setup_names_the_probed_uv_locations_when_absent(self) -> None:
+        if shutil.which("uv", path="/usr/bin:/bin"):
+            self.skipTest("a system uv is on the minimal PATH")
+        with tempfile.TemporaryDirectory() as tmp:
+            completed = self._setup_shell(Path(tmp), 'install_python_dependencies; echo "rc=$?"')
+        self.assertIn("rc=1", completed.stdout)
+        self.assertIn(f"{tmp}/.local/bin/uv", completed.stdout)
 
 
 if __name__ == "__main__":

@@ -82,7 +82,7 @@ claimed by the synthetic fixtures.
 - **Mutates:** The selected private Serve route for `start` and `stop`; never
   publishes Chrome CDP or uses Funnel.
 - **Example:** `bbh skills/chromium-handoff/scripts/handoff_transport.sh --help`
-- **Verification:** `python -m pytest tests/test_handoff_transport_cleanup.py -q` (offline `tailscale` stub)
+- **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest tests/test_handoff_transport_cleanup.py -q` (offline `tailscale` stub)
 - **Owner/scope:** Chromium Handoff skill.
 - **Last verified:** 2026-12-10.
 

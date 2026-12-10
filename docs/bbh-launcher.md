@@ -59,6 +59,13 @@ the resolved path of an existing repository-owned file without running it; this
 diagnostic may resolve non-executable files such as a playbook. It does not
 assert that the path is executable.
 
+`bbh` runs only repository-relative paths. A missing path or a bare tool name
+gets a "did you mean" pointer when a script of that name exists under
+`agents/`, `scripts/` or `skills/*/scripts/`. For a script outside the checkout,
+such as a scratchpad helper, the absolute-path error prints the form to use
+instead: `PYTHONPATH=<root> <root>/.venv/bin/python <path>`. A plain `python3`
+cannot import the pinned `bounty_core`, so run BBH tools through `bbh`.
+
 ## Adding a runnable BBH skill
 
 1. In the skill, reference the repository-owned script as
@@ -84,10 +91,24 @@ lanes.
 
 ## Dependency drift warning
 
-The launcher compares the manifest's modification time with its checkout-local
-environment as a screen, not proof of dependency drift. A fresh checkout or a
-restored environment may trigger it even if revisions match. For the pinned
-Bounty Core revision, compare the manifest with the installed VCS commit:
+`./setup.sh --install-python-deps` records the sha256 of `requirements.txt` in
+`.venv/.bbh-requirements.sha256` after a successful install. When that record
+exists, the launcher compares hashes and warns only when the manifest content
+changed since the install; the fix is to rerun the installer.
+
+A linked worktree whose `.venv` is a symlink to another checkout's environment
+shares that environment. The installer refuses to install through the link, and
+the launcher compares the worktree's manifest with the record (or, without one,
+with the linked checkout's `requirements.txt`). When they differ, it tells you to
+replace the link with a worktree-local venv rather than to rerun the installer.
+
+Without the record (an environment installed before the record existed, or one
+restored by hand), the launcher falls back to comparing the manifest's
+modification time with the site-packages of the venv's own Python version (from
+`pyvenv.cfg`; a leftover `lib/python3.12` next to an active `lib/python3.11` is
+ignored). That is a screen, not proof of drift: a fresh checkout or a restored
+environment may trigger it even if revisions match. For the pinned Bounty Core
+revision, compare the manifest with the installed VCS commit:
 
 ```bash
 root="$(bbh --root)"
@@ -105,6 +126,7 @@ checkout's documented installer from that root:
 (cd "$(bbh --root)" && ./setup.sh --install-python-deps)
 ```
 
-The mtime warning may persist after comparison because it does not record
-verification. `BBH_SKIP_DEP_CHECK=1` suppresses this screen for an individual
-invocation; it is not proof that the environment is current.
+The mtime warning persists after a manual comparison because only the installer
+records verification; one installer run replaces the screen with the hash check.
+`BBH_SKIP_DEP_CHECK=1` suppresses the check for an individual invocation; it is
+not proof that the environment is current.

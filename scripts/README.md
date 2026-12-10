@@ -243,8 +243,11 @@ checkout-local interpreter.
 
 - **Purpose:** Create indexed, program-lane scratch Python scripts; update their
   descriptions, list them, record helper-mediated uses, and prepare promotion.
-- **Inputs:** The selected lane's `context/target_profile.json`, run ID, short
-  script name/description, and optional script arguments. Check maintained BBH
+- **Inputs:** The selected lane's `context/target_profile.json` as a path, not a
+  program name (`--profile` before or after the subcommand; print the directory
+  with `bbh agents/storage_resolver.py <program> --lane <lane> --key context_root`),
+  run ID, short script name (the helper adds `.py`; a trailing `.py` is dropped)
+  and description, and optional script arguments. Check maintained BBH
   and program script indexes first; scratch entries are unreviewed. `--run-id`
   names the actual `working/_runs/<run-id>/` folder: reuse the current run's
   exact ID. For a new run, choose a recognizable class + surface/objective +
@@ -254,7 +257,9 @@ checkout-local interpreter.
   `README.md`; `<lane>/scripts/SCRATCH.md` discovery index, per-script records,
   and per-invocation use receipts. The displayed count is **recorded helper
   invocations**, not all direct uses. `list` rebuilds the index from records.
-- **Mutates:** `create` writes a non-overwriting stub and both indexes;
+- **Mutates:** `create` writes a non-overwriting stub and both indexes
+  (`create --adopt` indexes a script already written at the expected path and
+  leaves its content unchanged);
   `describe` changes a description; `run` executes the selected script and
   records its exit (including failures). `promote --to bbh` writes a proposal
   only; `promote --to program` requires a review reference and verification,

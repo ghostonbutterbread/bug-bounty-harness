@@ -78,6 +78,19 @@ This log is not a replacement for `/url-ingest`. It answers "what fuzzing did
 we run, when, against what URL pattern, with which lists, and where are the
 outputs?"
 
+## Request Accounting
+
+`summary.tested` and ffuf's result files count **candidates**, not requests on
+the wire. ffuf's HTTP transport can resend a request after a dropped keep-alive
+connection, and the retry appears in neither its output nor its result count. A
+loopback test saw three requests for two candidates at `-rate 1`. So:
+
+- Leave headroom when sizing `-rate` and the candidate budget against a program
+  request cap; do not plan to the exact cap.
+- When the cap is strict, count wire requests from the task proxy capture or a
+  server-side log, not from ffuf output.
+- `run_campaign.py` reports "candidates submitted" for the same reason.
+
 ## Telegram Updates
 
 Post active campaign updates every 2 hours to the fuzzing Telegram topic:

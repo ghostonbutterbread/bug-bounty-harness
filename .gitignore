@@ -7,7 +7,7 @@ __pycache__/
 *.pyc
 *.pyo
 *.so
-.venv/
+.venv
 venv/
 .env
 

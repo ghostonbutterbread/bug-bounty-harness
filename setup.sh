@@ -201,12 +201,36 @@ install_python_venv_dependency() {
     sudo apt-get install -y "python${py_version}-venv" || sudo apt-get install -y python3-venv
 }
 
+# Non-login shells (bounded SSH, systemd units) often lack ~/.local/bin on PATH,
+# which is where the standalone uv installer puts uv.
+resolve_uv() {
+    local candidate
+    for candidate in "$(command -v uv 2>/dev/null || true)" "$HOME/.local/bin/uv" "$HOME/.cargo/bin/uv"; do
+        if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
 install_python_dependencies() {
     local venv_python="$SCRIPT_DIR/.venv/bin/python"
     local requirements="$SCRIPT_DIR/requirements.txt"
+    local stamp="$SCRIPT_DIR/.venv/.bbh-requirements.sha256"
+    local uv_bin
 
-    if ! command -v uv >/dev/null 2>&1; then
+    # A worktree may link .venv to the runtime checkout's environment; installing
+    # through that link would change the live shared venv and its install record.
+    if [ -L "$SCRIPT_DIR/.venv" ]; then
+        echo "  Error: $SCRIPT_DIR/.venv is a link to the shared environment $(readlink -f "$SCRIPT_DIR/.venv")"
+        echo "  Refusing to install through it. For a worktree-local venv, run: unlink $SCRIPT_DIR/.venv"
+        echo "  then rerun ./setup.sh --install-python-deps"
+        return 1
+    fi
+    if ! uv_bin="$(resolve_uv)"; then
         echo "  Error: uv is required to install BBH Python dependencies"
+        echo "  Looked on PATH, then in $HOME/.local/bin/uv and $HOME/.cargo/bin/uv"
         echo "  Install uv, then rerun ./setup.sh --install-python-deps"
         return 1
     fi
@@ -216,9 +240,14 @@ install_python_dependencies() {
     fi
 
     echo "Installing checkout-local BBH Python dependencies..."
-    uv venv --allow-existing --python 3.11 "$SCRIPT_DIR/.venv"
-    uv pip install --python "$venv_python" --upgrade-package bounty-core --refresh-package bounty-core -r "$requirements"
+    "$uv_bin" venv --allow-existing --python 3.11 "$SCRIPT_DIR/.venv"
+    "$uv_bin" pip install --python "$venv_python" --upgrade-package bounty-core --refresh-package bounty-core -r "$requirements"
     "$venv_python" -c 'import bounty_core; print("  ✓ bounty_core: " + bounty_core.__file__)'
+    # Record what was installed so scripts/bbh.py can compare content, not mtimes.
+    # Write then rename, so a reader never sees a partial record.
+    "$venv_python" -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' \
+        "$requirements" > "$stamp.tmp.$$"
+    mv -f "$stamp.tmp.$$" "$stamp"
     echo ""
 }
 

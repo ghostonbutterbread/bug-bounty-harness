@@ -21,7 +21,9 @@ Usage:
 import sys
 import argparse
 import json
+import os
 import re
+import traceback
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -31,6 +33,7 @@ from harness_core import CampaignState, is_valid_campaign_id
 from test_catalog import build_test_catalog, get_pending_by_priority
 from baseline_capture import BaselineStore
 from verifier import FindingVerifier, VulnType
+from agents.bypass_redaction import safe_text
 from agents.fuzz_runner import FuzzAgent
 from program_config import ProgramConfig
 
@@ -190,7 +193,13 @@ def run_initializer(args, campaign, state):
     print(f"🚀 Initializer: {args.campaign}")
 
     # Build test catalog
-    catalog = build_test_catalog(campaign["target"], [])
+    try:
+        catalog = build_test_catalog(campaign["target"], [])
+    except ModuleNotFoundError as exc:
+        if exc.name != "bac_checks":
+            raise
+        print(f"   ❌ {exc}")
+        return 1
     campaign["test_catalog"] = catalog
     print(f"   Loaded {len(catalog)} tests from bac_checks.py")
 
@@ -298,7 +307,10 @@ def run_fuzz(args, campaign, state):
         result = agent.run(max_requests=max_requests)
 
         print(f"\n   Fuzz session complete:")
-        print(f"   - Requests made: {result.get('requests_planned', '?')}")
+        # ffuf can resend a request after a dropped connection, so this counts
+        # submitted candidates, not wire requests (prompts/use-wordlists-playbook.md).
+        print(f"   - Candidates submitted: {result.get('requests_planned', '?')} "
+              "(wire requests can be higher if ffuf retried dropped connections)")
         print(f"   - Interesting findings: {result.get('interesting_findings', 0)}")
         print(f"   - Rate limited: {result.get('rate_limited', False)}")
         print(f"   - Deferred (backoff): {result.get('deferred', False)}")
@@ -307,9 +319,38 @@ def run_fuzz(args, campaign, state):
             print(f"   - Findings: {result.get('findings_output', '')}")
 
         return 0
-    except Exception as e:
-        print(f"   ❌ Fuzz failed: {e}")
+    except Exception as exc:
+        _report_fuzz_failure(args.campaign, state, exc)
         return 1
+
+
+def _report_fuzz_failure(campaign_id, state, exc):
+    """Say why fuzzing stopped without echoing arbitrary exception text.
+
+    Messages BBH composed for the operator (marked by fuzz_runner.operator_error)
+    are printed through safe_text(). Any other exception could carry request
+    data, so only its type is printed and the traceback goes to an owner-only
+    file in the campaign directory.
+    """
+    if getattr(exc, "bbh_operator_message", False):
+        print(f"   ❌ Fuzz failed: {safe_text(exc)}")
+        return
+    where = "not recorded (no campaign directory)"
+    if state is not None:
+        try:
+            directory = Path(state.CAMPAIGNS_DIR) / campaign_id
+            directory.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            path = directory / f"fuzz_error_{stamp}.log"
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            # backslashreplace: exception text can hold lone surrogates.
+            with os.fdopen(descriptor, "w", encoding="utf-8", errors="backslashreplace") as handle:
+                handle.write("".join(traceback.format_exception(exc)))
+            where = str(path)
+        except Exception as log_error:  # never let the log write re-raise the withheld text
+            where = f"not recorded ({type(log_error).__name__})"
+    print(f"   ❌ Fuzz failed with {type(exc).__name__}. Its message is withheld because it "
+          f"may contain request data; owner-only traceback: {where}")
 
 
 # ─── Report Command ────────────────────────────────────────────────────────────

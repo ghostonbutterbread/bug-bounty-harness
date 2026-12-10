@@ -106,26 +106,19 @@ def flattened_process(argv):
 
 
 @contextlib.contextmanager
-def fake_pipe(tmp_path, flatten=False, extra_args=(), recorded=None, live_prefix=()):
+def fake_pipe(tmp_path, socket_dir, flatten=False, extra_args=(), recorded=None, live_prefix=()):
+    """Run a fake pipe-fenced browser child and its control socket.
+
+    The socket lives in socket_dir (see the short_socket_dir fixture) because
+    tmp_path can exceed the AF_UNIX path limit. Everything after the child
+    starts is inside the try, so a setup failure such as a bind error still
+    stops the child.
+    """
     args = ["--remote-debugging-pipe", f"--user-data-dir={tmp_path / 'profile'}", *extra_args]
     # The launcher records argv; Chromium's title starts with the resolved exe.
     command = ["/usr/bin/chromium-link", "--no-first-run", *args, "about:blank"]
-    if flatten:
-        proc = flattened_process(["/opt/fixture/chrome", *live_prefix, *command[1:]])
-    else:
-        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *args])
-    path = tmp_path / "control.sock"
-    receipt = trusted_fallback_receipt() | {
-        "pid": proc.pid, "profile_dir": str(tmp_path / "profile"),
-        "control_mode": "pipe-fenced", "process_identity": process_identity(proc.pid),
-        "control_socket": str(path), "cdp_url": "http://127.0.0.1:9224/" + "a" * 43,
-        "instance_id": str(uuid.uuid4()),
-    }
-    if flatten:
-        receipt["command"] = command if recorded is None else recorded(command)
-    receipt["pane_id"] = receipt["instance_id"]
-    identity = {"process_identity": receipt["process_identity"].copy(),
-                "cdp_url": receipt["cdp_url"], "available": True}
+    path = socket_dir / "control.sock"
+    identity = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -142,20 +135,61 @@ def fake_pipe(tmp_path, flatten=False, extra_args=(), recorded=None, live_prefix
         def server_bind(self):
             self.socket.bind(self.server_address)
 
-    server = UnixServer(str(path), Handler)
-    path.chmod(0o600)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    proc = server = thread = None
     try:
+        if flatten:
+            proc = flattened_process(["/opt/fixture/chrome", *live_prefix, *command[1:]])
+        else:
+            proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *args])
+        receipt = trusted_fallback_receipt() | {
+            "pid": proc.pid, "profile_dir": str(tmp_path / "profile"),
+            "control_mode": "pipe-fenced", "process_identity": process_identity(proc.pid),
+            "control_socket": str(path), "cdp_url": "http://127.0.0.1:9224/" + "a" * 43,
+            "instance_id": str(uuid.uuid4()),
+        }
+        if flatten:
+            receipt["command"] = command if recorded is None else recorded(command)
+        receipt["pane_id"] = receipt["instance_id"]
+        identity.update({"process_identity": receipt["process_identity"].copy(),
+                         "cdp_url": receipt["cdp_url"], "available": True})
+        server = UnixServer(str(path), Handler)
+        path.chmod(0o600)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
         yield receipt, identity
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(2)
-        proc.terminate()
-        proc.wait(5)
-        if proc.stdin:
-            proc.stdin.close()
+        if server is not None:
+            if thread is not None:
+                server.shutdown()  # blocks unless serve_forever is running
+                thread.join(2)
+            server.server_close()
+        if proc is not None:
+            proc.terminate()
+            proc.wait(5)
+            if proc.stdin:
+                proc.stdin.close()
+
+
+def test_fake_pipe_stops_its_child_when_socket_setup_fails(tmp_path, monkeypatch):
+    started = []
+    real_popen = subprocess.Popen
+
+    def tracking_popen(*args, **kwargs):
+        started.append(real_popen(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", tracking_popen)
+    try:
+        with pytest.raises(OSError):
+            with fake_pipe(tmp_path, tmp_path / "missing-socket-dir"):
+                pass
+        assert len(started) == 1
+        assert started[0].poll() is not None, "fixture child outlived a failed socket bind"
+    finally:
+        for proc in started:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(5)
 
 
 @pytest.fixture
@@ -220,8 +254,8 @@ def get(url):
     ("control_mode", "unknown", "CDP endpoint and profile"),
     ("control_socket", "relative", "absolute control_socket"),
 ])
-def test_pipe_receipt_rejects_mismatch(tmp_path, playwright_stub, field, value, error):
-    with fake_pipe(tmp_path) as (receipt, identity):
+def test_pipe_receipt_rejects_mismatch(tmp_path, short_socket_dir, playwright_stub, field, value, error):
+    with fake_pipe(tmp_path, short_socket_dir) as (receipt, identity):
         if field in {"start", "boot", "node", "pid"}:
             receipt["process_identity"][field] = value
         else:
@@ -233,8 +267,8 @@ def test_pipe_receipt_rejects_mismatch(tmp_path, playwright_stub, field, value, 
         assert error in result.stderr
 
 
-def test_pipe_receipt_accepts_flattened_chromium_cmdline(tmp_path, playwright_stub):
-    with fake_pipe(tmp_path, flatten=True) as (receipt, _):
+def test_pipe_receipt_accepts_flattened_chromium_cmdline(tmp_path, short_socket_dir, playwright_stub):
+    with fake_pipe(tmp_path, short_socket_dir, flatten=True) as (receipt, _):
         with running_handoff(handoff_env(tmp_path, receipt, playwright_stub)) as (_, ready, _url):
             assert ready["pane_id"] == receipt["pane_id"]
 
@@ -254,8 +288,8 @@ def merged_flags(command):
     ("extra-live-flag", (), None, ("--remote-debugging-port=9224",)),
 ])
 def test_pipe_receipt_flattened_cmdline_keeps_identity_checks(
-        tmp_path, playwright_stub, change, extra_args, recorded, live_prefix):
-    with fake_pipe(tmp_path, flatten=True, extra_args=extra_args, recorded=recorded,
+        tmp_path, short_socket_dir, playwright_stub, change, extra_args, recorded, live_prefix):
+    with fake_pipe(tmp_path, short_socket_dir, flatten=True, extra_args=extra_args, recorded=recorded,
                    live_prefix=live_prefix) as (receipt, _):
         if change == "profile":
             receipt["profile_dir"] = "/tmp/wrong-profile"
@@ -269,8 +303,8 @@ def test_pipe_receipt_flattened_cmdline_keeps_identity_checks(
 
 
 @pytest.mark.parametrize("change", ["url", "identity", "frozen", "public-socket", "nonloopback"])
-def test_pipe_control_rejects_wrong_adapter(tmp_path, playwright_stub, change):
-    with fake_pipe(tmp_path) as (receipt, identity):
+def test_pipe_control_rejects_wrong_adapter(tmp_path, short_socket_dir, playwright_stub, change):
+    with fake_pipe(tmp_path, short_socket_dir) as (receipt, identity):
         extra = {}
         if change == "url":
             identity["cdp_url"] += "wrong"
@@ -289,8 +323,8 @@ def test_pipe_control_rejects_wrong_adapter(tmp_path, playwright_stub, change):
         assert "cdp_handoff_ready" not in result.stdout
 
 
-def test_pipe_safe_identity_and_revocation_is_terminal(tmp_path, playwright_stub):
-    with fake_pipe(tmp_path) as (receipt, identity):
+def test_pipe_safe_identity_and_revocation_is_terminal(tmp_path, short_socket_dir, playwright_stub):
+    with fake_pipe(tmp_path, short_socket_dir) as (receipt, identity):
         env = handoff_env(tmp_path, receipt, playwright_stub,
                           TEST_PAGE_IDS="other,intended", HANDOFF_PAGE_ID="intended")
         with running_handoff(env) as (_, ready, url):
@@ -319,8 +353,8 @@ def test_pipe_safe_identity_and_revocation_is_terminal(tmp_path, playwright_stub
 
 
 @pytest.mark.parametrize("pages,page_id", [("one,two", ""), ("one", "missing"), ("", "")])
-def test_never_selects_unrelated_or_creates_page(tmp_path, playwright_stub, pages, page_id):
-    with fake_pipe(tmp_path) as (receipt, _):
+def test_never_selects_unrelated_or_creates_page(tmp_path, short_socket_dir, playwright_stub, pages, page_id):
+    with fake_pipe(tmp_path, short_socket_dir) as (receipt, _):
         result = subprocess.run(["node", str(SERVER)], env=handoff_env(
             tmp_path, receipt, playwright_stub, TEST_PAGE_IDS=pages, HANDOFF_PAGE_ID=page_id),
             capture_output=True, text=True, timeout=10)

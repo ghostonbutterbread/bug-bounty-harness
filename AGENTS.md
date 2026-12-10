@@ -51,7 +51,25 @@ Use `main` as the reviewed stable lane, `beta` as the sole integration/testing
 lane, and a dedicated local worktree plus named `feat/`, `fix/`, or `docs/`
 branch for every coherent change. Every coding handoff must state the task,
 worktree path, feature-branch name, base beta commit, and intended merge target.
-Agents implement in their dedicated feature worktree—not directl...[truncated]
+Agents implement in their dedicated feature worktree—not directly in a `beta`
+or `main` checkout, and never in a live runtime checkout that agents load skills
+from—and put those task and worktree details in the handoff.
+
+A fresh feature worktree has no `.venv`, and plain `python3` lacks pytest and the
+pinned `bounty_core`. To test there, either run `./setup.sh --install-python-deps`
+in the worktree, or link the runtime checkout's environment and use it read-only:
+
+```bash
+ln -s "$(bbh --root)/.venv" .venv
+.venv/bin/python -c 'import agents; print(agents.__file__)'   # must print this worktree
+.venv/bin/python -m pytest -q <tests>
+```
+
+The link also lets `bbh` and the tests that dispatch through `scripts/bbh` run in
+the worktree. Never install packages through it (no `pip install`, no
+`setup.sh --install-python-deps`): that changes the shared runtime environment.
+Do not point `PYTHONPATH` at a separate bounty-core clone; the venv already has the
+pinned revision.
 
 Before branching or merging, fetch `origin/beta`. If beta does not yet exist,
 create it once from the reviewed stable branch and publish it as the shared

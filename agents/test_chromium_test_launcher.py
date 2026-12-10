@@ -47,6 +47,13 @@ def test_finds_playwright_cache_through_real_lookup_when_playwright_is_unavailab
 
 def authorize_provisioner_child(monkeypatch, module) -> None:
     monkeypatch.setattr(module, "is_provisioner_service_child", lambda: True)
+    # A provisioner child runs in its own user-manager unit, never ssh.service, so
+    # the Hoster isolation check must not read the cgroup of the shell running pytest.
+    monkeypatch.setattr(
+        module,
+        "current_cgroup_text",
+        lambda: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/browser-fixture.service\n",
+    )
 
 
 def test_manual_handoff_policy_requires_recorded_kasm_failure_and_trusted_ca():

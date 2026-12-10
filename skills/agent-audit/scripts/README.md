@@ -44,7 +44,7 @@
   `agents.attempts.redact_attempt_value` plus a bare-JWT scrub, and raw HTML is
   escaped so a rendered report cannot run recorded payloads.
 - **Example:** `bbh skills/agent-audit/scripts/run_timeline.py <transcript.jsonl> --children`
-- **Verification:** `python -m pytest -q tests/test_run_timeline.py` (synthetic fixtures only).
+- **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest -q tests/test_run_timeline.py` (synthetic fixtures only).
 - **Owner/scope:** Agent Audit skill.
 - **Last verified:** 2026-12-03.
 - **Coverage:** pattern-based (`exhaustive: false`). A skill read some other way
@@ -79,7 +79,7 @@
   subagent's type and description, an omp title, or a redacted 60-character
   preview of a main session's first prompt.
 - **Example:** `bbh skills/agent-audit/scripts/run_summary.py --since "2026-12-03 00:00"`
-- **Verification:** `python -m pytest -q tests/test_run_summary.py` (synthetic
+- **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest -q tests/test_run_summary.py` (synthetic
   transcripts in a temporary HOME and throwaway git repositories).
 - **Owner/scope:** Agent Audit skill.
 - **Last verified:** 2026-12-03.

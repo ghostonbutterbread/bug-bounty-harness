@@ -25,7 +25,28 @@ def slug(value: str) -> str:
     return value
 
 
+def script_name(root: Path, run_id: str, value: str, *, new: bool = False) -> str:
+    """Return the record name for --name, which the helper stores without ".py".
+
+    The helper appends ".py" itself, so "--name foo.py" used to produce
+    foo.py.py. Records made that way keep their suffixed name, so an existing
+    one is still addressed by it; a new script always drops the suffix.
+    """
+    name = slug(value)
+    if name.endswith(".py") and len(name) > 3:
+        if new or not record_path(root, run_id, name).is_file():
+            return slug(name[:-3])
+    return name
+
+
+PROFILE_HELP = ("path to the selected lane's context/target_profile.json, not a program name; "
+                "print the lane's context directory with: "
+                "bbh agents/storage_resolver.py <program> --lane <lane> --key context_root")
+
+
 def selected_lane(profile: Path) -> Path:
+    if not profile.is_file():
+        raise ValueError(f"--profile {str(profile)!r} is not a file: it must be the {PROFILE_HELP}")
     data = json.loads(profile.read_text(encoding="utf-8"))
     root = Path(data["canonical_root"]).resolve()
     if not root.is_dir() or profile.resolve() != root / "context" / "target_profile.json":
@@ -143,13 +164,22 @@ def refresh_run(root: Path, run_id: str) -> None:
     write_managed(safe_path(root, directory / "README.md"), "\n".join(lines) + "\n")
 
 
-def create(root: Path, run_id: str, name: str, description: str) -> Path:
+def create(root: Path, run_id: str, name: str, description: str, *, adopt: bool = False) -> Path:
+    """Create and index a stub script, or with adopt index an existing one unchanged."""
     if not description.strip() or "\n" in description or "\r" in description:
         raise ValueError("a single-line description is required")
     path = script_path(root, run_id, name)
     record = record_path(root, run_id, name)
-    if os.path.lexists(path) or os.path.lexists(record):
-        raise ValueError("script or record already exists; edit the original rather than recreating it")
+    if os.path.lexists(record):
+        raise ValueError("script record already exists; edit the original rather than recreating it")
+    if adopt:
+        # safe_path already refused a symlinked path; also refuse anything but a file.
+        if not path.is_file():
+            raise ValueError(f"nothing to adopt: {path.relative_to(root)} is not a regular file; "
+                             "write the script there first, or create without --adopt")
+    elif os.path.lexists(path):
+        raise ValueError(f"an unregistered script already exists at {path.relative_to(root)}; "
+                         "index it unchanged with: create --adopt")
     check_managed(safe_path(root, homes(root)[0] / "SCRATCH.md"))
     run_index = safe_path(root, path.parent / "README.md")
     check_managed(run_index)
@@ -161,9 +191,10 @@ def create(root: Path, run_id: str, name: str, description: str) -> Path:
     created_path = False
     created_record = False
     try:
-        with path.open("x", encoding="utf-8") as out:
-            created_path = True
-            out.write("#!/usr/bin/env python3\n# " + description.strip() + "\n\nraise SystemExit('Implement this scratch script before use')\n")
+        if not adopt:
+            with path.open("x", encoding="utf-8") as out:
+                created_path = True
+                out.write("#!/usr/bin/env python3\n# " + description.strip() + "\n\nraise SystemExit('Implement this scratch script before use')\n")
         entry = {"id": uuid.uuid4().hex, "run_id": run_id, "name": name, "description": description.strip(), "status": "scratch", "created_at": datetime.now(timezone.utc).isoformat()}
         with record.open("x", encoding="utf-8") as out:
             created_record = True
@@ -286,23 +317,38 @@ def promote(root: Path, run_id: str, name: str, destination: str, review_ref: st
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile", required=True, type=Path, help="Selected program lane context/target_profile.json")
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="Example: bbh scripts/scratch_scripts.py --profile <lane>/context/target_profile.json "
+               "create --run-id <run-id> --name parse_js --description 'Extract named JS fields'",
+    )
+    parser.add_argument("--profile", type=Path, help=PROFILE_HELP)
     commands = parser.add_subparsers(dest="command", required=True)
-    create_parser = commands.add_parser("create", help="Create a run scratch script and index it")
+
+    def subcommand(name: str, help_text: str) -> argparse.ArgumentParser:
+        command = commands.add_parser(name, help=help_text)
+        # Also accepted after the subcommand; SUPPRESS keeps an absent copy from
+        # overwriting a --profile given before it.
+        command.add_argument("--profile", type=Path, default=argparse.SUPPRESS, help=PROFILE_HELP)
+        return command
+
+    name_help = "script name; the helper adds .py (a trailing .py is dropped)"
+    create_parser = subcommand("create", "Create a run scratch script and index it")
     create_parser.add_argument("--run-id", required=True)
-    create_parser.add_argument("--name", required=True)
+    create_parser.add_argument("--name", required=True, help=name_help)
     create_parser.add_argument("--description", required=True)
-    describe_parser = commands.add_parser("describe", help="Update a registered script description and indexes")
+    create_parser.add_argument("--adopt", action="store_true",
+                               help="index a script already written at the run's expected path, unchanged")
+    describe_parser = subcommand("describe", "Update a registered script description and indexes")
     describe_parser.add_argument("--run-id", required=True)
-    describe_parser.add_argument("--name", required=True)
+    describe_parser.add_argument("--name", required=True, help=name_help)
     describe_parser.add_argument("--description", required=True)
-    commands.add_parser("list", help="List indexed scratch scripts and recorded uses")
-    run_parser = commands.add_parser("run", help="Run a registered script and record this invocation")
+    subcommand("list", "List indexed scratch scripts and recorded uses")
+    run_parser = subcommand("run", "Run a registered script and record this invocation")
     run_parser.add_argument("--run-id", required=True)
     run_parser.add_argument("--name", required=True)
     run_parser.add_argument("args", nargs=argparse.REMAINDER)
-    promote_parser = commands.add_parser("promote", help="Promote to program index or prepare BBH proposal")
+    promote_parser = subcommand("promote", "Promote to program index or prepare BBH proposal")
     promote_parser.add_argument("--run-id", required=True)
     promote_parser.add_argument("--name", required=True)
     promote_parser.add_argument("--to", choices=("program", "bbh"), required=True)
@@ -314,21 +360,28 @@ def main(argv: list[str] | None = None) -> int:
     promote_parser.add_argument("--invocation")
     promote_parser.add_argument("--coverage")
     args = parser.parse_args(argv)
+    if args.profile is None:
+        parser.error(f"--profile is required: the {PROFILE_HELP}")
     try:
         root = selected_lane(args.profile)
         if args.command == "run":
-            return run(root, slug(args.run_id), slug(args.name), args.args)
+            run_id = slug(args.run_id)
+            return run(root, run_id, script_name(root, run_id, args.name), args.args)
         with lane_lock(root):
             if args.command == "create":
-                print(create(root, slug(args.run_id), slug(args.name), args.description))
+                run_id = slug(args.run_id)
+                print(create(root, run_id, script_name(root, run_id, args.name, new=True), args.description,
+                             adopt=args.adopt))
             elif args.command == "describe":
-                describe(root, slug(args.run_id), slug(args.name), args.description)
+                run_id = slug(args.run_id)
+                describe(root, run_id, script_name(root, run_id, args.name), args.description)
                 print("Description and indexes updated")
             elif args.command == "list":
                 refresh(root)
                 print(safe_path(root, homes(root)[0] / "SCRATCH.md").read_text(encoding="utf-8"), end="")
             else:
-                print(promote(root, slug(args.run_id), slug(args.name), args.to, args.review_ref, args.verification, args.inputs, args.outputs, args.mutates, args.invocation, args.coverage))
+                run_id = slug(args.run_id)
+                print(promote(root, run_id, script_name(root, run_id, args.name), args.to, args.review_ref, args.verification, args.inputs, args.outputs, args.mutates, args.invocation, args.coverage))
         return 0
     except (ValueError, KeyError, OSError, json.JSONDecodeError) as exc:
         print(f"scratch-scripts: {exc}", file=sys.stderr)

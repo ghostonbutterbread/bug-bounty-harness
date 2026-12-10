@@ -570,7 +570,10 @@ def test_archive_transport_keeps_environment_proxy_tls_and_no_redirects(tmp_path
     assert any(isinstance(h, J.urllib.request.ProxyHandler) and h.proxies['https'] == proxy for h in handlers)
     assert any(isinstance(h, J.NoRedirectHandler) for h in handlers)
     tls = next(h for h in handlers if isinstance(h, J.urllib.request.HTTPSHandler))
-    assert tls._context is None  # urllib's verified default, not a custom insecure SSL context.
+    # urllib's verified default, not a custom insecure SSL context. Python 3.11
+    # keeps None and builds the default per connection; 3.12+ stores it up front.
+    context = tls._context
+    assert context is None or (context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED)
 
 
 def test_failed_archived_map_transport_is_not_retried_for_another_bundle_capture(tmp_path):

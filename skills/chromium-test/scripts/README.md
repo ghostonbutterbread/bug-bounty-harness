@@ -213,8 +213,9 @@ not stop external processes or systemd from starting after the liveness probe.
 
 Each start writes metadata under
 `<BROWSER_PROVISIONER_STATE parent>/startup/<browser UUID>/`; a successful start
-removes it unless `BROWSER_STARTUP_DIAGNOSTICS=1` asks to keep it, and `=0`
-disables it. The manager passes its task-owned directory via internal
+removes it unless `BROWSER_STARTUP_DIAGNOSTICS=1` asks to keep it, `=0`
+disables it, and failed-start directories older than 7 days are pruned at the
+next start. The manager passes its task-owned directory via internal
 `BROWSER_STARTUP_RECEIPT_DIR`. While waiting (up to 45 s) for the launcher's
 private record, the manager polls the unit: if it exits first, `launch-failed`
 returns at once with `reason: launcher-exited`, systemd's `unit_result` and

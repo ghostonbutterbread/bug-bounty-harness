@@ -184,3 +184,30 @@ def test_cleanup_and_status_commands_are_never_blocked_by_the_preflight(monkeypa
         m.main()
     assert json.loads(capsys.readouterr().out)["status"] == "not-owner"
     assert {"release", "release-run", "maintain", "reap-idle", "status"}.isdisjoint(m.ADAPTER_CLIENT_COMMANDS)
+
+
+def test_late_diagnostic_save_does_not_recreate_a_removed_directory(tmp_path):
+    import shutil
+    sys.path.insert(0, str(Path(__file__).parents[1] / "skills/chromium-test/scripts"))
+    from browser_lifecycle import StartupDiagnostics
+    directory = tmp_path / "startup" / BID
+    diag = StartupDiagnostics("launcher", directory)
+    diag.mark("launcher-entry")
+    assert (directory / "launcher.json").is_file()
+    shutil.rmtree(directory)  # manager cleanup after a successful start
+    diag.mark("record-publication", "ready")  # e.g. the stderr drain's final save
+    assert not directory.exists()
+
+
+def test_old_failed_start_diagnostics_are_pruned(monkeypatch, tmp_path):
+    import os
+    m = load(monkeypatch, tmp_path)
+    root = m.STATE.parent / "startup"
+    old, fresh, other = root / BID, root / BID.replace("1", "2"), root / "not-a-browser-id"
+    for directory in (old, fresh, other):
+        directory.mkdir(parents=True)
+    stale = time.time() - 8 * 86400
+    os.utime(old, (stale, stale))
+    os.utime(other, (stale, stale))
+    m.prune_startup_diagnostics()
+    assert not old.exists() and fresh.exists() and other.exists()

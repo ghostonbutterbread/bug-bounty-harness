@@ -142,6 +142,7 @@ class StartupDiagnostics:
         self.events = []
         self.stderr_bytes = 0
         self.lock = threading.Lock()
+        self.created = False
 
     def mark(self, phase, outcome="begin", error=None, returncode=None):
         if not self.path:
@@ -179,7 +180,14 @@ class StartupDiagnostics:
         try:
             # No fsync on the startup critical path. Atomic rename prevents a
             # killed launcher leaving a half JSON receipt. Parent is task-owned.
-            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # Create the attempt directory once. If the manager has since
+            # removed it (successful start), a late save (the stderr drain's
+            # final update) must not bring it back.
+            if not self.created:
+                self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                self.created = True
+            elif not self.path.parent.is_dir():
+                return
             if self.path.parent.stat().st_mode & 0o077:
                 return
             fd, temporary = tempfile.mkstemp(dir=self.path.parent, prefix=".receipt-")

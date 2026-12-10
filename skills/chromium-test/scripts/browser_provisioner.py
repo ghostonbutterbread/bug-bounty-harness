@@ -1534,6 +1534,26 @@ def unit_exit_status(unit):
             "exit_status": int(status) if status.isdigit() else None}
 
 
+STARTUP_DIAGNOSTICS_KEEP_SECONDS = 7 * 86400
+
+
+def prune_startup_diagnostics(max_age=STARTUP_DIAGNOSTICS_KEEP_SECONDS):
+    """Remove failed-start diagnostics directories older than max_age."""
+    root = STATE.parent / "startup"
+    cutoff = now() - max_age
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            if (re.fullmatch(r"[0-9a-f-]{36}", entry.name) and entry.is_dir() and not entry.is_symlink()
+                    and entry.stat().st_mtime < cutoff):
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
+
+
 def startup_summary(directory):
     """Last failed (else last) launcher/exec diagnostic phase and fixed category."""
     if not directory:
@@ -4606,6 +4626,8 @@ def start(args):
     # successful start removes it unless =1 asked to keep it.
     diagnostics_dir = (STATE.parent / "startup" / bid
                        if os.environ.get("BROWSER_STARTUP_DIAGNOSTICS", "") != "0" else None)
+    if diagnostics_dir:
+        prune_startup_diagnostics()
     diagnostics = StartupDiagnostics("manager", diagnostics_dir)
     launch = STATE.parent / (bid + ".launch.json")
     launch.parent.mkdir(parents=True, exist_ok=True)

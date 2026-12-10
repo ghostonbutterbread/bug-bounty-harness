@@ -153,6 +153,63 @@ class ReconToolRunTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, 0)
         self.assertIn("Run a recon tool", stdout.getvalue())
 
+    def run_py(self, tool: str, run_id: str, code: str, *extra: str) -> tuple[int, dict, str]:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code_rc = self.invoke(
+                ["flourish", "--shared-base", str(self.shared_base), "--tool", tool,
+                 "--run-id", run_id, "--no-promote", *extra, "--", sys.executable, "-c", code]
+            )
+        run_dir = self.run_dir("flourish", tool, run_id)
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        return code_rc, manifest, stderr.getvalue()
+
+    def test_exit_zero_with_no_rows_is_flagged_suspect_empty(self):
+        rc, manifest, err = self.run_py("httpx", "empty-run", "import sys; sys.stderr.write('banner\\n')")
+        self.assertEqual(rc, 0)
+        self.assertEqual(manifest["output_check"]["verdict"], "suspect-empty")
+        self.assertIn("known-live control", manifest["output_check"]["reason"])
+        self.assertIn("suspect-empty", err)
+
+    def test_empty_ffuf_results_json_is_suspect_empty(self):
+        code = "from pathlib import Path; Path('out.json').write_text('{\"results\": [], \"config\": {}}')"
+        rc, manifest, _ = self.run_py("ffuf", "ffuf-empty", code)
+        self.assertEqual(rc, 0)
+        self.assertEqual(manifest["output_check"]["verdict"], "suspect-empty")
+
+    def test_rows_are_not_flagged(self):
+        rc, manifest, err = self.run_py("subfinder", "rows", "print('a.example.com')")
+        self.assertEqual(rc, 0)
+        self.assertEqual(manifest["output_check"], {"verdict": "has-output"})
+        self.assertNotIn("suspect-empty", err)
+
+    def test_first_output_watchdog_stops_silent_run(self):
+        self.patch_watchdog_timing()
+        code = "import sys, time; sys.stderr.write('banner only\\n'); sys.stderr.flush(); time.sleep(60)"
+        rc, manifest, err = self.run_py("httpx", "hang", code, "--first-output-timeout", "0.5")
+        self.assertEqual(rc, M.STALLED_EXIT_CODE)
+        self.assertEqual(manifest["status"], "stalled-no-output")
+        self.assertTrue(manifest["watchdog"]["stopped"])
+        self.assertLess(manifest["duration_seconds"], 20)
+        self.assertNotIn("output_check", manifest)
+        self.assertIn("stalled", err)
+
+    def test_first_output_watchdog_lets_productive_run_finish(self):
+        self.patch_watchdog_timing()
+        code = "import time; print('row', flush=True); time.sleep(1.0); print('row2')"
+        rc, manifest, _ = self.run_py("httpx", "productive", code, "--first-output-timeout", "0.5")
+        self.assertEqual(rc, 0)
+        self.assertEqual(manifest["status"], "ok")
+        self.assertNotIn("watchdog", manifest)
+        run_dir = self.run_dir("flourish", "httpx", "productive")
+        self.assertEqual((run_dir / "stdout.txt").read_text(encoding="utf-8"), "row\nrow2\n")
+
+    def patch_watchdog_timing(self):
+        for name, value in (("WATCHDOG_POLL_SECONDS", 0.05), ("WATCHDOG_KILL_GRACE_SECONDS", 1.0)):
+            original = getattr(M, name)
+            setattr(M, name, value)
+            self.addCleanup(setattr, M, name, original)
+
     def invoke(self, argv: list[str]) -> int:
         with contextlib.redirect_stdout(io.StringIO()):
             return M.main(argv)

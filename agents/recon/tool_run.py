@@ -7,14 +7,19 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Sequence
 
 
 SHARED_BASE = Path.home() / "Shared" / "web_bounty"
+WATCHDOG_POLL_SECONDS = 0.5
+WATCHDOG_KILL_GRACE_SECONDS = 5.0
+STALLED_EXIT_CODE = 124  # timeout(1) convention
 
 
 def utc_now() -> datetime:
@@ -73,6 +78,111 @@ def discover_files(run_dir: Path, known: set[Path]) -> list[str]:
             continue
         files.append(str(path.relative_to(run_dir)))
     return files
+
+
+def _has_text(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            while chunk := handle.read(65536):
+                if chunk.strip():
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _empty_results_json(path: Path) -> bool:
+    """True for a JSON object whose results list is empty (ffuf -of json)."""
+    if path.suffix.lower() != ".json":
+        return False
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(payload, dict) and payload.get("results") == []
+
+
+def output_check(run_dir: Path, stdout_path: Path, generated_files: Sequence[str]) -> dict[str, object]:
+    """Flag an exit-0 run that produced no result rows instead of reading it as negative."""
+    if _has_text(stdout_path):
+        return {"verdict": "has-output"}
+    for name in generated_files:
+        path = run_dir / name
+        if _has_text(path) and not _empty_results_json(path):
+            return {"verdict": "has-output"}
+    return {
+        "verdict": "suspect-empty",
+        "reason": (
+            "exit 0 with no output rows (blank stdout, no non-empty generated file). "
+            "Silent resolver, provider, or filter failures look identical to a true "
+            "negative: rerun with a known-live control before recording one."
+        ),
+    }
+
+
+def _output_seen(run_dir: Path, stdout_path: Path, known: set[Path]) -> bool:
+    # Result rows only: banners and progress on stderr would mask a hang.
+    if _has_text(stdout_path):
+        return True
+    return any(path.is_file() and path not in known and _has_text(path) for path in run_dir.rglob("*"))
+
+
+def _stop_process_group(process: subprocess.Popen) -> None:
+    for sig, grace in ((signal.SIGTERM, WATCHDOG_KILL_GRACE_SECONDS), (signal.SIGKILL, None)):
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            return
+        try:
+            process.wait(timeout=grace)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+    process.wait()
+
+
+def run_command(
+    command: Sequence[str],
+    run_dir: Path,
+    stdout_path: Path,
+    stderr_path: Path,
+    known: set[Path],
+    *,
+    first_output_timeout: float = 0.0,
+) -> tuple[int, dict[str, object] | None]:
+    """Run command with output streamed to files; optionally stop a silent run.
+
+    Returns (exit_code, watchdog) where watchdog is set only when the
+    first-output watchdog stopped the run.
+    """
+    with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
+        process = subprocess.Popen(
+            list(command),
+            cwd=str(run_dir),
+            stdout=out,
+            stderr=err,
+            env=os.environ.copy(),
+            start_new_session=first_output_timeout > 0,
+        )
+        if first_output_timeout <= 0:
+            return process.wait(), None
+        started = time.monotonic()
+        while process.poll() is None:
+            if _output_seen(run_dir, stdout_path, known):
+                return process.wait(), None
+            if time.monotonic() - started >= first_output_timeout:
+                _stop_process_group(process)
+                return process.returncode, {
+                    "stopped": True,
+                    "first_output_timeout_seconds": first_output_timeout,
+                    "reason": (
+                        f"no stdout row or non-empty output file within {first_output_timeout:g}s; "
+                        "stopped instead of waiting on a silent run (see the bounty-tools "
+                        "scanner pitfalls for resolver and flag causes)"
+                    ),
+                }
+            time.sleep(WATCHDOG_POLL_SECONDS)
+        return process.returncode, None
 
 
 def _coerce_path_list(value: object) -> list[str]:
@@ -196,19 +306,23 @@ def run_tool(args: argparse.Namespace) -> dict[str, object]:
     manifest_path = run_dir / "manifest.json"
 
     write_command(command_path, args.command)
+    known_files = {command_path, stdout_path, stderr_path, manifest_path}
     started_at = utc_now()
-    result = subprocess.run(
+    exit_code, watchdog = run_command(
         args.command,
-        cwd=str(run_dir),
-        capture_output=True,
-        check=False,
-        env=os.environ.copy(),
+        run_dir,
+        stdout_path,
+        stderr_path,
+        known_files,
+        first_output_timeout=float(getattr(args, "first_output_timeout", 0) or 0),
     )
     finished_at = utc_now()
-    stdout_path.write_bytes(result.stdout)
-    stderr_path.write_bytes(result.stderr)
 
-    known_files = {command_path, stdout_path, stderr_path, manifest_path}
+    if watchdog:
+        status = "stalled-no-output"
+    else:
+        status = "ok" if exit_code == 0 else "failed"
+    generated_files = discover_files(run_dir, known_files)
     manifest: dict[str, object] = {
         "program": program,
         "tool": tool,
@@ -218,26 +332,37 @@ def run_tool(args: argparse.Namespace) -> dict[str, object]:
         "command_file": str(command_path),
         "stdout": str(stdout_path),
         "stderr": str(stderr_path),
-        "exit_code": result.returncode,
-        "status": "ok" if result.returncode == 0 else "failed",
+        "exit_code": exit_code,
+        "status": status,
         "started_at": started_at.isoformat(timespec="seconds").replace("+00:00", "Z"),
         "finished_at": finished_at.isoformat(timespec="seconds").replace("+00:00", "Z"),
         "duration_seconds": round((finished_at - started_at).total_seconds(), 3),
-        "generated_files": discover_files(run_dir, known_files),
+        "generated_files": generated_files,
     }
+    if watchdog:
+        manifest["watchdog"] = watchdog
+        print(f"tool-run: {tool} stalled: {watchdog['reason']}", file=sys.stderr)
+    elif exit_code == 0:
+        manifest["output_check"] = output_check(run_dir, stdout_path, generated_files)
+        if manifest["output_check"]["verdict"] == "suspect-empty":
+            print(f"tool-run: {tool} suspect-empty: {manifest['output_check']['reason']}", file=sys.stderr)
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     manifest["promotion"] = maybe_promote(
         program,
         run_dir,
-        enabled=not args.no_promote and result.returncode == 0,
+        enabled=not args.no_promote and exit_code == 0 and not watchdog,
         promote_bin=args.promote_bin,
         shared_base=shared_base,
         no_index=args.no_index,
         probe_urls=args.probe_urls,
         httpx_bin=args.httpx_bin,
     )
-    if not args.no_promote and result.returncode != 0:
-        manifest["promotion"] = {"enabled": True, "status": "skipped", "reason": "command-failed"}
+    if not args.no_promote and (exit_code != 0 or watchdog):
+        manifest["promotion"] = {
+            "enabled": True,
+            "status": "skipped",
+            "reason": "command-stalled" if watchdog else "command-failed",
+        }
     promotion = manifest.get("promotion")
     promotion_result = promotion.get("result") if isinstance(promotion, dict) else None
     if (
@@ -268,6 +393,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-probe", dest="probe_urls", action="store_false", help="Do not httpx-probe newly promoted URLs.")
     parser.add_argument("--httpx-bin", help="Override httpx binary for automatic URL-delta probing.")
     parser.add_argument("--promote-bin", help="Override promote-run binary path.")
+    parser.add_argument(
+        "--first-output-timeout",
+        type=float,
+        default=0.0,
+        metavar="SECONDS",
+        help=(
+            "Stop the command (whole process group) and record status stalled-no-output if it "
+            "writes no stdout row or non-empty file within SECONDS (stderr banners and progress "
+            "do not count). Default 0 disables the watchdog."
+        ),
+    )
     parser.set_defaults(probe_urls=True)
     return parser
 
@@ -291,6 +427,8 @@ def main(argv: Iterable[str] | None = None) -> int:
         parser.error("missing command; use: tool-run <program> -- <command>")
     result = run_tool(args)
     print(json.dumps(result, indent=2, sort_keys=True))
+    if result.get("status") == "stalled-no-output":
+        return STALLED_EXIT_CODE
     return int(result["exit_code"])
 
 

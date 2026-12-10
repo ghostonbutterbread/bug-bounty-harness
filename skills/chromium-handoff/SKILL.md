@@ -126,8 +126,8 @@ assume an ACL change is authorized.
    ```
 3. For a KasmVNC Chromium run from `chromium-test --display-backend kasmvnc`,
    publish its recorded `kasmvnc.web_port` as a dedicated tailnet HTTPS port.
-   Allocate this external port from `9501–9599`, but do **not** reuse a port
-   already owned by an active screenshot route:
+   Pick an unused tailnet HTTPS port (`9501–9599` by convention; the local web
+   port stays `8463–8499`), never one owned by an active screenshot route:
    ```bash
    env -u HANDOFF_HOST -u HANDOFF_PATH HANDOFF_PORT=<kasmvnc_web_port> \
    HANDOFF_PORT_MIN=8463 HANDOFF_PORT_MAX=8499 \
@@ -174,9 +174,9 @@ assume an ACL change is authorized.
    HANDOFF_HTTPS_PORT=<unique_tailnet_https_port> \
      "skills/chromium-handoff/scripts/handoff_transport.sh" stop
    ```
-   If publication used a custom `HANDOFF_PATH`, port range, or host, supply the
-   same settings on stop. Check the displayed Serve status to confirm the exact
-   route is gone; the helper tolerates an `off` error and does not prove removal.
+   If publication used a custom `HANDOFF_PATH` or HTTPS port, pass that same
+   route identity on stop; stop exits non-zero if `tailscale serve status
+   --json` still shows the route afterwards.
    Stop the screenshot handoff service if one was started. On resume, retain the
    task browser, its display, and proxy while continuing work. At task end, stop
    them through their recorded owners and verify the local CDP endpoint is closed

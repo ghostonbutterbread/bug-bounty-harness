@@ -67,14 +67,19 @@ claimed by the synthetic fixtures.
 
 - **Purpose:** Publish or remove one loopback handoff UI through private
   Tailscale Serve routing.
-- **Inputs:** `start`, `status`, or `stop` plus task-owned handoff ports.
-- **Outputs:** Tailscale Serve status.
+- **Inputs:** `start`, `status`, or `stop` plus task-owned handoff ports. `start`
+  range-checks the local UI port (`HANDOFF_PORT_MIN`/`MAX`, default 9501-9599;
+  KasmVNC web ports are 8463-8499). `stop` needs only the route identity:
+  `HANDOFF_HTTPS_PORT`, `HANDOFF_PATH`, or `HANDOFF_PORT` for the default path.
+- **Outputs:** Tailscale Serve status. `stop` then reads `tailscale serve status
+  --json` and exits 1 if the route is still published (69 if the status cannot be
+  read).
 - **Mutates:** The selected private Serve route for `start` and `stop`; never
   publishes Chrome CDP or uses Funnel.
 - **Example:** `bbh skills/chromium-handoff/scripts/handoff_transport.sh --help`
-- **Verification:** `scripts/bbh skills/chromium-handoff/scripts/handoff_transport.sh --help`
+- **Verification:** `python -m pytest tests/test_handoff_transport_cleanup.py -q` (offline `tailscale` stub)
 - **Owner/scope:** Chromium Handoff skill.
-- **Last verified:** 2026-09-10.
+- **Last verified:** 2026-12-10.
 
 These helpers expose only the selected live handoff. They do not enumerate or
 prove the state of other browser sessions.

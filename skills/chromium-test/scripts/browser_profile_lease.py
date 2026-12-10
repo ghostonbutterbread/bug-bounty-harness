@@ -1434,7 +1434,7 @@ def build_parser() -> argparse.ArgumentParser:
     release.add_argument("--profile-health", required=True, choices=("healthy", "needs-refresh", "needs-cleanup", "unknown"), help="Non-secret handoff status of the persistent account profile.")
     release.set_defaults(func=cmd_release)
     acquire.add_argument("--task-owned", action="store_true")
-    acquire.add_argument("--instance-key")
+    acquire.add_argument("--instance-key", help="Isolated profile slot: 1-64 lowercase letters, digits, _ or -.")
     acquire.add_argument("--automatic-instance", action="store_true", help=argparse.SUPPRESS)
     acquire.add_argument("--selection-proof-stdin", action="store_true", help=argparse.SUPPRESS)
     acquire.add_argument("--stopped-legacy-lease-id", help=argparse.SUPPRESS)

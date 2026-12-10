@@ -532,7 +532,8 @@ Do not use this command to bypass a refusal with a different account/slot.
   activity-aware ownership, verified cleanup and fenced live handoff.
 - **Inputs:** Existing program/account selectors or `--task-owned`; agent/run,
   purpose, explicit `--proxy mitm|external|none` (default task MITM),
-  display settings; optional `--instance-key SLOT`,
+  display settings; optional `--instance-key <slot>` (1-64 lowercase letters,
+  digits, `_` or `-`, starting with a letter or digit; `Slot-A` is rejected),
   `--idle-seconds N` (claim window, default 300), `--owner-pid` (diagnostics and
   legacy lifecycle), `--recover-profile` and repeatable `--load-extension DIR`
   (both below). Headless task mode does not require a PID; headed task

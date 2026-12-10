@@ -16,28 +16,40 @@ import os
 import sys
 from pathlib import Path
 
-from bounty_core.storage import (  # noqa: E402
-    BINARIES_FAMILY,
-    DEFAULT_LANES,
-    NOTE_BUCKETS,
-    REPORT_STATES,
-    VALID_FAMILIES,
-    WEB_FAMILY,
-    StorageLayout,
-    build_me_context,
-    ensure_layout,
-    infer_family_from_lane,
-    normalize_family,
-    normalize_lane,
-    normalize_program,
-    resolve_family_lane,
-    resolve_storage,
-)
-from bounty_core.target_identity import (  # noqa: E402
-    TargetIdentity,
-    TargetIdentityEvidence,
-    resolve_target_identity,
-)
+try:
+    from bounty_core.storage import (  # noqa: E402
+        BINARIES_FAMILY,
+        DEFAULT_LANES,
+        NOTE_BUCKETS,
+        REPORT_STATES,
+        VALID_FAMILIES,
+        WEB_FAMILY,
+        StorageLayout,
+        build_me_context,
+        ensure_layout,
+        infer_family_from_lane,
+        normalize_family,
+        normalize_lane,
+        normalize_program,
+        resolve_family_lane,
+        resolve_storage,
+    )
+    from bounty_core.target_identity import (  # noqa: E402
+        TargetIdentity,
+        TargetIdentityEvidence,
+        resolve_target_identity,
+    )
+except ModuleNotFoundError as exc:
+    # A bare `python3 agents/...` or `python3 scripts/...` lacks the checkout's
+    # .venv, which holds the pinned bounty-core; say how to run it instead.
+    if not (exc.name or "").startswith("bounty_core"):
+        raise
+    raise ModuleNotFoundError(
+        f"{exc.msg}. BBH tools need this checkout's .venv, which has the pinned "
+        "bounty-core: run them as 'bbh <repo-relative-path> ...' (docs/bbh-launcher.md), "
+        "not with a bare python3.",
+        name=exc.name,
+    ) from exc
 
 
 #: Documented in README.md -- canonical shared bounty root. The default is a

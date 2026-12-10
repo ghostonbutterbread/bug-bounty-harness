@@ -37,6 +37,32 @@ owning surface; no target traffic, no host configuration change, no package inst
   message and exits 1. `run_campaign.py --help`, init, status, report, list and fuzz no
   longer need the module. Not done: vendoring the catalog (its source no longer exists in
   BBH history, bounty-tools, or on this host).
+- `bbh:fuzz:campaign-cli-unredacted-exception` (PC-20261029-204345-6330a705):
+  `run_campaign.py run_fuzz` prints only messages that `fuzz_runner.operator_error()`
+  marks as BBH-composed, through `safe_text()`; any other exception prints its type and
+  an owner-only (0600) traceback file under the campaign directory.
+- `bbh:fuzz:ffuf-transport-retry-accounting` (PC-20261029-214411-c5acb9f2): Request
+  Accounting section in `prompts/use-wordlists-playbook.md`; `run_campaign.py` labels its
+  figure "candidates submitted". Doc and label only.
+
+### Launcher (`scripts/bbh.py`)
+
+- Dependency drift (PC-20261023-225539-746d33d4, PC-20261105-200016-f2c0665a,
+  PC-20261124-105538-39b02ae4): `setup.sh --install-python-deps` writes
+  `.venv/.bbh-requirements.sha256`; the launcher compares that hash when present
+  (exact) and otherwise falls back to the mtime screen against the site-packages of
+  the venv's own Python version from `pyvenv.cfg` (the stale `lib/python3.12` on
+  Hoster's runtime-beta venv is ignored).
+- Path hints (PC-20260927-193419-fbad8eed, PC-20260829-011513-e5498af0,
+  PC-20261124-065511-b847ce73 + dup PC-20261124-074434-f440aba1): a missing path or
+  bare tool name gets "did you mean bbh <path>" from same-named files under `agents/`,
+  `scripts/`, `skills/*/scripts/`; the absolute-path error prints the
+  `PYTHONPATH=<root> <root>/.venv/bin/python <path>` form.
+- Direct invocation (PC-20261124-101208-887df3f4): `agents/storage_resolver.py` turns a
+  missing `bounty_core` into a message naming `bbh <repo-relative-path>`; Bunny
+  `dispatch.md` packets must copy helper commands verbatim in the `bbh` form.
+- Linked worktrees: a missing `.venv` error names `ln -s <main>/.venv <worktree>/.venv`;
+  `.gitignore` now ignores a `.venv` symlink as well as a directory.
 
 ## Evidence and review
 
@@ -64,7 +90,10 @@ owning surface; no target traffic, no host configuration change, no package inst
 
 ## Activation notes
 
-(Filled in as causes land.)
+- Run `./setup.sh --install-python-deps` once in each live checkout (runtime-beta on
+  Hoster and Ghost, stable) after merge so `.venv/.bbh-requirements.sha256` exists;
+  until then the launcher uses the corrected mtime screen. Worktrees that link the
+  runtime venv inherit the stamp through the link.
 
 ## Decision record
 

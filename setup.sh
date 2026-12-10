@@ -219,6 +219,9 @@ install_python_dependencies() {
     uv venv --allow-existing --python 3.11 "$SCRIPT_DIR/.venv"
     uv pip install --python "$venv_python" --upgrade-package bounty-core --refresh-package bounty-core -r "$requirements"
     "$venv_python" -c 'import bounty_core; print("  ✓ bounty_core: " + bounty_core.__file__)'
+    # Record what was installed so scripts/bbh.py can compare content, not mtimes.
+    "$venv_python" -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' \
+        "$requirements" > "$SCRIPT_DIR/.venv/.bbh-requirements.sha256"
     echo ""
 }
 

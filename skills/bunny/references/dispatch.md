@@ -33,6 +33,10 @@ lines without a mode skill.
   land (IDOR, CSRF, cache), load `impact-escalation` with the class overlay
   (the table's `escalation`) and the other class's set. Chaining across classes
   is expected, not off-scope.
+- **Helper commands:** write every BBH helper as `bbh <repo-relative-path> ...`,
+  copied verbatim from its owning skill or doc: `bbh scripts/goal_router.py`, not
+  `agents/goal_router.py` or a bare `python3 scripts/goal_router.py`, which cannot
+  import the pinned `bounty_core`.
 - **Skills loaded:** the worker lists the skills it actually loaded in its
   first checkpoint (offhand: its report). The coordinator compares that list
   with Load first; in collaborative mode it steers a missing load before more

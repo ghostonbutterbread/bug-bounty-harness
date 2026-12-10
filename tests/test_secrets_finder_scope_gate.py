@@ -126,3 +126,29 @@ def test_cli_refuses_out_of_scope_wayback(scopes, no_network, capsys):
     assert secrets_finder.main(["--program", program, "--wayback", "elsewhere.test"]) == 2
     assert "refused" in capsys.readouterr().err
     assert no_network == []
+
+
+@pytest.mark.parametrize("setup", ["no_program", "exclusion_only", "corrupt_scope"])
+def test_cli_refuses_unusable_saved_scope_with_exit_2(scopes, no_network, capsys, tmp_path, setup):
+    if setup == "no_program":
+        program = ""
+    elif setup == "exclusion_only":
+        program = scopes("syn", deny=["admin.example.test"])
+    else:
+        program = scopes("syn", allow=["*.example.test"])
+        bad = tmp_path / "scopes" / "syn" / "out-of-scope.txt"
+        bad.mkdir()  # unreadable as a file: ScopeExclusionReadError at construction
+    assert secrets_finder.main(["--program", program, "--wayback", "example.test"]) == 2
+    assert capsys.readouterr().err.startswith("refused: ")
+    assert no_network == []
+
+
+def test_trufflehog_git_scan_of_remote_repo_needs_saved_scope(scopes, no_network, tmp_path):
+    program = scopes("syn", allow=["*.example.test"])
+    finder = _finder(program)
+    for url in ("https://github.com/acme/app.git", "git@github.com:acme/app.git"):
+        with pytest.raises(scope_validator.OutOfScopeError):
+            finder.run_trufflehog(url, "git")
+    with pytest.raises(ValueError):
+        _finder("").run_trufflehog("https://git.example.test/app.git", "git")
+    assert no_network == []

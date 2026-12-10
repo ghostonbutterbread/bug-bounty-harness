@@ -37,14 +37,17 @@ if str(REPO_ROOT) not in sys.path:
 
 try:
     if __package__:
-        from .scope_validator import OutOfScopeError, ScopeValidator
+        from .scope_validator import OutOfScopeError, ScopeFileReadError, ScopeValidator
     else:
-        from scope_validator import OutOfScopeError, ScopeValidator
+        from scope_validator import OutOfScopeError, ScopeFileReadError, ScopeValidator
 except ImportError as exc:
     ScopeValidator = None
 
     class OutOfScopeError(Exception):  # type: ignore[no-redef]
         """Placeholder; network paths raise RuntimeError before using it."""
+
+    class ScopeFileReadError(OSError):  # type: ignore[no-redef]
+        """Placeholder; never raised without the validator."""
     _scope_import_error = exc
 else:
     _scope_import_error = None
@@ -85,6 +88,10 @@ except ImportError:  # pragma: no cover - optional integration
 
 SCRIPT_BLOCK_RE = re.compile(r"<script\b[^>]*>(?P<body>.*?)</script>", re.IGNORECASE | re.DOTALL)
 URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
+
+
+class SavedScopeRefused(ValueError):
+    """A network mode was asked to run without a usable saved scope."""
 
 
 @dataclass(slots=True)
@@ -250,13 +257,13 @@ class SecretsFinder:
         """Return the loaded saved scope or refuse network work (fail closed)."""
         self._require_scope_validator()
         if not self.scope:
-            raise ValueError(
+            raise SavedScopeRefused(
                 f"{operation} sends network traffic and requires a saved-scope program; "
                 "pass --program <program> with a pulled scope"
             )
         # is_empty() re-raises a caught scope-file read failure.
         if self.scope.is_empty():
-            raise ValueError(
+            raise SavedScopeRefused(
                 f"saved scope for program {self.program!r} has no allow entries; "
                 f"pull the program's scope before running {operation}"
             )
@@ -1236,11 +1243,15 @@ class SecretsFinder:
         It uses entropy analysis + pattern matching for high-accuracy results.
         
         scan_type: 'filesystem' (local dir) or 'git' (remote repo URL)
+        A git scan of anything but a local repository clones over the network,
+        so its URL must be allowed by the saved scope (OutOfScopeError otherwise).
         """
         self._require_scope_validator()
         import subprocess
 
         path = str(path)
+        if scan_type != "filesystem" and not (path.startswith("file://") or Path(path).expanduser().exists()):
+            self._require_saved_scope("trufflehog git scan").validate_or_fail(path)
         binary = "/home/ryushe/go/bin/trufflehog"
 
         if not Path(binary).exists():
@@ -1839,14 +1850,14 @@ def main(argv: list[str] | None = None) -> int:
     if not any([args.js_dir, args.urls_file, args.wayback]):
         parser.error("At least one input source is required: --js-dir, --urls-file, or --wayback")
 
-    finder = SecretsFinder(
-        program=args.program,
-        campaign_id=args.campaign_id,
-        max_workers=args.threads,
-        pattern_filter=args.pattern or None,
-        wayback_delay=args.wayback_delay,
-    )
     try:
+        finder = SecretsFinder(
+            program=args.program,
+            campaign_id=args.campaign_id,
+            max_workers=args.threads,
+            pattern_filter=args.pattern or None,
+            wayback_delay=args.wayback_delay,
+        )
         results = finder.run(
             js_dir=args.js_dir,
             urls_file=args.urls_file,
@@ -1856,7 +1867,7 @@ def main(argv: list[str] | None = None) -> int:
             output_dir=args.output_dir,
             wayback_limit=args.wayback_limit,
         )
-    except OutOfScopeError as exc:
+    except (OutOfScopeError, SavedScopeRefused, ScopeFileReadError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
 

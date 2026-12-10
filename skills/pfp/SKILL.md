@@ -68,7 +68,7 @@ restore the owned test payload when the hypothesis is finished.
 
 ## Evidence
 
-Write notes under `$HARNESS_SHARED_BASE/{program}/ghost/pfp/`.
+Record deliberate tests in the lane's Attempts stream (`attempt-recording-policy`), reusable behavior in `/map-store`, the handoff in `/bounty-notes`, and findings through `/ledger`.
 
 Record:
 - owned account/resource used

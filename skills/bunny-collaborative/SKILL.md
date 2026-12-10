@@ -9,7 +9,7 @@ metadata:
 
 # Bunny — Collaborative Mode (Default)
 
-Load `bunny` for shared safety and mode selection. **Both the coordinator and every collaborative worker load this skill.** The coordinator includes `Load bunny-collaborative before acting` in each worker packet's **Load first** list with the policy chain and each assigned class's set from `agents/class-skills.json` (`bunny` *Named policy loads*), alongside the leased surface, run ID, evidence destination, checkpoint expectation, and stop condition. A worker that cannot load the collaboration contract reports the blocker before live work; do not quietly run it in offhand mode. No worker gains new testing authority from the role name or this mode.
+Load `bunny` for shared safety and mode selection. **Both the coordinator and every collaborative worker load this skill.** The coordinator includes `Load bunny-collaborative before acting` in each worker packet's **Load first** list with the policy chain and each assigned class's set from `agents/class-skills.json` (`bunny` *Named policy loads*), alongside the leased surface, run ID, evidence destination, its own **Scratch:** directory (`<scratchpad>/<worker-name>/`; sibling workers share the scratchpad root, so a worker never writes there), checkpoint expectation, and stop condition. A worker that cannot load the collaboration contract reports the blocker before live work; do not quietly run it in offhand mode. No worker gains new testing authority from the role name or this mode.
 
 Resolve storage before dispatch. Every testing/mapping packet names the **resolved program, family, and lane**, the exact Attempt stream ID (the `_runs/<id>/attempts.jsonl` directory name, not an agent nickname or coverage mapper run ID), the leased surface/class and run/mapper source reference, and the permitted evidence destinations. Separate workers use distinct Attempt streams; a continued worker reuses its own stream. Workers must report a missing/mismatched lane or missing writer access rather than silently write into a default lane. The worker loads its packet's Load first list and names the skills it loaded in its first checkpoint; a lead into another class loads that class's set first. Store skills are conditional on the work, not a five-skill preload.
 
@@ -58,7 +58,7 @@ credentials or writable profile to the worker.
 
 Inspect a conflicting resource's owner before acting. Do not take over another
 worker's controller, account session, port, or live process; allocate an isolated
-alternative or keep the affected slice blocked with a named wake condition.
+alternative or keep the affected slice blocked with a named wake condition. **Shared fixtures:** on an owned fixture that parallel workers share (a database, tenant, org, or project), a worker changes settings at session scope only (for Postgres, `SET` or `PGOPTIONS`, never `ALTER ROLE`/`ALTER DATABASE`/`ALTER SYSTEM`). A persistent role-, database-, system- or global-config change, or a shared extension install, reaches every sibling's next connection, so it needs a coordinator fixture lease or a per-worker fixture, a revert after use, and a campaign-record entry.
 Keep unrelated productive work moving while a prerequisite is resolved. Record
 the resource owner and next decision in the existing campaign record, not a
 new evidence store. Re-admit changed scope, account, location, rate, or ownership
@@ -190,7 +190,7 @@ why it matters, prerequisite, and current owner. The recipient acknowledges only
 after opening that exact reference and checking relevance and access; an ACK
 names the pointer and the next discriminator, not the full evidence. A missing,
 stale, inaccessible, or mismatched reference is a blocker, not a picked-up task.
-Recon and hunter send these messages directly. If direct messaging is unavailable,
+Recon and hunter send these messages directly. If direct messaging is unavailable (under Claude Code a worker's `SendMessage` reaches only `main`, so checkpoints go to `main` and peer messages through the relay),
 Bunny relays the unchanged message; a relay is not direct communication. A send is
 not a delivery receipt. Evidence authorship stays with the producer after
 pickup; receiving facts is not an implicit surface-lease transfer. The hunter
@@ -245,7 +245,7 @@ combining worker evidence and mapped-but-unassessed paths. Workers report their
 leased slice; they never declare the goal fulfilled. Bunny without `/goal` keeps
 its existing campaign checkpoint behavior without this extra goal receipt.
 
-Admit one scoped surface with account/browser lease and aggregate rate headroom. Keep a hot chain with its steward while distinct recon maps another currently observed surface where useful. Route credible candidates to independent verification, verified reportable evidence to the reporter, and blockers to their resource owner. Before ending a checkpoint, ensure each active surface has an owner and either an Attempt-recorded result for its named discriminator this segment or a recorded reason it was not sent (a named boundary — scope/ownership/rate/harm/operator prerequisite — or a pause such as budget, rotation, or context), or an evidence-backed closure; an untried discriminator with no recorded reason is not closure. Never interrupt a strong chain just to satisfy a breadth quota.
+Admit one scoped surface with account/browser lease and aggregate rate headroom. Keep a hot chain with its steward while distinct recon maps another currently observed surface where useful. Route credible candidates to independent verification, verified reportable evidence to the reporter, and blockers to their resource owner. Before ending a checkpoint, ensure each active surface has an owner and either an Attempt-recorded result for its named discriminator this segment or a recorded reason it was not sent (a named boundary — scope/ownership/rate/harm/operator prerequisite — or a pause such as budget, rotation, or context), or an evidence-backed closure; an untried discriminator with no recorded reason is not closure. Never interrupt a strong chain just to satisfy a breadth quota. At each worker segment's end, before confirming its exit, run and record the [retained-capability sweep](references/retained-capability-sweep.md) for signed URLs left in retained artifacts.
 
 At campaign start, give each hunter packet the ranked class backlog and the
 program's close-to-bug gadgets (`bunny` `references/dispatch.md`); each is admitted

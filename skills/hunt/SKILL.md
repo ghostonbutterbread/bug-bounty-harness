@@ -15,16 +15,14 @@ When an actual research question needs outside ideas or technical context, load
 `research-knowledge-management` and its source map to select useful sources;
 existing policy still owns research and conclusion gates.
 
+**Lane claim:** before live work on a class and host, check Coverage for another
+run's `in_progress` claim and record your own after the first deliberate test,
+as `references/lane-claim.md` describes, so independent runs do not duplicate.
+
 ## Invocation
 ```
 /hunt <program> [tasks]
-/hunt superdrug xss,sqli
-/hunt superdrug fuzz --parallel
-```
-
-## Examples
-```
 /hunt superdrug xss
 /hunt superdrug xss,sqli,ssrf --parallel
-/hunt superdrug fuzz
+/hunt superdrug fuzz --parallel
 ```

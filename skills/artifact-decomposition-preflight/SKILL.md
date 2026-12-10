@@ -67,10 +67,10 @@ table are in `references/instrument-failures.md`.
 2. **Does the extension match your filter — and your tool's assumptions?**
    Modern chunks are `.mjs`, so a `*.js` glob or `\.js$` filter matches nothing.
    `grep` on dex or binary needs `-a` or it suppresses output silently.
-   Symlinked trees need `find -L`. Globs must recurse. Third-party tools share
-   the blind spot and will not say so: retire.js 6.1.2 reports the identical
-   jQuery 1.6.1 body as 7 vulnerabilities when named `.js` and **zero** when
-   named `.mjs`.
+   Symlinked trees need `find -L` and `rg -L`; globs must recurse. `rg -c` and
+   `grep -c` count matching *lines*, so a one-line minified file reads 1: count
+   with `rg -o | wc -l`. Third-party tools share the blind spot silently
+   (retire.js `.js` versus `.mjs`: `references/instrument-failures.md`).
 3. **Is it minified — and is your needle an assignment?** This one is
    decisive, not cosmetic: **assignment forms are invisible in minified code.**
    The same 1187 chunks, before and after unminifying — `.src =` 0 → 366,
@@ -102,13 +102,13 @@ table are in `references/instrument-failures.md`.
    text" — precisely where a translated string reaching a sink would live.
 6. **Is the needle spelled the way the artifact spells it?** A needle list is
    itself an instrument and needs its own control. `new Function` read 0 while
-   `Function(` read 103 across 41 files of the same corpus, and that one-token
-   gap hid a live code-compilation sink. Minified output prefers backticks:
-   `querySelector(` with a backtick appeared in 158 files against 92 for the
-   double-quoted form. Substring traps run both ways — `wasm-unsafe-eval`
-   contains `unsafe-eval`, bare `eval` matched 602 times against 2 for `eval(`,
-   and `toSVG` matched `toSVGPath` in an unrelated library and produced a false
-   *positive* caller. Anchor the needle or classify the preceding token.
+   `Function(` read 103 across 41 files of the same corpus, a one-token gap that
+   hid a live code-compilation sink; a minifier alias (`Be=ht.Function;
+   Be(...)`) hides it from both. Minified output prefers backticks, and
+   substring traps run both ways (`wasm-unsafe-eval` contains `unsafe-eval`;
+   `toSVG` matched `toSVGPath` and produced a false *positive* caller). Anchor
+   the needle or classify the preceding token; the measured counts per trap are
+   in `references/instrument-failures.md` *Needle spelling*.
 
 Before trusting a tool you did not write, or unminifying anything, read
 `references/scanner-controls.md`: it owns control construction, the four-step

@@ -42,7 +42,9 @@ For auth-sensitive apps, the important pieces are often not just cookies. Preser
    - `--compressed` when the request advertises compressed response support
    - `--path-as-is` for path normalization, traversal, or encoded path tests
    - `--max-time` for bounded probes
-   - `--include` or `--dump-header` for evidence
+   - `--dump-header -` piped through `bbh skills/proxy-curl/scripts/mask_headers.py`
+     for header evidence; a raw `-D` file stays in node-local scratch, never a
+     Shared run directory, because it carries live `Set-Cookie` values
 
 ## Helper
 

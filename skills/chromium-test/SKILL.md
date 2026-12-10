@@ -652,7 +652,7 @@ path is not yet known; do not use a different path to bypass a named lease.
 - Historical manager-row repair (offline plan, terminal-history apply gated):
   `skills/chromium-test/scripts/browser_manager_row_repair.py`; see
   [`scripts/README.md`](scripts/README.md#historical-manager-row-repair-offline-first).
-- Notes/evidence: `$HARNESS_SHARED_BASE/{program}/ghost/chromium-test/`
+- Notes/evidence: `/bounty-notes` and `/map-store` for the resolved lane; browser and auth state stay node-local
 
 ## Workflow
 

@@ -38,6 +38,22 @@ lines without a mode skill.
   with Load first; in collaborative mode it steers a missing load before more
   live work, in offhand it records the gap with the result. `agent-audit`'s
   `run_timeline.py` shows the same comparison per subagent.
+- **Scratch:** the worker's own directory, `<scratchpad>/<worker-name>/`, with
+  a worker name unique in the campaign. Subagents of one session share the
+  coordinator's scratchpad, so siblings writing `cdp.py` or `att.py` at its root
+  overwrite each other mid-run and one lane's helper silently drives another
+  lane's browser. The worker writes helpers and temp files only under its
+  Scratch directory, never at the scratchpad root. It does not run a scratch
+  file it did not write this run, and it records Attempts with
+  `bbh scripts/append_attempt.py --json ...` rather than a shared recorder
+  script. A helper that finds its input missing or changed fails loudly; it
+  does not no-op.
+  Raw header dumps (`curl -D`, `-i` or `-v`) stay in Scratch too. A header
+  dump saved to a shared evidence directory goes through
+  `bbh skills/proxy-curl/scripts/mask_headers.py` first. It masks cookie and
+  authorization values, URL query and fragment values, and secret-named
+  headers, including on curl `-v` `* ` lines; it does not scan bodies or
+  unrecognized header names, so anything else stays in Scratch.
 
 ```text
 Role: bunny-hunter · Mode: collaborative · Class: xss
@@ -49,8 +65,59 @@ What we know: bbh agents/map_store.py query --program acme --family web_bounty -
   --url "https://app.example/search" --surface xss --intent dedupe; research: none recorded
 Lead switch: another class → look it up in agents/class-skills.json and load its set before testing it.
 Chains: a primitive that needs another class → `impact-escalation`, `xss-escalation`, and that class's set.
+Scratch: <scratchpad>/hunter-xss-search/ (yours alone; never write at the scratchpad root)
 First checkpoint: list the skills you loaded.
 ```
+
+## Before dispatch: check the packet's premises
+
+A worker treats its packet as true, so a stale or unopened premise costs a whole
+segment. Before sending a live packet (collaborative or offhand), the
+coordinator checks:
+
+- **Known blockers.** Run `bbh agents/blockers.py --family <family> --lane <lane>
+  check --program <program> --subject "<exact operation>" --test-scope
+  "<class>:<surface>"` (family and lane go before the subcommand) and put the
+  result in the packet (`Known blockers: none`, or the matching record and its
+  unblock condition). Clear a matching open blocker through normal remediation,
+  or freshly re-verify it, before dispatching onto it; a brief that says "fixed"
+  is not re-verification. Mid-run checks stay optional for workers (`blockers`).
+- **Request shape with the endpoint.** A packet that cites an endpoint also
+  points at a captured request (a
+  `skills/chromium-test/scripts/proxy_store.py query` record or a MapStore
+  entry) or lists its method, content type and field names. Rate-capped auth
+  endpoints matter most: some answer a wrong field name with 200 and a generic
+  failure flag, which looks exactly like a failed sign-in.
+- **Readable mailbox for mail-dependent tests.** Before assigning reset, OTP,
+  magic-link or invite tests, confirm from the account record that the
+  account's mailbox is agent-readable under `email-access-policy` and not leased
+  to a sibling lane. Otherwise mark those tests operator-relayed in the packet,
+  or move them to an account whose inbox the worker can read.
+- **Every pointer opened.** Open each script, campaign-note section, MapStore
+  entry, Attempt stream and Coverage row the packet cites; one that does not
+  resolve, or resolves to something else, is fixed or dropped, never sent. Name
+  reused scripts on a **Reuse:** line as a repository- or lane-relative path plus
+  a one-line purpose (`Reuse: skills/xss/scripts/<name>.py — <what it does>`),
+  never a bare filename that can collide.
+- **Mapper handoffs read back.** Before reassigning a mapper's card, confirm its
+  stream holds attempts (`test -s <lane>/attempts/_runs/<stream-id>/attempts.jsonl`)
+  and that `bbh agents/coverage.py brief --program <program> --family <family>
+  --lane <lane> --class-name <class> --host <host>` lists an item whose `run_id`,
+  or one of whose `sources[].run_id` values, is the mapper run (a later
+  re-mapping overwrites `run_id`, so an earlier mapper shows only in
+  `sources`). If either is missing, the handoff is unackable as written:
+  send it back to the mapper to write, or record the gap and have the next
+  worker re-derive the mapping, rather than citing records that do not exist.
+- **Artifact route named.** A mobile or APK packet says how the worker gets the
+  APK (owned emulator Play install plus `adb pull`, or a leased browser) and the
+  coordinator confirms that route exists on the worker's host first
+  (`android-adb` `references/apk-acquisition.md`); with neither, the slice is
+  blocked, not a mirror-scraping run.
+- **Finding state quoted, not paraphrased.** A packet that asserts a finding's
+  state (unsubmitted, duplicate, triaged) quotes the `status` and `submission`
+  fields verbatim from `bbh agents/me_ledger.py get --program <program>
+  --family <family> --lane <lane> --fid <FID>`, and the worker re-reads that
+  record before acting on it.
 
 ## Team communication
 
@@ -66,6 +133,14 @@ First checkpoint: list the skills you loaded.
   promptly and verify the exact evidence pointer; report a missing pointer rather than
   substituting a different observation. Say that it was relayed; do not call the
   relay direct. The recipient chooses its own investigation.
+- **Under Claude Code, address `main`.** A subagent's `SendMessage` resolves
+  only `main` (the coordinator's conversation); the coordinator's role name or
+  a sibling worker's name returns "no agent reachable", and subagents have no
+  `ListAgents`. So in a Claude Code campaign the packet says
+  `Checkpoints: SendMessage to "main"; peer messages go through the coordinator
+  relay` instead of granting direct peer messaging by name, and the coordinator
+  relays recon-hunter messages as above. A worker whose send fails retries it to
+  `main`; it never treats a failed checkpoint send as done or skipped.
 - Workers do not allocate other workers or transfer scope, ownership, or
   authority by talking to each other.
 - In explicit offhand mode, use ordinary scoped workers under `bunny-offhand`.

@@ -63,6 +63,47 @@ Scratch: <scratchpad>/hunter-xss-search/ (yours alone; never write at the scratc
 First checkpoint: list the skills you loaded.
 ```
 
+## Before dispatch: check the packet's premises
+
+A worker treats its packet as true, so a stale or unopened premise costs a whole
+segment. Before sending a live packet (collaborative or offhand), the
+coordinator checks:
+
+- **Known blockers.** Run `bbh agents/blockers.py check --program <program>
+  --subject "<exact operation>" --test-scope "<class>:<surface>"` and put the
+  result in the packet (`Known blockers: none`, or the matching record and its
+  unblock condition). Clear a matching open blocker through normal remediation,
+  or freshly re-verify it, before dispatching onto it; a brief that says "fixed"
+  is not re-verification. Mid-run checks stay optional for workers (`blockers`).
+- **Request shape with the endpoint.** A packet that cites an endpoint also
+  points at a captured request (`proxy_store.py query` record or a MapStore
+  entry) or lists its method, content type and field names. Rate-capped auth
+  endpoints matter most: some answer a wrong field name with 200 and a generic
+  failure flag, which looks exactly like a failed sign-in.
+- **Readable mailbox for mail-dependent tests.** Before assigning reset, OTP,
+  magic-link or invite tests, confirm from the account record that the
+  account's mailbox is agent-readable under `email-access-policy` and not leased
+  to a sibling lane. Otherwise mark those tests operator-relayed in the packet,
+  or move them to an account whose inbox the worker can read.
+- **Every pointer opened.** Open each script, campaign-note section, MapStore
+  entry, Attempt stream and Coverage row the packet cites; one that does not
+  resolve, or resolves to something else, is fixed or dropped, never sent. Name
+  reused scripts on a **Reuse:** line as a repository- or lane-relative path plus
+  a one-line purpose (`Reuse: skills/xss/scripts/<name>.py — <what it does>`),
+  never a bare filename that can collide.
+- **Mapper handoffs read back.** Before reassigning a mapper's card, confirm its
+  stream holds attempts (`test -s <lane>/attempts/_runs/<stream-id>/attempts.jsonl`)
+  and that `bbh agents/coverage.py brief --program <program> --family <family>
+  --lane <lane> --class-name <class> --host <host>` lists an item whose `run_id`
+  is the mapper run. If either is missing, the handoff is unackable as written:
+  send it back to the mapper to write, or record the gap and have the next
+  worker re-derive the mapping, rather than citing records that do not exist.
+- **Finding state quoted, not paraphrased.** A packet that asserts a finding's
+  state (unsubmitted, duplicate, triaged) quotes the `status` and `submission`
+  fields verbatim from `bbh agents/me_ledger.py get --program <program>
+  --family <family> --lane <lane> --fid <FID>`, and the worker re-reads that
+  record before acting on it.
+
 ## Team communication
 
 - Bunny talks with recon.

@@ -161,3 +161,26 @@ def test_claude_code_workers_address_main_and_relay_peers():
         assert phrase in dispatch
     collaborative = _skn((ROOT / "skills/bunny-collaborative/SKILL.md").read_text())
     assert "under Claude Code a worker's SendMessage reaches only main" in collaborative
+
+
+def test_coordinator_checks_packet_premises_before_dispatch():
+    text = _skn((ROOT / "skills/bunny/references/dispatch.md").read_text())
+    section = text.split("## Before dispatch: check the packet's premises", 1)[1].split("## Team communication", 1)[0]
+    for phrase in (
+        "bbh agents/blockers.py check --program <program>",  # recorded edge deny was dispatched onto
+        "Known blockers: none",
+        "points at a captured request",  # auth field names were missing
+        "field names",
+        "agent-readable under email-access-policy",  # mail tests went to an unreadable inbox
+        "operator-relayed",
+        "Every pointer opened",  # reuse script named by a colliding filename
+        "Reuse: line as a repository- or lane-relative path plus a one-line purpose",
+        "never a bare filename",
+        "test -s <lane>/attempts/runs/<stream-id>/attempts.jsonl",  # mapper stream never written
+        "lists an item whose runid is the mapper run",
+        "handoff is unackable",
+        "quotes the status and submission fields verbatim",  # stale finding state relayed
+        "me_ledger.py get".replace("_", ""),
+        "re-reads that record before acting",
+    ):
+        assert phrase in section, phrase

@@ -553,7 +553,10 @@ Do not use this command to bypass a refusal with a different account/slot.
   `browser_profile_lease.py acquire --recover-profile` lease for the exact
   account/domain/slot (no manager, no CDP URL or unit), the provisioner adopts
   that lease instead of returning `managed-by-provisioner`; foreign, launched or
-  non-recovery leases are never adopted. Release with the observed health
+  non-recovery leases are never adopted. An ordinary manual
+  `browser_profile_lease.py acquire` before the request is therefore never
+  adopted: the request answers `managed-by-provisioner` until that lease is
+  released, so let the provisioner acquire. Release with the observed health
   (`healthy` only once repaired). A start that fails before registration now
   preserves the previous health instead of recording `healthy`.
 - **Unpacked extensions:** `--load-extension DIR` (repeatable) requires an

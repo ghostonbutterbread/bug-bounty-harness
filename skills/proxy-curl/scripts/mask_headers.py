@@ -57,6 +57,8 @@ _UNMASKED_VALUE = re.compile(r"=(?!REDACTED)[^&#]")
 _REQUEST_LINE = re.compile(r"^(?P<lead>[<>] )?(?P<method>[A-Z]+) (?P<target>\S+) (?P<rest>HTTP/[^\r\n]*)(?P<eol>\r?\n?)$")
 _CONTINUATION = re.compile(r"^(?P<lead>[<>] )?(?P<ws>[ \t]+)(?P<value>\S[^\r\n]*)(?P<eol>\r?\n?)$")
 _QUERY_VALUE = re.compile(r"([?&;#][^=&#\s]+=)[^&#\s]*")
+# user:password@ in a URL (curl -v "* " lines repeat it on redirects and HTTP/2 streams).
+_URL_USERINFO = re.compile(r"(//[^/@\s:'\"]*:)[^@\s/'\"]*@")
 _COOKIE_SPLIT = re.compile(r", (?=[^;=]+=)")
 _URL_HEADERS = {":path", "location", "content-location", "refresh"}
 _PASS_THROUGH = {"www-authenticate", "proxy-authenticate"}
@@ -87,6 +89,7 @@ def _mask_authorization(value: str) -> str:
 
 
 def _mask_url(value: str) -> str:
+    value = _URL_USERINFO.sub(lambda m: m.group(1) + MASK + "@", value)
     return _QUERY_VALUE.sub(lambda m: m.group(1) + MASK, value)
 
 
@@ -123,6 +126,7 @@ def _fail_closed_query(match: re.Match[str]) -> str:
 def mask_info_line(line: str) -> str:
     """Mask a curl -v "* " line: bracketed header pairs, cookie notes, URL values."""
     line = _BRACKET_PAIR.sub(_mask_bracket_pair, line)
+    line = _URL_USERINFO.sub(lambda m: m.group(1) + MASK + "@", line)
     line = _INFO_COOKIE.sub(lambda m: m.group(1) + (f'"{MASK}"' if m.group(2).startswith('"') else MASK), line)
     line = _INFO_QUERY_VALUE.sub(lambda m: m.group(1) + MASK, line)
     # Anything after a "?" that still carries an unmasked "=value" is masked whole.

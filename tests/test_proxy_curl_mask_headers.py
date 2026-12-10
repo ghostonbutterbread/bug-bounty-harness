@@ -131,3 +131,14 @@ def test_curl_verbose_info_lines_are_masked():
 def test_indented_lines_are_masked_only_after_a_sensitive_header():
     text = "Cookie: sid=a1secret\r\n folded-secret\r\nAccept: */*\r\n indented-kept\r\n"
     assert _module().mask_text(text) == "Cookie: sid=REDACTED\r\n REDACTED\r\nAccept: */*\r\n indented-kept\r\n"
+
+
+def test_url_passwords_on_verbose_info_lines_are_masked():
+    module = _module()
+    redirect = "* Issue another request to this URL: 'http://carol:pw-S3CRET@127.0.0.1:8099/next?code=abc'\n"
+    stream = "* [HTTP/2] [1] OPENED stream for http://bob:pw-S3CRET@127.0.0.1:8099/h2?x=1\n"
+    for line in (redirect, stream):
+        masked = module.mask_text(line)
+        assert "pw-S3CRET" not in masked
+        assert ":REDACTED@127.0.0.1" in masked
+    assert module._mask_url("https://u:pw-S3CRET@host.test/p?q=1") == "https://u:REDACTED@host.test/p?q=REDACTED"

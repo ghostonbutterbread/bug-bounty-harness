@@ -371,3 +371,42 @@ def test_cli_operator_app_review_requires_explicit_operator_request_and_intent(t
     assert reviewed["surface_counts"] == {"billing": 1, "export": 1}
     assert reviewed["has_more"] is False
     assert reviewed["cursor"] is None
+
+
+def test_cli_link_lead_lets_the_owner_release_an_unlinked_branch(tmp_path):
+    # PC-20261126-202305-e26c1d89 (needs bounty-core with HypothesisLedger.link_lead)
+    import pytest
+
+    core = os.environ.get("BOUNTY_CORE_TEST_SOURCE", "")
+    env = {**os.environ, "PYTHONPATH": core}
+    probe = "import bounty_core.hypothesis_ledger as h; print(hasattr(h.HypothesisLedger, 'link_lead'))"
+    if subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env).stdout.strip() != "True":
+        pytest.skip("installed bounty-core predates link_lead; set BOUNTY_CORE_TEST_SOURCE to verify")
+
+    def cli(*args: str) -> dict:
+        result = subprocess.run([sys.executable, str(CLI), "--root", str(tmp_path), *args], cwd=ROOT,
+                                capture_output=True, text=True, env=env, check=True)
+        return json.loads(result.stdout)
+
+    program = "demo"
+    prepare_mapstore_root(tmp_path, program)
+    lead_id = subprocess.run(
+        [
+            sys.executable, str(ROOT / "agents" / "leads.py"), "create",
+            "--program", program, "--root", str(tmp_path), "--relative-id",
+            "--class", "authz", "--surface", "export", "--title", "Export authorization seam",
+            "--observed-basis", "Owned export starts a worker.",
+            "--candidate-chain", "export -> worker -> authorization boundary",
+            "--exact-unknown", "Whether the worker rechecks authorization.",
+            "--next-discriminator", "Owned two-account export comparison.",
+            "--evidence-ref", "mapstore:export-worker",
+        ],
+        cwd=ROOT, capture_output=True, text=True, env=env, check=True,
+    ).stdout.strip()
+    created = cli("create", program, "--agent-id", "agent-a", "--run-id", "run-a",
+                  "--title", "Unlinked branch", "--surface", "export")
+    linked = cli("link-lead", program, created["id"], "--agent-id", "agent-a", "--run-id", "run-a", "--lead-id", lead_id)
+    assert linked["lead_id"] == lead_id
+    cli("release", program, created["id"], "--agent-id", "agent-a", "--run-id", "run-a")
+    followup = cli("lead-followup", program, "--agent-id", "agent-b", "--run-id", "run-b", "--lead-id", lead_id)
+    assert [item["id"] for item in followup["hypotheses"]] == [created["id"]]

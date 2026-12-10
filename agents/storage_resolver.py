@@ -40,8 +40,8 @@ try:
         resolve_target_identity,
     )
 except ModuleNotFoundError as exc:
-    # A bare `python3 agents/...` or `python3 scripts/...` lacks the checkout's
-    # .venv, which holds the pinned bounty-core; say how to run it instead.
+    # A tool started with a bare python3 lacks the checkout's .venv, which
+    # holds the pinned bounty-core; say how to run it instead.
     if not (exc.name or "").startswith("bounty_core"):
         raise
     raise ModuleNotFoundError(

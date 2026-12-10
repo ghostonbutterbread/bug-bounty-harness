@@ -662,15 +662,15 @@ path is not yet known; do not use a different path to bypass a named lease.
    Stop on FAIL. For every bug-bounty browser engagement, request the browser through
    the provisioner. If it requires a durable named account profile (for example a
    color used across a multi-agent owned-account test), first run
-   `browser_profile_lease.py status <program> --account <color> --auth-domain <auth-host>`, then acquire
-   that **exact** account and auth domain if available. Omit `--auth-domain`
+   `browser_profile_lease.py status <program> --account <color> --auth-domain <auth-host>`, then request
+   that **exact** account and auth domain from the provisioner, which acquires the lease (a manual
+   `acquire` first makes the request return `managed-by-provisioner`). Omit `--auth-domain`
    only when the inventory's `auth_host_filter` is the intended auth surface.
    A lock is scoped to the resolved auth domain and exact account, so unrelated
    domains may use their own persistent profile for the same color. A locked
    response may show safe, explicitly available alternatives but never
    authorizes automatic account substitution. Run the helper on the browser
-   profile host. Use the persistent account profile after acquisition. For a
-   separate run-scoped profile without a program/account selector, request
+   profile host. For a separate run-scoped profile without a program/account selector, request
    `--task-owned` with `--agent-id`, `--run-id`, and `--purpose`; the provisioner
    has no `--ephemeral-profile` option. A lease remains locked
    while work awaits input: renew it with `--work-state awaiting-input`.

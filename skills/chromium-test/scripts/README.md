@@ -218,7 +218,9 @@ ordinary stdout/API receipts and the 45-second publication deadline are unchange
 The owning `browser_lifecycle.py` helper writes atomic mode-0600 snapshots in
 mode-0700 attempt directories (manager, launcher and exec components, maximum
 32 events each). Events contain fixed phase/outcome/error categories, monotonic
-start/elapsed times and, where available, a numeric process return code.
+start/elapsed times and, where available, a numeric process return code. An
+`os-error` event also records its errno symbol (for example `ENOSPC`, `EACCES`,
+`ENAMETOOLONG`); the phase names the operation. Exception text is never kept.
 
 Chromium stderr is drained in 4-KiB chunks and counted up to 64 KiB. **No stderr
 content is collected**: byte counts prove output occurred, not why it failed.

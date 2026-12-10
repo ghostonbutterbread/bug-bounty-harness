@@ -1,6 +1,7 @@
 """Opt-in disposable user-systemd browser lifecycle fixture (loopback only)."""
 
 import contextlib
+import errno
 import http.server
 import threading
 import json
@@ -47,6 +48,8 @@ def preserve_startup_evidence(root, destination, *, failed, cleanup_verified):
                                ("phase", "outcome", "error_category", "elapsed_ms")})
                 if type(event.get("returncode")) is int:
                     events[-1]["returncode"] = event["returncode"]
+                if event.get("errno") in errno.errorcode.values():
+                    events[-1]["errno"] = event["errno"]
             count = data.get("stderr_bytes_observed", 0)
             started = data.get("started_monotonic_ms", 0)
             attempt = attempts.setdefault(path.parent.name, len(attempts) + 1)

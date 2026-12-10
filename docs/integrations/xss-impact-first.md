@@ -1,6 +1,6 @@
 # XSS impact-first integration dossier
 
-- **Status:** review-ready (awaiting Ryushe's merge approval)
+- **Status:** merged into `beta` (approved by Ryushe 2026-12-10)
 - **Owner:** Claude Code session for Ryushe (explicit request: "build the xss")
 - **Branch:** `feat/xss-impact-first`
 - **Base commit:** `1cc505cd` (origin/beta)
@@ -80,3 +80,5 @@ keep pressure until their boundary is understood; selected lanes own proof.
 ## Decision record
 
 - 2026-12-10 — created; implementation committed at `57d1c1a4`; tests verified against base.
+- 2026-12-10 — sandbox guidance updated (`4a6cae3e`) after the AppArmor headless-shell profile fix.
+- 2026-12-10 — Ryushe approved merge into `beta`; no outstanding deferred test beyond the first live trust-map and harness runs (activation evidence).

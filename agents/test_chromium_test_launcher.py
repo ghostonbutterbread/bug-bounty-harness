@@ -1339,3 +1339,99 @@ def test_kasmvnc_is_not_started_when_auth_validation_blocks_browser_launch(monke
 
     assert kasmvnc_started is False
     assert json.loads(capsys.readouterr().out)["auth_seed"]["status"] == "unusable"
+
+
+class FakeSeedPage:
+    """Scripted CDP page target: Page.navigate loads the listed request URLs."""
+
+    def __init__(self, request_urls=(), cookie_success=True):
+        self.sent, self.inbox, self.closed = [], [], False
+        self.request_urls = list(request_urls)
+        self.cookie_success = cookie_success
+
+    def send(self, text):
+        message = json.loads(text)
+        self.sent.append(message)
+        if message["method"] == "Page.navigate":
+            for index, url in enumerate(self.request_urls):
+                self.inbox.append({"method": "Fetch.requestPaused", "params": {
+                    "requestId": f"r{index}",
+                    "request": {"url": url, "headers": {"Accept": "*/*", "authorization": "page-value"}},
+                }})
+        result = {"success": self.cookie_success} if message["method"] == "Network.setCookie" else {}
+        self.inbox.append({"id": message["id"], "result": result})
+
+    def recv(self):
+        return json.dumps(self.inbox.pop(0))
+
+    def close(self):
+        self.closed = True
+
+    def methods(self):
+        return [message["method"] for message in self.sent]
+
+    def continued(self):
+        return {m["params"]["requestId"]: m["params"] for m in self.sent if m["method"] == "Fetch.continueRequest"}
+
+
+def fake_seed_page(monkeypatch, module, page):
+    monkeypatch.setattr(module, "wait_for_cdp_page", lambda port, timeout=8.0: {"webSocketDebuggerUrl": "ws://fixture"})
+    monkeypatch.setitem(sys.modules, "websocket", argparse.Namespace(create_connection=lambda url, timeout: page))
+
+
+def test_auth_seed_headers_reach_only_the_seed_origin(monkeypatch):
+    module = load_launcher_module()
+    page = FakeSeedPage([
+        "https://app.example.test/home",
+        "https://search.third-party.test/q",
+        "https://app.example.test.evil.test/x",
+        "http://app.example.test/insecure",
+    ])
+    fake_seed_page(monkeypatch, module, page)
+    seed = {
+        "cookies": [{"name": "sid", "value": "cookie-fixture", "url": "https://app.example.test/login"}],
+        "headers": {"Authorization": "Bearer header-fixture", "X-Research": "id-fixture"},
+    }
+
+    result = module.apply_auth_seed_via_cdp("http://127.0.0.1:9", "https://app.example.test/home", seed)
+
+    assert "Network.setExtraHTTPHeaders" not in page.methods()
+    enable = next(m for m in page.sent if m["method"] == "Fetch.enable")
+    assert enable["params"]["patterns"] == [{"urlPattern": "https://app.example.test/*", "requestStage": "Request"}]
+    continued = page.continued()
+    same_origin = {header["name"]: header["value"] for header in continued["r0"]["headers"]}
+    assert same_origin == {"Accept": "*/*", "Authorization": "Bearer header-fixture", "X-Research": "id-fixture"}
+    # Cross-origin, look-alike and scheme-changed requests continue untouched.
+    assert continued["r1"] == {"requestId": "r1"}
+    assert continued["r2"] == {"requestId": "r2"}
+    assert continued["r3"] == {"requestId": "r3"}
+    assert page.methods()[-1] == "Fetch.disable" and page.closed
+    assert result["extra_header_scope"] == "seed-origins"
+    assert result["extra_header_origin_count"] == 1
+    assert result["extra_header_names"] == ["Authorization", "X-Research"]
+    assert "fixture" not in json.dumps(result)
+
+
+def test_auth_seed_headers_without_seed_origin_bind_to_target_origin_only(monkeypatch):
+    module = load_launcher_module()
+    page = FakeSeedPage(["https://lab.example.test/", "https://cdn.example.test/app.js"])
+    fake_seed_page(monkeypatch, module, page)
+
+    result = module.apply_auth_seed_via_cdp(
+        "http://127.0.0.1:9", "https://lab.example.test/", {"headers": {"X-Research": "id-fixture"}})
+
+    assert result["extra_header_scope"] == "target-origin"
+    assert "headers" in page.continued()["r0"]
+    assert page.continued()["r1"] == {"requestId": "r1"}
+
+
+def test_auth_seed_headers_with_no_origin_are_not_applied(monkeypatch):
+    module = load_launcher_module()
+    page = FakeSeedPage()
+    fake_seed_page(monkeypatch, module, page)
+
+    result = module.apply_auth_seed_via_cdp("http://127.0.0.1:9", None, {"headers": {"X-Research": "id-fixture"}})
+
+    assert result["extra_header_scope"] == "no-origin"
+    assert result["extra_header_names"] == []
+    assert not {"Fetch.enable", "Network.setExtraHTTPHeaders"} & set(page.methods())

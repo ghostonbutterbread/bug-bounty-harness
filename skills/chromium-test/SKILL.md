@@ -721,8 +721,8 @@ path is not yet known; do not use a different path to bypass a named lease.
    `already-running`, use the browser's owner-recorded control path and returned
    `task_proxy` metadata. The provisioner starts the task MITM and passes its
    exact proxy URL and CA to the launcher before Chrome starts.
-2. Use the owner-recorded browser control path to connect browser automation or
-   manual debugging; do not disclose or borrow another agent's CDP endpoint.
+2. Connect automation through the owner-recorded control path, never another
+   agent's CDP endpoint; client patterns: `references/cdp-clients.md`.
 3. For CAPTCHA, follow `captcha-policy` before any revisit; active review or
    another stop forbids target interaction. For other challenge/fingerprint/
    browser-only escalation, revisit the blocked URL only when applicable rules

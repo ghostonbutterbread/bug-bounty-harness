@@ -165,6 +165,9 @@ Auth material handling contract:
 - Do not assume proxy history will provide login credentials.
 - Apply auth material only from an approved auth seed or explicit task context.
 - Apply the auth material directly to the browser session update mechanism without echoing the values.
+- Seed headers reach only the seed's own origins (else the target URL's origin)
+  through Fetch interception, never page-wide; `auth_application.extra_header_scope`
+  records which. Agent CDP drivers follow `skills/chromium-test/references/cdp-clients.md`.
 - Secret values are in-memory operational material, not evidence. Never copy them into logs, screenshots, reports, prompts, chat, or notes.
 - When an account needs authentication and has no usable auth seed, the launcher
   automatically follows the selected account's approved refresh policy. For

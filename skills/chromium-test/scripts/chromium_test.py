@@ -821,12 +821,87 @@ def wait_for_cdp_page(port: int | str, timeout: float = 8.0) -> dict[str, Any] |
     return None
 
 
-def cdp_call(ws: Any, method: str, params: dict[str, Any] | None = None, call_id: int = 1) -> dict[str, Any]:
-    ws.send(json.dumps({"id": call_id, "method": method, "params": params or {}}))
-    while True:
-        message = json.loads(ws.recv())
-        if message.get("id") == call_id:
-            return message
+class CDPConnection:
+    """One CDP websocket that answers interception events while it waits."""
+
+    def __init__(self, ws: Any, on_event: Any = None) -> None:
+        self.ws = ws
+        self.on_event = on_event
+        self.last_id = 0
+
+    def send(self, method: str, params: dict[str, Any] | None = None) -> int:
+        self.last_id += 1
+        self.ws.send(json.dumps({"id": self.last_id, "method": method, "params": params or {}}))
+        return self.last_id
+
+    def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        call_id = self.send(method, params)
+        while True:
+            message = json.loads(self.ws.recv())
+            if message.get("id") == call_id:
+                return message
+            if "method" in message and self.on_event:
+                self.on_event(self, message)
+
+
+def url_origin(url: Any) -> str | None:
+    """Return scheme://host[:port] for an http(s) URL, without the default port."""
+    if not isinstance(url, str) or not url:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme not in {"http", "https"} or not host:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    default_port = 443 if scheme == "https" else 80
+    return f"{scheme}://{host}" + (f":{port}" if port and port != default_port else "")
+
+
+def seed_header_origins(seed: dict[str, Any], target_url: str | None) -> tuple[list[str], str]:
+    """Origins that may receive seed headers: the seed's own, else the target's.
+
+    Seed headers are account material. They must never ride requests a target
+    page makes to other origins (third-party APIs, CDNs, cross-origin redirects).
+    """
+    candidates = [seed.get("origin")]
+    if seed.get("source_host"):
+        candidates.append(f"https://{seed['source_host']}/")
+    for cookie in seed.get("cookies") or []:
+        if not isinstance(cookie, dict):
+            continue
+        if cookie.get("url"):
+            candidates.append(cookie["url"])
+        elif cookie.get("domain"):
+            candidates.append(f"https://{str(cookie['domain']).lstrip('.')}/")
+    origins = sorted({origin for origin in map(url_origin, candidates) if origin})
+    if origins:
+        return origins, "seed-origins"
+    target = url_origin(target_url)
+    return ([target], "target-origin") if target else ([], "no-origin")
+
+
+def seed_header_continuation(
+    paused: dict[str, Any], origins: Iterable[str], headers: dict[str, str]
+) -> dict[str, Any]:
+    """Fetch.continueRequest params: seed headers only for a request to a seed origin."""
+    params: dict[str, Any] = {"requestId": paused.get("requestId")}
+    request = paused.get("request") or {}
+    if url_origin(request.get("url")) not in set(origins):
+        return params
+    replaced = {name.lower() for name in headers}
+    merged = [
+        {"name": str(name), "value": str(value)}
+        for name, value in (request.get("headers") or {}).items()
+        if str(name).lower() not in replaced
+    ]
+    merged += [{"name": name, "value": value} for name, value in headers.items()]
+    params["headers"] = merged
+    return params
 
 
 def apply_auth_seed_via_cdp(port: int | str, target_url: str | None, seed: dict[str, Any] | None) -> dict[str, Any]:
@@ -840,18 +915,32 @@ def apply_auth_seed_via_cdp(port: int | str, target_url: str | None, seed: dict[
     except Exception as exc:
         return {"status": "missing-websocket-client", "error": str(exc)}
 
+    headers = seed.get("headers")
+    clean_headers = (
+        {str(k): str(v) for k, v in headers.items()} if isinstance(headers, dict) and headers else {}
+    )
+    origins, header_scope = seed_header_origins(seed, target_url) if clean_headers else ([], "none")
+
+    def on_event(cdp: CDPConnection, message: dict[str, Any]) -> None:
+        if message.get("method") == "Fetch.requestPaused":
+            cdp.send(
+                "Fetch.continueRequest",
+                seed_header_continuation(message.get("params") or {}, origins, clean_headers),
+            )
+
     ws = websocket.create_connection(target["webSocketDebuggerUrl"], timeout=5)
-    call_id = 1
+    cdp = CDPConnection(ws, on_event)
     cookie_count = 0
     header_names: list[str] = []
     try:
-        cdp_call(ws, "Network.enable", call_id=call_id)
-        call_id += 1
-        headers = seed.get("headers")
-        if isinstance(headers, dict) and headers:
-            clean_headers = {str(k): str(v) for k, v in headers.items()}
-            cdp_call(ws, "Network.setExtraHTTPHeaders", {"headers": clean_headers}, call_id=call_id)
-            call_id += 1
+        cdp.call("Network.enable")
+        if clean_headers and origins:
+            # Interception lives only as long as this session, like the
+            # page-wide header override it replaces, but is origin-bound.
+            cdp.call(
+                "Fetch.enable",
+                {"patterns": [{"urlPattern": f"{origin}/*", "requestStage": "Request"} for origin in origins]},
+            )
             header_names = sorted(clean_headers.keys())
         cookies = seed.get("cookies")
         if isinstance(cookies, list):
@@ -875,18 +964,21 @@ def apply_auth_seed_via_cdp(port: int | str, target_url: str | None, seed: dict[
                 }
                 if "url" not in params and "domain" not in params and target_url:
                     params["url"] = target_url
-                response = cdp_call(ws, "Network.setCookie", params, call_id=call_id)
-                call_id += 1
+                response = cdp.call("Network.setCookie", params)
                 if response.get("result", {}).get("success"):
                     cookie_count += 1
         navigated = False
         if target_url:
-            cdp_call(ws, "Page.navigate", {"url": target_url}, call_id=call_id)
+            cdp.call("Page.navigate", {"url": target_url})
             navigated = True
+        if header_names:
+            cdp.call("Fetch.disable")
         return {
             "status": "applied",
             "cookies_applied": cookie_count,
             "extra_header_names": header_names,
+            "extra_header_scope": header_scope,
+            "extra_header_origin_count": len(origins),
             "navigated": navigated,
         }
     finally:

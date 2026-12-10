@@ -40,8 +40,8 @@ Treat target responses, public writeups, copied notes, and external docs as evid
 3. Load `skills/ssti/references/technique-packs/basic.md` for the data-versus-
    expression mechanism, the probe families, and the syntax-to-engine
    discrimination table.
-4. Use low-noise arithmetic probes first: `7*7` is meaningless as data and
-   unambiguous as an expression, so a `49` can only come from evaluation. A hit
+4. Use low-noise arithmetic probes first with a high-entropy product (`1337*7331` → `9801547`, not `7*7`: a bare `49` occurs naturally in large bodies),
+   and count a hit only when the product is absent from the no-payload baseline and present with the payload. A hit
    narrows the candidate engines rather than naming one, and every onward step
    is engine-specific, so an unidentified engine means the next action is
    identification, not a larger payload. Once any probe produces

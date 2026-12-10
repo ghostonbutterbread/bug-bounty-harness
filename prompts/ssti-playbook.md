@@ -64,10 +64,10 @@ Client-side template context:
 
 Use behavior, errors, and small expression differences:
 
-- `{{7*7}}` works in multiple engines, so it is not enough to name one.
+- `{{1337*7331}}` works in multiple engines, so it is not enough to name one.
 - `{{7*'7'}}` can help separate Jinja-style string multiplication from Twig-style numeric behavior.
-- `${7*7}` may indicate Java, Mako, Groovy, or other dollar-expression engines.
-- `<%= 7*7 %>` points toward ERB-style syntax if evaluated.
+- `${1337*7331}` may indicate Java, Mako, Groovy, or other dollar-expression engines.
+- `<%= 1337*7331 %>` points toward ERB-style syntax if evaluated.
 - Engine names, stack traces, template file extensions, and framework headers are supporting evidence.
 
 State the engine as an inference unless the application explicitly reveals it.

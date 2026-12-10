@@ -64,6 +64,12 @@ owning surface; no target traffic, no host configuration change, no package inst
 - Linked worktrees: a missing `.venv` error names `ln -s <main>/.venv <worktree>/.venv`;
   `.gitignore` now ignores a `.venv` symlink as well as a directory.
 
+### Installer (`setup.sh`)
+
+- `bbh:setup-sh:uv-not-resolved-outside-path` (PC-20261017-002534-0501c463 + dup
+  PC-20261124-225630-1edf8e27): `resolve_uv` tries PATH, then `~/.local/bin/uv` and
+  `~/.cargo/bin/uv`, and the error names the probed locations.
+
 ## Evidence and review
 
 - Tests and commands: see the per-cause sections and the final run list below.

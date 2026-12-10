@@ -335,6 +335,34 @@ class BbhLauncherTests(unittest.TestCase):
         self.assertIn("ModuleNotFoundError", completed.stderr)
         self.assertIn("bbh <repo-relative-path>", completed.stderr)
 
+    def _setup_shell(self, home: Path, script: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", "-c", f'source "$1"; set +e; {script}', "--", str(ROOT / "setup.sh")],
+            env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    def test_setup_finds_uv_outside_a_minimal_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            uv = home / ".local" / "bin" / "uv"
+            uv.parent.mkdir(parents=True)
+            uv.write_text("#!/bin/sh\n")
+            uv.chmod(0o755)
+            completed = self._setup_shell(home, "resolve_uv")
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(completed.stdout.strip(), str(uv))
+
+    def test_setup_names_the_probed_uv_locations_when_absent(self) -> None:
+        if shutil.which("uv", path="/usr/bin:/bin"):
+            self.skipTest("a system uv is on the minimal PATH")
+        with tempfile.TemporaryDirectory() as tmp:
+            completed = self._setup_shell(Path(tmp), 'install_python_dependencies; echo "rc=$?"')
+        self.assertIn("rc=1", completed.stdout)
+        self.assertIn(f"{tmp}/.local/bin/uv", completed.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

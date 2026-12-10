@@ -74,8 +74,21 @@ def test_non_secret_auth_prose_and_seed_filename_are_accepted(tmp_path, monkeypa
 ])
 def test_non_secret_fields_still_reject_credential_values(field, value):
     module = load_inventory_module()
-    with pytest.raises(SystemExit, match="refusing to store possible secret material"):
+    with pytest.raises(SystemExit, match="refusing to store possible secret material") as raised:
         module.reject_secretish({field: value})
+    # PC-20260927-193428-461b9c0b: the refusal names its trigger but never the value.
+    assert "matched " in str(raised.value) and "at character" in str(raised.value)
+    assert "synthetic" not in str(raised.value)
+
+
+def test_secret_guard_names_the_trigger_word():
+    module = load_inventory_module()
+    with pytest.raises(SystemExit, match=r"starting 'password' at character 12") as raised:
+        module.reject_secretish({"notes": "mail relay; password=synthetic-value"})
+    assert "synthetic-value" not in str(raised.value)
+    with pytest.raises(SystemExit, match=r"the word 'token' at character 0"):
+        module.reject_secretish({"role": "token-holder"})
+    module.reject_secretish({"notes": "operator-relayed mailbox for verification mail"})
 
 
 def test_auth_vocabulary_in_plain_prose_is_not_an_assignment():

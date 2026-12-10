@@ -61,6 +61,8 @@ SECRET_VALUE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+TRIGGER_WORD_SPLIT = re.compile(r"[\s:=\[\"']")
+
 PWNFOX_CONFIG = {
     "header_name": "X-PwnFox-Color",
     "header_value_format": "lowercase color string",
@@ -194,11 +196,18 @@ def reject_secretish(values: dict[str, Any]) -> None:
         # Prose and seed *references* may name auth concepts or .tokens.json
         # without containing credentials. Reject actual assignment/header forms.
         if key in {"notes", "source", "auth_refresh_hint", "auth_seed_ref"}:
-            secretish = bool(SECRET_VALUE_PATTERN.search(unquote(text)))
+            match = SECRET_VALUE_PATTERN.search(unquote(text))
+            # Name the trigger without echoing any value: the word before the separator.
+            word = TRIGGER_WORD_SPLIT.split(match.group(0), maxsplit=1)[0][:40] if match else ""
+            trigger = f"a credential-assignment form starting {word!r} at character {match.start()}" if match else None
         else:
-            secretish = any(hint in text for hint in FORBIDDEN_HINTS)
-        if secretish:
-            raise SystemExit(f"refusing to store possible secret material in field {key!r}")
+            hint = next((hint for hint in FORBIDDEN_HINTS if hint in text), None)
+            trigger = f"the word {hint.strip()!r} at character {text.index(hint)}" if hint else None
+        if trigger:
+            raise SystemExit(
+                f"refusing to store possible secret material in field {key!r}: matched {trigger}; "
+                "reword that part (this field stores non-secret metadata only)"
+            )
 
 
 def compact_record(values: dict[str, Any]) -> dict[str, Any]:

@@ -215,16 +215,30 @@ HOOK_JS = r"""
 """.replace("__CANARY__", CANARY)
 
 
+# Parameter names to seed, set from --params. The four generic names below are
+# a GUESS: an app only reads the names its own code asks for, so a zero over
+# generic names can mean "this app never read them" rather than "not
+# vulnerable". Harvest the real names from the build (e.g. every
+# searchParams.get("...")) and pass them with --params.
+PARAMS: list[str] = []
+PARAM_BATCH = 6
+
+
 def seeded_urls(url: str) -> list[str]:
     """Variants that place the canary in each URL-borne source."""
     sep = "&" if "?" in url else "?"
     base = url.split("#", 1)[0]
-    return [
+    out = [
         f"{base}#{CANARY}_hash",
         f"{base}{sep}q={CANARY}_query&next={CANARY}_q2&returnUrl={CANARY}_q3",
         f"{base}#/{CANARY}_hashpath",
         f"{base}{sep}redirect_uri={CANARY}_q4#{CANARY}_both",
     ]
+    for i in range(0, len(PARAMS), PARAM_BATCH):
+        batch = PARAMS[i:i + PARAM_BATCH]
+        qs = "&".join(f"{n}={CANARY}_p{n.replace('-', '_')}" for n in batch)
+        out.append(f"{base}{sep}{qs}")
+    return out
 
 
 def run(urls: list[str], out: str | None, headless: bool, wait: float,
@@ -240,6 +254,7 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
     # actually loaded, so record what each navigation really got.
     traced: list[dict] = []
     unverified = 0
+    blocked = 0
     with sync_playwright() as p:
         attached = False
         if cdp:
@@ -283,9 +298,44 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
                     bad = (resp is None
                            or landed.startswith(("about:", "chrome-error://", "data:"))
                            or (status is None))
+                    # A challenge/error DOCUMENT is not a transport failure: goto
+                    # resolves normally with a real status and a real URL, so the
+                    # `bad` test above passes it straight through and the page is
+                    # counted as loaded. That is how a Cloudflare 403 interstitial
+                    # became "none observed" - a false clean. Classify it apart,
+                    # and never let it reach the tracing path.
+                    try:
+                        hdrs = {k.lower(): v for k, v in (resp.headers or {}).items()} if resp is not None else {}
+                    except Exception:
+                        hdrs = {}
+                    try:
+                        ttl = page.title() or ""
+                    except Exception:
+                        ttl = ""
+                    blocked_reason = None
+                    if not bad:
+                        if isinstance(status, int) and status >= 400:
+                            blocked_reason = "http-%s" % status
+                        elif "cf-mitigated" in hdrs:
+                            blocked_reason = "cf-mitigated:%s" % str(hdrs.get("cf-mitigated"))[:24]
+                        elif ttl.strip().lower() in ("just a moment...", "just a moment\u2026",
+                                                     "attention required! | cloudflare"):
+                            blocked_reason = "challenge-title"
                     rec = {"url": seeded, "status": status, "landed": landed[:200],
-                           "n_scripts": nscripts, "verified": not bad}
+                           "n_scripts": nscripts, "title": ttl[:80],
+                           "verified": (not bad) and blocked_reason is None,
+                           "blocked": blocked_reason}
                     traced.append(rec)
+                    if blocked_reason and not bad:
+                        blocked += 1
+                        pages_err += 1
+                        findings.append({"url": seeded,
+                                         "error": "NAVIGATION BLOCKED (%s, status=%s, scripts=%d, "
+                                                  "title=%r) - challenge/error document, NOT the "
+                                                  "application; this page was NOT traced"
+                                                  % (blocked_reason, status, nscripts, ttl[:60])})
+                        print("  [X] BLOCKED (%s) %s" % (blocked_reason, seeded), file=sys.stderr)
+                        continue
                     if bad:
                         unverified += 1
                         pages_err += 1
@@ -326,6 +376,12 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
     print(f"[*] canary->sink observations: {len(real)}", file=sys.stderr)
     for k, v in sorted(bysink.items(), key=lambda kv: -kv[1]):
         print(f"      {k:<34} {v}", file=sys.stderr)
+    if blocked:
+        print(f"[!!] {blocked} of {blocked + unverified + pages_ok} navigations were BLOCKED "
+              "(challenge or HTTP>=400 document). Those pages were NEVER traced and a zero "
+              "says NOTHING about them - they are statements about an interstitial, not the "
+              "app. Check traced[].blocked. Use a browser/egress that reaches the route, or "
+              "record the coverage gap instead of a negative.", file=sys.stderr)
     if unverified:
         print(f"[!!] {unverified} of {unverified + pages_ok} navigations were NOT VERIFIED "
               "(no response, or landed on about:/chrome-error:). Those pages were never traced. "
@@ -336,14 +392,15 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
     if not real:
         print("[!] ZERO observations. That is a statement about this instrument until a "
               "control fires: run `domtaint.py selftest`.", file=sys.stderr)
-        if unverified:
-            print("[!] This zero is INVALID for the unverified pages above - do not record it "
-                  "as 'not observed'.", file=sys.stderr)
+        if unverified or blocked:
+            print("[!] This zero is INVALID for the unverified/blocked pages above - do not "
+                  "record it as 'not observed'.", file=sys.stderr)
 
     if out:
         with open(out, "w") as fh:
             json.dump({"canary": CANARY, "pages_ok": pages_ok, "pages_err": pages_err,
-                       "pages_unverified": unverified, "traced": traced,
+                       "pages_unverified": unverified, "pages_blocked": blocked,
+                       "traced": traced,
                        "by_sink": bysink, "findings": findings}, fh, indent=1)
         print(f"[*] written: {out}", file=sys.stderr)
     return 0
@@ -447,8 +504,20 @@ def main() -> int:
                                  "(e.g. the provisioner's, which already trusts the "
                                  "task-MITM CA); mutually exclusive with --proxy")
     s.add_argument("--limit", type=int, help="cap number of routes")
+    s.add_argument("--params", default="",
+                   help="comma-separated REAL query-param names to seed, harvested from the "
+                        "build; the four built-in names are a guess and a zero over them may "
+                        "only mean the app never read them")
+    s.add_argument("--param-batch", type=int, default=6,
+                   help="how many --params names per navigation (default 6)")
 
     def _scan(a):
+        global PARAMS, PARAM_BATCH
+        PARAMS = [n.strip() for n in a.params.split(",") if n.strip()]
+        PARAM_BATCH = max(1, a.param_batch)
+        if PARAMS:
+            print(f"[*] seeding {len(PARAMS)} real param names, {PARAM_BATCH} per navigation",
+                  file=sys.stderr)
         urls = list(a.url)
         if a.routes:
             if not a.base:

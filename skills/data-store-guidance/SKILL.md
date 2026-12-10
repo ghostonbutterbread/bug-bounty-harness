@@ -17,6 +17,7 @@ Commands, schemas and procedures belong to those owning skills.
 - **Endpoint/API/parameter outputs** — endpoint contracts, API graphs and parameter inventories. Owners: `/analyze-endpoint`, `/api-surface-mapping`, `/parameter-mining`.
 - **MapStore** — reusable application facts, observations and named Application Behaviors. Owner: `/map-store`.
 - **Static AppMap** — source-code application maps and research campaigns. Owners: `/appmap`, `/appmap-research-librarian`.
+- **Controls** — one card per defense (filter, sanitizer, encoder, validator, WAF rule, CSP): its classification, input→outcome rows and bypass families walked and open, kept as MapStore Application Behaviors of kind `control`. Owner: `/map-store`.
 - **Public Leads** — evidence-backed cross-run leads stored in MapStore. Owner: `/leads`.
 - **Private hypotheses** — owner/run-private candidates and their lifecycle. Owner: `/hypothesis-ledger`.
 - **Attempts** — exact deliberate target-directed test history. Owner: `attempt-recording-policy`; BBH adapter: `agents/attempts.py`; shell interface: `scripts/append_attempt.py`.

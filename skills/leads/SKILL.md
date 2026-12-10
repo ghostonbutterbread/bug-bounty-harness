@@ -47,6 +47,9 @@ bbh agents/leads.py update-status --program <program> --path <MapStore-relative-
   --status needs_recheck --reason "<evidence-backed blocker>"
 ```
 
+For a question about getting past a control, pass `--control <control-id>`; the
+lead appears on its card (`map-store`), which keeps the matrix and families.
+
 `create` keeps printing its legacy absolute path by default. Pass `--relative-id`
 to print the portable MapStore-relative public Lead ID for
 `hypothesis_ledger.py lead-followup`; follow-up and status updates accept either

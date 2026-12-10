@@ -159,8 +159,8 @@ rejection pattern, when program rules and rate limits allow continued work:
 3. **Verify in-page before retrying a blocked flow.** Require `webgl: true` and a
    present renderer string before retrying the blocked flow (a truthful
    `llvmpipe` software renderer is acceptable; it is what KasmVNC GLX
-   provides). If the surface still rejects after WebGL is real, stop
-   this GPU escalation and record the outcome. For CAPTCHA recovery follow
+   provides). If it still rejects with real WebGL, stop this GPU escalation; check
+   `references/bot-signals.md` (webdriver, proxy TLS, egress). For CAPTCHA follow
    `captcha-policy`; otherwise hand the interactive flow to Ryushe via the
    eligible KasmVNC handoff instead of moving toward evasion.
 4. **Environment repair only.** This exposes the GPU/WebGL capability the
@@ -730,8 +730,8 @@ path is not yet known; do not use a different path to bypass a named lease.
    permit. Confirm whether the app layer, JS, route params, and proxy-observed
    requests are now visible.
 4. Perform only the requested scoped action in that browser profile.
-5. Observe this run's restricted task flow file while driving. For direct
-   replay, use the returned `task_proxy.proxy_server` and trust its
+5. Observe the task flow while driving via `raw_history_search.py --capture`
+   (never grep it). For replay, use the returned `task_proxy.proxy_server` and trust its
    `task_proxy.ca_cert` as the origin CA. After `task-proxy-finish` indexes the
    capture, query sanitized request metadata or export a local replay packet:
    ```bash

@@ -41,6 +41,21 @@ PROXY_CLEANUP_UNVERIFIED = {'status': 'cleanup-incomplete', 'reason': 'proxy-cle
 # loaded host; too small a value kills the unit before it can ever report.
 LAUNCH_WAIT_SECONDS = float(os.environ.get("BROWSER_LAUNCH_WAIT_SECONDS", "45"))
 MAX_TABS = 5
+REPO_ROOT = ROOT.parents[2]
+# Imported by the provisioner (activity/control client) and by the launcher's
+# pipe adapter; a caller interpreter without them fails deep inside a unit.
+RUNTIME_MODULES = ("aiohttp", "httpx")
+
+
+def launcher_python():
+    """This checkout's dependency interpreter for units, whatever ran the CLI."""
+    venv = REPO_ROOT / ".venv" / "bin" / "python"
+    return str(venv) if venv.is_file() and os.access(venv, os.X_OK) else sys.executable
+
+
+def missing_runtime_modules():
+    import importlib.util
+    return [name for name in RUNTIME_MODULES if importlib.util.find_spec(name) is None]
 
 
 def emit(o, code=0):
@@ -1505,6 +1520,34 @@ def unit_identity(unit):
         env=sysenv(),
     )
     return result.stdout.strip() if result.returncode == 0 else None
+
+
+def unit_exit_status(unit):
+    """systemd's fixed Result/ExecMainStatus for an exited unit (no log text)."""
+    result = subprocess.run(
+        ["systemctl", "--user", "show", "--property=Result", "--property=ExecMainStatus", unit],
+        capture_output=True, text=True, env=sysenv())
+    fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    status = fields.get("ExecMainStatus", "")
+    return {"unit_result": fields.get("Result") or "unknown",
+            "exit_status": int(status) if status.isdigit() else None}
+
+
+def startup_summary(directory):
+    """Last failed (else last) launcher/exec diagnostic phase and fixed category."""
+    if not directory:
+        return {}
+    for component in ("exec", "launcher"):
+        try:
+            events = json.loads((Path(directory) / (component + ".json")).read_text())["events"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        failed = [event for event in events if event.get("outcome") == "failed"]
+        last = (failed or events or [None])[-1]
+        if last:
+            return {"startup_phase": f"{component}:{last.get('phase')}",
+                    "startup_error_category": last.get("error_category")}
+    return {"startup_phase": "launcher-not-entered"}
 
 
 def stop_recorded(row):
@@ -3739,7 +3782,7 @@ def start_watcher(bid):
             command.append("--setenv=" + key + "=" + os.environ[key])
     command += [
         "--",
-        sys.executable,
+        launcher_python(),
         str(Path(__file__).resolve()),
         "watch",
         "--browser-id",
@@ -4306,8 +4349,11 @@ def start(args):
         emit({"status": "recovery-blocked", "reason": "acquired-profile-changed"}, 2)
     bid = str(uuid.uuid4())
     unit = "browser-" + bid
+    # Bounded category-only metadata (browser_lifecycle.StartupDiagnostics) is on
+    # by default so a launch failure can name its phase; =0 disables it, and a
+    # successful start removes it unless =1 asked to keep it.
     diagnostics_dir = (STATE.parent / "startup" / bid
-                       if os.environ.get("BROWSER_STARTUP_DIAGNOSTICS") == "1" else None)
+                       if os.environ.get("BROWSER_STARTUP_DIAGNOSTICS", "") != "0" else None)
     diagnostics = StartupDiagnostics("manager", diagnostics_dir)
     launch = STATE.parent / (bid + ".launch.json")
     launch.parent.mkdir(parents=True, exist_ok=True)
@@ -4338,7 +4384,7 @@ def start(args):
     launch.unlink(missing_ok=True)
     # The unit stays foreground via sleep; Chromium remains inside its cgroup.
     cmd = [
-        sys.executable,
+        launcher_python(),
         str(CHROMIUM),
         args.program,
         args.purpose,
@@ -4434,9 +4480,15 @@ def start(args):
         emit({"status": "launch-failed", "detail": (p.stderr or p.stdout).strip()}, 2)
     diagnostics.mark("publication")
     deadline = time.time() + LAUNCH_WAIT_SECONDS
+    launcher_exited = False
     while time.time() < deadline and (
         not launch.exists() or launch.stat().st_size == 0
     ):
+        if not unit_active(unit):
+            # The launcher died before publishing: waiting out the deadline
+            # cannot help and would hide why (import error, bind, guard exit).
+            launcher_exited = not (launch.exists() and launch.stat().st_size)
+            break
         time.sleep(0.2)
     try:
         info = json.loads(launch.read_text())
@@ -4444,16 +4496,22 @@ def start(args):
         diagnostics.mark("publication", "failed",
                          TimeoutError() if isinstance(exc, FileNotFoundError)
                          or (isinstance(exc, json.JSONDecodeError) and not exc.doc) else exc)
+        exit_status = unit_exit_status(unit) if launcher_exited else None
         if not failed_launch(c, lid, unit):
             emit({"status": "cleanup-incomplete", "reason": "browser-stop-not-verified"}, 2)
         if not rollback_failed_browser_proxy(c, task, created, prof):
             emit({"status": "cleanup-incomplete", "reason": "task-proxy-cleanup-not-verified"}, 2)
         if not release_lease(c, lid, args.agent_id, health=None):
             emit({'status': 'cleanup-incomplete', 'reason': 'lease-release-not-verified'}, 2)
+        if launcher_exited:
+            emit({"status": "launch-failed", "reason": "launcher-exited",
+                  **exit_status, **startup_summary(diagnostics_dir),
+                  "detail": "the browser unit exited before the launcher published its private record"}, 2)
         emit(
             {
-                "status": "launch-failed",
-                "detail": f"launcher did not produce a valid private record within {LAUNCH_WAIT_SECONDS:g}s (raise BROWSER_LAUNCH_WAIT_SECONDS if the host is slow)",
+                "status": "launch-failed", "reason": "publication-timeout",
+                **startup_summary(diagnostics_dir),
+                "detail": f"launcher still running without a valid private record after {LAUNCH_WAIT_SECONDS:g}s (raise BROWSER_LAUNCH_WAIT_SECONDS if the host is slow)",
             },
             2,
         )
@@ -4585,6 +4643,8 @@ def start(args):
         emit(
             {"status": "launch-failed", "reason": "lifecycle-supervisor-unavailable"}, 2
         )
+    if diagnostics_dir and os.environ.get("BROWSER_STARTUP_DIAGNOSTICS") != "1":
+        shutil.rmtree(diagnostics_dir, ignore_errors=True)  # default-on metadata only matters on failure
     emit(
         {
             "status": "started",
@@ -5479,6 +5539,11 @@ def request(args):
         delay = min(delay * 2, 120)
 
 
+ADAPTER_CLIENT_COMMANDS = frozenset({"start", "request", "touch", "status", "resume", "cleanup",
+                                     "reap-idle", "maintain", "watch", "release", "release-run",
+                                     "team-status", "team-grant", "team-consume", "team-return"})
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -5646,6 +5711,12 @@ def main():
     watcher = sub.add_parser("watch")
     watcher.add_argument("--browser-id", required=True)
     args = p.parse_args()
+    if args.cmd in ADAPTER_CLIENT_COMMANDS and (missing := missing_runtime_modules()):
+        # Before any lease or unit work: name the module instead of failing deep in a unit.
+        emit({"status": "dependency-missing", "module": missing[0], "missing": missing,
+              "interpreter": sys.executable,
+              "next": "run through the checkout launcher: bbh skills/chromium-test/scripts/browser_provisioner.py "
+                      f"{args.cmd} ... (uses {REPO_ROOT / '.venv/bin/python'})"}, 2)
     if args.cmd in ("start", "request", "sweep-stale"):
         import browser_profile_lease as profiles
         try:

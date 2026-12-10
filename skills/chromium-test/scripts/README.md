@@ -209,12 +209,23 @@ whole cohort, so replan rather than forcing its hash. Quarantined rows remain
 untouched; a partial success does **not** open migration. SQLite locking does
 not stop external processes or systemd from starting after the liveness probe.
 
-## Opt-in private startup diagnostics
+## Private startup diagnostics (default on)
 
-Set `BROWSER_STARTUP_DIAGNOSTICS=1` on a provisioner request to write metadata
-under `<BROWSER_PROVISIONER_STATE parent>/startup/<browser UUID>/`. The manager
-passes its task-owned directory via internal `BROWSER_STARTUP_RECEIPT_DIR`;
-ordinary stdout/API receipts and the 45-second publication deadline are unchanged.
+Each start writes metadata under
+`<BROWSER_PROVISIONER_STATE parent>/startup/<browser UUID>/`; a successful start
+removes it unless `BROWSER_STARTUP_DIAGNOSTICS=1` asks to keep it, and `=0`
+disables it. The manager passes its task-owned directory via internal
+`BROWSER_STARTUP_RECEIPT_DIR`. While waiting (up to 45 s) for the launcher's
+private record, the manager polls the unit: if it exits first, `launch-failed`
+returns at once with `reason: launcher-exited`, systemd's `unit_result` and
+`exit_status`, and the last launcher/exec `startup_phase` with its fixed
+`startup_error_category` (`launcher-not-entered` when no launcher receipt
+exists). Only a still-running launcher at the deadline reports
+`publication-timeout` and suggests raising `BROWSER_LAUNCH_WAIT_SECONDS`.
+Units run `chromium_test.py` (and the lifecycle watcher) with this checkout's
+`.venv/bin/python`, not the caller's interpreter; start/request and the other
+adapter-client commands first check that `aiohttp` and `httpx` import and
+otherwise return `dependency-missing` naming the module, before any lease.
 The owning `browser_lifecycle.py` helper writes atomic mode-0600 snapshots in
 mode-0700 attempt directories (manager, launcher and exec components, maximum
 32 events each). Events contain fixed phase/outcome/error categories, monotonic

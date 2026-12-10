@@ -101,6 +101,13 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
    also says a backgrounded sweep still holds the host's budget. Non-claims:
    opt-in, so existing callers are unchanged; Bunny multi-worker packets (owned
    by R3c) do not reference it yet.
+10. BountyLens (PC-20260920-174315-8803a023, PC-20261124-032256-484c1a86):
+    `bountylens_api.py --check` now loads config, then makes one authenticated
+    `GET /stats`: `auth OK` exits 0, 401/403 exits 2 with recovery steps (stop
+    BountyLens, use `/pullscope`, operator rotates `BOUNTYLENS_API_KEY` in
+    `~/.env`), and a network error exits 1 as "not verified". The skill's
+    workflow step and Unauthorized stop condition were edited in place (at
+    budget). Tested only with a faked urlopen; the live API was not called.
 
 ## Evidence and review
 
@@ -112,6 +119,7 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
   - `tests/test_recon_tool_run.py`: 10 passed (5 new; all 5 failed before the fix).
   - `agents/test_rate_limiter.py`: all pass, including a 3-process `pace` test and
     garbled/future-stamp cases.
+  - `skills/bountylens/scripts/test_bountylens_api.py`: 4 passed (4 failed before).
   - Scope suites (`agents/test_scope_puller_seed_files.py`, `test_scope_inventory.py`,
     `test_bugcrowd_scope_review_regressions.py`, `test_scope_review_*.py`,
     `test_scope_path_normalization.py`, `test_url_ingest.py`,

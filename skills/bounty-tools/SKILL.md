@@ -116,7 +116,7 @@ If the program is silent and the target is stable, use `15 rps` as the maximum
 live HTTP budget for the current host or app area.
 
 - hard cap: `min(program_rate_limit, 15 rps)` per host or app area
-- default scheduler: one noisy live tool at a time per host or app area
+- default scheduler: one noisy live tool at a time per host or app area; a sweep left running (tmux, or past a tool timeout) still holds it, so send no other target traffic until it ends; share pace across processes with `bbh agents/rate_limiter.py pace`
 - separate root domains or clearly independent app areas may run in parallel
   when each has its own rate budget and run root
 - passive/offline parsers can run in parallel because they do not touch the

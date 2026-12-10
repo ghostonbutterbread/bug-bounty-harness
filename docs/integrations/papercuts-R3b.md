@@ -91,6 +91,16 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
    to 0.2 rps/burst 1. TOOLS.md and recon SKILL.md (edited in place) now say one
    request at a time, about one per 5 s, with 429 lockouts lasting 15+ minutes.
    secrets_finder's Wayback path now uses that preset instead of a 5 rps limiter.
+9. Cross-process pacing (PC-20260928-193035-f82dc0ab,
+   PC-20261125-074816-89cf1573): `agents/rate_limiter.py` adds `SharedPacer`
+   (flock'd per-key stamp under `$BBH_PACER_DIR` or `~/.cache/bbh/pacer`,
+   atomic replace, a garbled or future stamp means a full wait),
+   `RateLimiter(shared_key=...)` (sync, per-host and async paths), and a
+   `bbh agents/rate_limiter.py pace --key <program>/<host> --rps N` CLI.
+   TOOLS.md, adaptive-rate-control and bounty-tools document it; bounty-tools
+   also says a backgrounded sweep still holds the host's budget. Non-claims:
+   opt-in, so existing callers are unchanged; Bunny multi-worker packets (owned
+   by R3c) do not reference it yet.
 
 ## Evidence and review
 
@@ -100,6 +110,8 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
   - `agents/test_recon_ry.py` + `agents/test_scope_path_normalization.py`: all pass, including
     the new `test_ingest_keeps_secrets_and_bulky_dirs_out_of_shared`.
   - `tests/test_recon_tool_run.py`: 10 passed (5 new; all 5 failed before the fix).
+  - `agents/test_rate_limiter.py`: all pass, including a 3-process `pace` test and
+    garbled/future-stamp cases.
   - Scope suites (`agents/test_scope_puller_seed_files.py`, `test_scope_inventory.py`,
     `test_bugcrowd_scope_review_regressions.py`, `test_scope_review_*.py`,
     `test_scope_path_normalization.py`, `test_url_ingest.py`,

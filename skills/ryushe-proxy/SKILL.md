@@ -59,7 +59,7 @@ Current boundary note: the Ghost/OpenClaw host, also referred to as `ghostonbrea
 1. Confirm the task explicitly asks for Ryushe-lane traffic review or comparison.
 2. Confirm the agent is running on Hoster by `GHOST_AGENT_RUNTIME=hoster`, hostname, or a trusted runtime note.
 3. Connect to `http://ryushespc:3333/mcp`.
-4. Inspect only the relevant project/history/workflow requested.
+4. Inspect only the relevant project/history/workflow requested. Caido MCP reads only Ryushe's active project (check `get_project_info`); zero rows after a project switch is not "no traffic", so ask Ryushe to switch back.
 5. For approved named-account refresh, update only the locked-down auth seed
    for that account, then close the Ryushe-proxy lookup path.
 6. For active testing, switch to the agent MITM/proxy lane unless the agent is executing locally on Abommie.

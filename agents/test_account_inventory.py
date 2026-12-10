@@ -74,8 +74,21 @@ def test_non_secret_auth_prose_and_seed_filename_are_accepted(tmp_path, monkeypa
 ])
 def test_non_secret_fields_still_reject_credential_values(field, value):
     module = load_inventory_module()
-    with pytest.raises(SystemExit, match="refusing to store possible secret material"):
+    with pytest.raises(SystemExit, match="refusing to store possible secret material") as raised:
         module.reject_secretish({field: value})
+    # PC-20260927-193428-461b9c0b: the refusal names its trigger but never the value.
+    assert "matched " in str(raised.value) and "at character" in str(raised.value)
+    assert "synthetic" not in str(raised.value)
+
+
+def test_secret_guard_names_the_trigger_word():
+    module = load_inventory_module()
+    with pytest.raises(SystemExit, match=r"starting 'password' at character 12") as raised:
+        module.reject_secretish({"notes": "mail relay; password=synthetic-value"})
+    assert "synthetic-value" not in str(raised.value)
+    with pytest.raises(SystemExit, match=r"the word 'token' at character 0"):
+        module.reject_secretish({"role": "token-holder"})
+    module.reject_secretish({"notes": "operator-relayed mailbox for verification mail"})
 
 
 def test_auth_vocabulary_in_plain_prose_is_not_an_assignment():
@@ -272,3 +285,113 @@ def test_integration_profile_requires_an_active_non_reserved_owned_account(tmp_p
         assert "unique without regard to case" in str(exc)
     else:
         raise AssertionError("case-insensitive duplicate alias was accepted")
+
+
+
+def test_add_account_warns_on_static_auth_check_url_and_records_declared_ttl(tmp_path, monkeypatch, capsys):
+    module = load_inventory_module()
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+
+    assert module.main(["add-account", "demo", "--alias", "blue", "--auth-check-url", "https://app.example.test/",
+                        "--auth-session-ttl-hours", "168"]) == 0
+    warned = capsys.readouterr().err
+    assert module.main(["add-account", "demo", "--alias", "cyan", "--auth-check-url", "https://api.example.test/v1/me"]) == 0
+    quiet = capsys.readouterr().err
+
+    assert "static or cacheable document" in warned
+    assert quiet == ""
+    accounts = {a["alias"]: a for a in module.load_inventory("demo")["accounts"]}
+    assert accounts["blue"]["auth_session_ttl_hours"] == 168.0
+    assert "auth_session_ttl_hours" not in accounts["cyan"]
+
+
+@pytest.mark.parametrize("hours", ["0", "-1", "nan", "inf", "soon"])
+def test_add_account_rejects_non_positive_ttl(tmp_path, monkeypatch, hours):
+    module = load_inventory_module()
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+
+    with pytest.raises(SystemExit):
+        module.main(["add-account", "demo", "--alias", "blue", "--auth-session-ttl-hours", hours])
+
+
+def test_show_lists_seed_usability_without_live_traffic(tmp_path, monkeypatch, capsys):
+    module = load_inventory_module()
+    shared = tmp_path / "shared"
+    path = shared / "demo" / "credentials" / "account_inventory.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"schema_version": 6, "program": "demo", "accounts": [
+        {"alias": "legacy", "auth_seed_ref": "auth-seed:/synthetic/legacy.json"},
+        {"alias": "empty", "auth_seed_ref": "auth-seed:/synthetic/empty.json",
+         "auth_seed_status": {"captured_at": None, "auth_material": "absent"}},
+        {"alias": "dead", "auth_seed_ref": "auth-seed:/synthetic/dead.json",
+         "auth_seed_status": {"auth_material": "present", "last_verified_result": "expired",
+                              "last_verified_reason": "http-401", "last_verified_at": "2026-11-24T00:00:00+00:00"}},
+        {"alias": "browser-only"},
+    ]}))
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(shared))
+
+    assert module.main(["show", "demo"]) == 0
+
+    lines = {line.split()[1]: line for line in capsys.readouterr().out.splitlines() if line.startswith("  - ")}
+    assert "seed=unverified(no-recorded-seed-status)" in lines["legacy"]
+    assert "seed=unusable(no-replayable-auth-material)" in lines["empty"]
+    assert "seed=stale(last-check-expired:http-401)" in lines["dead"]
+    assert "seed=" not in lines["browser-only"]
+
+
+
+def test_repointing_auth_seed_ref_drops_previous_seed_status(tmp_path, monkeypatch):
+    module = load_inventory_module()
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    assert module.main(["add-account", "demo", "--alias", "blue", "--auth-seed-ref", "auth-seed:/synthetic/old.json"]) == 0
+    data = module.load_inventory("demo")
+    data["accounts"][0]["auth_seed_status"] = {"auth_material": "present", "last_verified_result": "expired"}
+    module.save_inventory("demo", data)
+
+    assert module.main(["add-account", "demo", "--alias", "blue", "--role", "member"]) == 0
+    assert "auth_seed_status" in module.load_inventory("demo")["accounts"][0]
+    assert module.main(["add-account", "demo", "--alias", "blue", "--auth-seed-ref", "auth-seed:/synthetic/old.json"]) == 0
+    assert "auth_seed_status" in module.load_inventory("demo")["accounts"][0]
+    assert module.main(["add-account", "demo", "--alias", "blue", "--auth-seed-ref", "auth-seed:/synthetic/new.json"]) == 0
+    assert "auth_seed_status" not in module.load_inventory("demo")["accounts"][0]
+
+
+def test_add_account_update_keeps_stored_values_for_omitted_flags(tmp_path, monkeypatch):
+    # PC-20261126-192619-9d867da2: a capability-only or notes-only update must not
+    # reset destructible/source to argparse defaults or drop the auth_check URL.
+    module = load_inventory_module()
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    assert module.main([
+        "add-account", "demo", "--alias", "blue", "--destructible", "no", "--source", "operator",
+        "--lifecycle", "active", "--auth-check-url", "https://app.example.test/api/me",
+        "--auth-check-method", "POST",
+    ]) == 0
+    inventory_file = module.inventory_path("demo")
+    data = json.loads(inventory_file.read_text())
+    data["accounts"][0]["auth_check"]["required_header_names"] = ["x-csrf"]
+    inventory_file.write_text(json.dumps(data))
+
+    assert module.main(["add-account", "demo", "--alias", "blue", "--capability", "org-member"]) == 0
+    assert module.main(["add-account", "demo", "--alias", "blue", "--notes", "fixture note"]) == 0
+    assert module.main(["add-account", "demo", "--alias", "blue", "--auth-check-method", "GET"]) == 0
+
+    account = module.load_inventory("demo")["accounts"][0]
+    assert account["destructible"] == "no"
+    assert account["source"] == "operator"
+    assert account["lifecycle"] == "active"
+    assert account["capabilities"] == ["org-member"]
+    assert account["auth_check"] == {
+        "url": "https://app.example.test/api/me", "method": "GET", "required_header_names": ["x-csrf"],
+    }
+
+
+def test_add_account_create_defaults_lifecycle_unknown(tmp_path, monkeypatch):
+    # PC-20261208-223356-bcf93ea3: a new alias without --lifecycle stored null.
+    module = load_inventory_module()
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    assert module.main(["add-account", "demo", "--alias", "green"]) == 0
+    account = module.load_inventory("demo")["accounts"][0]
+    assert account["lifecycle"] == "unknown"
+    assert account["destructible"] == "unknown"
+    assert account["source"] == "manual"
+    assert account["auth_check"] == {"method": "GET"}

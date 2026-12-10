@@ -56,6 +56,10 @@ def build_parser() -> argparse.ArgumentParser:
     release = program_command("release")
     release.add_argument("hypothesis_id")
 
+    link_lead = program_command("link-lead")
+    link_lead.add_argument("hypothesis_id")
+    link_lead.add_argument("--lead-id", required=True, help="Exact public MapStore lead ID/path to attach before release")
+
     followup = program_command("lead-followup")
     followup.add_argument("--lead-id", required=True)
 
@@ -146,6 +150,11 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         )}
     if args.command == "release":
         return ledger.release(args.hypothesis_id, agent_id=args.agent_id, run_id=args.run_id)
+    if args.command == "link-lead":
+        if not hasattr(ledger, "link_lead"):
+            raise SystemExit("link-lead needs a bounty-core release with HypothesisLedger.link_lead (pending pin bump)")
+        _, lead_ids = _public_lead(args, args.lead_id)
+        return ledger.link_lead(args.hypothesis_id, agent_id=args.agent_id, run_id=args.run_id, lead_id=lead_ids[0])
     if args.command == "lead-followup":
         lead, lead_ids = _public_lead(args, args.lead_id)
         hypotheses_by_id: dict[str, dict[str, Any]] = {}

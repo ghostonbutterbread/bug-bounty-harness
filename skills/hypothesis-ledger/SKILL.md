@@ -89,7 +89,7 @@ bbh agents/hypothesis_ledger.py heartbeat <program> --agent-id <agent> --run-id 
 bbh agents/hypothesis_ledger.py continuation <program> --agent-id <agent> --run-id <run> --surface export
 bbh agents/hypothesis_ledger.py transition <program> H-... --agent-id <agent> --run-id <run> --status active
 bbh agents/hypothesis_ledger.py list <program> --agent-id <agent> --run-id <run> --url "https://app.example/export" --tag worker
-bbh agents/hypothesis_ledger.py release <program> H-... --agent-id <agent> --run-id <run>
+bbh agents/hypothesis_ledger.py release <program> H-... --agent-id <agent> --run-id <run>  # created without --lead-id? first: link-lead <program> H-... --lead-id "<lead>" (same ids)
 bbh agents/hypothesis_ledger.py lead-followup <program> --agent-id <agent> --run-id <run> --lead-id "<MapStore-relative-public-lead-path-or-legacy-absolute-path>"
 bbh agents/hypothesis_ledger.py peer-surface-review <program> --agent-id <agent> --run-id <run> \
   --surface export --url "https://app.example/export" \

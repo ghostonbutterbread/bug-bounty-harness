@@ -99,13 +99,13 @@ specialist boundaries.
      --artifact-id {artifact-id} --account-ref "<owned alias>" \
      --artifact-kind "<kind>" --url "<artifact URL>" --visibility private --cleanup-verified
    ```
-   If the platform deletes a still-public post without a private transition,
-   do not falsify visibility to satisfy the CLI. Verify deletion and note the
-   CLI limitation in the run summary; its registry entry remains unresolved
-   until the store supports that transition. A private/deleted verified artifact
-   is terminal; a benign restored public
-   post remains `current` in the registry and may be reused. A pending test in
-   the same run may keep a post active until that test finishes; record it.
+   For a hard delete with no private step, record `deleted` directly with
+   `--cleanup-method "<how>"` at the recorded visibility, verify, then record
+   `cleanup_verified`; never falsify visibility. If a rename moves the artifact,
+   record `updated` with the new `--url` plus `--previous-url "<recorded URL>"`.
+   A deleted, verified artifact is terminal; a benign restored public post
+   remains `current` and may be reused. A pending test in the same run may keep
+   a post active until that test finishes; record it.
 
 ## Store contract
 

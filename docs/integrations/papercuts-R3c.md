@@ -60,6 +60,32 @@ Non-claims:
 - No owned SSRF redirector was provisioned.
 - No existing `*.hdr`, signed-URL residue or curl config under `~/Shared` was touched.
 
+## Review follow-up
+
+The independent review returned "merge after fixes". Each fix is a new
+commit; nothing was amended or rebased.
+
+| Commit | Review item | Change |
+| --- | --- | --- |
+| ecd0582a, c950c1ed | 1 (blocking) | SSTI probe accepts locale-grouped products (`9,801,547`, `9.801.547`, NBSP, apostrophe); grouped form in `basic.md`; `prompts/ssti-playbook.md` no longer recommends `7*7`. ecd0582a alone fails one new playbook assertion; c950c1ed fixes it |
+| d2552658 | 2, 3, 4 | `mask_headers.py` masks `> ` request lines and headers, curl's `* [HTTP/2] [n] [...]` lines, `:path` and request-line query values, folded continuations, and comma-joined Set-Cookie; `[ \t]*:[ \t]*` separator; supported inputs documented; the dispatch claim corrected; real `curl -v` output checked |
+| 95746fa1 | 5, 10 | `--labels` limited to classes ending in Button or containing MenuItem; android-adb traps moved to `references/known-traps.md` with normal wrapping |
+| 02b894ac | 6, 7 | `blockers.py --family --lane check`; mapper read-back accepts `sources[].run_id`; full proxy_store path; Scratch in the offhand and router packet lists |
+| 71a10895 | 8 | Extend recipe moved to `docs/references/extending-a-topic.md` with every field |
+| b7307341 | 9 | Sweep uses `rg --binary` (checked on a SQLite-shaped fixture) |
+| 475d66e0, 735a4010 | 10 | artifact-preflight and hunt rewrapped normally; depth moved to references (hunt now 28 lines) |
+| 9667390b, b7827350 | 10 (same pattern) | patch-research, bug-goals and hypothesis-ledger appended long lines rewrapped |
+
+Full rerun after the follow-ups (`tests/` plus `agents/test_hypothesis_ledger.py`):
+2486 passed, 30 failed, 1 skipped. Nineteen failing IDs are the same ones that
+fail at base. The twentieth, `tests/test_nebula_browser_isolation.py::test_expired_generation_cleanup_never_stops_successor`,
+passed in the first full run and passed twice when rerun alone (20/20 each time).
+No follow-up commit touches its code, so it is a timing flake.
+
+Not changed: bunny-collaborative and error-intelligence still carry appended
+sentences on long lines. Both files already use one-line paragraphs or bullets
+in those places at base.
+
 ## Evidence and review
 
 - **Tests and commands:** the focused tests named in each commit body. Each new
@@ -113,3 +139,4 @@ Non-claims:
 ## Decision record
 
 - 2026-12-10 — created; all 51 package IDs handled (50 fixed, 1 blocked).
+- 2026-12-10 — review follow-up commits ecd0582a..b7827350 (merge after fixes).

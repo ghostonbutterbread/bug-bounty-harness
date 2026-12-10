@@ -1,15 +1,34 @@
 """
 Test Catalog — Loads bac_checks.py into campaign format.
 
-Reads P0/P1/P2 tests from the bounty-tools bac_checks module
-and converts them to the campaign test_catalog format.
+Reads P0/P1/P2 tests from the external bac_checks module (formerly shipped by
+bounty-tools, not by BBH) and converts them to the campaign test_catalog format.
+The module is imported only when a catalog is built, so the rest of the
+campaign CLI works without it.
 
 Usage:
     from test_catalog import build_test_catalog
     catalog = build_test_catalog("https://api.target.com", discovered_endpoints)
 """
 
-from bac_checks import P0_TESTS, P1_TESTS, P2_TESTS
+BAC_CHECKS_MISSING = (
+    "The BAC test catalog module bac_checks.py is not installed. It came from the "
+    "bounty-tools repository, which no longer ships it, and BBH does not vendor it. "
+    "Only `run_campaign.py run --agent initializer` needs it; init, status, report, "
+    "list and `run --agent fuzz` work without it. To use the initializer, put a "
+    "bac_checks.py that defines P0_TESTS, P1_TESTS and P2_TESTS on PYTHONPATH."
+)
+
+
+def _load_bac_checks() -> tuple[list, list, list]:
+    """Import the external catalog, or explain exactly what is missing."""
+    try:
+        from bac_checks import P0_TESTS, P1_TESTS, P2_TESTS
+    except ModuleNotFoundError as exc:
+        if exc.name != "bac_checks":
+            raise
+        raise ModuleNotFoundError(BAC_CHECKS_MISSING, name="bac_checks") from exc
+    return P0_TESTS, P1_TESTS, P2_TESTS
 
 
 # ─── Priority ordering ────────────────────────────────────────────────────────
@@ -92,7 +111,7 @@ def build_test_catalog(target_url: str, discovered_endpoints: list = None) -> li
     if discovered_endpoints is None:
         discovered_endpoints = []
 
-    all_tests = P0_TESTS + P1_TESTS + P2_TESTS
+    P0_TESTS, P1_TESTS, P2_TESTS = _load_bac_checks()
     catalog = []
 
     # Group by priority

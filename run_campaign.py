@@ -190,7 +190,13 @@ def run_initializer(args, campaign, state):
     print(f"🚀 Initializer: {args.campaign}")
 
     # Build test catalog
-    catalog = build_test_catalog(campaign["target"], [])
+    try:
+        catalog = build_test_catalog(campaign["target"], [])
+    except ModuleNotFoundError as exc:
+        if exc.name != "bac_checks":
+            raise
+        print(f"   ❌ {exc}")
+        return 1
     campaign["test_catalog"] = catalog
     print(f"   Loaded {len(catalog)} tests from bac_checks.py")
 

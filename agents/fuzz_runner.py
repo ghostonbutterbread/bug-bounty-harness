@@ -34,7 +34,7 @@ from pathlib import Path
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from harness_core import CampaignState, HarnessConstraints, HarnessViolation
-from storage_resolver import HARNESS_WORDLISTS, wordlists_root
+from agents.storage_resolver import HARNESS_WORDLISTS, wordlists_root
 
 try:
     from subagent_logger import SubagentLogger

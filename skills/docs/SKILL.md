@@ -122,8 +122,8 @@ The command prints the canonical relative pointer, for example:
 MapStore pointer: docs/integrations/poster-sdk-export-flow.md
 ```
 
-Use that pointer in the matching concise MapStore observation. Use `--overwrite`
-only when intentionally replacing a document rather than extending it.
+Use that pointer in the matching concise MapStore observation. The front-matter lists are canonical and `## Links` is regenerated from them, so each source and MapStore ref appears twice by design; do not hand-edit a topic.
+To extend one, `show` it, then rerun `write --overwrite` with the full updated body and every existing plus new `--tag`/`--source`/`--mapstore-ref`/`--recognition`/`--question` value (`--tags` also works).
 
 ## Required Content
 

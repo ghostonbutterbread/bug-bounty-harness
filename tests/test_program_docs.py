@@ -90,3 +90,20 @@ def test_search_uses_concrete_terms_and_skips_readme(tmp_path: Path, capsys: pyt
 def test_topic_rejects_traversal(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         main(args(tmp_path, "write", "--topic", "../escape", "--title", "No", "--body", "No.", "--tag", "sdk"))
+
+
+def test_write_accepts_tags_alias_like_map_store(tmp_path: Path) -> None:
+    # map_store.py write takes --tags; copying that flag failed with "--tag is required".
+    assert main(args(tmp_path, "write", "--topic", "sdk/alias", "--title", "Alias", "--body", "Observed.",
+                     "--tags", "sdk,api", "--tag", "export")) == 0
+    content = (tmp_path / "web_bounty" / "poster" / "web" / "docs" / "sdk" / "alias.md").read_text(encoding="utf-8")
+    assert "  - sdk\n  - api\n  - export\n" in content
+
+
+def test_docs_skill_names_the_supported_extension_path() -> None:
+    from agents.skill_text import norm
+
+    text = norm((Path(__file__).resolve().parents[1] / "skills" / "docs" / "SKILL.md").read_text(encoding="utf-8"))
+    assert "front-matter lists are canonical and ## Links is regenerated from them" in text
+    assert "do not hand-edit a topic" in text
+    assert "rerun write --overwrite with the full updated body and every existing plus new" in text

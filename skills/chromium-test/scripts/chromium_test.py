@@ -36,9 +36,11 @@ from inventory_paths import inventory_path as canonical_inventory_path
 
 PORT_MIN = 9223
 PORT_MAX = 9500
-DEFAULT_ROUTE_TABLE = Path(
-    "/home/ryushe/projects/ai-policies/skills/proxy-routing-policy/data/proxy_routes.json"
-)
+# The installed proxy-routing-policy skill owns the route table; the explicit
+# override is for tests and nonstandard installs.
+DEFAULT_ROUTE_TABLE = Path(os.environ.get(
+    "CHROMIUM_TEST_ROUTE_TABLE", "~/.claude/skills/proxy-routing-policy/data/proxy_routes.json"
+)).expanduser()
 DEFAULT_HOSTER_CA_CERT = Path(
     "~/.local/state/ghost/mitm-lanes/hoster-default-8080/mitmproxy/mitmproxy-ca-cert.pem"
 ).expanduser()
@@ -1343,6 +1345,8 @@ def main() -> int:
             os.environ.get("CHROMIUM_TEST_PROXY_SERVER")
             or runtime_route.get("browser_proxy")
         )
+    # Record the proxy Chrome actually receives, not the route default it overrode.
+    runtime_route = {**runtime_route, "browser_proxy": args.proxy_server}
     if args.proxy_cert_mode == "import" and not args.proxy_server:
         raise SystemExit("--proxy-cert-mode import requires a task MITM proxy listener")
     mitm_ca_cert, mitm_ca_origin = resolve_mitm_ca(args.mitm_ca_cert, args.proxy_server)

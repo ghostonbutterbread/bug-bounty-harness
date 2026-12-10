@@ -1,0 +1,50 @@
+"""Read-only audit view regression: temp manager DB, fake units; nothing is stopped or released."""
+import argparse
+import json
+import time
+
+import pytest
+
+from agents.test_task_proxy_reclaim import load, proxy
+
+
+def test_audit_is_read_only_and_flags_cross_run_drift(monkeypatch, tmp_path, capsys):
+    m = load(monkeypatch, tmp_path)
+    c = proxy(m, tmp_path, state="stopped")
+    old = time.time() - 4 * 3600
+    for lease_id, unit in (("headed", "browser-headed"), ("dead", "browser-dead")):
+        launch = tmp_path / (lease_id + ".json")
+        launch.write_text(json.dumps({"command": ["chrome"], "cdp_url": "http://127.0.0.1:9999/secret"}))
+        c.execute("insert into browsers values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (lease_id, lease_id + "-id", "demo", "fixture", "default", "agent", "run", "test", unit,
+                   str(tmp_path / lease_id), str(launch), "running", 0, old, old, old))
+        m.save_metadata(c, lease_id, {"owner": {"pid": 1, "start": lease_id}})
+    c.commit()
+    c.close()
+    units = {"browser-headed.service": "active", "browser-dead.service": "failed",
+             "task-mitm-task-fixture.service": "inactive", "browser-stray.service": "active"}
+    monkeypatch.setattr(m, "audit_units", lambda: units)
+    monkeypatch.setattr(m, "port_open", lambda port: port == 8082)
+    monkeypatch.setattr(m, "owner_state", lambda identity: "active" if identity else "unknown")
+    def no_adapter(_row):
+        raise ImportError("No module named 'aiohttp'")
+    monkeypatch.setattr(m, "activity_snapshot", no_adapter)  # audit still answers
+    for forbidden in ("stop_unit", "retire", "release_lease", "freeze_idle", "lease", "finish_proxy"):
+        monkeypatch.setattr(m, forbidden, lambda *_a, **_k: pytest.fail("audit must not act"))
+    before = (tmp_path / "state" / "manager.sqlite").read_bytes()
+    with pytest.raises(SystemExit) as exc:
+        m.audit(argparse.Namespace())
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "secret" not in out and "cdp_url" not in out and "run_id" not in out
+    result = json.loads(out)
+    assert (tmp_path / "state" / "manager.sqlite").read_bytes() == before
+    by_id = {entry["lease_id"]: entry for entry in result["browsers"]}
+    assert by_id["dead"]["unit"] == "browser-dead.service"
+    assert "row-running-unit-dead" in by_id["dead"]["flags"]
+    assert "idle-headed-live-owner" in by_id["headed"]["flags"]
+    assert by_id["headed"]["canonical_lease"] == "missing"
+    [task] = result["task_proxies"]
+    assert {"reservation-retained", "foreign-listener"} <= set(task["flags"])
+    assert result["orphan_units"] == [{"unit": "browser-stray.service", "active_state": "active"}]
+    assert 8082 in result["task_port_pool"]["reserved"] and 8082 not in result["task_port_pool"]["free"]

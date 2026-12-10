@@ -248,7 +248,7 @@ transfer requires explicitly browser-owned fixed proxy routing; task-owned
 proxy routes, all headed/native displays (including non-Kasm sessions), and
 legacy unfenced browsers require verified restart instead.
 Do not relabel a task proxy as browser-owned to obtain live reuse. Preserve the
-full generation-path control URL from the private launch record; a bare port is
+full generation-path control URL (`control-url`, from the private launch record); a bare port is
 not a usable replacement. Fencing is an operational boundary, not isolation
 against hostile same-UID processes.
 
@@ -518,15 +518,15 @@ if startup was interrupted before a lane receipt, independently establish the
 current generation's ownership before recovery rather than adopting it blindly.
 Finish rejects an active/starting browser, verifies listener stop, removes only
 matching task CA trust from stopped persistent profiles, then indexes the
-private flow. Stop/index/CA errors retain the reservation for recovery. If
+private flow. Stop/index/CA errors retain the reservation for recovery (`capture-disk-full`: free space, then `task-proxy-recover`). If
 startup was interrupted or cleanup failed, `task-proxy-recover` retries after
 the browser stops. A live listener additionally needs its recorded unit
 generation, 7200 seconds of quiet flow and no connected replay clients; an
 unverified live listener is never stopped. Finish is retryable after stop, CA cleanup,
 or indexing failure and returns `already_finished` for a completed run.
-`reap-idle` can close an orphan listener only after 7200 seconds of quiet flow,
-terminal recorded owner identity, no active browser, and no connected replay
-client; ownerless runs require explicit finish/recovery. No timer is installed.
+`reap-idle` closes an orphan listener after 7200 s quiet flow, terminal owner
+(or a dead unit 24h after start), no active browser and no replay client; see
+`scripts/README.md` for the shipped-but-uninstalled timer, `audit` view and expired-lease takeover.
 Reuse probes the live external endpoint and compares imported CA fingerprints,
 not merely the recorded CA path. If a
 later task replaced the NSS nickname with its different CA, finishing the older
@@ -536,7 +536,7 @@ external routing (`listener_ca`); `--proxy none` for direct traffic (Chromium
 receives `--no-proxy-server`). Neither mode consumes a task listener. A running
 browser cannot be hot-rerouted. No shared Caido/default proxy fallback is
 permitted for a failed task listener. Verify browser-origin HTTPS flow capture
-and the root/renderer cgroup before declaring a host runtime active.
+(`flows.mitm` is buffered: parse it after a short delay or after stop; a zero-size file right after traffic does not prove no capture) and the root/renderer cgroup before declaring a host runtime active.
 
 The launcher should trust the proxy CA inside each isolated Chromium profile.
 Do not use blanket certificate-ignore mode as the normal path.
@@ -718,7 +718,7 @@ path is not yet known; do not use a different path to bypass a named lease.
    never infer authentication from an existing one. Always perform the site's
    browser-native auth check before target work. See
    [cleanup and resume](scripts/README.md#browser_provisionerpy). On `started` or
-   `already-running`, use the browser's owner-recorded control path and returned
+   `already-running`, get the control URL with `control-url --lease-id <id> --agent-id <agent> --run-id <run>` (owner-only secret; never log it) and use the returned
    `task_proxy` metadata. The provisioner starts the task MITM and passes its
    exact proxy URL and CA to the launcher before Chrome starts.
 2. Use the owner-recorded control path; never disclose or borrow another agent's

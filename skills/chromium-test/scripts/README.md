@@ -209,12 +209,25 @@ whole cohort, so replan rather than forcing its hash. Quarantined rows remain
 untouched; a partial success does **not** open migration. SQLite locking does
 not stop external processes or systemd from starting after the liveness probe.
 
-## Opt-in private startup diagnostics
+## Private startup diagnostics (default on)
 
-Set `BROWSER_STARTUP_DIAGNOSTICS=1` on a provisioner request to write metadata
-under `<BROWSER_PROVISIONER_STATE parent>/startup/<browser UUID>/`. The manager
-passes its task-owned directory via internal `BROWSER_STARTUP_RECEIPT_DIR`;
-ordinary stdout/API receipts and the 45-second publication deadline are unchanged.
+Each start writes metadata under
+`<BROWSER_PROVISIONER_STATE parent>/startup/<browser UUID>/`; a successful start
+removes it unless `BROWSER_STARTUP_DIAGNOSTICS=1` asks to keep it, `=0`
+disables it, and failed-start directories older than 7 days are pruned at the
+next start. The manager passes its task-owned directory via internal
+`BROWSER_STARTUP_RECEIPT_DIR`. While waiting (up to 45 s) for the launcher's
+private record, the manager polls the unit: if it exits first, `launch-failed`
+returns at once with `reason: launcher-exited`, systemd's `unit_result` and
+`exit_status`, and the last launcher/exec `startup_phase` with its fixed
+`startup_error_category` (`launcher-not-entered` when no launcher receipt
+exists). The wait extends (at most to double) while the live launcher's
+diagnostics keep advancing; only a launcher still running without progress
+reports `publication-timeout` and suggests raising `BROWSER_LAUNCH_WAIT_SECONDS`.
+Units run `chromium_test.py` (and the lifecycle watcher) with this checkout's
+`.venv/bin/python`, not the caller's interpreter; start/request and the other
+adapter-client commands first check that `aiohttp` and `httpx` import and
+otherwise return `dependency-missing` naming the module, before any lease.
 The owning `browser_lifecycle.py` helper writes atomic mode-0600 snapshots in
 mode-0700 attempt directories (manager, launcher and exec components, maximum
 32 events each). Events contain fixed phase/outcome/error categories, monotonic
@@ -437,7 +450,13 @@ multi-instance pane registry.
     --purpose "owned IDOR comparison"
 
   # Check the exact provisioner lease from the request receipt (not status <program>):
+  # browser_healthy is the CDP liveness check; unit_active alone is not.
   bbh skills/chromium-test/scripts/browser_provisioner.py status --lease-id <lease-id> --agent-id <agent-id>
+
+  # Your own browser's full generation-path CDP URL (owner-only secret: pass it
+  # to the CDP client, never log or share it; a bare port is not a substitute):
+  bbh skills/chromium-test/scripts/browser_provisioner.py control-url --lease-id <lease-id> \
+    --agent-id <agent-id> --run-id <run-id>
 
   # The provisioner registers the browser and renews identified task owners.
   # Declare a bounded manual wait, rather than releasing pending work:
@@ -763,7 +782,42 @@ Do not use this command to bypass a refusal with a different account/slot.
   owner identity, including when a caller omits `--owner-pid`.
   `reap-idle` additionally closes task listeners after 7200 seconds only with
   terminal recorded owner, quiet flow, no live browser, and no connected replay
-  client. Ownerless reservations remain for explicit cleanup; no timer is added.
+  client. Without `--owner-pid` the requesting agent process is recorded as
+  reap-only evidence (never for reuse matching). A lane with no owner evidence
+  is reclaimed once its recorded unit is affirmatively inactive and it started
+  more than `--abandoned-after-seconds` (24h) ago; a failed finish or recover no
+  longer restarts that clock (`live_at`). A socket on the port of a dead unit is
+  another process (`foreign_listener` in the receipt) and does not pin the
+  reservation. Finish indexes with the mitmdump that wrote the capture
+  (recorded at start; legacy rows use PATH) and reports a fixed `category`
+  (`flow-format-unsupported`, `dependency-missing`, `disk-full`, ...). When an
+  orphan's index still fails, reap releases the port, keeps the capture and
+  lists it under `proxy_unindexed` for a later `proxy_store.py index-lane`.
+- **Audit (read-only):** `browser_provisioner.py audit` lists every running or
+  starting manager row with `<unit>.service`, its systemd ActiveState, the
+  canonical lease status, owner state/source, display mode and idle age; every
+  task proxy with port, state, unit state, listener, owner and age; standalone
+  leases (expired, listener, overlap with a task port); loaded `browser-*` /
+  `task-mitm-*` units with no row; and the free task ports. Flags are facts
+  (`row-running-unit-dead`, `canonical-lease-not-active`, `owner-terminal`,
+  `reservation-retained`, `foreign-listener`, `idle-headed-live-owner`), not
+  reap decisions. `idle-headed-live-owner` marks a headed browser idle 2h+
+  whose owner is alive: it is never reclaimed automatically, so the owner or
+  operator releases it. Use this instead of hand-comparing `systemctl` output.
+- **Stuck manager leases:** `maintain` (and so `reap-idle`) releases this
+  manager's canonical leases that are past expiry with no running/starting
+  row, an affirmatively inactive recorded unit, no answering CDP, a missing or
+  dead SingletonLock, and no reservation or worker grant, keeping the prior
+  profile health; `reap-idle` lists them under `leases_reclaimed`. A sibling
+  blocked by such a lease runs `reap-idle` (or waits for the timer) instead of
+  overriding the lease.
+- **Periodic reaper (shipped, not installed):** `skills/chromium-test/systemd/`
+  holds `bbh-browser-reaper.service` and `.timer`, an hourly `reap-idle` run.
+  Installation is an operator decision. To activate: copy both into
+  `~/.config/systemd/user/`, edit `BBH_ROOT` if the runtime checkout is
+  elsewhere (PATH is derived from it), then `systemctl --user daemon-reload` and
+  `systemctl --user enable --now bbh-browser-reaper.timer`. Inspect first with
+  the read-only `browser_provisioner.py audit`.
   Browser reuse requires a reachable external proxy and the same imported CA
   fingerprint; changed CA bytes at the same path reject reuse.
 - **Reservations:** `touch --work-state awaiting-input --awaiting-seconds N`

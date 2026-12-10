@@ -9,10 +9,12 @@ import hashlib
 import json
 import os
 import re
+import socket
 import sqlite3
 import stat
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
@@ -834,6 +836,48 @@ def lease_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
+PROVISIONER_STATE_DEFAULT = "~/.local/state/ghost/browser-profile-leases/browser_provisioner.sqlite"
+
+
+def port_listening(port: int) -> bool:
+    """A loopback listener answers on this port (whoever owns it)."""
+    with socket.socket() as sock:
+        sock.settimeout(0.2)
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def lane_process_alive(lane: str) -> bool:
+    """The standalone lane's recorded mitmdump process still exists (or is unknown)."""
+    pid = read_lane_state(DEFAULT_LANE_ROOT, lane).get("pid")
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def task_proxy_ports() -> set[int] | None:
+    """Ports the browser provisioner reserves for task MITM lanes; None if unreadable.
+
+    The two allocators keep separate stores, so each must consult the other's
+    reservations (and the socket) before handing out a port.
+    """
+    path = Path(os.environ.get("BROWSER_PROVISIONER_STATE", PROVISIONER_STATE_DEFAULT)).expanduser()
+    if not path.exists():
+        return set()
+    try:
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as conn:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='task_proxies'").fetchone():
+                return set()
+            return {row[0] for row in conn.execute("SELECT port FROM task_proxies")}
+    except sqlite3.Error:
+        return None
+
+
 def lease_acquire(args: argparse.Namespace) -> dict[str, Any]:
     db_path = Path(args.db).expanduser()
     if args.port and TASK_PROXY_OVERFLOW_PORT_MIN <= args.port <= TASK_PROXY_OVERFLOW_PORT_MAX:
@@ -842,19 +886,43 @@ def lease_acquire(args: argparse.Namespace) -> dict[str, Any]:
     expires_at = now + args.ttl_seconds if args.ttl_seconds else None
     proxy_host = args.proxy_host
     requested_ports = [args.port] if args.port else list(range(args.port_min, args.port_max + 1))
+    task_ports = task_proxy_ports()
+    if task_ports is None:
+        return {"status": "task-proxy-state-unavailable", "db": str(db_path),
+                "detail": "browser provisioner task-proxy reservations are unreadable; refusing to guess"}
+    skipped: dict[int, str] = {}
+    reclaimed: list[dict[str, Any]] = []
     with connect(db_path) as conn:
         init_db(conn)
         conn.execute("BEGIN IMMEDIATE")
         for port in requested_ports:
             if TASK_PROXY_OVERFLOW_PORT_MIN <= port <= TASK_PROXY_OVERFLOW_PORT_MAX:
                 continue
+            if port in task_ports:
+                skipped[port] = "task-proxy-reserved"
+                continue
             # All retained rows occupy the schema's unconditional unique keys,
             # even if their status or TTL no longer makes them active.
             occupied = conn.execute(
-                "SELECT 1 FROM proxy_leases WHERE proxy_port=?",
+                "SELECT * FROM proxy_leases WHERE proxy_port=?",
                 (port,),
             ).fetchone()
             if occupied:
+                lapsed = occupied["status"] != "active" or (
+                    occupied["expires_at"] is not None and occupied["expires_at"] <= now)
+                if not lapsed:
+                    skipped[port] = "leased"
+                    continue
+                if port_listening(port) or lane_process_alive(occupied["lane"]):
+                    # An expired row whose port answers, or whose lane process
+                    # lives, may still be its own lane: never reclaim it.
+                    skipped[port] = "lapsed-lease-still-live"
+                    continue
+                # Expired and nothing listening: reclaim inside this transaction.
+                conn.execute("DELETE FROM proxy_leases WHERE lease_id=?", (occupied["lease_id"],))
+                reclaimed.append(lease_row(occupied))
+            elif port_listening(port):
+                skipped[port] = "listener-present"
                 continue
             lane = args.lane or f"{sanitize_lease_part(args.agent_id or 'agent')}-{int(now)}-{port}"
             lease_id = args.lease_id or lane
@@ -895,7 +963,8 @@ def lease_acquire(args: argparse.Namespace) -> dict[str, Any]:
             )
             conn.commit()
             row = conn.execute("SELECT * FROM proxy_leases WHERE lease_id=?", (lease_id,)).fetchone()
-            return {"status": "leased", "db": str(db_path), "lease": lease_row(row)}
+            return {"status": "leased", "db": str(db_path), "lease": lease_row(row),
+                    **({"reclaimed": reclaimed} if reclaimed else {})}
         conn.rollback()
     return {
         "status": "no-free-port",
@@ -903,6 +972,7 @@ def lease_acquire(args: argparse.Namespace) -> dict[str, Any]:
         "proxy_host": proxy_host,
         "port_min": args.port_min,
         "port_max": args.port_max,
+        "skipped": {str(port): reason for port, reason in sorted(skipped.items())},
     }
 
 

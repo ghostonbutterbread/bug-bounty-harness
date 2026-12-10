@@ -24,6 +24,14 @@ def load_proxy_store():
     return module
 
 
+def quiet_lease_host(module, listening=()):
+    """Answer the allocator's socket and task-reservation probes without the host."""
+    module.port_listening = lambda port: port in listening
+    module.task_proxy_ports = lambda: set()
+    module.lane_process_alive = lambda lane: False
+    return module
+
+
 def test_connect_creates_and_repairs_private_default_store(tmp_path, monkeypatch):
     module = load_proxy_store()
     db = tmp_path / "proxy-store" / "proxy.sqlite"
@@ -544,8 +552,8 @@ def retained_rows(module, db):
 
 
 @pytest.mark.parametrize("status,expires_at", [("active", 1), ("released", None)])
-def test_lease_acquire_skips_retained_port_and_preserves_row(tmp_path, status, expires_at):
-    module = load_proxy_store()
+def test_lease_acquire_keeps_lapsed_port_whose_listener_answers(tmp_path, status, expires_at):
+    module = quiet_lease_host(load_proxy_store(), listening={8081})
     db = tmp_path / "proxy.sqlite"
     original = retained_lease_fixture(module, db, status=status, expires_at=expires_at)
 
@@ -556,10 +564,42 @@ def test_lease_acquire_skips_retained_port_and_preserves_row(tmp_path, status, e
     assert retained_rows(module, db) == [original, result["lease"]]
 
 
-def test_lease_acquire_explicit_retained_port_is_unavailable(tmp_path):
-    module = load_proxy_store()
+@pytest.mark.parametrize("status,expires_at", [("active", 1), ("released", None)])
+def test_lease_acquire_reclaims_lapsed_port_with_no_listener(tmp_path, status, expires_at):
+    module = quiet_lease_host(load_proxy_store())
     db = tmp_path / "proxy.sqlite"
-    original = retained_lease_fixture(module, db)
+    original = retained_lease_fixture(module, db, status=status, expires_at=expires_at)
+
+    result = module.lease_acquire(acquire_fixture_args(db))
+
+    assert result["status"] == "leased"
+    assert result["lease"]["proxy_port"] == 8081
+    assert result["reclaimed"] == [original]
+    assert retained_rows(module, db) == [result["lease"]]
+
+
+def test_lease_acquire_skips_bound_and_task_reserved_ports(tmp_path):
+    module = quiet_lease_host(load_proxy_store(), listening={8081})
+    module.task_proxy_ports = lambda: {8082}
+    db = tmp_path / "proxy.sqlite"
+
+    result = module.lease_acquire(acquire_fixture_args(db, port_max=8083))
+
+    assert result["status"] == "leased"
+    assert result["lease"]["proxy_port"] == 8083
+    module.task_proxy_ports = lambda: {8082, 8083}
+    blocked = module.lease_acquire(acquire_fixture_args(db, port_max=8083, lane="other", agent_id="other"))
+    assert blocked["status"] == "no-free-port"
+    assert blocked["skipped"] == {"8081": "listener-present", "8082": "task-proxy-reserved",
+                                  "8083": "task-proxy-reserved"}
+    module.task_proxy_ports = lambda: None
+    assert module.lease_acquire(acquire_fixture_args(db))["status"] == "task-proxy-state-unavailable"
+
+
+def test_lease_acquire_explicit_retained_port_is_unavailable(tmp_path):
+    module = quiet_lease_host(load_proxy_store())
+    db = tmp_path / "proxy.sqlite"
+    original = retained_lease_fixture(module, db, expires_at=None)
 
     result = module.lease_acquire(acquire_fixture_args(db, port=8081))
 
@@ -570,7 +610,7 @@ def test_lease_acquire_explicit_retained_port_is_unavailable(tmp_path):
 @pytest.mark.parametrize("identity", ["lane", "lease_id"])
 @pytest.mark.parametrize("status,expires_at", [("active", 1), ("released", None)])
 def test_lease_acquire_retained_identity_is_unavailable(tmp_path, identity, status, expires_at):
-    module = load_proxy_store()
+    module = quiet_lease_host(load_proxy_store())
     db = tmp_path / "proxy.sqlite"
     original = retained_lease_fixture(module, db, status=status, expires_at=expires_at)
     conflicting_value = original[identity]
@@ -585,7 +625,7 @@ def test_lease_acquire_retained_identity_is_unavailable(tmp_path, identity, stat
 
 
 def test_lease_acquire_no_free_port_preserves_all_retained_rows(tmp_path):
-    module = load_proxy_store()
+    module = quiet_lease_host(load_proxy_store(), listening={8081, 8082})
     db = tmp_path / "proxy.sqlite"
     original = retained_lease_fixture(module, db)
     with module.connect(db) as conn:
@@ -609,12 +649,13 @@ def test_lease_acquire_no_free_port_preserves_all_retained_rows(tmp_path):
 def test_cli_lease_acquire_retained_port_reports_structured_unavailability(tmp_path):
     module = load_proxy_store()
     db = tmp_path / "proxy.sqlite"
-    original = retained_lease_fixture(module, db)
+    original = retained_lease_fixture(module, db, expires_at=None)
     script = Path(__file__).resolve().parents[1] / "skills/chromium-test/scripts/proxy_store.py"
 
     result = subprocess.run(
         [sys.executable, str(script), "--db", str(db), "--json", "lease-acquire", "--port", "8081"],
         capture_output=True, text=True, check=False,
+        env={**os.environ, "BROWSER_PROVISIONER_STATE": str(tmp_path / "absent.sqlite")},
     )
 
     assert result.returncode == 0, result.stderr
@@ -623,7 +664,7 @@ def test_cli_lease_acquire_retained_port_reports_structured_unavailability(tmp_p
 
 
 def test_lease_acquire_skips_active_port_and_release_frees_it(tmp_path):
-    module = load_proxy_store()
+    module = quiet_lease_host(load_proxy_store())
     db = tmp_path / "proxy.sqlite"
 
     base_args = {

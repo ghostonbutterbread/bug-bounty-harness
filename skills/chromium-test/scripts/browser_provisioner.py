@@ -3,7 +3,8 @@
 
 Runs on the browser node. It leases an exact account profile, checks that
 node's resources, and keeps each Chromium root inside a user-systemd unit.
-It never prints CDP URLs, cookies, credentials, or auth-seed locations.
+It never prints cookies, credentials, or auth-seed locations, and prints a CDP
+URL only through `control-url`, to the browser's recorded owner.
 """
 
 from __future__ import annotations
@@ -41,6 +42,21 @@ PROXY_CLEANUP_UNVERIFIED = {'status': 'cleanup-incomplete', 'reason': 'proxy-cle
 # loaded host; too small a value kills the unit before it can ever report.
 LAUNCH_WAIT_SECONDS = float(os.environ.get("BROWSER_LAUNCH_WAIT_SECONDS", "45"))
 MAX_TABS = 5
+REPO_ROOT = ROOT.parents[2]
+# Imported by the provisioner (activity/control client) and by the launcher's
+# pipe adapter; a caller interpreter without them fails deep inside a unit.
+RUNTIME_MODULES = ("aiohttp", "httpx")
+
+
+def launcher_python():
+    """This checkout's dependency interpreter for units, whatever ran the CLI."""
+    venv = REPO_ROOT / ".venv" / "bin" / "python"
+    return str(venv) if venv.is_file() and os.access(venv, os.X_OK) else sys.executable
+
+
+def missing_runtime_modules():
+    import importlib.util
+    return [name for name in RUNTIME_MODULES if importlib.util.find_spec(name) is None]
 
 
 def emit(o, code=0):
@@ -83,7 +99,12 @@ def db():
     for name, definition in (("updated", "REAL NOT NULL DEFAULT 0"),
                              ("owner", "TEXT"), ("invocation", "TEXT"),
                              ("exact_program", "TEXT"), ("flow_path", "TEXT"),
-                             ("capture_identity", "TEXT"), ("admitted", "INTEGER")):
+                             ("capture_identity", "TEXT"), ("admitted", "INTEGER"),
+                             # Reap-only evidence: the requesting agent's process (never used
+                             # for reuse matching), the time the lane was last started (finish
+                             # and recover attempts never move it), and the mitmdump runtime
+                             # that wrote the capture, so finish indexes with the same reader.
+                             ("lifecycle_owner", "TEXT"), ("live_at", "REAL"), ("runtime", "TEXT")):
         if name not in columns:
             c.execute(f"alter table task_proxies add column {name} {definition}")
     c.execute("CREATE TABLE IF NOT EXISTS finished_proxies (agent_id TEXT NOT NULL, run_id TEXT NOT NULL, lane TEXT NOT NULL, finished REAL NOT NULL, PRIMARY KEY(agent_id, run_id))")
@@ -1502,6 +1523,64 @@ def unit_identity(unit):
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def unit_exit_status(unit):
+    """systemd's fixed Result/ExecMainStatus for an exited unit (no log text)."""
+    result = subprocess.run(
+        ["systemctl", "--user", "show", "--property=Result", "--property=ExecMainStatus", unit],
+        capture_output=True, text=True, env=sysenv())
+    fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    status = fields.get("ExecMainStatus", "")
+    return {"unit_result": fields.get("Result") or "unknown",
+            "exit_status": int(status) if status.isdigit() else None}
+
+
+STARTUP_DIAGNOSTICS_KEEP_SECONDS = 7 * 86400
+
+
+def prune_startup_diagnostics(max_age=STARTUP_DIAGNOSTICS_KEEP_SECONDS):
+    """Remove failed-start diagnostics directories older than max_age."""
+    root = STATE.parent / "startup"
+    cutoff = now() - max_age
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            if (re.fullmatch(r"[0-9a-f-]{36}", entry.name) and entry.is_dir() and not entry.is_symlink()
+                    and entry.stat().st_mtime < cutoff):
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def startup_summary(directory):
+    """Last failed (else last) launcher/exec diagnostic phase and fixed category."""
+    if not directory:
+        return {}
+    for component in ("exec", "launcher"):
+        try:
+            events = json.loads((Path(directory) / (component + ".json")).read_text())["events"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        failed = [event for event in events if event.get("outcome") == "failed"]
+        last = (failed or events or [None])[-1]
+        if last:
+            return {"startup_phase": f"{component}:{last.get('phase')}",
+                    "startup_error_category": last.get("error_category")}
+    return {"startup_phase": "launcher-not-entered"}
+
+
+def launcher_progressing(directory, within=10):
+    """The launcher's diagnostics receipt changed recently (it is still advancing)."""
+    if not directory:
+        return False
+    try:
+        return time.time() - (Path(directory) / "launcher.json").stat().st_mtime < within
+    except OSError:
+        return False
+
+
 def stop_recorded(row):
     info = record_info(row)
     if unit_active(row["unit"]):
@@ -1568,13 +1647,27 @@ def replay_clients_absent(port):
     except (OSError, ValueError, IndexError):
         return False
 
+def unit_dead(unit):
+    """Affirmative proof that a recorded unit holds no process (its cgroup is gone)."""
+    return bool(unit) and not unit_active(unit) and unit_inactive(unit)
+
+
+def proxy_clock(row):
+    """When the lane last started. Failed finish/recover attempts update
+    ``updated`` but never this clock, so a retry cannot postpone reclaim."""
+    return row["live_at"] if row["live_at"] is not None else row["updated"]
+
+
 def proxy_quiet(row):
     path = proxy_metadata(row)["flow_file"]
     if path is None:
         return False
     flow = Path(path)
     cutoff = now() - 7200
-    return (row["updated"] < cutoff and replay_clients_absent(row["port"])
+    # A dead recorded unit cannot carry replay: sockets on its old port then
+    # belong to some other listener (an SSH forward, a standalone lane).
+    return (proxy_clock(row) < cutoff
+            and (replay_clients_absent(row["port"]) or unit_dead(row["unit"]))
             and (not flow.exists() or flow.stat().st_mtime < cutoff))
 
 
@@ -1870,6 +1963,33 @@ def proxy_metadata(row):
 class ProxyStartupError(RuntimeError):
     """A fixed, operator-safe proxy startup diagnostic."""
 
+    def __init__(self, detail, category=None):
+        super().__init__(detail)
+        self.category = category
+
+
+# Refuse a capture that cannot hold even a short session; mitmdump otherwise
+# dies with ENOSPC mid-run and the lane surfaces only as an index failure.
+CAPTURE_MIN_FREE_BYTES = 256 * 1024 * 1024
+
+
+def capture_space_short(path):
+    try:
+        return shutil.disk_usage(path).free < CAPTURE_MIN_FREE_BYTES
+    except OSError:
+        return False
+
+
+def proxy_startup_category(row):
+    """Fixed category for a listener that never became ready (no journal text)."""
+    if capture_space_short(Path(proxy_metadata(row)["flow_file"] or row["run_dir"]).parent):
+        return "capture-disk-full"
+    if not unit_active(row["unit"]):
+        return "port-bound" if port_open(row["port"]) else "unit-exited"
+    if not port_open(row["port"]):
+        return "listener-not-ready"
+    return "ca-timeout"
+
 
 CAPTURE_UNCERTAIN_DETAIL = ("capture or service dispatch is uncertain; reservation retained. "
                             "Do not retry or replace the capture. Use task-proxy-status for the "
@@ -1945,18 +2065,22 @@ def start_proxy(c, args):
                 or row["state"] != "running" or not proxy_ready(row)):
             emit({"status": "proxy-conflict", "detail": "task listener unavailable or belongs to another request"}, 2)
         return row, False
-    port = next((p for p in range(DEFAULT_AGENT_PORT_MIN, DEFAULT_AGENT_PORT_MAX + 1) if not c.execute(
+    # Standalone mitm lanes lease from proxy_store's registry; honour its active
+    # leases too, so neither allocator hands out the other's port.
+    blocked, blocked_unknown = set(), False
+    try:
+        if DEFAULT_STORE.exists():
+            with contextlib.closing(sqlite3.connect(f"{DEFAULT_STORE.as_uri()}?mode=ro", uri=True)) as leases:
+                stamp = time.time()
+                blocked = {row[0] for row in leases.execute(
+                    f"select proxy_port from proxy_leases where {active_lease_where(stamp)}", (stamp,))}
+    except sqlite3.Error:
+        blocked_unknown = True
+    port = next((p for p in range(DEFAULT_AGENT_PORT_MIN, DEFAULT_AGENT_PORT_MAX + 1) if p not in blocked and not c.execute(
         "select 1 from task_proxies where port=?", (p,)).fetchone() and not port_open(p)), None)
     if port is None:
         # An old custom standalone lease may predate the reserved overflow boundary.
-        blocked = set()
-        try:
-            if DEFAULT_STORE.exists():
-                with contextlib.closing(sqlite3.connect(f"{DEFAULT_STORE.as_uri()}?mode=ro", uri=True)) as leases:
-                    stamp = time.time()
-                    blocked = {row[0] for row in leases.execute(
-                        f"select proxy_port from proxy_leases where {active_lease_where(stamp)}", (stamp,))}
-        except sqlite3.Error:
+        if blocked_unknown:
             c.rollback()
             emit({"status": "proxy-unavailable", "detail": "standalone lease state unavailable"}, 2)
         port = next((p for p in range(TASK_PROXY_OVERFLOW_PORT_MIN, TASK_PROXY_OVERFLOW_PORT_MAX + 1)
@@ -1964,12 +2088,17 @@ def start_proxy(c, args):
                          "select 1 from task_proxies where port=?", (p,)).fetchone() and not port_open(p)), None)
     if port is None:
         c.rollback()
-        emit({"status": "proxy-unavailable", "detail": "no task MITM port available"}, 2)
+        emit({"status": "proxy-unavailable", "detail": "no task MITM port available",
+              "retryable": True, "retry_after_seconds": 60,
+              "next": "request --wait-seconds N waits for a lane; browser_provisioner.py audit lists reserved ports"}, 2)
     lane = "task-" + uuid.uuid4().hex
     root = STATE.parent / "task-proxies" / lane
-    c.execute("insert into task_proxies(agent_id,run_id,program,account,purpose,lane,port,unit,run_dir,state,updated,owner,exact_program,admitted,capture_identity) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    lifecycle_owner = None if owner else getattr(args, "_lifecycle_owner", None)
+    started_at = now()
+    c.execute("insert into task_proxies(agent_id,run_id,program,account,purpose,lane,port,unit,run_dir,state,updated,owner,exact_program,admitted,capture_identity,lifecycle_owner,live_at) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
               (args.agent_id, args.run_id, slug(args.program), slug(args.account), args.purpose,
-               lane, port, "task-mitm-" + lane, str(root), "starting", now(), json.dumps(owner) if owner else None, args.program, 0, 'allocation-not-started'))
+               lane, port, "task-mitm-" + lane, str(root), "starting", started_at, json.dumps(owner) if owner else None, args.program, 0, 'allocation-not-started',
+               json.dumps(lifecycle_owner) if lifecycle_owner else None, started_at))
     c.execute("insert or replace into proxy_attempts values(?,?,?,?)", (args.agent_id, args.run_id, lane, "starting"))
     c.commit()
     row = proxy_row(c, args)
@@ -2004,7 +2133,13 @@ def start_proxy(c, args):
         c.commit()
         row = proxy_row(c, args)
         verify_task_capture(row)
-        executable, _ = mitm_runtime()
+        if capture_space_short(flow.parent):
+            raise ProxyStartupError("capture filesystem has less than 256 MiB free; free space, then "
+                                    "task-proxy-recover any retained lane and request again", "capture-disk-full")
+        executable, interpreter = mitm_runtime()
+        c.execute("update task_proxies set runtime=? where lane=?",
+                  (json.dumps([executable, interpreter]), lane))
+        c.commit()
         cmd = [sys.executable, str(Path(__file__).resolve()), '--verified-capture-launch',
                str(flow), row['capture_identity'], executable, "--listen-host", "127.0.0.1",
                "--listen-port", str(port), "--set", f"confdir={conf}", "--set", "flow_detail=0"]
@@ -2034,8 +2169,9 @@ def start_proxy(c, args):
                 break
             time.sleep(.1)
         if not proxy_ready(row):
-            raise ProxyStartupError("task MITM listener or CA not ready")
-        c.execute("update task_proxies set state='running',admitted=1,updated=? where lane=?", (now(), lane))
+            category = proxy_startup_category(row)
+            raise ProxyStartupError(f"task MITM listener or CA not ready ({category})", category)
+        c.execute("update task_proxies set state='running',admitted=1,updated=?,live_at=? where lane=?", (now(), now(), lane))
         c.execute("update proxy_attempts set outcome='running' where agent_id=? and run_id=? and lane=?", (args.agent_id, args.run_id, lane))
         c.commit()
         return proxy_row(c, args), True
@@ -2179,6 +2315,30 @@ def requested_extensions(args):
     return list(getattr(args, "load_extension", None) or [])
 
 
+def backend_mismatch(info, args):
+    """Reuse refusal for a recorded backend that differs from this request.
+
+    Graphics: the recorded value (top level, else the launch recipe) must
+    equal the request's (default auto); records with neither are unknown and
+    never refused. Display: an omitted or `auto` request accepts any display;
+    an explicit one must equal the launcher's resolved display_backend
+    (`default` or `kasmvnc`) when that is known.
+    """
+    recipe = info.get("launch_recipe") or {}
+    recorded = info.get("graphics_backend", recipe.get("graphics_backend"))
+    if recorded is not None and recorded != getattr(args, "graphics_backend", "auto"):
+        return "graphics-backend-mismatch"
+    requested_display = getattr(args, "display_backend", None)
+    resolved = info.get("display_backend")
+    if (requested_display not in (None, "auto") and resolved in ("default", "kasmvnc")
+            and resolved != requested_display):
+        return "display-mode-mismatch"
+    return None
+
+
+BACKEND_NEXT = "release this browser, then request again with the intended --graphics-backend/--display-backend"
+
+
 def recorded_extensions(info):
     """Resolved unpacked-extension paths a browser was launched with."""
     return [entry.get("path") for entry in info.get("load_extensions") or () if isinstance(entry, dict)]
@@ -2202,6 +2362,24 @@ def safe(row):
     return result
 
 
+def launch_receipt(info, profile_dir):
+    """Preflight fields an owner needs from its launch record, sanitized.
+
+    Profile path, CA trust status/fingerprint and the auth-seed outcome (status
+    and counts only); never cookies, headers, seed paths or the CDP URL.
+    """
+    applied = info.get("auth_application") or {}
+    cert = info.get("proxy_cert_status") or {}
+    seed = (info.get("auth_seed") or {}).get("status")
+    result = {"profile_dir": profile_dir,
+              "proxy_cert_status": {"status": cert.get("status"), "ca_sha256": cert.get("ca_sha256")},
+              "auth_application": {key: applied[key] for key in ("status", "cookies_applied", "navigated")
+                                   if key in applied} or {"status": "unknown"}}
+    if seed == "loaded" and applied.get("status") != "applied":
+        result["auth_warning"] = "auth-seed-resolved-but-not-applied"
+    return result
+
+
 def release_lease(c, lease_id, agent, disp="cancelled", health: str | None = "healthy", expected_run=None):
     """Release a failed start while the entry point holds the node lock.
 
@@ -2215,12 +2393,18 @@ def release_lease(c, lease_id, agent, disp="cancelled", health: str | None = "he
         leases.execute('BEGIN IMMEDIATE')
         row = c.execute('SELECT * FROM browsers WHERE lease_id=?', (lease_id,)).fetchone()
         canonical = leases.execute('SELECT * FROM browser_profile_leases WHERE lease_id=?', (lease_id,)).fetchone()
+        # register-browser records cdp_url/service_unit even when CDP was
+        # unreachable. That start's own unit is accepted only together with the
+        # stopped-row, terminal-unit and dead-process proof required below.
+        unreachable_start = bool(canonical and row and canonical['browser_status'] == 'unreachable'
+                                 and canonical['service_unit'] == row['unit'])
         if (not canonical or canonical['status'] != 'active'
                 or canonical['manager_id'] != manager_id()
                 or canonical['owner_agent_id'] != agent
                 or (expected_run is not None and canonical['owner_run_id'] != expected_run)
-                or canonical['browser_status'] != 'not-started'
-                or canonical['cdp_url'] is not None or canonical['service_unit'] is not None
+                or (canonical['browser_status'] != 'not-started' and not unreachable_start)
+                or ((canonical['cdp_url'] is not None or canonical['service_unit'] is not None)
+                    and not unreachable_start)
                 or (row and (row['state'] != 'stopped'
                     or any(canonical[key] != value for key, value in (
                         ('program', row['program']), ('account_alias', row['account']),
@@ -2501,7 +2685,14 @@ def quiescent_legacy(c, rows, legacy):
             profiles.physical_profile(r['profile_dir']) == identity and stale_singleton_lock(lock, r)
             for r in [legacy, *rows]):
         return False
-    needle = os.fsencode(path)
+    return not profile_in_use(path, identity)
+
+
+def profile_in_use(path, identity=None):
+    """A live process of this user names this physical profile as its data dir."""
+    import browser_profile_lease as profiles
+    identity = identity or profiles.physical_profile(path)
+    needle = os.fsencode(str(path))
     for proc in Path('/proc').glob('[0-9]*/cmdline'):
         try:
             argv = proc.read_bytes().split(b'\0')
@@ -2510,11 +2701,11 @@ def quiescent_legacy(c, rows, legacy):
         except (OSError, PermissionError):
             continue  # Another user's process cannot own this user's profile.
         if any(arg == needle or arg == b'--user-data-dir=' + needle or
-               (arg.startswith(b'--user-data-dir=') and
+               (identity and arg.startswith(b'--user-data-dir=') and
                 profiles.physical_profile(os.fsdecode(arg.split(b'=', 1)[1])) == identity)
                for arg in argv):
-            return False
-    return True
+            return True
+    return False
 
 
 def legacy_profile_paths(program, alias, domain):
@@ -2533,6 +2724,34 @@ def shifted_legacy_browser_row(row):
     return (row['profile_dir'] == 'browser-' + row['browser_id'] and
             str(row['state']).endswith('.launch.json') and
             str(row['tab_count']) in ('starting', 'running', 'stopped', 'idle-stopped'))
+
+
+def effective_browser_row(row):
+    """A shifted historical row read with its real fields; other rows unchanged.
+
+    The shift moved unit -> profile_dir, profile -> launch_file, launch record
+    -> state and state -> tab_count. Its 'running' projection is history: the
+    row counts as stopped only when the real unit, root and CDP prove it.
+    """
+    if not shifted_legacy_browser_row(row):
+        return row
+    real = dict(row)
+    real.update(unit=row['profile_dir'], profile_dir=row['launch_file'], launch_file=row['state'],
+                state=row['tab_count'], shifted=True)
+    if real['state'] == 'idle-stopped':
+        real['state'] = 'stopped'
+    elif real['state'] == 'running':
+        # Most historical records predate process_identity, so the root proof
+        # is that no live process uses the profile; the unit must be
+        # affirmatively inactive and any recorded root or CDP terminal.
+        import browser_profile_lease as profiles
+        info = record_info(real)
+        identity, cdp = info.get('process_identity'), info.get('cdp_url')
+        if (unit_dead(real['unit']) and (not identity or owner_state(identity) == 'terminal')
+                and not (cdp and profiles.local_cdp_version(cdp)['status'] == 'ready')
+                and not profile_in_use(real['profile_dir'])):
+            real['state'] = 'stopped'
+    return real
 
 
 def unresolved_browser_start(row):
@@ -2555,7 +2774,8 @@ def shared_profile_rows(c, profile, program):
         other = profiles.physical_profile(path)
         if other == identity or (other is None and row['program'] == slug(program) and
                                  row['state'] not in ('stopped', 'deleted', 'handed-off')):
-            shared.append(row)
+            # Shifted rows are judged on their real fields (state, unit, record).
+            shared.append(effective_browser_row(row))
     return shared
 
 
@@ -2770,37 +2990,58 @@ def team_control_status(lease_id, coordinator_agent_id, coordinator_run_id):
 
 
 def _team_attestation(store, lease_id, coordinator_agent_id=None, coordinator_run_id=None):
-    """Re-read the exact coordinator lease, process and private adapter generation."""
-    from browser_control import activity_control
+    """Re-read the exact coordinator lease, process and private adapter generation.
+
+    The fourth value is None on success, else a fixed reason: not-owner,
+    not-running, canonical-lease-unverified, display-not-headless,
+    not-pipe-fenced, unit-drift, process-drift, canonical-lease-expired,
+    generation-mismatch, control-socket-error or dependency-missing.
+    """
+    try:
+        from browser_control import activity_control
+    except ImportError:
+        return None, None, None, 'dependency-missing'
     row = store.execute('SELECT * FROM browsers WHERE lease_id=?', (lease_id,)).fetchone()
     if not row or (coordinator_agent_id is not None and
                    (row['agent_id'], row['run_id']) != (coordinator_agent_id, coordinator_run_id)):
         return None, None, None, 'not-owner'
     info = record_info(row)
-    if (row['state'] != 'running' or not canonical_owner(row) or not cleanup_headless(row)
-            or info.get('control_mode') != 'pipe-fenced' or not info.get('activity_tracking')
-            or info.get('driving_mode') not in (None, 'agent-driven')
-            or not isinstance(info.get('process_identity'), dict)
-            or not info.get('unit_invocation') or not healthy(row)):
-        return None, None, None, 'unavailable'
+    if row['state'] != 'running' or not healthy(row):
+        return None, None, None, 'not-running'
+    if not canonical_owner(row):
+        return None, None, None, 'canonical-lease-unverified'
+    if not cleanup_headless(row):
+        return None, None, None, 'display-not-headless'
+    if (info.get('control_mode') != 'pipe-fenced' or not info.get('activity_tracking')
+            or info.get('driving_mode') not in (None, 'agent-driven')):
+        return None, None, None, 'not-pipe-fenced'
+    if not isinstance(info.get('process_identity'), dict) or not info.get('unit_invocation'):
+        return None, None, None, 'unit-drift'
     try:
-        if (process_identity(info['process_identity']['pid']) != info['process_identity']
-                or unit_identity(row['unit']) != info['unit_invocation']):
-            return None, None, None, 'unavailable'
+        if unit_identity(row['unit']) != info['unit_invocation']:
+            return None, None, None, 'unit-drift'
+        if process_identity(info['process_identity']['pid']) != info['process_identity']:
+            return None, None, None, 'process-drift'
         with sqlite3.connect(f"file:{STATE.parent / 'browser_profile_leases.sqlite'}?mode=ro", uri=True) as leases:
             canonical = leases.execute('SELECT cdp_url,expires_at FROM browser_profile_leases WHERE lease_id=?',
                                        (lease_id,)).fetchone()
-        if not canonical or canonical[0] != info.get('cdp_url') or canonical[1] <= now():
-            return None, None, None, 'unavailable'
+        if not canonical or canonical[1] <= now():
+            return None, None, None, 'canonical-lease-expired'
+        if canonical[0] != info.get('cdp_url'):
+            return None, None, None, 'generation-mismatch'
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+        return None, None, None, 'canonical-lease-unverified'
+    try:
         observed = activity_control(info['control_socket'], 'identity')
         activity = activity_control(info['control_socket'])
         if (observed.get('available') is not True or observed.get('cdp_url') != info['cdp_url']
-                or observed.get('process_identity') != info['process_identity']
-                or not all(k in activity for k in ('attached_clients', 'inflight', 'reserved_seconds', 'frozen'))):
-            return None, None, None, 'unavailable'
-        return row, info, activity, None
+                or observed.get('process_identity') != info['process_identity']):
+            return None, None, None, 'generation-mismatch'
+        if not all(k in activity for k in ('attached_clients', 'inflight', 'reserved_seconds', 'frozen')):
+            return None, None, None, 'control-socket-error'
     except Exception:
-        return None, None, None, 'unavailable'
+        return None, None, None, 'control-socket-error'
+    return row, info, activity, None
 
 
 def _team_reference(reference, worker_agent_id, worker_run_id, store):
@@ -2834,23 +3075,35 @@ def _team_reference(reference, worker_agent_id, worker_run_id, store):
         return None
 
 
-def _team_worker_url(reference, worker_agent_id, worker_run_id):
+def _team_worker_access(reference, worker_agent_id, worker_run_id):
+    """(worker CDP URL, None) for a current grant, else (None, fixed reason)."""
     with node_lock(STATE):
         with db() as store:
             ref = _team_reference(reference, worker_agent_id, worker_run_id, store)
             if not ref:
-                return None
+                return None, 'reference-not-granted-to-this-run'
             row, info, _, error = _team_attestation(store, ref['lease_id'])
+            if error:
+                return None, error
             grant = store.execute('SELECT * FROM team_grants WHERE lease_id=?', (ref['lease_id'],)).fetchone()
-            if (error or grant['process_identity'] != json.dumps(info['process_identity'], sort_keys=True)
+            if (grant['process_identity'] != json.dumps(info['process_identity'], sort_keys=True)
                     or grant['generation'] != info['cdp_url']):
-                return None
-            return info['cdp_url']
+                return None, 'grant-generation-superseded'
+            return info['cdp_url'], None
+
+
+def _team_worker_url(reference, worker_agent_id, worker_run_id):
+    return _team_worker_access(reference, worker_agent_id, worker_run_id)[0]
 
 
 def team_consume(reference, worker_agent_id, worker_run_id):
     """Safe preflight for the worker CLI; use team_browser() to drive CDP."""
-    return {'status': 'ready' if _team_worker_url(reference, worker_agent_id, worker_run_id) else 'unavailable'}
+    url, reason = _team_worker_access(reference, worker_agent_id, worker_run_id)
+    if url:
+        return {'status': 'ready'}
+    return {'status': 'unavailable', 'reason': reason,
+            **({'next': 'run under the checkout launcher: bbh skills/chromium-test/scripts/browser_provisioner.py ...'}
+               if reason == 'dependency-missing' else {})}
 
 
 @contextlib.contextmanager
@@ -3026,18 +3279,20 @@ def _team_complete(store, lease_id, pending):
 def team_grant(lease_id, coordinator_agent_id, coordinator_run_id, worker_agent_id, worker_run_id):
     """Fence the idle controller at a checkpoint; never transfer profile/proxy ownership."""
     if not worker_agent_id or not worker_run_id or (worker_agent_id, worker_run_id) == (coordinator_agent_id, coordinator_run_id):
-        return {'status': 'unavailable'}
+        return {'status': 'unavailable', 'reason': 'worker-must-differ-from-coordinator'}
     with node_lock(STATE):
         with db() as store:
             pending = _team_pending(store, lease_id)
             if pending:
                 if ((pending['owner'], pending['owner_run'], pending['agent'], pending['run'], pending['kind'])
                         != (coordinator_agent_id, coordinator_run_id, worker_agent_id, worker_run_id, 'grant')):
-                    return {'status': 'busy'}
+                    return {'status': 'busy', 'reason': 'handoff-in-progress'}
                 return _team_complete(store, lease_id, pending)
             row, info, activity, error = _team_attestation(store, lease_id, coordinator_agent_id, coordinator_run_id)
-            if error:
+            if error == 'not-owner':
                 return {'status': error}
+            if error:
+                return {'status': 'unavailable', 'reason': error}
             grant = store.execute('SELECT * FROM team_grants WHERE lease_id=?', (lease_id,)).fetchone()
             if grant:
                 # Lost successful reply: return only the same verified capability.
@@ -3046,9 +3301,9 @@ def team_grant(lease_id, coordinator_agent_id, coordinator_run_id, worker_agent_
                         and grant['process_identity'] == json.dumps(info['process_identity'], sort_keys=True)
                         and _team_reference(grant['reference'], worker_agent_id, worker_run_id, store)):
                     return {'status': 'granted', 'reference': grant['reference'], 'browser_id': row['browser_id']}
-                return {'status': 'busy'}
+                return {'status': 'busy', 'reason': 'granted-to-another-worker'}
             if any(activity[k] for k in ('attached_clients', 'inflight', 'reserved_seconds', 'frozen')):
-                return {'status': 'busy'}
+                return {'status': 'busy', 'reason': 'controller-attached-inflight-or-held'}
             root = STATE.parent / 'team-grants'
             try:
                 root.mkdir(mode=0o700, exist_ok=True)
@@ -3167,8 +3422,15 @@ def proxy_owner_terminal(row, after_seconds=ABANDONED_AFTER):
             return owner_state(json.loads(row["owner"])) == "terminal"
         except ValueError:
             return False
+    if row["lifecycle_owner"]:
+        # The requesting agent's process, recorded without --owner-pid.
+        try:
+            if owner_state(json.loads(row["lifecycle_owner"])) == "terminal":
+                return True
+        except ValueError:
+            pass
     return (bool(row["unit"]) and unit_inactive(row["unit"])
-            and now() - row["updated"] >= after_seconds)
+            and now() - proxy_clock(row) >= after_seconds)
 
 
 def cleanup_unused(c):
@@ -3285,6 +3547,167 @@ def cleanup(args):
     emit({"status": "ok", "mode": "apply" if args.apply else "dry-run",
           "admission": admission(DEFAULT_RAM_MIB, DEFAULT_SWAP_MIB),
           "browsers": entries, "stopped": [e["browser_id"] for e in entries if e["result"] == "stopped"]})
+
+
+RETAINED_PROXY_STATES = ("stopped", "stop-failed", "cleanup-failed", "finishing")
+
+
+def audit_units():
+    """ActiveState of every loaded browser/task-MITM unit, or None when unreadable."""
+    try:
+        result = subprocess.run(
+            ["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", "--no-pager",
+             "browser-*.service", "task-mitm-*.service"],
+            capture_output=True, text=True, env=sysenv())
+    except OSError:
+        return None
+    if result.returncode:
+        return None
+    units = {}
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 4 and fields[0].endswith(".service"):
+            units[fields[0]] = fields[2]
+    return units
+
+
+def _audit_read_only(path):
+    if not path.exists():
+        return None
+    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def audit(args):
+    """Read-only cross-run view of manager rows, units, canonical leases and ports.
+
+    It never stops, releases, freezes or renews anything and never prints a CDP
+    URL. Flags state facts for an operator; they are not reap decisions.
+    """
+    stamp = now()
+    units = audit_units()
+
+    def unit_state(unit):
+        name = service_unit_name(unit)
+        if units is None:
+            return "unknown"
+        return units.get(name, "not-loaded")
+
+    leases = {}
+    try:
+        with contextlib.closing(_audit_read_only(STATE.parent / "browser_profile_leases.sqlite")
+                                or sqlite3.connect(":memory:")) as store:
+            if store.execute("select 1 from sqlite_master where name='browser_profile_leases'").fetchone():
+                for lease_row in store.execute("select lease_id,status,service_unit,expires_at from browser_profile_leases"):
+                    leases[lease_row[0]] = {"status": lease_row[1], "service_unit": lease_row[2],
+                                            "expires_at": lease_row[3]}
+    except sqlite3.Error:
+        leases = None
+    browsers, proxies, recorded_units = [], [], set()
+    with contextlib.closing(_audit_read_only(STATE) or sqlite3.connect(":memory:")) as c:
+        c.row_factory = sqlite3.Row
+        tables = {r[0] for r in c.execute("select name from sqlite_master where type='table'")}
+        browser_rows = c.execute("select * from browsers order by created").fetchall() if "browsers" in tables else []
+        proxy_rows = c.execute("select * from task_proxies order by port").fetchall() if "task_proxies" in tables else []
+        for row in browser_rows:
+            recorded_units.add(service_unit_name(row["unit"]))
+            recorded_units.add(service_unit_name(monitor_unit(row["browser_id"])))
+            if row["state"] not in ("running", "starting"):
+                continue
+            info = record_info(row)
+            meta = (json.loads(c.execute("select metadata from lifecycle where lease_id=?",
+                                         (row["lease_id"],)).fetchone()[0])
+                    if "lifecycle" in tables and c.execute("select 1 from lifecycle where lease_id=?",
+                                                           (row["lease_id"],)).fetchone() else {})
+            headless = any(str(flag).startswith("--headless") for flag in info.get("command", []))
+            try:
+                activity = activity_snapshot(row) if row["state"] == "running" else None
+            except ImportError:  # adapter client unavailable: fall back to the row's activity
+                activity = None
+            idle = (activity.get("idle_seconds") if activity and not activity.get("unavailable")
+                    else max(0, stamp - row["last_activity"]))
+            owner = owner_state(meta.get("owner"))
+            lease_info = (leases or {}).get(row["lease_id"])
+            entry = {"browser_id": row["browser_id"], "lease_id": row["lease_id"],
+                     "unit": service_unit_name(row["unit"]), "unit_state": unit_state(row["unit"]),
+                     "state": row["state"], "program": row["program"], "account": row["account"],
+                     "agent_id": row["agent_id"],
+                     "display": "headless" if headless else ("kasmvnc" if info.get("kasmvnc") else "headed"),
+                     "driving_mode": info.get("driving_mode", "legacy"),
+                     "owner_state": owner, "owner_source": meta.get("owner_source", "recorded" if meta.get("owner") else None),
+                     "canonical_lease": ({"status": lease_info["status"],
+                                          "unit_matches": lease_info["service_unit"] == row["unit"],
+                                          "expired": bool(lease_info["expires_at"]) and lease_info["expires_at"] < stamp}
+                                         if lease_info else ("unknown" if leases is None else "missing")),
+                     "idle_seconds": int(idle) if idle is not None else None,
+                     "lifecycle_error": meta.get("lifecycle_error")}
+            flags = []
+            if row["state"] == "running" and entry["unit_state"] in ("inactive", "failed", "not-loaded"):
+                flags.append("row-running-unit-dead")
+            if isinstance(entry["canonical_lease"], dict) and (entry["canonical_lease"]["status"] != "active"
+                                                               or entry["canonical_lease"]["expired"]):
+                flags.append("canonical-lease-not-active")
+            if owner == "terminal":
+                flags.append("owner-terminal")
+            if not headless and owner == "active" and entry["idle_seconds"] is not None and entry["idle_seconds"] >= 7200:
+                # Never reclaimed automatically: a live owner may still be using its view.
+                flags.append("idle-headed-live-owner")
+            entry["flags"] = flags
+            browsers.append(entry)
+        task_ports = set()
+        for row in map(dict, proxy_rows):  # tolerate a store not yet migrated by a writer
+            recorded_units.add(service_unit_name(row["unit"]))
+            task_ports.add(row["port"])
+            listener = port_open(row["port"])
+            dead = unit_state(row["unit"]) in ("inactive", "failed", "not-loaded")
+            owner_json = row.get("owner") or row.get("lifecycle_owner")
+            try:
+                owner = owner_state(json.loads(owner_json)) if owner_json else None
+            except ValueError:
+                owner = "invalid"
+            clock = row.get("live_at") or row.get("updated")
+            entry = {"lane": row["lane"], "port": row["port"], "state": row["state"],
+                     "unit": service_unit_name(row["unit"]), "unit_state": unit_state(row["unit"]),
+                     "listener": listener, "program": row.get("exact_program") or row["program"],
+                     "agent_id": row["agent_id"],
+                     "owner": "recorded" if row.get("owner") else ("agent-ancestor" if owner_json else "none"),
+                     "owner_state": owner, "age_seconds": int(max(0, stamp - (clock or stamp)))}
+            flags = []
+            if row["state"] == "running" and dead:
+                flags.append("row-running-unit-dead")
+            if row["state"] in RETAINED_PROXY_STATES:
+                flags.append("reservation-retained")
+            if listener and dead:
+                flags.append("foreign-listener")
+            if owner == "terminal":
+                flags.append("owner-terminal")
+            entry["flags"] = flags
+            proxies.append(entry)
+    standalone = []
+    try:
+        with contextlib.closing(_audit_read_only(DEFAULT_STORE) or sqlite3.connect(":memory:")) as store:
+            if store.execute("select 1 from sqlite_master where name='proxy_leases'").fetchone():
+                for lease_row in store.execute("select lane,proxy_port,status,expires_at from proxy_leases order by proxy_port"):
+                    expired = lease_row[3] is not None and lease_row[3] <= stamp
+                    standalone.append({"lane": lease_row[0], "port": lease_row[1], "status": lease_row[2],
+                                       "expired": expired, "listener": port_open(lease_row[1]),
+                                       "overlaps_task_proxy": lease_row[1] in task_ports})
+    except sqlite3.Error:
+        standalone = None
+    orphans = ([{"unit": name, "active_state": state} for name, state in sorted(units.items())
+                if name not in recorded_units and state not in ("inactive",)]
+               if units is not None else None)
+    pool = range(DEFAULT_AGENT_PORT_MIN, TASK_PROXY_OVERFLOW_PORT_MAX + 1)
+    standalone_ports = {lease["port"] for lease in standalone or ()
+                        if lease["status"] == "active" and not lease["expired"]}
+    emit({"status": "ok", "mode": "read-only",
+          "browsers": browsers, "task_proxies": proxies, "orphan_units": orphans,
+          "standalone_leases": standalone,
+          "task_port_pool": {"ports": f"{pool.start}-{pool.stop - 1}",
+                             "reserved": sorted(task_ports),
+                             "free": [port for port in pool if port not in task_ports
+                                      and port not in standalone_ports and not port_open(port)]}})
 
 
 def resume(args):
@@ -3545,7 +3968,7 @@ def start_watcher(bid):
             command.append("--setenv=" + key + "=" + os.environ[key])
     command += [
         "--",
-        sys.executable,
+        launcher_python(),
         str(Path(__file__).resolve()),
         "watch",
         "--browser-id",
@@ -3556,10 +3979,88 @@ def start_watcher(bid):
         raise RuntimeError("could not start browser lifecycle supervisor")
 
 
+def singleton_lock_absent(profile_dir):
+    """No Chromium SingletonLock, or one naming a local PID that no longer exists."""
+    lock = Path(profile_dir) / "SingletonLock"
+    if not os.path.lexists(lock):
+        return True
+    try:
+        host, _, pid = os.readlink(lock).rpartition("-")
+    except OSError:
+        return False
+    return host == socket.gethostname() and pid.isdigit() and process_identity(int(pid)) is None
+
+
+def reclaim_unstarted_manager_leases(c):
+    """Release this manager's expired canonical leases that never kept a live browser.
+
+    expire_leases never expires manager-owned rows and maintain/release act
+    only on running manager rows, so a lease whose start died before (or
+    without) a running row stayed held forever. Selected by recorded lease ID:
+    status active, this manager, past expires_at, no running/starting row,
+    recorded unit (if any) affirmatively inactive, recorded CDP not answering,
+    SingletonLock absent or dead, no reservation or worker grant. The node
+    lock is held by the caller; prior profile health is kept.
+    """
+    import browser_profile_lease as profiles
+    path = STATE.parent / 'browser_profile_leases.sqlite'
+    if not path.exists():
+        return []
+    # Watchers run maintain every few seconds: take the write lock only when a
+    # read-only probe finds an expired lease of this manager.
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as probe:
+            if not probe.execute("SELECT 1 FROM browser_profile_leases WHERE status='active' AND manager_id=? "
+                                 "AND expires_at<=? LIMIT 1", (manager_id(), now())).fetchone():
+                return []
+    except sqlite3.Error:
+        return []
+    try:
+        return _reclaim_unstarted_manager_leases(c, profiles, path)
+    except sqlite3.Error:
+        # A busy or locked store must not end maintain/watch or skip renewals;
+        # the transaction rolled back, so nothing was released this pass.
+        return []
+
+
+def _reclaim_unstarted_manager_leases(c, profiles, path):
+    reclaimed = []
+    with profiles.connect(path) as leases:
+        profiles.init_db(leases)
+        leases.execute('BEGIN IMMEDIATE')
+        for canonical in leases.execute(
+                "SELECT * FROM browser_profile_leases WHERE status='active' AND manager_id=? AND expires_at<=?",
+                (manager_id(), now())).fetchall():
+            row = c.execute('SELECT * FROM browsers WHERE lease_id=?', (canonical['lease_id'],)).fetchone()
+            unit = canonical['service_unit'] or (row['unit'] if row else None)
+            if ((row and row['state'] not in ('stopped', 'deleted'))
+                    or (unit and not unit_dead(unit))
+                    or (row and not stopped(row))
+                    or (canonical['cdp_url'] and profiles.local_cdp_version(canonical['cdp_url'])['status'] == 'ready')
+                    or not singleton_lock_absent(canonical['profile_dir'])
+                    or c.execute('SELECT 1 FROM team_grants WHERE lease_id=?', (canonical['lease_id'],)).fetchone()
+                    or _team_pending(c, canonical['lease_id'])
+                    or profiles.reservation_conflict(leases, program=canonical['program'],
+                                                     domain=canonical['auth_domain'], alias=canonical['account_alias'],
+                                                     lease_id=canonical['lease_id'], path=canonical['profile_dir'])):
+                continue
+            previous = leases.execute(
+                "SELECT profile_health FROM browser_profile_leases WHERE program=? AND account_alias=? "
+                "AND auth_domain=? AND instance_key=? AND status='released' ORDER BY released_at DESC LIMIT 1",
+                (canonical['program'], canonical['account_alias'], canonical['auth_domain'],
+                 canonical['instance_key'])).fetchone()
+            profiles.release_owned_in_transaction(leases, canonical, disposition='cancelled',
+                                                  profile_health=previous['profile_health'] if previous else 'healthy')
+            reclaimed.append(canonical['lease_id'])
+        leases.commit()
+    return reclaimed
+
+
 def maintain(args):
     with node_lock(STATE):
         c = db()
         reconcile_transfers(c)
+        reclaimed = reclaim_unstarted_manager_leases(c)
         browser_id = getattr(args, "browser_id", None)
         rows = c.execute(
             "select * from browsers where state='running' AND (? IS NULL OR browser_id=?)",
@@ -3652,6 +4153,8 @@ def maintain(args):
                     save_metadata(c, row["lease_id"], meta)
                 if now() - meta["abandoned_at"] >= 30:
                     retire(c, row)
+    if args is not None:
+        args.leases_reclaimed = reclaimed  # reported by reap-idle
     return 0
 
 
@@ -3682,6 +4185,7 @@ def start(args):
     # takes over) to the requesting agent process, so an agent that exits
     # without `release` leaves an exactly terminal owner for maintain/watch.
     derived = None if owner else agent_supervisor_identity()
+    args._lifecycle_owner = derived  # task-proxy reap evidence only; never reuse matching
     lifecycle_owner = {"owner": owner or derived, **({"owner_source": "agent-ancestor"} if derived else {})}
     if getattr(args, "task_owned", False):
         if not owner and getattr(args, "driving_mode", None) == "manual":
@@ -3700,14 +4204,20 @@ def start(args):
     c = db()
     import browser_profile_lease as profiles
 
-    account, _ = (
+    account, inventory = (
         profiles.resolve_account(args.program, args.account)
         if not getattr(args, "task_owned", False)
         else ({"alias": args.account}, {})
     )
     alias = (account or {}).get("alias", args.account)
     if account is not None and not getattr(args, "task_owned", False) and not profiles.account_lease_eligible(account):
-        emit({"status": "account-unavailable"}, 2)
+        # Same gate and wording as the lease helper: self-service steps only for
+        # unset states; a recorded inactive/suspended/disabled decision is the owner's.
+        reason, next_step = profiles.ineligibility(account, None) or ("unavailable", profiles.RECOVERY_NEXT)
+        emit({"status": "account-unavailable", "reason": reason,
+              "lifecycle": str(account.get("lifecycle", "unknown")).lower(),
+              "account": profiles.account_summary(account, inventory or {}),
+              "next": next_step}, 2)
     auth_domain = profiles.auth_domain_for(args, account)
     if fixture_pool_reserved(args.program, auth_domain, alias):
         emit({'status': 'locked', 'reason': 'stopped-profile-reserved'}, 2)
@@ -3817,6 +4327,8 @@ def start(args):
                 if (was_headless != bool(getattr(args, "headless", False))
                         or (strict_kasm and not info.get("kasmvnc"))):
                     emit({"status": "locked", "reason": "display-mode-mismatch", **safe(row)}, 2)
+            if (mismatch := backend_mismatch(info, args)):
+                emit({"status": "locked", "reason": mismatch, **safe(row), "next": BACKEND_NEXT}, 2)
             # Extensions are fixed at Chromium start; never report a running
             # browser as satisfying a request for a different extension set.
             if recorded_extensions(info) != requested_extensions(args):
@@ -4065,7 +4577,10 @@ def start(args):
         if recorded_extensions(record_info(row)) != requested_extensions(args):
             emit({"status": "locked", "reason": "extension-mismatch", **safe(row),
                   "next": "release this browser, then request again with the intended --load-extension set"}, 2)
-        emit({"status": "already-running", **safe(row), "task_proxy": proxy_metadata(proxy_row(c, args))})
+        if (mismatch := backend_mismatch(record_info(row), args)):
+            emit({"status": "locked", "reason": mismatch, **safe(row), "next": BACKEND_NEXT}, 2)
+        emit({"status": "already-running", **launch_receipt(record_info(row), row["profile_dir"]), **safe(row),
+              "task_proxy": proxy_metadata(proxy_row(c, args))})
     task = None
     created = False
     if args.proxy == "mitm":
@@ -4087,6 +4602,8 @@ def start(args):
             failure = {"status": "proxy-failed"}
             if isinstance(exc, ProxyStartupError):
                 failure["detail"] = str(exc)
+                if exc.category:
+                    failure["category"] = exc.category
             emit(failure, 2)
     elif proxy_row(c, args):
         if got.get("status") == "leased":
@@ -4104,8 +4621,13 @@ def start(args):
         emit({"status": "recovery-blocked", "reason": "acquired-profile-changed"}, 2)
     bid = str(uuid.uuid4())
     unit = "browser-" + bid
+    # Bounded category-only metadata (browser_lifecycle.StartupDiagnostics) is on
+    # by default so a launch failure can name its phase; =0 disables it, and a
+    # successful start removes it unless =1 asked to keep it.
     diagnostics_dir = (STATE.parent / "startup" / bid
-                       if os.environ.get("BROWSER_STARTUP_DIAGNOSTICS") == "1" else None)
+                       if os.environ.get("BROWSER_STARTUP_DIAGNOSTICS", "") != "0" else None)
+    if diagnostics_dir:
+        prune_startup_diagnostics()
     diagnostics = StartupDiagnostics("manager", diagnostics_dir)
     launch = STATE.parent / (bid + ".launch.json")
     launch.parent.mkdir(parents=True, exist_ok=True)
@@ -4136,7 +4658,7 @@ def start(args):
     launch.unlink(missing_ok=True)
     # The unit stays foreground via sleep; Chromium remains inside its cgroup.
     cmd = [
-        sys.executable,
+        launcher_python(),
         str(CHROMIUM),
         args.program,
         args.purpose,
@@ -4182,7 +4704,13 @@ def start(args):
     if args.kasmvnc_web_port is not None:
         cmd += ["--kasmvnc-web-port", str(args.kasmvnc_web_port)]
     cmd += ["--control-socket", str(STATE.parent / (bid + ".sock"))]
-    shell = f"umask 077; BROWSER_PROVISIONER_UNIT={unit}.service {' '.join(__import__('shlex').quote(x) for x in cmd)} > {__import__('shlex').quote(str(launch))}; rc=$?; test $rc -eq 0 || exit $rc; exec sleep infinity"
+    # A pipe-fenced launcher returns only when Chrome has exited, so the unit
+    # ends with it and maintain reclaims the row; a detached legacy launcher
+    # returns at once, so sleep keeps its Chrome inside this cgroup.
+    quoted_launch = __import__('shlex').quote(str(launch))
+    shell = (f"umask 077; BROWSER_PROVISIONER_UNIT={unit}.service {' '.join(__import__('shlex').quote(x) for x in cmd)} > {quoted_launch}; "
+             f"rc=$?; test $rc -eq 0 || exit $rc; "
+             f"grep -q '\"control_mode\": \"pipe-fenced\"' {quoted_launch} && exit 0; exec sleep infinity")
     run = [
         "systemd-run",
         "--user",
@@ -4232,9 +4760,24 @@ def start(args):
         emit({"status": "launch-failed", "detail": (p.stderr or p.stdout).strip()}, 2)
     diagnostics.mark("publication")
     deadline = time.time() + LAUNCH_WAIT_SECONDS
-    while time.time() < deadline and (
-        not launch.exists() or launch.stat().st_size == 0
-    ):
+    # A loaded host may need longer; keep waiting (at most double) only while
+    # the live launcher is still recording startup progress.
+    hard_deadline = time.time() + 2 * LAUNCH_WAIT_SECONDS
+    launcher_exited = False
+    while True:
+        if time.time() >= deadline:
+            if time.time() < hard_deadline and launcher_progressing(diagnostics_dir):
+                deadline = min(hard_deadline, time.time() + 5)
+            else:
+                break
+        if launch.exists() and launch.stat().st_size:
+            break
+        if unit_dead(unit):
+            # The launcher died before publishing: waiting out the deadline
+            # cannot help and would hide why (import error, bind, guard exit).
+            # Affirmative inactive only: a failed systemctl query is not an exit.
+            launcher_exited = not (launch.exists() and launch.stat().st_size)
+            break
         time.sleep(0.2)
     try:
         info = json.loads(launch.read_text())
@@ -4242,16 +4785,22 @@ def start(args):
         diagnostics.mark("publication", "failed",
                          TimeoutError() if isinstance(exc, FileNotFoundError)
                          or (isinstance(exc, json.JSONDecodeError) and not exc.doc) else exc)
+        exit_status = unit_exit_status(unit) if launcher_exited else None
         if not failed_launch(c, lid, unit):
             emit({"status": "cleanup-incomplete", "reason": "browser-stop-not-verified"}, 2)
         if not rollback_failed_browser_proxy(c, task, created, prof):
             emit({"status": "cleanup-incomplete", "reason": "task-proxy-cleanup-not-verified"}, 2)
         if not release_lease(c, lid, args.agent_id, health=None):
             emit({'status': 'cleanup-incomplete', 'reason': 'lease-release-not-verified'}, 2)
+        if launcher_exited:
+            emit({"status": "launch-failed", "reason": "launcher-exited",
+                  **exit_status, **startup_summary(diagnostics_dir),
+                  "detail": "the browser unit exited before the launcher published its private record"}, 2)
         emit(
             {
-                "status": "launch-failed",
-                "detail": f"launcher did not produce a valid private record within {LAUNCH_WAIT_SECONDS:g}s (raise BROWSER_LAUNCH_WAIT_SECONDS if the host is slow)",
+                "status": "launch-failed", "reason": "publication-timeout",
+                **startup_summary(diagnostics_dir),
+                "detail": f"launcher still running without a valid private record after {LAUNCH_WAIT_SECONDS:g}s (extended to at most {2 * LAUNCH_WAIT_SECONDS:g}s while it reported progress; raise BROWSER_LAUNCH_WAIT_SECONDS if the host is slow)",
             },
             2,
         )
@@ -4273,6 +4822,18 @@ def start(args):
         if not release_lease(c, lid, args.agent_id, health=None):
             emit({'status': 'cleanup-incomplete', 'reason': 'lease-release-not-verified'}, 2)
         emit({"status": "launch-failed", "detail": "requested unpacked extensions not confirmed by launcher"}, 2)
+    if (info.get("auth_seed") or {}).get("status") == "unusable":
+        # The launcher printed its plan and exited without a browser. Fail before
+        # register-browser can record an unreachable CDP URL on the lease.
+        if not failed_launch(c, lid, unit):
+            emit({"status": "cleanup-incomplete", "reason": "browser-stop-not-verified"}, 2)
+        if not rollback_failed_browser_proxy(c, task, created, prof):
+            emit({"status": "cleanup-incomplete", "reason": "task-proxy-cleanup-not-verified"}, 2)
+        if not release_lease(c, lid, args.agent_id, health=None):
+            emit({'status': 'cleanup-incomplete', 'reason': 'lease-release-not-verified'}, 2)
+        emit({"status": "launch-failed", "reason": "auth-seed-unusable",
+              "detail": "the account's stored auth seed is missing or unusable; the profile keeps its prior health",
+              "next": "refresh the auth seed (or re-authenticate with --recover-profile), then request again"}, 2)
     diagnostics.mark("registration")
     reg = lease(
         args,
@@ -4295,7 +4856,9 @@ def start(args):
         if not release_lease(c, lid, args.agent_id, health=None):
             emit({'status': 'cleanup-incomplete', 'reason': 'lease-release-not-verified'}, 2)
         emit(
-            {"status": "launch-failed", "detail": "could not register owned browser"}, 2
+            {"status": "launch-failed", "detail": "could not register owned browser",
+             "reason": "cdp-unreachable" if reg.get("status") == "registered-unreachable"
+             else "registration-rejected"}, 2
         )
     diagnostics.mark("registration", "ready")
     info["process_identity"] = (
@@ -4307,6 +4870,7 @@ def start(args):
     info["instance_selection"] = "automatic" if automatic else "explicit" if instance else "legacy"
     info["instance_id"] = bid
     info["pane_id"] = bid
+    info["graphics_backend"] = getattr(args, "graphics_backend", "auto")  # display_backend: launcher's resolved value
     physical = profiles.physical_profile(prof)
     if physical is not None:
         info["launch_recipe"] = {
@@ -4383,10 +4947,13 @@ def start(args):
         emit(
             {"status": "launch-failed", "reason": "lifecycle-supervisor-unavailable"}, 2
         )
+    if diagnostics_dir and os.environ.get("BROWSER_STARTUP_DIAGNOSTICS") != "1":
+        shutil.rmtree(diagnostics_dir, ignore_errors=True)  # default-on metadata only matters on failure
     emit(
         {
             "status": "started",
             "task_proxy": proxy_metadata(task),
+            **launch_receipt(info, out["profile_dir"]),
             **safe(out),
             "profile_lifetime": "persistent",
             "owner_state": lifecycle_state(c, out),
@@ -4483,12 +5050,63 @@ def status(args):
             "activity": activity_snapshot(r),
             "owner_process_state": owner_state(metadata(c, r).get("owner")),
             "lifecycle_error": metadata(c, r).get("lifecycle_error"),
+            **launch_receipt(record_info(r), r["profile_dir"]),
         }
     )
 
 
+def control_url(args):
+    """The owner's full generation-path CDP URL for its own running browser.
+
+    Runs under the node lock so it cannot interleave with a transfer or team
+    handoff, and refuses while either is outstanding: during a team grant the
+    record carries the worker's generation, and an idle-claim transfer rotates
+    control before the lease moves. Owner-gated on the exact agent/run, the
+    recorded owner process (agent ancestor or --owner-pid), the active
+    canonical lease whose cdp_url equals the record's, the same unit
+    invocation and a healthy browser. The URL is a control secret.
+    """
+    with node_lock(STATE):
+        c = db()
+        r = c.execute("select * from browsers where lease_id=?", (args.lease_id,)).fetchone()
+        if (not r or r["agent_id"] != args.agent_id or r["run_id"] != args.run_id
+                or r["state"] != "running"):
+            emit({"status": "not-owner"}, 2)
+        meta = metadata(c, r)
+        if (c.execute('SELECT 1 FROM team_grants WHERE lease_id=?', (r['lease_id'],)).fetchone()
+                or _team_pending(c, r['lease_id']) or meta.get("pending_transfer")):
+            emit({"status": "control-unavailable", "reason": "handoff-outstanding",
+                  "detail": "a team grant or transfer holds this browser's control; wait for its return"}, 2)
+        recorded = meta.get("owner")
+        if recorded:
+            caller = (process_identity(args.owner_pid) if getattr(args, "owner_pid", None)
+                      else agent_supervisor_identity())
+            if caller != recorded:
+                emit({"status": "not-owner", "reason": "owner-process-mismatch",
+                      "detail": "run from the recording agent process, or pass its --owner-pid"}, 2)
+        info = record_info(r)
+        canonical = None
+        try:
+            with contextlib.closing(sqlite3.connect(
+                    f"file:{STATE.parent / 'browser_profile_leases.sqlite'}?mode=ro", uri=True)) as leases:
+                canonical = leases.execute("SELECT cdp_url FROM browser_profile_leases WHERE lease_id=?",
+                                           (r["lease_id"],)).fetchone()
+        except sqlite3.Error:
+            canonical = None
+        if (not canonical_owner(r) or not unit_active(r["unit"])
+                or not info.get("unit_invocation") or unit_identity(r["unit"]) != info["unit_invocation"]
+                or not info.get("cdp_url") or not canonical or canonical[0] != info["cdp_url"]
+                or not healthy(r)):
+            emit({"status": "control-unverified",
+                  "detail": "lease, unit, generation or health no longer matches this browser; request it again"}, 2)
+        emit({"status": "ok", "browser_id": r["browser_id"], "lease_id": r["lease_id"],
+              "cdp_url": info["cdp_url"],
+              "handling": "owner-only control secret: pass it to your CDP client; never log, paste or share it"})
+
+
 def reap(args):
     maintain(args)
+    leases_reclaimed = getattr(args, "leases_reclaimed", [])
     with node_lock(STATE):
         c = db()
         stopped_ids = cleanup_unused(c)
@@ -4527,10 +5145,11 @@ def reap(args):
         proxy_blocked = {}
         cutoff = now() - 7200
         abandoned_after = getattr(args, "abandoned_after_seconds", ABANDONED_AFTER)
-        for row in c.execute("select * from task_proxies where updated<?", (cutoff,)).fetchall():
+        for row in c.execute("select * from task_proxies where coalesce(live_at, updated)<?",
+                             (cutoff,)).fetchall():
             if not row["owner"]:
                 if not proxy_owner_terminal(row, abandoned_after):
-                    reason = "task-owner-unrecorded"
+                    reason = "task-owner-not-terminal" if row["lifecycle_owner"] else "task-owner-unrecorded"
                     proxy_blocked[reason] = proxy_blocked.get(reason, 0) + 1
                     continue
                 terminal = True
@@ -4555,6 +5174,7 @@ def reap(args):
             proxy_blocked[reason] = proxy_blocked.get(reason, 0) + 1
         c.commit()
     recovered = []
+    unindexed = []
     for agent_id, run_id, lane in candidates:
         # Running rows require the same explicit finish semantics; terminal
         # owner is proof that this task can no longer issue direct replay.
@@ -4577,20 +5197,27 @@ def reap(args):
                     finish_proxy(argparse.Namespace(agent_id=agent_id, run_id=run_id, expected_lane=lane),
                                  recovery=row["state"] != "running", orphan_proven=True)
             except SystemExit as exc:
-                if exc.code == 0:
+                try:
+                    receipt = json.loads(output.getvalue())
+                    status = receipt.get("status")
+                except ValueError:
+                    receipt, status = {}, None
+                if exc.code == 0 and status == "unindexed":
+                    # Reservation released; the preserved capture still needs indexing.
+                    unindexed.append({"agent_id": agent_id, "run_id": run_id, "lane": lane,
+                                      "flow_file": receipt.get("flow_file"),
+                                      "category": receipt.get("category")})
+                elif exc.code == 0:
                     recovered.append((agent_id, run_id))
                 else:
-                    try:
-                        status = json.loads(output.getvalue()).get("status")
-                    except ValueError:
-                        status = None
                     # Use a fixed category: never copy error details, paths or flows.
                     reason = status if status in ("browser-active", "proxy-conflict",
                                                   "proxy-stop-failed", "proxy-ca-cleanup-failed",
                                                   "proxy-index-failed") else "finish-not-verified"
                     proxy_blocked[reason] = proxy_blocked.get(reason, 0) + 1
     emit({"status": "ok", "idle_stopped": stopped_ids,
-          "proxy_recovered": recovered,
+          "proxy_recovered": recovered, "proxy_unindexed": unindexed,
+          "leases_reclaimed": leases_reclaimed,
           "browser_blocked": browser_blocked, "proxy_blocked": proxy_blocked,
           "policy": "tracked-CDP-idle-7200s; task proxy terminal-owner-and-quiet-flow-7200s"})
 
@@ -4719,10 +5346,60 @@ def task_proxy_finish(args):
 def task_proxy_recover(args):
     finish_proxy(args, recovery=True)
 
-def finish_capture_index(row):
+class ProxyIndexFailure(Exception):
+    """A verified capture whose indexer failed; carries the fixed-category receipt."""
+
+    def __init__(self, payload):
+        super().__init__(payload['status'])
+        self.payload = payload
+
+
+def index_runtime(row):
+    """The mitmdump that wrote this capture when still installed, else PATH.
+
+    A finish can run under another PATH than the start (user systemd resolves
+    /usr/bin/mitmdump, a login shell resolves a newer venv/uv build), and an
+    older mitmproxy cannot read a newer flow format.
+    """
+    try:
+        recorded = json.loads(row['runtime']) if row['runtime'] else None
+    except (ValueError, TypeError):
+        recorded = None
+    if (isinstance(recorded, list) and len(recorded) == 2
+            and all(isinstance(part, str) and Path(part).is_file() for part in recorded)):
+        return recorded[0], recorded[1], 'recorded'
+    executable, python = mitm_runtime()
+    return executable, python, 'path'
+
+
+def index_failure_category(stderr):
+    """Fixed category from the indexer's final traceback line; never its text."""
+    tail = (stderr or '').strip().splitlines()[-3:]
+    text = '\n'.join(tail)
+    if 'No space left' in text or 'ENOSPC' in text:
+        return 'disk-full'
+    if 'ModuleNotFoundError' in text or 'ImportError' in text:
+        return 'dependency-missing'
+    if 'cannot read files with flow format version' in text or 'FlowReadException' in text:
+        return 'flow-format-unsupported'
+    if 'database is locked' in text:
+        return 'store-locked'
+    return 'indexer-failed'
+
+
+INDEX_RETRY_HINT = ("the capture is preserved; retry task-proxy-recover with a newer mitmdump first "
+                    "on PATH (for example this checkout's .venv/bin) once the cause is fixed")
+
+
+def finish_capture_index(row, *, raise_index_failure=False):
     """Index bytes from the verified inode while retaining its logical path."""
     flow = Path(proxy_metadata(row)['flow_file'])
     fd = None
+
+    def index_failed(payload):
+        if raise_index_failure:
+            raise ProxyIndexFailure(payload)
+        emit(payload, 2)
     try:
         verify_task_capture(row)
         try:
@@ -4752,10 +5429,11 @@ def finish_capture_index(row):
         indexed_capture = fd is not None and info.st_size > 0
         if indexed_capture:
             try:
-                executable, python = mitm_runtime()
+                executable, python, reader = index_runtime(row)
             except (RuntimeError, OSError):
-                emit({'status': 'proxy-index-failed', 'lane': row['lane'],
-                      'detail': 'mitmdump Python unavailable; reservation retained'}, 2)
+                index_failed({'status': 'proxy-index-failed', 'lane': row['lane'],
+                              'category': 'interpreter-missing', 'reservation': 'retained',
+                              'detail': 'mitmdump Python unavailable; reservation retained'})
             cmd = [python, *(['-s'] if executable == '/usr/bin/mitmdump' else []), str(PROXY_STORE), '--json', 'index-lane', '--lane', row['lane'],
                    '--lane-root', str(Path(row['run_dir']).parent), '--flow-file', str(flow), '--flow-fd', str(fd),
                    '--program', row['exact_program'] or row['program'], '--task', row['purpose'],
@@ -4765,14 +5443,18 @@ def finish_capture_index(row):
             try:
                 indexed = subprocess.run(cmd, capture_output=True, text=True, pass_fds=(fd,))
             except OSError:
-                emit({'status': 'proxy-index-failed', 'lane': row['lane'],
-                      'detail': 'could not start indexer; reservation retained', 'reservation': 'retained'}, 2)
+                index_failed({'status': 'proxy-index-failed', 'lane': row['lane'], 'reader': reader,
+                              'category': 'indexer-spawn-failed',
+                              'detail': 'could not start indexer; reservation retained', 'reservation': 'retained'})
             try:
                 result = json.loads(indexed.stdout)
             except ValueError:
                 result = {}
             if indexed.returncode or result.get('status') != 'indexed':
-                emit({'status': 'proxy-index-failed', 'lane': row['lane'], 'reservation': 'retained'}, 2)
+                index_failed({'status': 'proxy-index-failed', 'lane': row['lane'], 'reservation': 'retained',
+                              'reader': reader,
+                              'category': index_failure_category(getattr(indexed, 'stderr', '')),
+                              'next': INDEX_RETRY_HINT})
         verify_task_capture(row)
         if fd is not None:
             current = os.stat(flow, follow_symlinks=False)
@@ -4804,7 +5486,7 @@ def finish_proxy(args, recovery=False, orphan_proven=False):
             emit({"status": "proxy-conflict", "detail": "task proxy generation mismatch"}, 2)
         if attempt and attempt["outcome"] != "finished":
             c.rollback()
-            terminal = attempt["outcome"] in ("aborted", "admission-unknown")
+            terminal = attempt["outcome"] in ("aborted", "admission-unknown", "unindexed")
             emit({"status": attempt["outcome"] if terminal else "proxy-conflict",
                   "lane": attempt["lane"], "already_finished": False},
                  0 if terminal else 2)
@@ -4869,7 +5551,11 @@ def finish_proxy(args, recovery=False, orphan_proven=False):
     c.commit()
     if unit_active(row["unit"]):
         stop_unit(row["unit"])
-    if unit_active(row["unit"]) or port_open(row["port"]):
+    # An affirmatively dead recorded unit proves our listener is gone; anything
+    # still answering on the port is another process (an SSH forward, a
+    # standalone lane) and must not pin this reservation forever.
+    foreign_listener = port_open(row["port"])
+    if unit_active(row["unit"]) or (foreign_listener and not unit_dead(row["unit"])):
         c.execute("update task_proxies set state='stop-failed',updated=? where lane=?", (now(), row["lane"]))
         c.commit()
         emit({"status": "proxy-stop-failed", "reservation": "retained"}, 2)
@@ -4888,7 +5574,25 @@ def finish_proxy(args, recovery=False, orphan_proven=False):
     if row['capture_identity'] == 'allocation-pending':
         emit({"status": "proxy-capture-unavailable", "lane": row['lane'],
               "reservation": "retained", "detail": PENDING_RECOVERY_DETAIL}, 2)
-    flow, indexed_capture = finish_capture_index(row)
+    try:
+        flow, indexed_capture = (finish_capture_index(row, raise_index_failure=True)
+                                 if orphan_proven else finish_capture_index(row))
+    except ProxyIndexFailure as failure:
+        # Orphan reclaim only (terminal owner, or a dead unit past the floor;
+        # the unit is now stopped and the capture identity was verified). The
+        # capture stays where it is; only the port reservation is given back.
+        try:
+            c.execute("insert or replace into proxy_attempts values(?,?,?,?)",
+                      (row["agent_id"], row["run_id"], row["lane"], "unindexed"))
+            c.execute("delete from task_proxies where lane=?", (row["lane"],))
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
+        emit({"status": "unindexed", "lane": row["lane"], "flow_file": proxy_metadata(row)["flow_file"],
+              "category": failure.payload.get("category"), "reader": failure.payload.get("reader"),
+              "reservation": "released",
+              "next": "index the preserved capture with proxy_store.py index-lane --lane <lane> --flow-file <flow_file>"})
     outcome = "finished" if admitted == 1 else "aborted" if admitted == 0 else "admission-unknown"
     try:
         if admitted == 1:
@@ -4902,7 +5606,7 @@ def finish_proxy(args, recovery=False, orphan_proven=False):
         c.rollback()
         raise
     emit({"status": outcome, "lane": row["lane"], "flow_file": str(flow),
-          "indexed": indexed_capture})
+          "indexed": indexed_capture, **({"foreign_listener": True} if foreign_listener else {})})
 
 
 def managed_profile(path):
@@ -5166,7 +5870,10 @@ def request(args):
         if invalid_json:
             emit(result, 2)
         attempts += 1
-        if cleanup_unverified or proxy_cleanup_unverified or result.get("status") != "queued" or result.get("retryable") is False:
+        # A full task-MITM pool is a wait, like a queued profile.
+        waitable = (result.get("status") == "queued"
+                    or (result.get("status") == "proxy-unavailable" and result.get("retryable") is True))
+        if cleanup_unverified or proxy_cleanup_unverified or not waitable or result.get("retryable") is False:
             result.update(
                 {
                     "attempts": attempts,
@@ -5192,6 +5899,12 @@ def request(args):
         delay = min(delay * 2, 120)
 
 
+# Only commands that launch or supervise a browser need the adapter client up
+# front; cleanup paths (release, release-run, maintain, reap-idle, status)
+# must never be blocked by a missing module.
+ADAPTER_CLIENT_COMMANDS = frozenset({"start", "request", "resume", "watch"})
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -5206,8 +5919,9 @@ def main():
     s.add_argument("--run-id", required=True)
     s.add_argument("--purpose", required=True)
     s.add_argument("--url")
-    s.add_argument("--ttl-seconds", type=int, default=1800)
-    s.add_argument("--idle-seconds", type=int, default=DEFAULT_IDLE)
+    s.add_argument("--ttl-seconds", type=int, default=1800, help="Lease TTL in seconds, at least 30 (default 1800).")
+    s.add_argument("--idle-seconds", type=int, default=DEFAULT_IDLE,
+                        help=f"Idle claim window in seconds, 1-7199 (default {DEFAULT_IDLE}); after it an idle owned browser may be claimed.")
     s.add_argument("--min-ram-available-mib", type=int, default=DEFAULT_RAM_MIB)
     s.add_argument("--min-swap-free-mib", type=int, default=DEFAULT_SWAP_MIB)
     s.add_argument("--memory-high", default="1G")
@@ -5236,8 +5950,9 @@ def main():
     r0.add_argument("--run-id", required=True)
     r0.add_argument("--purpose", required=True)
     r0.add_argument("--url")
-    r0.add_argument("--ttl-seconds", type=int, default=1800)
-    r0.add_argument("--idle-seconds", type=int, default=DEFAULT_IDLE)
+    r0.add_argument("--ttl-seconds", type=int, default=1800, help="Lease TTL in seconds, at least 30 (default 1800).")
+    r0.add_argument("--idle-seconds", type=int, default=DEFAULT_IDLE,
+                        help=f"Idle claim window in seconds, 1-7199 (default {DEFAULT_IDLE}); after it an idle owned browser may be claimed.")
     r0.add_argument("--wait-seconds", type=int, default=120)
     r0.add_argument("--min-ram-available-mib", type=int, default=DEFAULT_RAM_MIB)
     r0.add_argument("--min-swap-free-mib", type=int, default=DEFAULT_SWAP_MIB)
@@ -5269,6 +5984,11 @@ def main():
     q = sub.add_parser("status")
     q.add_argument("--lease-id", required=True)
     q.add_argument("--agent-id", required=True)
+    cu = sub.add_parser("control-url", help="Print your own running browser's full CDP control URL (owner-only secret)")
+    cu.add_argument("--lease-id", required=True)
+    cu.add_argument("--agent-id", required=True)
+    cu.add_argument("--run-id", required=True)
+    cu.add_argument("--owner-pid", type=int, help="The supervisor PID recorded as owner, when one was passed to request.")
     team = sub.add_parser('team-status', help='Passively inspect coordinator-owned CDP activity; does not issue worker control')
     team.add_argument('--lease-id', required=True)
     team.add_argument('--agent-id', required=True)
@@ -5284,6 +6004,8 @@ def main():
         worker.add_argument('--reference', required=True)
         worker.add_argument('--worker-agent-id', required=True)
         worker.add_argument('--worker-run-id', required=True)
+    sub.add_parser("audit", help="Read-only cross-run view: manager rows, <unit>.service state, canonical lease, "
+                                 "owner, idle age, task proxies, standalone leases, orphan units; changes nothing")
     clean = sub.add_parser("cleanup", help="Inspect capacity and eligible terminal idle browsers; dry-run unless --apply")
     clean.add_argument("--apply", action="store_true")
     res = sub.add_parser("resume", help="Reconnect the exact healthy running browser ID or safely reprovision a verified stopped ID")
@@ -5291,7 +6013,8 @@ def main():
     res.add_argument("--agent-id", required=True)
     res.add_argument("--run-id", required=True)
     r = sub.add_parser("reap-idle")
-    r.add_argument("--idle-seconds", type=int, default=DEFAULT_IDLE)
+    r.add_argument("--idle-seconds", type=int, default=DEFAULT_IDLE,
+                   help="Legacy and ignored: the idle stop threshold is fixed at 7200 seconds.")
     r.add_argument("--abandoned-after-seconds", type=int, default=ABANDONED_AFTER,
                    help="retire a provably dead browser whose lease lapsed this long ago")
     w = sub.add_parser("sweep-stale")
@@ -5330,7 +6053,8 @@ def main():
                             help="Fresh browsers default to agent-driven; omitted retries preserve existing mode. Explicit mismatches require release/restart.")
         parser.add_argument("--task-owned", action="store_true")
         selection = parser.add_mutually_exclusive_group()
-        selection.add_argument("--instance-key", help="Explicit isolated profile slot; omitted automatically selects safe pool instances, preserving existing legacy profiles.")
+        selection.add_argument("--instance-key", help="Explicit isolated profile slot: 1-64 chars, lowercase letters, digits, _ or - "
+                                                      "(not normalized); omitted automatically selects safe pool instances, preserving existing legacy profiles.")
         selection.add_argument("--legacy-profile", action="store_true", help="Keep legacy single-profile selection even for a fresh account/domain.")
         parser.add_argument(
             "--owner-pid",
@@ -5353,6 +6077,12 @@ def main():
     watcher = sub.add_parser("watch")
     watcher.add_argument("--browser-id", required=True)
     args = p.parse_args()
+    if args.cmd in ADAPTER_CLIENT_COMMANDS and (missing := missing_runtime_modules()):
+        # Before any lease or unit work: name the module instead of failing deep in a unit.
+        emit({"status": "dependency-missing", "module": missing[0], "missing": missing,
+              "interpreter": sys.executable,
+              "next": "run through the checkout launcher: bbh skills/chromium-test/scripts/browser_provisioner.py "
+                      f"{args.cmd} ... (uses {REPO_ROOT / '.venv/bin/python'})"}, 2)
     if args.cmd in ("start", "request", "sweep-stale"):
         import browser_profile_lease as profiles
         try:
@@ -5361,20 +6091,25 @@ def main():
             p.error(str(exc))
     if args.cmd in ("start", "request"):
         import browser_profile_lease as profiles
+        # Report every invalid argument at once, each prefixed by its flag.
+        errors = []
         try:
             profiles.instance_key(args)
         except ValueError as exc:
-            p.error(str(exc))
+            errors.append(f"--instance-key {args.instance_key!r}: {exc}")
         if not 1 <= args.idle_seconds < 7200:
-            p.error("idle claim window must be between 1 and 7199 seconds")
+            errors.append(f"--idle-seconds {args.idle_seconds}: idle claim window must be between 1 and 7199 "
+                          f"seconds (default {DEFAULT_IDLE})")
         if args.ttl_seconds < 30:
-            p.error("ttl must be at least 30 seconds")
+            errors.append(f"--ttl-seconds {args.ttl_seconds}: ttl must be at least 30 seconds")
         if not args.task_owned and (not args.program or not args.account):
-            p.error("program and account required unless --task-owned")
+            errors.append("program and account required unless --task-owned")
         try:
             args._load_extensions = validate_extension_dirs(args.load_extension)
         except ValueError as exc:
-            p.error(str(exc))
+            errors.append(f"--load-extension: {exc}")
+        if errors:
+            p.error("; ".join(errors))
         args.load_extension = [entry["path"] for entry in args._load_extensions]
     if args.cmd == "maintain":
         maintain(args)
@@ -5390,6 +6125,8 @@ def main():
         touch(args)
     if args.cmd == "status":
         status(args)
+    if args.cmd == "control-url":
+        control_url(args)
     if args.cmd == 'team-status':
         result = team_control_status(args.lease_id, args.agent_id, args.run_id)
         emit(result, 0 if result['status'] == 'ok' else 2)
@@ -5401,6 +6138,8 @@ def main():
         result = (team_consume if args.cmd == 'team-consume' else team_return)(
             args.reference, args.worker_agent_id, args.worker_run_id)
         emit(result, 0 if result['status'] in ('ready', 'returned') else 2)
+    if args.cmd == "audit":
+        audit(args)
     if args.cmd == "cleanup":
         cleanup(args)
     if args.cmd == "resume":

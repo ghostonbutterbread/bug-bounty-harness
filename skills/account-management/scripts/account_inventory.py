@@ -36,6 +36,8 @@ LINK_STATUSES = ("linked", "unlinked", "unknown")
 INTEGRATION_STATUSES = ("connected", "disconnected", "unknown")
 INTEGRATION_PROFILE_STATUSES = ("active", "inactive", "unknown")
 LEGACY_LIFECYCLE_MIGRATIONS = {"live": "active"}
+# Applied only when add-account creates an alias; updates keep stored values.
+ADD_ACCOUNT_CREATE_DEFAULTS = {"lifecycle": "unknown", "destructible": "unknown", "source": "manual"}
 FORBIDDEN_HINTS = (
     "password",
     "passwd",
@@ -358,7 +360,6 @@ def cmd_add_account(args: argparse.Namespace) -> int:
             "auth_refresh_source": args.auth_refresh_source,
             "auth_refresh_hint": args.auth_refresh_hint,
             "auth_session_mode": args.auth_session_mode,
-            "auth_check": compact_record({"url": args.auth_check_url, "method": args.auth_check_method}),
             "auth_check_url": args.auth_check_url,
             "auth_host_filter": args.auth_host_filter,
             "auth_session_ttl_hours": args.auth_session_ttl_hours,
@@ -376,9 +377,19 @@ def cmd_add_account(args: argparse.Namespace) -> int:
         for account in data["accounts"]
     ):
         raise SystemExit("account aliases must be unique without regard to case")
-    for existing in data["accounts"]:
+    existing = next((account for account in data["accounts"] if account.get("alias") == args.alias), None)
+    # Update only what was passed: omitted flags keep stored values, and
+    # auth_check merges per key so a method-only update keeps its URL and
+    # required_header_names. Defaults apply when the alias is first created.
+    auth_check = compact_record({"url": args.auth_check_url, "method": args.auth_check_method})
+    if existing is None:
+        values = {**ADD_ACCOUNT_CREATE_DEFAULTS, **values, "auth_check": {"method": "GET", **auth_check}}
+    else:
+        if auth_check:
+            stored_check = existing.get("auth_check")
+            values["auth_check"] = {**(stored_check if isinstance(stored_check, dict) else {}), **auth_check}
         # Recorded capture/verification metadata belongs to one seed; repointing drops it.
-        if existing.get("alias") == args.alias and args.auth_seed_ref and existing.get("auth_seed_ref") != args.auth_seed_ref:
+        if args.auth_seed_ref and existing.get("auth_seed_ref") != args.auth_seed_ref:
             existing.pop("auth_seed_status", None)
     action = upsert(data["accounts"], values, ("alias",))
     account_by_alias(data, args.alias).setdefault("linked_logins", [])
@@ -386,7 +397,7 @@ def cmd_add_account(args: argparse.Namespace) -> int:
     if args.pwnfox_color:
         upsert(
             data["pwnfox_lanes"],
-            compact_record({"color": args.pwnfox_color.lower(), "account": args.alias, "source": args.source}),
+            compact_record({"color": args.pwnfox_color.lower(), "account": args.alias, "source": args.source or values.get("source")}),
             ("color",),
         )
     path = save_inventory(args.program, data)
@@ -569,7 +580,7 @@ def build_parser() -> argparse.ArgumentParser:
     account.add_argument("--tier", choices=("admin", "user", "unknown"), help="Global principal tier; admin is the canonical owner-equivalent tier.")
     account.add_argument("--tenant-id")
     account.add_argument("--organization-access", action="append", help="Repeatable non-secret ORG[:TIER[:PLAN]] access record for this program.")
-    account.add_argument("--lifecycle", choices=("active", "inactive", "suspended", "deleted", "unknown"), help="Non-secret account lifecycle state.")
+    account.add_argument("--lifecycle", choices=("active", "inactive", "suspended", "deleted", "unknown"), help="Non-secret account lifecycle state (unknown when a new account omits it; only active is leasable).")
     account.add_argument("--browser-lease-enabled", choices=("yes", "no"), help="Whether this account may be offered to browser_profile_lease.py.")
     account.add_argument("--capability", action="append", help="Repeatable non-secret permission/resource label, e.g. org-member or shared-org:owned-team.")
     account.add_argument("--credential-ref")
@@ -610,16 +621,15 @@ def build_parser() -> argparse.ArgumentParser:
     account.add_argument(
         "--auth-check-method",
         choices=("GET", "HEAD", "POST"),
-        default="GET",
-        help="Method the application's safe auth endpoint actually uses; stored as a reusable program auth-check contract.",
+        help="Method the application's safe auth endpoint actually uses; stored as a reusable program auth-check contract (GET when a new account omits it).",
     )
     account.add_argument(
         "--auth-host-filter",
         help="Non-secret host substring used to constrain Ryushe-proxy auth lookup, such as canva.com.",
     )
     account.add_argument("--pwnfox-color")
-    account.add_argument("--destructible", choices=("yes", "no", "unknown"), default="unknown")
-    account.add_argument("--source", default="manual")
+    account.add_argument("--destructible", choices=("yes", "no", "unknown"), help="unknown when a new account omits it; an update keeps the stored value.")
+    account.add_argument("--source", help="manual when a new account omits it; an update keeps the stored value.")
     account.add_argument("--notes")
     account.set_defaults(func=cmd_add_account)
 

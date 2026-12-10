@@ -341,3 +341,44 @@ def test_repointing_auth_seed_ref_drops_previous_seed_status(tmp_path, monkeypat
     assert "auth_seed_status" in module.load_inventory("demo")["accounts"][0]
     assert module.main(["add-account", "demo", "--alias", "blue", "--auth-seed-ref", "auth-seed:/synthetic/new.json"]) == 0
     assert "auth_seed_status" not in module.load_inventory("demo")["accounts"][0]
+
+
+def test_add_account_update_keeps_stored_values_for_omitted_flags(tmp_path, monkeypatch):
+    # PC-20261126-192619-9d867da2: a capability-only or notes-only update must not
+    # reset destructible/source to argparse defaults or drop the auth_check URL.
+    module = load_inventory_module()
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    assert module.main([
+        "add-account", "demo", "--alias", "blue", "--destructible", "no", "--source", "operator",
+        "--lifecycle", "active", "--auth-check-url", "https://app.example.test/api/me",
+        "--auth-check-method", "POST",
+    ]) == 0
+    inventory_file = module.inventory_path("demo")
+    data = json.loads(inventory_file.read_text())
+    data["accounts"][0]["auth_check"]["required_header_names"] = ["x-csrf"]
+    inventory_file.write_text(json.dumps(data))
+
+    assert module.main(["add-account", "demo", "--alias", "blue", "--capability", "org-member"]) == 0
+    assert module.main(["add-account", "demo", "--alias", "blue", "--notes", "fixture note"]) == 0
+    assert module.main(["add-account", "demo", "--alias", "blue", "--auth-check-method", "GET"]) == 0
+
+    account = module.load_inventory("demo")["accounts"][0]
+    assert account["destructible"] == "no"
+    assert account["source"] == "operator"
+    assert account["lifecycle"] == "active"
+    assert account["capabilities"] == ["org-member"]
+    assert account["auth_check"] == {
+        "url": "https://app.example.test/api/me", "method": "GET", "required_header_names": ["x-csrf"],
+    }
+
+
+def test_add_account_create_defaults_lifecycle_unknown(tmp_path, monkeypatch):
+    # PC-20261208-223356-bcf93ea3: a new alias without --lifecycle stored null.
+    module = load_inventory_module()
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    assert module.main(["add-account", "demo", "--alias", "green"]) == 0
+    account = module.load_inventory("demo")["accounts"][0]
+    assert account["lifecycle"] == "unknown"
+    assert account["destructible"] == "unknown"
+    assert account["source"] == "manual"
+    assert account["auth_check"] == {"method": "GET"}

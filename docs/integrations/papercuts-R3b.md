@@ -121,6 +121,13 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
     as off-scope context are counted per host in manifest `excluded_off_scope`
     and summarized on stderr. js-pull SKILL.md was edited in place (it was
     already over budget at base, 207/195, so no net lines were added).
+13. js_analyzer page mode (PC-20260913-190402-a357b855), smallest slice:
+    `--page` also collects `<link rel=modulepreload>` and `<link rel=preload
+    as=script>` hrefs (in-scope only; preloads never admit an off-scope vendor
+    host), and the manifest's `coverage_state.page_mode_limitation` records
+    `page_mode_initial_scripts_only` with the `--input`/`--provenance-input`
+    remedy. The js playbook and js-pull (in place) say so. Non-claim: no
+    `_buildManifest.js` or webpack chunk-map parsing.
 
 ## Evidence and review
 

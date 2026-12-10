@@ -289,7 +289,22 @@ class ScriptSrcParser(html.parser.HTMLParser):
         self._inline_parts: list[str] = []
         self._inline_size = 0
 
+    def _handle_link(self, attrs: list[tuple[str, str | None]]) -> None:
+        """Preloaded module/script chunks are page JS that no <script src> names yet."""
+        attrs_by_name = {name.lower(): value for name, value in attrs}
+        rels = (attrs_by_name.get("rel") or "").lower().split()
+        href = attrs_by_name.get("href")
+        if not href:
+            return
+        if "modulepreload" in rels or ("preload" in rels and (attrs_by_name.get("as") or "").lower() == "script"):
+            self.scripts.append(href)
+            # Preloaded, not executed by this tag: never admits an off-scope vendor host.
+            self.non_executable_srcs.add(href)
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() == "link":
+            self._handle_link(attrs)
+            return
         if tag.lower() != "script":
             return
         self.script_ordinal += 1
@@ -3352,6 +3367,11 @@ def _command_inventory(args: argparse.Namespace) -> int:
             "partial_seed_counts": limitations,
             "pending_artifacts": [record.url for record in records if record.source_map_status in {"too_large", "scan_failed"}],
             "pending_pages": [row["page_url"] for row in page_records if row.get("page_scan_reason")],
+            # --page reads one HTML response: <script src> plus modulepreload/preload links.
+            "page_mode_limitation": (
+                "page_mode_initial_scripts_only: lazy and route chunks (webpack/Next.js chunk maps) "
+                "are not discovered; feed browser/proxy-observed chunk URLs with --input/--provenance-input"
+            ) if args.page else "",
             "input_id": input_id,
             "intended_count": len(normalized_urls),
             "succeeded": succeeded,
@@ -3532,7 +3552,7 @@ def build_parser() -> argparse.ArgumentParser:
     inv = sub.add_parser("inventory", help="Collect/download/hash/chunk JavaScript and write agent packets")
     inv.add_argument("program", help="Program name, e.g. canva")
     inv.add_argument("--input", help="File of JavaScript URLs; non-JS suffixes and off-scope hosts need observed script --provenance-input (an in-scope executing page for off-scope hosts) and a 2xx JavaScript response")
-    inv.add_argument("--page", help="Page URL to fetch and extract script[src] from")
+    inv.add_argument("--page", help="Page URL to fetch; extracts script[src] and modulepreload/preload-as-script links (initial scripts only, not lazy chunks)")
     inv.add_argument("--page-context", default="", help="Short context such as login/auth, billing, editor")
     inv.add_argument("--target-host", action="append", help="Host or parent domain in scope; repeat for several hosts. Off-scope scripts are kept only when an in-scope page executed them; dropped ones are counted per host in the manifest")
     inv.add_argument("--run-id", help="Stable run id")

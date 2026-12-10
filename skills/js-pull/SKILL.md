@@ -88,7 +88,7 @@ Shared as bulk fallback or switch a running corpus between roots.
 
 For a scoped page, use `terminal(command="bbh agents/js_analyzer.py inventory
 <program> --page '<scoped-page-url>' --page-context '<flow>' --target-host
-'<approved-host>'")`. For an existing file list, use
+'<approved-host>'")`; it finds initial scripts and preloads only, so add observed lazy chunks via `--input`. For a file list, use
 `terminal(command="bbh agents/js_analyzer.py inventory <program> --input
 '<jsfiles-path>' --target-host '<approved-host>'")`. Read the specific command
 help before changing limits, provenance input, or `--refresh`. If early packet

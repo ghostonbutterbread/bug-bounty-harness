@@ -68,10 +68,15 @@ def test_launch_receipt_carries_preflight_and_sanitized_auth_outcome(monkeypatch
 
 @pytest.mark.parametrize("info,request_args,expected", [
     ({"graphics_backend": "external"}, {"graphics_backend": "auto"}, "graphics-backend-mismatch"),
-    ({"launch_recipe": {"graphics_backend": "auto", "display_backend": "kasmvnc"}},
-     {"graphics_backend": "auto", "display_backend": "default"}, "display-mode-mismatch"),
-    ({"graphics_backend": "auto", "display_backend": "kasmvnc"}, {"graphics_backend": "auto"}, None),
-    ({}, {"graphics_backend": "external", "display_backend": "kasmvnc"}, None),  # legacy record: unknown
+    ({"launch_recipe": {"graphics_backend": "external"}}, {"graphics_backend": "auto"}, "graphics-backend-mismatch"),
+    ({"display_backend": "kasmvnc"}, {"graphics_backend": "auto", "display_backend": "default"}, "display-mode-mismatch"),
+    # Browsers launched before this change: launcher-resolved display, request auto/omitted.
+    ({"display_backend": "kasmvnc", "launch_recipe": {"display_backend": None}},
+     {"graphics_backend": "auto", "display_backend": "auto"}, None),
+    ({"display_backend": "default"}, {"graphics_backend": "auto"}, None),
+    ({"display_backend": "default", "launch_recipe": {"display_backend": "auto"}},
+     {"graphics_backend": "auto", "display_backend": "default"}, None),
+    ({}, {"graphics_backend": "external", "display_backend": "kasmvnc"}, None),  # unknown record
 ])
 def test_reuse_compares_recorded_backends(monkeypatch, tmp_path, info, request_args, expected):
     import argparse

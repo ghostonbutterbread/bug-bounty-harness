@@ -2298,18 +2298,21 @@ def requested_extensions(args):
 def backend_mismatch(info, args):
     """Reuse refusal for a recorded backend that differs from this request.
 
-    Records written before backends were recorded are unknown, never refused.
-    An omitted --display-backend accepts any display; --graphics-backend always
-    has a value (default auto) and must match.
+    Graphics: the recorded value (top level, else the launch recipe) must
+    equal the request's (default auto); records with neither are unknown and
+    never refused. Display: an omitted or `auto` request accepts any display;
+    an explicit one must equal the launcher's resolved display_backend
+    (`default` or `kasmvnc`) when that is known.
     """
     recipe = info.get("launch_recipe") or {}
     recorded = info.get("graphics_backend", recipe.get("graphics_backend"))
     if recorded is not None and recorded != getattr(args, "graphics_backend", "auto"):
         return "graphics-backend-mismatch"
     requested_display = getattr(args, "display_backend", None)
-    if requested_display and ("display_backend" in info or "display_backend" in recipe):
-        if (info.get("display_backend", recipe.get("display_backend")) or "auto") != requested_display:
-            return "display-mode-mismatch"
+    resolved = info.get("display_backend")
+    if (requested_display not in (None, "auto") and resolved in ("default", "kasmvnc")
+            and resolved != requested_display):
+        return "display-mode-mismatch"
     return None
 
 
@@ -4833,8 +4836,7 @@ def start(args):
     info["instance_selection"] = "automatic" if automatic else "explicit" if instance else "legacy"
     info["instance_id"] = bid
     info["pane_id"] = bid
-    info["graphics_backend"] = getattr(args, "graphics_backend", "auto")
-    info["display_backend"] = getattr(args, "display_backend", None)
+    info["graphics_backend"] = getattr(args, "graphics_backend", "auto")  # display_backend: launcher's resolved value
     physical = profiles.physical_profile(prof)
     if physical is not None:
         info["launch_recipe"] = {

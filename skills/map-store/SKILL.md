@@ -17,6 +17,7 @@ tested state, or vulnerability lead.
 
 - App/URL/surface fact future agents should query -> `/map-store`.
 - Private live-agent hypothesis, branch, reclaimable follow-up, or continuation checkpoint -> `/hypothesis-ledger`.
+- A control (defined in *Control Records*) that stopped a test -> its control card.
 - A reusable observed fact plus one bounded unresolved security question -> `/leads`;
   retain the private branch in `/hypothesis-ledger` and do not publish its rationale.
 - Hunt chronology, decisions, handoffs, blockers -> `/bounty-notes`.
@@ -108,7 +109,9 @@ mark unknown links unknown. Link the observation path(s); do not turn a source
 name alone into a proven sink or copy private hypotheses into this public map.
 For a tested direction, the linked MapStore observation describes representative
 families, exact kill stage, tested conditions, untested boundary, next
-discriminator and redacted Attempt pointer. Keep raw payloads in Attempts.
+discriminator and redacted Attempt pointer. Keep raw payloads in Attempts. When
+a control stopped the direction, its families and next checks go on the control
+card (*Control Records*) and the observation links it.
 
 ```bash
 bbh agents/map_store.py behavior query --program <program> --location CourierInbox --limit 10
@@ -322,8 +325,9 @@ with a supported `--status` such as `active`, not `--status confirmed`.
   `/leads` card or Hypothesis Ledger item, not promoted as a MapStore gadget or fact.
 - `defended`: a control was exercised and correctly enforced. This is a durable
   fact about the application, not an attempt failure. Record the enforcing
-  component, what was tried, and any material residual it disclosed. Use this
-  rather than `failed` when the target behaved correctly. If a load-bearing
+  component, what was tried (for a control, on its card, which the observation
+  links), and any material residual it disclosed. Use this rather than `failed`
+  when the target behaved correctly. If a load-bearing
   component, version, default, or derivation remains only self-sourced, use
   `needs_recheck` and record the source check required instead.
 - `failed`: the attempt did not work for attempt-specific reasons, such as a
@@ -462,6 +466,21 @@ that exposes a stable reachability/format/oracle residual. State the observed
 actor, object, action/state, and server-side outcome; link the sanitized Attempts
 artifact. Use `defended` only when the control was exercised and enforced, and
 use `failed` for attempt-specific problems rather than correct enforcement.
+
+## Control Records
+
+A **control** is a defense that decides which input gets through: an edge or
+WAF rule, route matcher, validator or allowlist, sanitizer, encoder or length
+cap, CSP or other browser/framework rule, model guard, or third-party escaper.
+Authorization checks are not controls; they stay observations under
+`access-control` and `idor-live-policy`. Each control gets one card, an
+Application Behavior of kind `control` kept by `agents/controls.py`; other
+records point at it instead of restating it. This is an explicit record requirement, because a
+control described only in prose or a bare `defended` note drops out of every
+queue: classify it on its card when it first stops you, add input -> outcome and
+bypass-family rows rather than rewriting, and link any `defended` observation of
+it (`write --behavior <control-id>`). Commands, the store split and campaign use:
+`references/control-records.md`.
 
 ## Promotion Requirement
 

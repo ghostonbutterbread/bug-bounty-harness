@@ -59,8 +59,8 @@ feature-specific knowledge and ideas; no WAF block is needed to consult it.
    update the model and choose a non-equivalent mechanism; if accepted, verify
    the intended value before handing the result to the owning class lane for
    its postcondition and impact proof. Record exact
-   probes via the class lane's Attempts contract and durable app facts in
-   MapStore, with sanitized evidence pointers. Promote one portable, source-cited
+   probes via the class lane's Attempts contract and the control on its MapStore
+   control card (`map-store`): each input -> outcome, each family walked or open. Promote one portable, source-cited
    mechanism to ResearchMap only after its recognition signal, preconditions,
    discriminating check, caveats, and review meet the existing card-admission rules.
 

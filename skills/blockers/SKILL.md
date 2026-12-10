@@ -13,7 +13,8 @@ complete normal feature setup, and perform bounded login/session recovery. A
 blocker is only for the remainder: human-only verification, unavailable owned
 account/role, resource fixture the agent cannot create, environment outage, or a
 required scope/policy decision. It is not limited to BOLA and is not a general
-failure log, retry queue, or mandatory preflight.
+failure log, retry queue, or mandatory preflight. A control the agent can keep
+testing (`map-store`, *Control Records*) goes on its card, not here.
 
 ## Known blocker check
 

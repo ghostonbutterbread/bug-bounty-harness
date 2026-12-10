@@ -66,6 +66,20 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
    PC-20260903-232926-3f0a7f03, PC-20260915-232003-129af4e1 (+dups
    PC-20260927-231750-a9cb8714, PC-20261003-011138-920d550f),
    PC-20260916-000342-f3ad7c9c.
+6. `agents/scope_puller.py` `save_scope` (PC-20261208-225659-c8c69f50): a
+   non-Bugcrowd exclusion with a path is now saved as a URL entry (scheme and
+   host lowercased) instead of its host; a bare origin still reduces to the
+   host. ScopeValidator already enforces URL path exclusions (scheme-agnostic,
+   port-wide). Bugcrowd exclusions are unchanged. Decision on Recon-Ry: keep
+   refusing. `validate_recon_scope_containment` (72241f1f) refuses
+   path-restricted exclusions by design, pinned by
+   `tests/test_recon_ry_handoff_safety.py`, so a program whose re-pulled scope
+   has a path exclusion gets a Recon-Ry refusal instead of a silent whole-host
+   deny. A read-only scan found 3 saved programs with such exclusions (vimeo,
+   epicgames, zooplus). Follow-up if Recon-Ry coverage is wanted there: widen
+   path exclusions to a host deny only in the Recon-Ry host-filter files, which
+   is stricter, and rework those tests. Saved scope data was not re-pulled
+   (`~/Shared/scopes` is off limits); vimeo needs a `/pullscope` re-pull.
 
 ## Evidence and review
 
@@ -75,6 +89,11 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
   - `agents/test_recon_ry.py` + `agents/test_scope_path_normalization.py`: all pass, including
     the new `test_ingest_keeps_secrets_and_bulky_dirs_out_of_shared`.
   - `tests/test_recon_tool_run.py`: 10 passed (5 new; all 5 failed before the fix).
+  - Scope suites (`agents/test_scope_puller_seed_files.py`, `test_scope_inventory.py`,
+    `test_bugcrowd_scope_review_regressions.py`, `test_scope_review_*.py`,
+    `test_scope_path_normalization.py`, `test_url_ingest.py`,
+    `tests/test_recon_ry_handoff_safety.py`): 854 passed, 1 pre-existing failure
+    (`test_duplicate_chart_guidance_preserves_inferred_count_meanings`, fails at base).
   - `tests/test_methodology_promotion.py`: the scanner-qualification assertion now
     checks the new watchdog wording (the old "does not implement a mid-run
     progress gate" claim became false).

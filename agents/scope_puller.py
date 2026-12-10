@@ -814,6 +814,23 @@ def routable_scope_entry(value: str, *, url_to_host: bool = False) -> str | None
     return candidate.lower() if SCOPE_DOMAIN_PATTERN.fullmatch(candidate) else None
 
 
+def exclusion_scope_entry(value: str) -> str | None:
+    """Return a saved exclusion: path-scoped URLs stay URLs, bare origins become hosts.
+
+    Flattening ``http://www.example.com/blog`` to ``www.example.com`` would deny
+    the whole host when the program excluded one path; ScopeValidator enforces
+    URL path exclusions directly.
+    """
+    entry = routable_scope_entry(value)
+    if not entry or not entry.lower().startswith(("http://", "https://")):
+        return entry
+    parsed = urlparse(entry)
+    if parsed.path.strip("/*"):
+        return parsed._replace(scheme=parsed.scheme.lower(), netloc=parsed.netloc.lower()).geturl()
+    # No path: deny the whole host (wider than any port or query qualifier).
+    return routable_scope_entry(entry, url_to_host=True)
+
+
 def bugcrowd_exclusion_entries(target: dict) -> set[str]:
     """Resolve both fields conservatively; never publish an ambiguous exclusion."""
     uri = str(target.get("uri") or "")
@@ -1027,7 +1044,7 @@ def save_scope(program: str, scope_data: dict, *, legacy: bool = True, release_c
         strict_out_of_scope = {
             entry
             for target in scope_data.get("out_of_scope", [])
-            if (entry := routable_scope_entry(str(target.get("uri") or target.get("name") or ""), url_to_host=True))
+            if (entry := exclusion_scope_entry(str(target.get("uri") or target.get("name") or "")))
         }
     for entry in sorted(strict_out_of_scope):
         out_of_scope += f"{entry}\n"

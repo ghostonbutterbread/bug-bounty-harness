@@ -464,7 +464,8 @@ def test_save_scope_writes_out_of_scope_files_for_canonical_and_legacy_locations
     canonical = tmp_path / "Shared" / "scopes" / "demo" / "out-of-scope.txt"
     legacy = tmp_path / "Shared" / "bounty_recon" / "demo" / "scope" / "out-of-scope.txt"
     structured = tmp_path / "Shared" / "scopes" / "demo" / "out-of-scope.json"
-    expected = "*.excluded.example.com\n10.0.0.0/8\n192.0.2.1\n2001:db8::/64\nprivate.example.com\nupper.example.com\n"
+    # A path-scoped exclusion stays a path deny (scheme/host lowercased), not a host deny.
+    expected = "*.excluded.example.com\n10.0.0.0/8\n192.0.2.1\n2001:db8::/64\nhttps://upper.example.com/private\nprivate.example.com\n"
     assert canonical.read_text() == expected
     assert legacy.read_text() == expected
     assert json.loads(structured.read_text())[-1]["uri"] == "any example CTF"
@@ -623,3 +624,25 @@ def test_program_config_prefers_pulled_scope_over_scope_prose(monkeypatch, tmp_p
 def test_save_scope_rejects_an_empty_network_scope() -> None:
     with pytest.raises(RuntimeError, match="refusing to overwrite scope files"):
         scope_puller.save_scope("demo", {"domains": set(), "urls": set()}, legacy=False)
+
+
+def test_path_scoped_exclusion_stays_a_path_deny(monkeypatch, tmp_path: Path) -> None:
+    """A vimeo-shaped exclusion (one path on a wildcard-granted host) must not deny the host."""
+    monkeypatch.setattr(scope_puller.Path, "home", lambda: tmp_path)
+    data = {
+        "platform": "hackerone",
+        "domains": {"*.example.test"},
+        "urls": set(),
+        "out_of_scope": [
+            {"name": "http://www.example.test/blog", "uri": "http://www.example.test/blog"},
+            {"name": "https://cdn.example.test/", "uri": "https://cdn.example.test/"},
+            {"name": "legacy.example.test", "uri": "legacy.example.test"},
+        ],
+    }
+    scope_puller.save_scope("demo", data, legacy=False)
+    saved = (tmp_path / "Shared/scopes/demo/out-of-scope.txt").read_text().split()
+    assert saved == ["cdn.example.test", "http://www.example.test/blog", "legacy.example.test"]
+    validator = ScopeValidator("demo", scopes_base=tmp_path / "Shared/scopes", include_legacy=False)
+    assert validator.is_in_scope("https://www.example.test/")
+    assert not validator.is_in_scope("https://www.example.test/blog/post")
+    assert not validator.is_in_scope("https://cdn.example.test/x")

@@ -64,3 +64,16 @@ def test_launch_receipt_carries_preflight_and_sanitized_auth_outcome(monkeypatch
     assert "auth_warning" not in m.launch_receipt(applied, "/p")
     assert m.launch_receipt(applied, "/p")["auth_application"] == {"status": "applied", "cookies_applied": 3,
                                                                     "navigated": True}
+
+
+@pytest.mark.parametrize("info,request_args,expected", [
+    ({"graphics_backend": "external"}, {"graphics_backend": "auto"}, "graphics-backend-mismatch"),
+    ({"launch_recipe": {"graphics_backend": "auto", "display_backend": "kasmvnc"}},
+     {"graphics_backend": "auto", "display_backend": "default"}, "display-mode-mismatch"),
+    ({"graphics_backend": "auto", "display_backend": "kasmvnc"}, {"graphics_backend": "auto"}, None),
+    ({}, {"graphics_backend": "external", "display_backend": "kasmvnc"}, None),  # legacy record: unknown
+])
+def test_reuse_compares_recorded_backends(monkeypatch, tmp_path, info, request_args, expected):
+    import argparse
+    m = load(monkeypatch, tmp_path)
+    assert m.backend_mismatch(info, argparse.Namespace(**request_args)) == expected

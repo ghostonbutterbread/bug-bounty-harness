@@ -2295,6 +2295,27 @@ def requested_extensions(args):
     return list(getattr(args, "load_extension", None) or [])
 
 
+def backend_mismatch(info, args):
+    """Reuse refusal for a recorded backend that differs from this request.
+
+    Records written before backends were recorded are unknown, never refused.
+    An omitted --display-backend accepts any display; --graphics-backend always
+    has a value (default auto) and must match.
+    """
+    recipe = info.get("launch_recipe") or {}
+    recorded = info.get("graphics_backend", recipe.get("graphics_backend"))
+    if recorded is not None and recorded != getattr(args, "graphics_backend", "auto"):
+        return "graphics-backend-mismatch"
+    requested_display = getattr(args, "display_backend", None)
+    if requested_display and ("display_backend" in info or "display_backend" in recipe):
+        if (info.get("display_backend", recipe.get("display_backend")) or "auto") != requested_display:
+            return "display-mode-mismatch"
+    return None
+
+
+BACKEND_NEXT = "release this browser, then request again with the intended --graphics-backend/--display-backend"
+
+
 def recorded_extensions(info):
     """Resolved unpacked-extension paths a browser was launched with."""
     return [entry.get("path") for entry in info.get("load_extensions") or () if isinstance(entry, dict)]
@@ -4165,6 +4186,8 @@ def start(args):
                 if (was_headless != bool(getattr(args, "headless", False))
                         or (strict_kasm and not info.get("kasmvnc"))):
                     emit({"status": "locked", "reason": "display-mode-mismatch", **safe(row)}, 2)
+            if (mismatch := backend_mismatch(info, args)):
+                emit({"status": "locked", "reason": mismatch, **safe(row), "next": BACKEND_NEXT}, 2)
             # Extensions are fixed at Chromium start; never report a running
             # browser as satisfying a request for a different extension set.
             if recorded_extensions(info) != requested_extensions(args):
@@ -4413,6 +4436,8 @@ def start(args):
         if recorded_extensions(record_info(row)) != requested_extensions(args):
             emit({"status": "locked", "reason": "extension-mismatch", **safe(row),
                   "next": "release this browser, then request again with the intended --load-extension set"}, 2)
+        if (mismatch := backend_mismatch(record_info(row), args)):
+            emit({"status": "locked", "reason": mismatch, **safe(row), "next": BACKEND_NEXT}, 2)
         emit({"status": "already-running", **launch_receipt(record_info(row), row["profile_dir"]), **safe(row),
               "task_proxy": proxy_metadata(proxy_row(c, args))})
     task = None
@@ -4701,6 +4726,8 @@ def start(args):
     info["instance_selection"] = "automatic" if automatic else "explicit" if instance else "legacy"
     info["instance_id"] = bid
     info["pane_id"] = bid
+    info["graphics_backend"] = getattr(args, "graphics_backend", "auto")
+    info["display_backend"] = getattr(args, "display_backend", None)
     physical = profiles.physical_profile(prof)
     if physical is not None:
         info["launch_recipe"] = {

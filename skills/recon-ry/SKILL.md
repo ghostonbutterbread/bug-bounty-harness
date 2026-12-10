@@ -186,7 +186,7 @@ Ingest writes:
 └── manifest.json
 ```
 
-Use ingest/indexing for manifests, counts, and small parsed artifacts. Do not copy 10GB+ raw recon trees by default when agents can read the recon-ry location directly.
+Ingest copies only small result lists into `parsed/`. It never copies `secrets.txt`, `history/` or `eyewitness/` into Shared: `manifest.json` `kept_out_of_shared` records each one's count and its recon-ry source path, so read them in place there.
 
 ## Role In The Advanced Recon Baseline
 

@@ -46,9 +46,47 @@ def test_ingest_copies_recon_outputs_and_writes_manifest(tmp_path: Path, monkeyp
     assert manifest["counts"]["js_files"] == 1
     assert manifest["counts"]["promoted_findings"] == 0
     assert (manifest_path.parent / "parsed" / "alive.txt").read_text(encoding="utf-8").startswith("https://a.example")
-    assert (manifest_path.parent / "raw" / "dirs_status" / "200.txt").exists()
+    # Small results are copied once (parsed/), not duplicated into raw/.
+    assert not (manifest_path.parent / "raw" / "dirs_status").exists()
+    assert not (manifest_path.parent / "raw" / "alive.txt").exists()
     assert (manifest_path.parent / "parsed" / "dirs_status" / "200.txt").exists()
     assert manifest["recon_bus_promotion"]["status"] == "ok"
+
+
+def test_ingest_keeps_secrets_and_bulky_dirs_out_of_shared(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(recon_ry, "promote_run", lambda _args: {"status": "ok", "appends": {}})
+    monkeypatch.setattr(recon_ry, "summarize_url_index", lambda _program: {})
+    marker = "SYNTHETIC-SECRET-VALUE"
+
+    def fake_fetch(_source: str, destination: Path, _ssh_key: Path | None = None) -> None:
+        destination.mkdir(parents=True, exist_ok=True)
+        (destination / "alive.txt").write_text("https://a.example\n", encoding="utf-8")
+        (destination / "secrets.txt").write_text(f"{marker}-1\n{marker}-2\n", encoding="utf-8")
+        (destination / "history" / "run1").mkdir(parents=True)
+        (destination / "history" / "run1" / "secrets.txt").write_text(f"{marker}\n", encoding="utf-8")
+        (destination / "eyewitness").mkdir()
+        (destination / "eyewitness" / "shot.png").write_bytes(b"\x89PNG" * 10)
+
+    monkeypatch.setattr(recon_ry, "fetch_remote_source", fake_fetch)
+    shared = tmp_path / "shared"
+    args = recon_ry.build_parser().parse_args(
+        ["ingest", "demo", "--source", "ryushe@hoster:/home/ryushe/bounties/demo",
+         "--target", "app.example", "--root", str(shared), "--work-dir", str(tmp_path / "work")]
+    )
+    manifest_path = recon_ry.ingest(args)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    stored = [p for p in shared.rglob("*") if p.is_file()]
+    assert not any(p.name in {"secrets.txt", "shot.png"} or "history" in p.parts or "eyewitness" in p.parts for p in stored)
+    assert not any(marker in p.read_text(encoding="utf-8", errors="ignore") for p in stored)
+    kept = {r["name"]: r for r in manifest["kept_out_of_shared"]}
+    assert kept["secrets.txt"]["lines"] == 2
+    assert kept["secrets.txt"]["source"] == "ryushe@hoster:/home/ryushe/bounties/demo/secrets.txt"
+    assert kept["history"]["files"] == 1
+    assert kept["eyewitness"]["files"] == 1 and kept["eyewitness"]["bytes"] == 40
+    assert all("fetched_copy" not in r for r in kept.values())
+    assert manifest["counts"]["secrets"] == 2
+    assert manifest["counts"]["parsed_records"] == 1
 
 
 def test_remote_ingest_uses_unique_fetch_dir_and_cleans_on_failure(tmp_path: Path, monkeypatch) -> None:

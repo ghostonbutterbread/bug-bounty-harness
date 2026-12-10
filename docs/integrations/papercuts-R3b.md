@@ -35,15 +35,28 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
    `allowed_by_live_scope()` checks the saved scope's exclusions before
    `--allow-host`, so an allow-host can only add hosts the saved scope does not
    list. Help text and the scripts README say so.
+3. `agents/recon_ry.py` ingest (PC-20261105-183743-1df80c5b): copies only the
+   small result lists plus `dirs_status/` (the promote_run dir queue), once,
+   into `parsed/`; nothing is duplicated into `raw/`. `secrets.txt`,
+   `history/` and `eyewitness/` are never copied into Shared; the manifest's
+   `kept_out_of_shared` records each one's line or file/byte count and its
+   recon-ry source path (plus the fetched copy when `--keep-fetched`).
+   `counts.secrets` is counted at the source and no longer summed into
+   `parsed_records`. The recon-ry skill note changed in place (no net lines).
 
 ## Evidence and review
 
 - Tests and commands: `PY=~/projects/bug_bounty_harness-runtime-beta/.venv/bin/python; $PY -m pytest -q <files>`
   - `tests/test_secrets_finder_scope_gate.py`: 6 passed (6 failed before the fix).
   - `skills/xss/scripts/test_xss_canary_mapper.py`: 18 passed (new deny test failed before the fix).
+  - `agents/test_recon_ry.py` + `agents/test_scope_path_normalization.py`: all pass, including
+    the new `test_ingest_keeps_secrets_and_bulky_dirs_out_of_shared`.
 - Known red at base (not ours): 4 `tests/test_scope_import_safety.py` fuzz_runner
   import tests (R2b owns); `tests/test_skill_hygiene.py::test_skill_size_does_not_regress`
-  (xss, chromium-test).
+  (xss, chromium-test); 2 `tests/test_skill_triage_routes.py` route-text tests
+  (`test_exact_host_ingest_uses_its_own_project_and_distinct_target`,
+  `test_recon_current_data_routes_select_the_completed_project`) fail at base on
+  `~/bounties` vs `/home/ryushe/bounties` wording.
 
 ## Blockers and deferred work
 

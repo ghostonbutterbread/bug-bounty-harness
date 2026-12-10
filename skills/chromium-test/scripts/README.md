@@ -833,7 +833,11 @@ Do not use this command to bypass a refusal with a different account/slot.
   repeatable validated `--load-extension DIR` (provisioner-forwarded).
 - **Outputs:** Browser launch/status receipt with owned process and endpoint
   metadata, plus `load_extensions` when extensions were requested.
-- **Mutates:** The selected task-owned browser profile and processes.
+- **Mutates:** The selected task-owned browser profile and processes. Before
+  launch it removes `SingletonLock`/`SingletonSocket`/`SingletonCookie` only when
+  the lock names this host and a PID that no longer exists; the receipt's
+  `profile_singleton` records `absent`, `removed-stale` or `retained` (another
+  host, live or reused PID, unreadable lock).
 - **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest agents/test_chromium_test_launcher.py agents/test_browser_recovery_extension_legacy.py -q`
 - **Owner/scope:** Chromium Test skill.
 - **Last verified:** 2026-11-24.

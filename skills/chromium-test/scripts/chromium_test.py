@@ -910,6 +910,49 @@ def seed_header_continuation(
     return params
 
 
+SINGLETON_ARTIFACTS = ("SingletonLock", "SingletonSocket", "SingletonCookie")
+
+
+def clear_stale_singleton(profile_dir: Path) -> dict[str, Any]:
+    """Remove Chromium's singleton artifacts only when their owner is provably dead.
+
+    A killed root leaves SingletonLock -> "<host>-<pid>" (plus SingletonSocket and
+    SingletonCookie), and later launches on the profile fail. Remove them only
+    when the lock names this host and a PID that no longer exists. Another host,
+    a live (or reused) PID or an unreadable lock is retained for Chrome to refuse.
+    """
+    lock = profile_dir / "SingletonLock"
+    if not os.path.lexists(lock):
+        return {"status": "absent"}
+    try:
+        target = os.readlink(lock)
+    except OSError:
+        return {"status": "retained", "reason": "unreadable-lock"}
+    host, _, pid_text = target.rpartition("-")
+    if host != socket.gethostname() or not pid_text.isdigit() or int(pid_text) <= 1:
+        return {"status": "retained", "reason": "not-this-host"}
+    try:
+        os.kill(int(pid_text), 0)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        return {"status": "retained", "reason": "owner-alive"}
+    else:
+        return {"status": "retained", "reason": "owner-alive"}
+    removed = []
+    for name in SINGLETON_ARTIFACTS:
+        path = profile_dir / name
+        # Re-check the lock just before removal: never remove a fresh owner's files.
+        if name != "SingletonLock" and os.path.lexists(lock):
+            break
+        if os.path.lexists(path):
+            if name == "SingletonLock" and os.readlink(path) != target:
+                return {"status": "retained", "reason": "lock-changed"}
+            path.unlink()
+            removed.append(name)
+    return {"status": "removed-stale", "removed": removed}
+
+
 def refuse_displayless_fallback(reason: str) -> None:
     """--display-backend auto may fall back only to a display this process has.
 
@@ -1400,6 +1443,7 @@ def main() -> int:
                 print("Next: " + "; ".join(auth_next_step.get("steps", [])), file=sys.stderr)
             return 2
         assert_hoster_workload_isolated(runtime)
+        result["profile_singleton"] = clear_stale_singleton(profile_dir)
         if use_kasmvnc:
             try:
                 kasmvnc_session = start_kasmvnc_session(

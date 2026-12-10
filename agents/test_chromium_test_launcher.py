@@ -1554,3 +1554,49 @@ def test_auth_seed_reports_partial_when_cookies_fail_or_expired(monkeypatch):
     assert step["status"] == "verify-auth" and step["reason"] == "auth-seed-partial"
     applied = {"status": "applied"}
     assert module.auth_application_next_step(applied, {"status": "ready"}) == {"status": "ready"}
+
+
+def singleton_profile(tmp_path, owner):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    os.symlink(owner, profile / "SingletonLock")
+    os.symlink(str(tmp_path / "gone" / "SingletonSocket"), profile / "SingletonSocket")
+    os.symlink("1234567890", profile / "SingletonCookie")
+    return profile
+
+
+def dead_pid():
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def test_stale_singleton_from_dead_local_pid_is_removed(tmp_path):
+    module = load_launcher_module()
+    profile = singleton_profile(tmp_path, f"{module.socket.gethostname()}-{dead_pid()}")
+
+    result = module.clear_stale_singleton(profile)
+
+    assert result == {"status": "removed-stale",
+                      "removed": ["SingletonLock", "SingletonSocket", "SingletonCookie"]}
+    assert not any(os.path.lexists(profile / name) for name in module.SINGLETON_ARTIFACTS)
+
+
+@pytest.mark.parametrize("owner,reason", [
+    ("live", "owner-alive"),
+    ("other-host", "not-this-host"),
+    ("garbage", "not-this-host"),
+])
+def test_singleton_with_live_or_foreign_owner_is_retained(tmp_path, owner, reason):
+    module = load_launcher_module()
+    target = {"live": f"{module.socket.gethostname()}-{os.getpid()}",
+              "other-host": f"another-node-{dead_pid()}", "garbage": "not-a-lock"}[owner]
+    profile = singleton_profile(tmp_path, target)
+
+    assert module.clear_stale_singleton(profile) == {"status": "retained", "reason": reason}
+    assert all(os.path.lexists(profile / name) for name in module.SINGLETON_ARTIFACTS)
+
+
+def test_singleton_check_on_clean_profile(tmp_path):
+    module = load_launcher_module()
+    assert module.clear_stale_singleton(tmp_path) == {"status": "absent"}

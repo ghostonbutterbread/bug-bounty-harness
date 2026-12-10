@@ -82,6 +82,19 @@ fail at base. The twentieth, `tests/test_nebula_browser_isolation.py::test_expir
 passed in the first full run and passed twice when rerun alone (20/20 each time).
 No follow-up commit touches its code, so it is a timing flake.
 
+Re-check follow-up (one blocking issue plus four nits):
+
+| Commit | Item | Change |
+| --- | --- | --- |
+| 8bb10827 | blocking | `mask_headers.py` masks curl `-v` `* ` lines: bracketed pairs (`[HTTP/2] [n] [...]` and `h2h3 [...]`), cookie-engine notes (including curl's quoted value up to "for domain"), and URL values, with a fail-closed mask for an unclassified query. The reviewer's lines are in the fixture, and a real `curl -v -L -c` capture masks to zero secrets. The docstring says indented lines are masked only after a sensitive header (nit 4) |
+| 37df0a70 | nits 1-3 | U+2019 separator; `--labels` excludes RadioButton, ToggleButton, CompoundButton, CheckBox and Switch; the `run_id` note is corrected (a later re-mapping overwrites it) |
+
+Full run after the re-check: 2488 passed, 30 failed, 1 skipped. Nineteen
+failing IDs match base. The twentieth is a different
+`tests/test_nebula_browser_isolation.py` test each run
+(`test_interrupted_control_returns_failure` this time), and that file passes
+20/20 when rerun alone, so it is a timing flake unrelated to this branch.
+
 Not changed: bunny-collaborative and error-intelligence still carry appended
 sentences on long lines. Both files already use one-line paragraphs or bullets
 in those places at base.
@@ -140,3 +153,4 @@ in those places at base.
 
 - 2026-12-10 — created; all 51 package IDs handled (50 fixed, 1 blocked).
 - 2026-12-10 — review follow-up commits ecd0582a..b7827350 (merge after fixes).
+- 2026-12-10 — re-check follow-up commits 8bb10827, 37df0a70.

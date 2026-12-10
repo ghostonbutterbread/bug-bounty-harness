@@ -38,6 +38,16 @@ lines without a mode skill.
   with Load first; in collaborative mode it steers a missing load before more
   live work, in offhand it records the gap with the result. `agent-audit`'s
   `run_timeline.py` shows the same comparison per subagent.
+- **Scratch:** the worker's own directory, `<scratchpad>/<worker-name>/`, with
+  a worker name unique in the campaign. Subagents of one session share the
+  coordinator's scratchpad, so siblings writing `cdp.py` or `att.py` at its root
+  overwrite each other mid-run and one lane's helper silently drives another
+  lane's browser. The worker writes helpers and temp files only under its
+  Scratch directory, never at the scratchpad root. It does not run a scratch
+  file it did not write this run, and it records Attempts with
+  `bbh scripts/append_attempt.py --json ...` rather than a shared recorder
+  script. A helper that finds its input missing or changed fails loudly; it
+  does not no-op.
 
 ```text
 Role: bunny-hunter · Mode: collaborative · Class: xss
@@ -49,6 +59,7 @@ What we know: bbh agents/map_store.py query --program acme --family web_bounty -
   --url "https://app.example/search" --surface xss --intent dedupe; research: none recorded
 Lead switch: another class → look it up in agents/class-skills.json and load its set before testing it.
 Chains: a primitive that needs another class → `impact-escalation`, `xss-escalation`, and that class's set.
+Scratch: <scratchpad>/hunter-xss-search/ (yours alone; never write at the scratchpad root)
 First checkpoint: list the skills you loaded.
 ```
 

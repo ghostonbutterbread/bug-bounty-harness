@@ -85,6 +85,29 @@ class BunnyAgentSourcesTest(unittest.TestCase):
                         stream.read(), (ROOT / "agents" / name).read_bytes(),
                     )
 
+    def test_every_role_writes_scratch_only_in_its_packet_directory(self):
+        # Sibling subagents share one session scratchpad; generic helper names at
+        # its root were overwritten mid-run and retargeted another lane's browser.
+        for role in ROLES:
+            body = (ROOT / "agents" / f"bunny-{role}.md").read_text(encoding="utf-8")
+            with self.subTest(role=role):
+                self.assertIn("**Scratch:** directory your packet names", body)
+                self.assertIn("`<scratchpad>/<worker-name>/`", body)
+                self.assertIn("never at the session scratchpad root", body)
+                self.assertIn("do not run a scratch file you did not write this run", body)
+
+    def test_worker_packet_names_a_per_worker_scratch_directory(self):
+        from agents.skill_text import norm
+
+        dispatch = norm((ROOT / "skills" / "bunny" / "references" / "dispatch.md").read_text(encoding="utf-8"))
+        packet = dispatch.split("## Worker packet", 1)[1].split("## Team communication", 1)[0]
+        for phrase in ("Scratch: the worker's own directory, <scratchpad>/<worker-name>/",
+                       "never at the scratchpad root", "bbh scripts/appendattempt.py",
+                       "fails loudly", "Scratch: <scratchpad>/hunter-xss-search/"):
+            self.assertIn(phrase, packet)
+        collaborative = norm((ROOT / "skills" / "bunny-collaborative" / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertIn("its own Scratch: directory (<scratchpad>/<worker-name>/", collaborative)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -184,17 +184,26 @@ def _glob_host_is_valid(pattern: str) -> bool:
     return bool(_safe_host("a." * bool(lead) + pattern[len(lead):].replace("*", "a")))
 
 
-def _whole_host_rule(value: str) -> str:
+def _whole_host_rule(value: str, *, exclusion: bool = False) -> str:
     """Schemeless ``host/*`` or ``host/`` names every path on host: the bare host rule.
 
     Left as written it classified as a host glob with an invalid authority, so
     as a grant it matched nothing and as an exclusion it refused every target.
+    An exclusion whose head is an IP literal (``10.0.0.0/*``, ``2001:db8::/*``)
+    may mean a whole range, so it keeps refusing broadly rather than shrinking
+    to one address.
     """
     if "://" in value:
         return value
     for suffix in ("/*", "/"):
         head = value[: -len(suffix)] if value.endswith(suffix) else ""
         if head and "/" not in head and "*" not in head.removeprefix("*."):
+            if exclusion:
+                try:
+                    ipaddress.ip_address(head.strip("[]"))
+                    return value
+                except ValueError:
+                    pass
             return head
     return value
 
@@ -214,7 +223,7 @@ class _ScopeEntry:
     """
 
     def __init__(self, raw: str, source: Optional[str] = None, *, exclusion: bool = False):
-        self.raw = _whole_host_rule(raw.strip())
+        self.raw = _whole_host_rule(raw.strip(), exclusion=exclusion)
         self.source = (source if source is not None else raw).strip()
         # Exclusion globs may be wide; allow globs must stay narrow.
         self.exclusion = exclusion

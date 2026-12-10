@@ -55,5 +55,14 @@ class AndroidHierarchyGuidanceTests(unittest.TestCase):
         self.assertIn("Never run\n`adb kill-server`", self.text)
 
 
+    def test_adb_authentication_lockout_trap_is_named(self):
+        traps = self.text.split("## Known Traps\n", 1)[1].split("\n## ", 1)[0]
+        for phrase in ("Never arm ADB authentication (`ro.adb.secure=1`",
+                       "Hoster's `~/.android/adbkey.pub` is already in the emulator's `/data/misc/adb/adb_keys`",
+                       "recovery needs Ryushe on the Windows side"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, traps)
+
+
 if __name__ == "__main__":
     unittest.main()

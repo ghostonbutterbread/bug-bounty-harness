@@ -124,8 +124,8 @@ helper after an emulator, WSL, host, or network restart.
   required.
 - Use literal `127.0.0.1`, not `localhost`, for WSL forwarding: only IPv4
   loopback reaches the Windows endpoint reliably.
-- Tailscale Serve may work for other peers but is not the Hoster path while its
-  Mullvad routing/firewall policy is active. Use `--tunnel`.
+- Tailscale Serve may work for other peers but is not the Hoster path while its Mullvad routing/firewall policy is active. Use `--tunnel`.
+- Never arm ADB authentication (`ro.adb.secure=1`, including through a Magisk prop or root-hiding module) unless Hoster's `~/.android/adbkey.pub` is already in the emulator's `/data/misc/adb/adb_keys`: only Abommie's key is injected at boot, so Hoster is locked out, and Hoster has no SSH route to Abommie, so recovery needs Ryushe on the Windows side.
 - Do not use `tailscale nc` as the health check. Use `adb` or a plain socket.
 
 ## Verification And Handoff

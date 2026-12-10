@@ -101,6 +101,58 @@ Per cause (papercut ID, commit, change):
 - **PC-20260923-234716-e79b0389**, `3b604f5c`. Documentation slice only (see
   blockers).
 
+Security review follow-ups (review verdict "merge after fixes"; new commits, no
+amend or rebase):
+
+1. `af19d489` (blocking item; lease refusals):
+   - Self-service next steps appear only for unset states: `lifecycle-unknown`
+     (the add-account default) and `browser-lease-unset`.
+   - Inactive, suspended or deleted lifecycles (`lifecycle-not-leasable`) and an
+     explicit lease `false` (`browser-lease-disabled`) are owner decisions. The
+     reply says the account is deliberately not leasable, must not be changed,
+     and needs the owner's decision. Tests cover suspended, deleted, inactive and
+     explicit-false records.
+2. `4cc38780` (singleton cleanup): the second readlink/unlink is guarded, so a
+   replaced lock or a directory entry gives `retained`/`partial` instead of a
+   crash. The refusals that actually block profile recovery live in the
+   provisioner and were not edited: `stale_singleton_lock` and its callers at
+   `browser_provisioner.py:2495/5002`, and the lock check at
+   `browser_manager_row_repair.py:114`. That lane belongs to R1a.
+3. `61fd3326` (lane CA):
+   - `lane_ca_for_proxy` reads state through `mitm_lane.read_state` and needs a
+     live recorded PID and a listening port, so a crashed lane's stale
+     `running` record is ignored.
+   - The 8080 port-convention fallback is now `shared-lane-assumed`, not
+     `listener-lane`.
+   - `resolve_mitm_ca` returns `(path, origin)`; `resolve_mitm_ca_cert` keeps
+     its signature for the provisioner.
+4. `b96b123f` (seed receipt):
+   - `extra_header_requests` counts header-carrying `Fetch.continueRequest`
+     calls that Chrome acknowledged.
+   - A rejected `Fetch.enable` sets `extra_header_error` and turns injection
+     off.
+   - A seed with headers is `partial` (so `verify-auth`) when the count is 0.
+5. `14042085` (flattened cmdline):
+   - The single-field form must be the executable followed by exactly
+     `receipt.command[1:]`, with no extra flags before them. Flag checks use the
+     recorded elements, and the raw-port exclusion also scans the whole title.
+   - A receipt without `command` fails closed.
+   - Three of the new refusal cases (spaced argument, unrecorded command,
+     different command) were accepted by the previous matcher.
+6. `a7e19163` (adapter):
+   - Child-session refusal replies carry `sessionId`.
+   - `PipeBrowser.REPLY_DEADLINE` lets tests drive the real `call()`. One test
+     shows a missed deadline raises `ReplyTimeout` and frees its pending slot,
+     while a pipe write deadline stays plain `TimeoutError`. An end-to-end test
+     covers a slow child command: an error reply with `sessionId`, the session
+     keeps serving, and the late reply is dropped.
+7. `1b350438` (SKILL.md size):
+   - Pointer edits re-applied from base with normal wrapping (no new line over
+     80 characters) and the blank line restored.
+   - SKILL.md is 827 lines and 49,909 bytes, against base's 827 and 49,929.
+   - The detail about a manual acquire answering `managed-by-provisioner` moved
+     to the scripts README.
+
 Non-claims:
 - No real browser, systemd unit, tailscale or target traffic was used.
 - The adapter and handoff behaviors are verified with fakes and stubs only.
@@ -108,8 +160,9 @@ Non-claims:
 ## Evidence and review
 
 Tests and commands, run with `~/projects/bug_bounty_harness-runtime-beta/.venv/bin/python -m pytest`:
-- Final combined run of 23 test files: 488 passed, 14 skipped, 1 failed. The
-  failure is pre-existing (below).
+- Final combined run after the review follow-ups (27 test files): 528 passed,
+  14 skipped, 1 failed. The failure is pre-existing (below). Before the
+  follow-ups, 23 files gave 488 passed.
 - Focused suites for every touched script: `agents/test_chromium_test_launcher.py`,
   `agents/test_cdp_handoff_receipt.py`, `agents/test_browser_control_client_safety.py`
   (new), `agents/test_browser_startup_diagnostics.py`,
@@ -128,7 +181,9 @@ Tests and commands, run with `~/projects/bug_bounty_harness-runtime-beta/.venv/b
   in line count). At base, `agents/test_cdp_handoff_receipt.py::
   test_private_bridge_identity_is_passive` failed on a stale fixture; it is
   repaired in `bddec6e5`.
-- Independent review: none (coordinator integrates).
+- Independent review: a coordinator-run security review returned "merge after
+  fixes". All seven items are addressed in the follow-up commits listed under
+  Implemented contract.
 
 ## Blockers and deferred work
 
@@ -170,3 +225,4 @@ Tests and commands, run with `~/projects/bug_bounty_harness-runtime-beta/.venv/b
 
 - 2026-12-10: created; P1 auth-seed header scoping landed.
 - 2026-12-10: full package handled (16 commits); review-ready.
+- 2026-12-10: security review follow-ups landed (7 commits); review-ready again.

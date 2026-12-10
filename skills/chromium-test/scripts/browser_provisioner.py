@@ -4466,7 +4466,13 @@ def start(args):
     if args.kasmvnc_web_port is not None:
         cmd += ["--kasmvnc-web-port", str(args.kasmvnc_web_port)]
     cmd += ["--control-socket", str(STATE.parent / (bid + ".sock"))]
-    shell = f"umask 077; BROWSER_PROVISIONER_UNIT={unit}.service {' '.join(__import__('shlex').quote(x) for x in cmd)} > {__import__('shlex').quote(str(launch))}; rc=$?; test $rc -eq 0 || exit $rc; exec sleep infinity"
+    # A pipe-fenced launcher returns only when Chrome has exited, so the unit
+    # ends with it and maintain reclaims the row; a detached legacy launcher
+    # returns at once, so sleep keeps its Chrome inside this cgroup.
+    quoted_launch = __import__('shlex').quote(str(launch))
+    shell = (f"umask 077; BROWSER_PROVISIONER_UNIT={unit}.service {' '.join(__import__('shlex').quote(x) for x in cmd)} > {quoted_launch}; "
+             f"rc=$?; test $rc -eq 0 || exit $rc; "
+             f"grep -q '\"control_mode\": \"pipe-fenced\"' {quoted_launch} && exit 0; exec sleep infinity")
     run = [
         "systemd-run",
         "--user",

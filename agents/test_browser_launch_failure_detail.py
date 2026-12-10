@@ -1,5 +1,6 @@
 """Offline launch-failure detail and interpreter regressions; no systemd unit or browser starts."""
 import json
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 from agents.test_browser_provisioner import load, start_args
 
 BID = "00000000-0000-0000-0000-000000000001"
+REAL_RUN = subprocess.run  # tests below patch subprocess.run module-wide
 
 
 def fake_start(monkeypatch, m, tmp_path, *, unit_runs, exit_lines):
@@ -131,3 +133,19 @@ def test_wait_extends_only_while_the_launcher_reports_progress(monkeypatch, tmp_
     with pytest.raises(SystemExit):
         m.start(start_args())
     assert json.loads(capsys.readouterr().out)["reason"] == reason
+
+
+@pytest.mark.parametrize("record,ends", [({"control_mode": "pipe-fenced"}, True), ({"pid": 1}, False)])
+def test_pipe_fenced_unit_ends_with_its_launcher(monkeypatch, tmp_path, capsys, record, ends):
+    m = load(monkeypatch, tmp_path)
+    monkeypatch.setattr(m, "LAUNCH_WAIT_SECONDS", 0)
+    calls, _ = fake_start(monkeypatch, m, tmp_path, unit_runs=lambda: True, exit_lines="")
+    with pytest.raises(SystemExit):
+        m.start(start_args())
+    capsys.readouterr()
+    shell = next(c for c in calls if c[0] == "systemd-run")[-1]
+    launch = tmp_path / "state" / (BID + ".launch.json")
+    tail = shell.split(".launch.json; ", 1)[1]  # what runs after the launcher returned 0
+    launch.write_text(json.dumps(record, indent=2, sort_keys=True))
+    result = REAL_RUN(["timeout", "2", "bash", "-c", "true; " + tail], capture_output=True)
+    assert (result.returncode == 0) is ends and (result.returncode == 124) is (not ends)

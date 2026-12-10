@@ -57,7 +57,7 @@ Use `init` only after choosing the approved run-artifact directory. It writes
 routing state only; durable target truth belongs in MapStore.
 For a coordinated run, resolve the worker storage first and bind the goal run
 with `bbh scripts/goal_router.py init --program <program> --objective '<goal>'
---run-dir <absolute-run-dir> --family web_bounty --lane web`: storage coordinates, never a
+--run-dir <absolute-run-dir> --family web_bounty --lane <web|api>`: storage coordinates, never a
 class (add `--class` for a focused class). The checkpoint refuses another family/lane. Old unbound run
 artifacts remain readable but should not be used for new worker dispatch.
 `init` will not replace an existing run; resume it instead of erasing its

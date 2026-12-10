@@ -248,7 +248,7 @@ transfer requires explicitly browser-owned fixed proxy routing; task-owned
 proxy routes, all headed/native displays (including non-Kasm sessions), and
 legacy unfenced browsers require verified restart instead.
 Do not relabel a task proxy as browser-owned to obtain live reuse. Preserve the
-full generation-path control URL from the private launch record; a bare port is
+full generation-path control URL (`control-url`, from the private launch record); a bare port is
 not a usable replacement. Fencing is an operational boundary, not isolation
 against hostile same-UID processes.
 
@@ -718,7 +718,7 @@ path is not yet known; do not use a different path to bypass a named lease.
    never infer authentication from an existing one. Always perform the site's
    browser-native auth check before target work. See
    [cleanup and resume](scripts/README.md#browser_provisionerpy). On `started` or
-   `already-running`, use the browser's owner-recorded control path and returned
+   `already-running`, get the control URL with `control-url --lease-id <id> --agent-id <agent> --run-id <run>` (owner-only secret; never log it) and use the returned
    `task_proxy` metadata. The provisioner starts the task MITM and passes its
    exact proxy URL and CA to the launcher before Chrome starts.
 2. Use the owner-recorded browser control path to connect browser automation or

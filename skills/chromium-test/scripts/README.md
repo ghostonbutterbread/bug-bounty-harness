@@ -441,7 +441,13 @@ multi-instance pane registry.
     --purpose "owned IDOR comparison"
 
   # Check the exact provisioner lease from the request receipt (not status <program>):
+  # browser_healthy is the CDP liveness check; unit_active alone is not.
   bbh skills/chromium-test/scripts/browser_provisioner.py status --lease-id <lease-id> --agent-id <agent-id>
+
+  # Your own browser's full generation-path CDP URL (owner-only secret: pass it
+  # to the CDP client, never log or share it; a bare port is not a substitute):
+  bbh skills/chromium-test/scripts/browser_provisioner.py control-url --lease-id <lease-id> \
+    --agent-id <agent-id> --run-id <run-id>
 
   # The provisioner registers the browser and renews identified task owners.
   # Declare a bounded manual wait, rather than releasing pending work:

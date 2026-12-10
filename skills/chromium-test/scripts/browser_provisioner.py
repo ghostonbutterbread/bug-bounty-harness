@@ -3,7 +3,8 @@
 
 Runs on the browser node. It leases an exact account profile, checks that
 node's resources, and keeps each Chromium root inside a user-systemd unit.
-It never prints CDP URLs, cookies, credentials, or auth-seed locations.
+It never prints cookies, credentials, or auth-seed locations, and prints a CDP
+URL only through `control-url`, to the browser's recorded owner.
 """
 
 from __future__ import annotations
@@ -4790,6 +4791,30 @@ def status(args):
     )
 
 
+def control_url(args):
+    """The owner's full generation-path CDP URL for its own running browser.
+
+    Owner-gated like status/touch/release (exact agent and run on the manager
+    row, active canonical lease, same unit invocation). The URL is a control
+    secret: callers must keep it out of logs, notes and shared output.
+    """
+    c = db()
+    r = c.execute("select * from browsers where lease_id=?", (args.lease_id,)).fetchone()
+    if (not r or r["agent_id"] != args.agent_id or r["run_id"] != args.run_id
+            or r["state"] != "running"):
+        emit({"status": "not-owner"}, 2)
+    info = record_info(r)
+    if (not canonical_owner(r) or not unit_active(r["unit"])
+            or not info.get("unit_invocation") or unit_identity(r["unit"]) != info["unit_invocation"]):
+        emit({"status": "control-unverified",
+              "detail": "lease, unit or generation no longer matches this browser; request it again"}, 2)
+    if not info.get("cdp_url"):
+        emit({"status": "control-unavailable", "detail": "the launch record has no control URL"}, 2)
+    emit({"status": "ok", "browser_id": r["browser_id"], "lease_id": r["lease_id"],
+          "cdp_url": info["cdp_url"],
+          "handling": "owner-only control secret: pass it to your CDP client; never log, paste or share it"})
+
+
 def reap(args):
     maintain(args)
     with node_lock(STATE):
@@ -5664,6 +5689,10 @@ def main():
     q = sub.add_parser("status")
     q.add_argument("--lease-id", required=True)
     q.add_argument("--agent-id", required=True)
+    cu = sub.add_parser("control-url", help="Print your own running browser's full CDP control URL (owner-only secret)")
+    cu.add_argument("--lease-id", required=True)
+    cu.add_argument("--agent-id", required=True)
+    cu.add_argument("--run-id", required=True)
     team = sub.add_parser('team-status', help='Passively inspect coordinator-owned CDP activity; does not issue worker control')
     team.add_argument('--lease-id', required=True)
     team.add_argument('--agent-id', required=True)
@@ -5800,6 +5829,8 @@ def main():
         touch(args)
     if args.cmd == "status":
         status(args)
+    if args.cmd == "control-url":
+        control_url(args)
     if args.cmd == 'team-status':
         result = team_control_status(args.lease_id, args.agent_id, args.run_id)
         emit(result, 0 if result['status'] == 'ok' else 2)

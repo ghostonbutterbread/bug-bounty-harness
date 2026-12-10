@@ -70,6 +70,13 @@ owning surface; no target traffic, no host configuration change, no package inst
   PC-20261124-225630-1edf8e27): `resolve_uv` tries PATH, then `~/.local/bin/uv` and
   `~/.cargo/bin/uv`, and the error names the probed locations.
 
+### Tests and pytest configuration
+
+- `bbh:tests:root-pytest-config` (PC-20260829-003826-4da4517b, PC-20260827-181216-80feeb1e):
+  root `pytest.ini` with `pythonpath = .` and `testpaths = agents tests skills`; bare
+  `pytest --collect-only` from the root now collects 7230 with no error (base: 1 error on
+  `test_catalog.py`; `pytest tests/` failed on `No module named agents`).
+
 ## Evidence and review
 
 - Tests and commands: see the per-cause sections and the final run list below.

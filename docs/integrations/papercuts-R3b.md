@@ -1,6 +1,6 @@
 # Papercuts R3b integration dossier (scope safety and recon tooling)
 
-- **Status:** feature
+- **Status:** review-ready
 - **Owner:** repair agent R3b (papercut repair pass)
 - **Branch:** `fix/papercuts-R3b`
 - **Worktree:** `~/worktrees/bbh-papercuts-R3b`
@@ -8,8 +8,8 @@
 - **Intended integration target:** `beta`
 - **Last updated:** 2026-12-10
 - **Owning feature branch/ref:** `fix/papercuts-R3b`
-- **Latest immutable recovery checkpoint:** see `git log origin/beta..fix/papercuts-R3b`
-- **Feature implementation commit(s):** listed per cause below
+- **Latest immutable recovery checkpoint:** `1901cbb4` plus this dossier commit
+- **Feature implementation commit(s):** e984a2e1 3da8a4da a5b14a59 d01e5715 f2de0211 2a382ce1 59a68f5a 0fe169de aa4be1f6 d39d3b1a f9f9e1bf b32933ef 39355a5a c87c4765 1901cbb4
 - **Inspiration / canonical references:** `~/Shared/PAPERCUTS.md` entries in package R3b;
   `~/.claude/skills/papercuts/references/repair.md`
 
@@ -186,12 +186,42 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
 
 ## Blockers and deferred work
 
-None yet.
+- **PC-20261002-181217-e2256c5f (blocked):** the five aswatson Intigriti
+  program-policy.md files are still polluted 2026-10-02 copies. Fixing them
+  means a `/pullscope` re-pull, which needs network and writes to
+  `~/Shared/scopes`, both outside this pass. Trigger: after merge, the
+  coordinator or operator re-pulls theperfumeshop, watsons, marionnaud,
+  kruidvat and iciparisxl, checks the asset lists, and retires the
+  `*.POLLUTED-20261002` copies.
+- **PC-20261119-scope-validator-www-wildcard (not_fixed, partial):** the
+  host/* half landed. The www/apex alias needs a per-program operator decision
+  (see cause 15).
+- **Operational follow-ups (not code):** re-pull vimeo (path exclusion),
+  innogames and other polluted policies (html_to_text); merge
+  `~/Shared/web_bounty/anduril/` into `anduril_industries/` (approval).
+- **Doc follow-ups owned by R3c (Bunny):** worker packets should pass
+  `tool-run --lock` and use `bbh agents/rate_limiter.py pace` instead of
+  ad-hoc gap files.
+
+## Touched shared files
+
+- `tests/test_methodology_promotion.py`: one assertion updated to the new
+  tool-run watchdog wording.
+- `tests/test_skill_triage_routes.py`: `copy_recon_outputs` call updated to the
+  new signature.
+- `agents/storage_resolver.py`: new `canonical_program()`; `resolve()` uses it.
+- `agents/scope_validator.py`: schemeless `host/*` normalization.
+
+## Activation
+
+No timers, dependencies or releases. Merging to `beta` activates everything:
+the skills symlink to the runtime checkout. `SharedPacer` writes state under
+`~/.cache/bbh/pacer` (or `$BBH_PACER_DIR`) on first use.
 
 ## Interruption / resume handoff
 
-- **Exact resume point:** next unhandled cause in the R3b package.
-- **Working-tree state at handoff:** clean after each commit.
+- **Exact resume point:** none; every package ID has an outcome.
+- **Working-tree state at handoff:** clean.
 
 ## Decision gates
 
@@ -202,3 +232,5 @@ None yet.
 ## Decision record
 
 - 2026-12-10 — created.
+- 2026-12-10 — all 28 package IDs handled (26 fixed, 1 blocked, 1 not_fixed);
+  a trial merge into the current origin/beta (8747e39b) is clean.

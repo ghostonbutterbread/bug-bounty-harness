@@ -131,6 +131,82 @@ def test_late_reply_is_dropped_not_forwarded_as_an_event():
     asyncio.run(scenario())
 
 
-def test_reply_deadline_is_a_timeout_for_internal_callers():
-    assert issubclass(ReplyTimeout, TimeoutError)
-    assert PipeBrowser.call.__name__ == "call"
+def piped_adapter(monkeypatch, replies):
+    """Adapter whose real call() writes to a fake pipe; `replies` maps method -> result."""
+    monkeypatch.setattr(PipeBrowser, "REPLY_DEADLINE", 0.05)
+    b = adapter()
+    b.meaningful_count = 0
+    written = []
+
+    def write(data):
+        message = json.loads(data[:-1])
+        written.append(message)
+        if message["method"] in replies:
+            # Like Chromium, answer a session command on that session.
+            reply = {"id": message["id"], "result": replies[message["method"]],
+                     **({"sessionId": message["sessionId"]} if "sessionId" in message else {})}
+            b.loop.call_soon_threadsafe(b._received, reply)
+
+    b._write = write
+    return b, written
+
+
+def test_call_converts_a_missed_reply_deadline_to_reply_timeout(monkeypatch):
+    async def scenario():
+        b, written = piped_adapter(monkeypatch, {})
+        try:
+            await b.call("Runtime.evaluate", {"expression": "1"}, "child")
+        except ReplyTimeout:
+            pass
+        else:
+            raise AssertionError("expected ReplyTimeout")
+        assert [m["method"] for m in written] == ["Runtime.evaluate"]
+        assert not b.pending  # the abandoned command no longer holds a slot
+        assert issubclass(ReplyTimeout, TimeoutError)  # internal callers still catch it
+
+        b._write = lambda data: (_ for _ in ()).throw(TimeoutError("Chromium pipe write deadline"))
+        try:
+            await b.call("Runtime.evaluate", {}, "child")
+        except ReplyTimeout:
+            raise AssertionError("a pipe write deadline must stay fail-closed, not a reply timeout")
+        except TimeoutError:
+            pass
+    asyncio.run(scenario())
+
+
+def test_slow_child_command_through_real_call_fails_alone(monkeypatch):
+    async def scenario():
+        sockets = client_socket(monkeypatch)
+        b, written = piped_adapter(monkeypatch, {
+            "Target.attachToBrowserTarget": {"sessionId": "root"},
+            "Target.attachToTarget": {"sessionId": "child"},
+            "Target.detachFromTarget": {},
+            "Page.navigate": {"frameId": "f"},
+        })
+        route = asyncio.create_task(b.route(Request()))
+        while not sockets:
+            await asyncio.sleep(0)
+        ws = sockets[0]
+        ws.queue.put_nowait({"id": 1, "method": "Target.attachToTarget", "params": {"targetId": "t", "flatten": True}})
+        await replies(ws, 1)
+        ws.queue.put_nowait({"id": 2, "method": "Runtime.evaluate", "sessionId": "child", "params": {}})
+        ws.queue.put_nowait({"id": 3, "method": "Browser.close", "sessionId": "child"})
+        sent = await replies(ws, 3)
+        ws.queue.put_nowait({"id": 4, "method": "Page.navigate", "sessionId": "child", "params": {}})
+        sent = await replies(ws, 4)
+        assert not ws.closed
+        # Chromium's late answer to the abandoned evaluate is dropped, not forwarded.
+        late = next(m["id"] for m in written if m["method"] == "Runtime.evaluate")
+        b._received({"id": late, "sessionId": "child", "result": {"result": {"value": 1}}})
+        await asyncio.sleep(0.01)
+        ws.queue.put_nowait(None)
+        await route
+        by_id = {reply["id"]: reply for reply in ws.sent}
+        assert len(ws.sent) == 4
+        assert by_id[2]["error"]["message"] == "CDP reply deadline exceeded in browser adapter"
+        assert by_id[2]["sessionId"] == "child"
+        assert by_id[3]["sessionId"] == "child" and "disconnect" in by_id[3]["error"]["message"]
+        assert by_id[4] == {"id": 4, "sessionId": "child", "result": {"frameId": "f"}}
+        assert "Browser.close" not in [m["method"] for m in written]
+        assert b.inflight == 0
+    asyncio.run(scenario())

@@ -47,6 +47,9 @@ if __name__ != "__main__":
 
 
 class PipeBrowser:
+    # Seconds to wait for Chromium's reply to one command (ReplyTimeout after).
+    REPLY_DEADLINE = 60
+
     def __init__(self, command, diagnostics=None, **kwargs):
         from browser_lifecycle import StartupDiagnostics
         self.diagnostics = diagnostics or StartupDiagnostics("launcher")
@@ -168,7 +171,7 @@ class PipeBrowser:
                     await writing
                     raise
             try:
-                return await asyncio.wait_for(future, 60)
+                return await asyncio.wait_for(future, self.REPLY_DEADLINE)
             except TimeoutError as exc:
                 raise ReplyTimeout("CDP reply deadline") from exc
         finally:
@@ -265,9 +268,12 @@ class PipeBrowser:
                     )
                     return
                 if command["method"] in CLIENT_REFUSED_METHODS:
-                    await ws.send_json({"id": command.get("id"), "error": {
+                    refusal = {"id": command.get("id"), "error": {
                         "code": -32000,
-                        "message": "Leased browser: disconnect instead; the provisioner release ends it"}})
+                        "message": "Leased browser: disconnect instead; the provisioner release ends it"}}
+                    if session != root:
+                        refusal["sessionId"] = session
+                    await ws.send_json(refusal)
                     return
                 if (generation != self.token or epoch != self.epoch or self.rotating
                         or self.frozen or (self.transfer and not self.transfer_activated) or self.quarantined):

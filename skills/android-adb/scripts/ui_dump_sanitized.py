@@ -7,8 +7,9 @@ stores the raw XML: it dumps to a device temp file, reads it into memory, delete
 the device file, and prints only structural fields per node. Input nodes
 (EditText and its subclasses, AutoCompleteTextView, anything flagged password)
 never carry text, content-desc or hint, unconditionally. Other nodes report only
-whether they hold text, unless --labels asks for the short label of clickable,
-non-input nodes (buttons and menu items).
+whether they hold text, unless --labels asks for the short label of button and
+menu-item nodes (class name ending in Button, or containing MenuItem). Custom
+views such as PIN pads or account chips never get a label.
 
     bbh skills/android-adb/scripts/ui_dump_sanitized.py --serial 127.0.0.1:5555
 """
@@ -31,6 +32,11 @@ Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[bytes]"]
 
 def _run(args: Sequence[str]) -> "subprocess.CompletedProcess[bytes]":
     return subprocess.run(list(args), capture_output=True, timeout=60, check=False)
+
+
+def is_labelled_control(attrs: dict[str, str]) -> bool:
+    short = attrs.get("class", "").rsplit(".", 1)[-1]
+    return short.endswith("Button") or "MenuItem" in short
 
 
 def is_input(attrs: dict[str, str]) -> bool:
@@ -59,7 +65,7 @@ def sanitize(xml_bytes: bytes, *, labels: bool = False) -> list[dict[str, object
                 "input": is_input(attrs),
                 "has_text": any(attrs.get(name) for name in VALUE_ATTRS),
             }
-            if labels and entry["clickable"] and not entry["input"]:
+            if labels and not entry["input"] and is_labelled_control(attrs):
                 label = attrs.get("text") or attrs.get("content-desc") or ""
                 entry["label"] = label[:LABEL_MAX]
             nodes.append(entry)
@@ -89,7 +95,7 @@ def dump(serial: str, *, labels: bool = False, runner: Runner = _run) -> dict[st
         "node_count": len(nodes),
         "nodes": nodes,
         "redaction": "input nodes never carry text/content-desc/hint; other values reduced to has_text"
-        + ("; clickable labels truncated" if labels else ""),
+        + ("; button and menu-item labels truncated" if labels else ""),
     }
 
 
@@ -97,7 +103,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = _run) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     parser.add_argument("--serial", required=True, help="verified owned-emulator transport, e.g. 127.0.0.1:5555")
     parser.add_argument("--labels", action="store_true",
-                        help="include the short label of clickable non-input nodes")
+                        help="include the short label of button and menu-item nodes")
     args = parser.parse_args(argv)
     try:
         result = dump(args.serial, labels=args.labels, runner=runner)

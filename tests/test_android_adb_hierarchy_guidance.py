@@ -11,9 +11,9 @@ class AndroidHierarchyGuidanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.text = SKILL.read_text(encoding="utf-8")
-        cls.section = cls.text.split("## UI Hierarchy Output Safety\n", 1)[1].split(
+        cls.section = " ".join(cls.text.split("## UI Hierarchy Output Safety\n", 1)[1].split(
             "\n## ", 1
-        )[0]
+        )[0].split())
 
     def test_output_boundary_precedes_transport_examples(self):
         self.assertLess(
@@ -58,12 +58,22 @@ class AndroidHierarchyGuidanceTests(unittest.TestCase):
 
 
     def test_adb_authentication_lockout_trap_is_named(self):
-        traps = self.text.split("## Known Traps\n", 1)[1].split("\n## ", 1)[0]
-        for phrase in ("Never arm ADB authentication (`ro.adb.secure=1`",
+        traps = " ".join(self.text.split("## Known Traps\n", 1)[1].split("\n## ", 1)[0].split())
+        for phrase in ("references/known-traps.md",
+                       "never arm ADB authentication (`ro.adb.secure=1`",
                        "Hoster's `~/.android/adbkey.pub` is already in the emulator's `/data/misc/adb/adb_keys`",
-                       "recovery needs Ryushe on the Windows side"):
+                       "recovery needs Ryushe"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, traps)
+        reference = " ".join((ROOT / "skills/android-adb/references/known-traps.md").read_text(encoding="utf-8").split())
+        for phrase in ("Never arm ADB authentication", "recovery needs Ryushe on the Windows side",
+                       "Do not run `adb tcpip`", "Use literal `127.0.0.1`, not `localhost`",
+                       "Do not use `tailscale nc` as the health check"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, reference)
+
+    def test_labels_are_limited_to_buttons_and_menu_items(self):
+        self.assertIn("`--labels` adds only button and menu-item labels", self.section)
 
 
 if __name__ == "__main__":

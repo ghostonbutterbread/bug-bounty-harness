@@ -19,9 +19,13 @@ XML = b"""<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
     <node index="2" text="otp-secret-3" class="android.widget.TextView" package="com.example" bounds="[0,300][1080,400]" clickable="false" password="true" />
     <node index="3" text="displayed-email@example.test" class="android.widget.TextView" package="com.example" bounds="[0,400][1080,500]" clickable="false" password="false" />
     <node index="4" text="Sign in" class="android.widget.Button" resource-id="com.example:id/login" package="com.example" bounds="[0,500][1080,600]" clickable="true" password="false" />
+    <node index="5" text="" content-desc="owner-email@example.test" class="com.example.ui.AccountChipView" resource-id="com.example:id/chip" package="com.example" bounds="[0,600][1080,700]" clickable="true" password="false" />
+    <node index="6" text="4821" class="com.example.ui.PinView" resource-id="com.example:id/pin" package="com.example" bounds="[0,700][1080,800]" clickable="true" password="false" />
+    <node index="7" text="" content-desc="Navigate up" class="android.widget.ImageButton" package="com.example" bounds="[0,800][100,900]" clickable="true" password="false" />
   </node>
 </hierarchy>"""
-SECRETS = (b"masked-secret-value", b"secret-desc", b"typed-secret-2", b"otp-secret-3", b"displayed-email")
+SECRETS = (b"masked-secret-value", b"secret-desc", b"typed-secret-2", b"otp-secret-3", b"displayed-email",
+           b"owner-email", b"4821")
 
 
 def _module():
@@ -55,8 +59,12 @@ def test_input_values_never_appear_even_with_labels(capsys):
         password_field = next(n for n in nodes if n["resource_id"] == "com.example:id/password")
         assert password_field["input"] is True and password_field["has_text"] is True
         assert "label" not in password_field
-    button = next(n for n in json.loads(out)["nodes"] if n["resource_id"] == "com.example:id/login")
+    nodes = json.loads(out)["nodes"]
+    button = next(n for n in nodes if n["resource_id"] == "com.example:id/login")
     assert button["label"] == "Sign in"
+    assert next(n for n in nodes if n["class"] == "android.widget.ImageButton")["label"] == "Navigate up"
+    for custom in ("com.example:id/chip", "com.example:id/pin"):
+        assert "label" not in next(n for n in nodes if n["resource_id"] == custom)
 
 
 def test_device_file_is_removed_even_when_parsing_fails(capsys):

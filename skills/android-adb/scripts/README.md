@@ -6,7 +6,8 @@
   schema for login and UI automation, without ever emitting or storing the raw
   `uiautomator` XML.
 - **Inputs:** `--serial` (the verified owned-emulator transport); optional
-  `--labels` to include short labels of clickable non-input nodes.
+  `--labels` to include short labels of button and menu-item nodes only (class
+  name ending in `Button` or containing `MenuItem`).
 - **Outputs:** JSON on stdout: per node depth, class, resource ID, package,
   bounds, state booleans, `input` and `has_text`. Input nodes (EditText and
   subclasses, AutoCompleteTextView, anything password-flagged) never carry text,
@@ -21,4 +22,4 @@
 - **Coverage:** Input detection is by class name and the password flag. A
   custom input widget whose class names neither EditText nor
   AutoCompleteTextView and that is not password-flagged keeps only `has_text`,
-  never its value, unless `--labels` is set and it is clickable.
+  never its value. `--labels` never applies to custom views such as PIN pads.

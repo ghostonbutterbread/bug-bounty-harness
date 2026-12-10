@@ -15,7 +15,8 @@ access to a physical device or alter program scope, rate, or test policy.
 ## When To Use
 
 - Installing or pulling an APK; driving an app; screenshots; logcat; emulator
-  storage inspection; or dynamic mobile validation. To obtain the target APK (APK mirrors are bot-gated to curl) and check a mirror copy's signer, follow `references/apk-acquisition.md`.
+  storage inspection; or dynamic mobile validation. To obtain the target APK
+  (mirrors are bot-gated to curl), follow `references/apk-acquisition.md`.
 - A BBH mobile/APK workflow needs a live device after static mapping or AppMap.
 - `adb devices` is empty on Hoster and the agent needs to restore the existing
   emulator tunnel before declaring the device unavailable.
@@ -63,7 +64,11 @@ output boundary: do not emit or persist raw hierarchy XML or copied values,
 including in tool results, stdout, errors, logs, or artifacts. Use a hierarchy
 producer only if verified pre-output sanitization enforces a fixed safe schema
 before any such output or persistence; otherwise fail closed and do not run it.
-`bbh skills/android-adb/scripts/ui_dump_sanitized.py --serial <selected-serial>` is that producer: it never emits raw XML, deletes its device temp file, and drops text, content-desc and hint on every input node unconditionally (`--labels` adds only clickable non-input labels). Never run raw `uiautomator dump` to stdout or a file.
+That producer is
+`bbh skills/android-adb/scripts/ui_dump_sanitized.py --serial <selected-serial>`:
+it never emits raw XML, deletes its device temp file, and drops text,
+content-desc and hint on every input node unconditionally. `--labels` adds only
+button and menu-item labels. Never run raw `uiautomator dump` to stdout or a file.
 
 As an alternative, inspect the emulator screen manually and share only a
 non-sensitive summary without copying displayed values. Screenshots can also
@@ -115,29 +120,24 @@ helper after an emulator, WSL, host, or network restart.
 
 ## Known Traps
 
-- Do not run `adb tcpip` against this emulator. Its ADB endpoint is already
-  published at the emulator console port plus one (`emulator-5554` → port 5555).
-- `emulator-5554` and `127.0.0.1:5555` can be two transports to one device;
-  select one rather than treating them as separate emulators.
-- Do not bind port 5555 in WSL. Mirrored networking shares the Windows port
-  space and the emulator owns it. Use a different relay port if a relay is ever
-  required.
-- Use literal `127.0.0.1`, not `localhost`, for WSL forwarding: only IPv4
-  loopback reaches the Windows endpoint reliably.
-- Tailscale Serve may work for other peers but is not the Hoster path while its Mullvad routing/firewall policy is active. Use `--tunnel`.
-- Never arm ADB authentication (`ro.adb.secure=1`, including through a Magisk prop or root-hiding module) unless Hoster's `~/.android/adbkey.pub` is already in the emulator's `/data/misc/adb/adb_keys`: only Abommie's key is injected at boot, so Hoster is locked out, and Hoster has no SSH route to Abommie, so recovery needs Ryushe on the Windows side.
-- Do not use `tailscale nc` as the health check. Use `adb` or a plain socket.
+Read `references/known-traps.md` before changing the emulator's ADB settings or
+the transport (`adb tcpip`, port 5555, `localhost`, Tailscale). The one Hoster
+cannot undo: never arm ADB authentication (`ro.adb.secure=1`, including through
+Magisk or root-hiding modules) unless Hoster's `~/.android/adbkey.pub` is
+already in the emulator's `/data/misc/adb/adb_keys`; recovery needs Ryushe.
 
 ## Verification And Handoff
 
-1. Record only safe metadata: selected transport, model, host, and whether the tunnel helper reported verification.
-   Do not place APK data, credentials, or target-app secrets in chat or shared notes.
+1. Record only safe metadata: selected transport, model, host, and whether the
+   tunnel helper reported verification. Do not place APK data, credentials, or
+   target-app secrets in chat or shared notes.
 2. Run one non-mutating command before the mobile task, such as:
 
 ```bash
 adb -s <selected-serial> shell getprop ro.product.model
 ```
 
-3. State the selected transport and whether access is local or tunnelled before invoking the next APK/mobile specialist workflow.
+3. State the selected transport and whether access is local or tunnelled before
+   invoking the next APK/mobile specialist workflow.
 
 Scripts: `scripts/README.md` indexes `ui_dump_sanitized.py`.

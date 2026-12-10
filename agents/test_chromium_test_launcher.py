@@ -376,28 +376,97 @@ def test_explicit_no_proxy_overrides_ambient_route(monkeypatch):
     assert not any(flag.startswith("--proxy-server=") for flag in command)
 
 
-def test_matching_ca_removal_skips_replaced_nickname(monkeypatch, tmp_path):
+def load_mitm_profile_module():
     root = Path(__file__).resolve().parents[1] / "skills/chromium-test/scripts/mitm_chromium_profile.py"
     spec = importlib.util.spec_from_file_location("mitm_profile_cleanup", root)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    profile = tmp_path / "profile"
-    profile.mkdir()
-    ca = tmp_path / "ca.pem"
-    ca.write_text(ssl.DER_cert_to_PEM_cert(b"task-a"))
+    return module
+
+
+def fake_nss_nickname(monkeypatch, module, certificates):
+    """One nickname holding `certificates` (DER), with certutil -L/-D/-A semantics."""
+    def run(args):
+        if "-L" in args:
+            if not certificates:
+                return argparse.Namespace(returncode=255, stdout="", stderr="Could not find cert: mitmproxy")
+            text = "".join(ssl.DER_cert_to_PEM_cert(der) for der in certificates) if "-a" in args else "mitmproxy"
+            return argparse.Namespace(returncode=0, stdout=text, stderr="")
+        if "-D" in args:
+            certificates.pop()
+        if "-A" in args:
+            certificates.append(ssl.PEM_cert_to_DER_cert(Path(args[args.index("-i") + 1]).read_text()))
+        return argparse.Namespace(returncode=0, stdout="", stderr="")
     monkeypatch.setattr(module, "certutil_path", lambda: "/bin/certutil")
     monkeypatch.setattr(module, "has_nss_db", lambda _: True)
-    monkeypatch.setattr(module, "run_certutil", lambda *_: argparse.Namespace(
-        returncode=0, stdout=ssl.DER_cert_to_PEM_cert(b"task-b"), stderr=""))
-    deleted = []
-    monkeypatch.setattr(module, "delete_certificate", lambda *_: deleted.append(True))
-    module.remove_matching_ca(profile, ca)
-    assert not deleted
-    monkeypatch.setattr(module, "run_certutil", lambda *_: argparse.Namespace(
-        returncode=0, stdout=ca.read_text(), stderr=""))
-    module.remove_matching_ca(profile, ca)
-    assert deleted == [True]
+    monkeypatch.setattr(module, "run_certutil", run)
+
+
+def test_matching_ca_removal_skips_replaced_nickname(monkeypatch, tmp_path):
+    module = load_mitm_profile_module()
+    ca = tmp_path / "ca.pem"
+    ca.write_text(ssl.DER_cert_to_PEM_cert(b"task-a"))
+    store = [b"task-b"]
+    fake_nss_nickname(monkeypatch, module, store)
+    module.remove_matching_ca(tmp_path, ca)
+    assert store == [b"task-b"]
+    store[:] = [b"task-a"]
+    module.remove_matching_ca(tmp_path, ca)
+    assert store == []
+
+
+@pytest.mark.parametrize("order", [["task-a", "task-b"], ["task-b", "task-a"]])
+def test_matching_ca_removal_handles_several_certs_under_one_nickname(monkeypatch, tmp_path, order):
+    module = load_mitm_profile_module()
+    ca = tmp_path / "ca.pem"
+    ca.write_text(ssl.DER_cert_to_PEM_cert(b"task-a"))
+    store = [name.encode() for name in order]
+    fake_nss_nickname(monkeypatch, module, store)
+
+    module.remove_matching_ca(tmp_path, ca)
+
+    # Only this task's CA goes; the other task's trust stays under the nickname.
+    assert store == [b"task-b"]
+
+
+def test_matching_ca_removal_with_real_certutil_duplicate_nickname(tmp_path):
+    import shutil as _shutil
+    if not _shutil.which("certutil"):
+        pytest.skip("certutil unavailable")
+    pytest.importorskip("cryptography")
+    import datetime
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    def ca_pem():
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "mitmproxy")])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+                .serial_number(x509.random_serial_number()).not_valid_before(now)
+                .not_valid_after(now + datetime.timedelta(days=1))
+                .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+                .sign(key, hashes.SHA256()))
+        return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+    module = load_mitm_profile_module()
+    profile = tmp_path / "profile"
+    mine, other = tmp_path / "mine.pem", tmp_path / "other.pem"
+    mine.write_text(ca_pem())
+    other.write_text(ca_pem())
+    certutil = _shutil.which("certutil")
+    module.ensure_nss_db(profile, certutil)
+    module.import_certificate(profile, other, certutil, "mitmproxy")
+    module.import_certificate(profile, mine, certutil, "mitmproxy")
+    assert len(module.nickname_certificates(profile, certutil, "mitmproxy")) == 2
+
+    module.remove_matching_ca(profile, mine)
+
+    remaining = module.nickname_certificates(profile, certutil, "mitmproxy")
+    assert remaining == [ssl.PEM_cert_to_DER_cert(other.read_text())]
 
 
 def test_build_command_allows_custom_remote_allow_origins(monkeypatch):

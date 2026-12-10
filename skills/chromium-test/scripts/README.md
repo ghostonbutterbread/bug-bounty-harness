@@ -986,7 +986,11 @@ or discard rows automatically.
 - **Inputs:** Profile directory, CA certificate path, and certificate label.
 - **Outputs:** JSON certificate-import status.
 - **Mutates:** Only the selected Chromium profile's NSS certificate database.
-- **Verification:** `.venv/bin/python -m py_compile skills/chromium-test/scripts/mitm_chromium_profile.py`
+  NSS keeps same-subject CAs under one nickname. Preparing a profile removes
+  every certificate under the nickname before importing the task CA. Task
+  cleanup removes only this task's CA and re-imports any other CA stored under
+  that nickname.
+- **Verification:** `agents/test_chromium_test_launcher.py -k ca_removal` (includes a real `certutil` duplicate-nickname case).
 - **Owner/scope:** Chromium Test skill.
 - **Last verified:** 2026-09-10.
 

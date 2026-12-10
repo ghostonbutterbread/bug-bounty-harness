@@ -15,12 +15,12 @@ This is Ghost-only account provisioning. Do not hand this skill to Codex/Claude 
 2. Check for a site-specific auth flow note under `references/site-flows/` before opening the browser.
 3. Use the general/researcher email path Ryushe provides or has approved.
 4. Do not invent forwarded aliases. Current generic aliases are `ryushe+ai`, `ryushe+ai1`, `ryushe+ai2`, and `ryushe+ai3` at approved Bugcrowd/HackerOne domains unless Ryushe gives another alias.
-5. Use the approved Stealth browser for target signup flows when available. An account that does not exist yet has no leasable named profile (only lifecycle `active` leases), so register it in a task-owned browser (`browser_provisioner.py request --task-owned`, see `/chromium-test`); never mark the record `active` early.
+5. Use the approved Stealth browser for target signup flows when available.
 6. CAPTCHA and Cloudflare prompt solving are allowed for approved setup/testing. Do not use solving for bulk account creation, spam, scraping, rate-limit evasion, denial of service, or disruptive traffic.
 7. Ghost/parent may use `/gmail` to read Ghost's mailbox for verification, login, registration, and reset mail. Do not require child agents to use `/gmail`; Ryushe manages forwarding rules.
 8. Wait 30-60 seconds for expected mail, refresh/search narrowly, then ask Ryushe if the code still is not available.
 9. Store credentials in Bitwarden. Record only account aliases and Bitwarden item references in local notes.
-10. Load `/account-management` and record the non-secret account identity: alias, approved email/username, user ID if known, Bitwarden item reference, PwnFox color if mapped, role/tenant, and destructible status. Once the account exists, add `--lifecycle active --browser-lease-enabled yes` before requesting its named browser profile.
+10. Load `/account-management` and record the non-secret account identity: alias, approved email/username, user ID if known, Bitwarden item reference, PwnFox color if mapped, role/tenant, and destructible status.
 
 ## Forwarded Login Codes
 

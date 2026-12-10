@@ -3707,7 +3707,7 @@ def start(args):
     )
     alias = (account or {}).get("alias", args.account)
     if account is not None and not getattr(args, "task_owned", False) and not profiles.account_lease_eligible(account):
-        emit({"status": "account-unavailable", "next": profiles.account_ineligible_next(account)}, 2)
+        emit({"status": "account-unavailable"}, 2)
     auth_domain = profiles.auth_domain_for(args, account)
     if fixture_pool_reserved(args.program, auth_domain, alias):
         emit({'status': 'locked', 'reason': 'stopped-profile-reserved'}, 2)

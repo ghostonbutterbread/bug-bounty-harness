@@ -597,7 +597,7 @@ def account_summary(account: dict[str, Any], inventory: dict[str, Any]) -> dict[
         "tenant_id": account.get("tenant_id"),
         "organization_access": account.get("organization_access", []),
         "destructible": account.get("destructible", "unknown"),
-        "lifecycle": account.get("lifecycle"),
+        "lifecycle": account.get("lifecycle", "active"),
         "browser_lease_enabled": account.get("browser_lease_enabled") is True,
         "capabilities": [str(value) for value in capabilities],
         "auth_seed_configured": bool(account.get("auth_seed_ref") or account.get("credential_ref")),
@@ -667,20 +667,6 @@ def account_lease_eligible(account: dict[str, Any]) -> bool:
     # `live` is accepted for legacy inventories; writers must continue to use
     # canonical `active`.
     return account.get("browser_lease_enabled") is True and lifecycle in {"active", "live"}
-
-
-def account_ineligible_next(account: dict[str, Any]) -> str | None:
-    """Name the inventory field that makes an account unleasable, if any."""
-    lifecycle = account.get("lifecycle")
-    if str(lifecycle or "unknown").lower() not in {"active", "live"}:
-        return (
-            f"inventory lifecycle is {lifecycle or 'unset'!r}, not active: once the account exists on the "
-            "target, record it with account_inventory.py add-account --lifecycle active; to register a "
-            "not-yet-existing account, use browser_provisioner.py request --task-owned instead"
-        )
-    if account.get("browser_lease_enabled") is not True:
-        return "inventory browser_lease_enabled is not yes: set it with account_inventory.py add-account --browser-lease-enabled yes if this account may be leased"
-    return None
 
 
 def anonymous_profile_aliases(conn: sqlite3.Connection, program: str) -> list[str]:
@@ -886,8 +872,7 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
                     "last_release": safe_lease(last_release),
                     "browser_probe": None,
                     "available_alternatives": alternatives(conn, args.program, inventory, timestamp, requested_domain),
-                    "next": account_ineligible_next(account)
-                    or "a current explicit health clearance is required before this profile may be leased",
+                    "next": "a current explicit health clearance is required before this profile may be leased",
                 }
             browser_probe = None
             if lease is not None:
@@ -1076,8 +1061,7 @@ def cmd_acquire(args: argparse.Namespace) -> dict[str, Any]:
                 "program": slug(args.program),
                 "account": account_summary(account, inventory),
                 "available_alternatives": alternatives(conn, args.program, inventory, timestamp, auth_domain),
-                "next": account_ineligible_next(account)
-                or "choose an explicitly eligible account; do not override inventory availability",
+                "next": "choose an explicitly eligible account; do not override inventory availability",
             }
     alias = str(account["alias"])
     with connect(state_db(args)) as conn:

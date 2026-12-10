@@ -9,6 +9,7 @@ import ctypes
 import errno
 import os
 from pathlib import Path
+import re
 import shutil
 import site
 import socket
@@ -29,22 +30,68 @@ for name in ('home', 'tmp', 'config', 'data', 'state', 'cache', 'runtime'):
 # add the user's site-packages directory or its executable .pth files to tests.
 candidates = [Path(site.getusersitepackages()), *(Path(p) for p in site.getsitepackages())]
 source_site = next((p for p in candidates if (p / 'pytest').is_dir()
-                    and (p / '_pytest').is_dir() and (p / 'py.py').is_file()), None)
+                    and (p / '_pytest').is_dir()), None)
 if source_site is None:
     raise SystemExit('pytest fixture dependencies are not installed')
 deps = root / 'pytest-deps'
 deps.mkdir()
-for name in ('pytest', '_pytest', 'pluggy', 'iniconfig', 'packaging'):
-    source = source_site / name
-    if not source.is_dir():
-        raise SystemExit(f'missing fixture dependency: {source}')
-    shutil.copytree(source, deps / name, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
-shutil.copy2(source_site / 'py.py', deps / 'py.py')
-for name in ('pytest', 'pluggy', 'iniconfig', 'packaging'):
-    metadata = list(source_site.glob(name + '-*.dist-info'))
-    if len(metadata) != 1:
+
+
+def dist_info(name):
+    """Return the single installed dist-info for a distribution name, or None."""
+    wanted = re.sub(r'[-_.]+', '_', name).lower()
+    found = [p for p in source_site.glob('*.dist-info')
+             if re.sub(r'[-_.]+', '_', p.name[:-len('.dist-info')].rsplit('-', 1)[0]).lower() == wanted]
+    if len(found) > 1:
         raise SystemExit(f'expected one {name} dist-info in {source_site}')
-    shutil.copytree(metadata[0], deps / metadata[0].name)
+    return found[0] if found else None
+
+
+def runtime_requirements(info):
+    """Yield (name, conditional) for each non-extra Requires-Dist of a distribution."""
+    for line in (info / 'METADATA').read_text(encoding='utf-8').splitlines():
+        if not line.startswith('Requires-Dist:'):
+            continue
+        spec, _, marker = line.partition(':')[2].partition(';')
+        if 'extra' in marker:
+            continue
+        yield re.match(r'\s*([A-Za-z0-9][A-Za-z0-9._-]*)', spec).group(1), bool(marker.strip())
+
+
+def top_level(info):
+    """Return the top-level files and packages a distribution installed (from RECORD)."""
+    names = set()
+    for line in (info / 'RECORD').read_text(encoding='utf-8').splitlines():
+        first = line.split(',', 1)[0].split('/', 1)[0]
+        if first and first not in {'..', '__pycache__'} and not first.endswith(('.dist-info', '.pth')):
+            names.add(first)
+    return names
+
+
+# Copy pytest and its runtime dependencies as its installed metadata declares
+# them, so a pytest upgrade that adds one (9.1 added pygments) cannot fail
+# inside the fence. An unconditional dependency must be installed; one behind
+# a marker (colorama on Windows, tomli before 3.11) is copied only if present.
+pending, copied = [('pytest', False)], set()
+while pending:
+    name, conditional = pending.pop()
+    key = re.sub(r'[-_.]+', '_', name).lower()
+    if key in copied:
+        continue
+    info = dist_info(name)
+    if info is None:
+        if conditional:
+            continue
+        raise SystemExit(f'missing fixture dependency: {name} (required by the installed pytest)')
+    copied.add(key)
+    for item in top_level(info):
+        source = source_site / item
+        if source.is_dir():
+            shutil.copytree(source, deps / item, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        elif source.is_file():
+            shutil.copy2(source, deps / item)
+    shutil.copytree(info, deps / info.name)
+    pending.extend(runtime_requirements(info))
 old_script = root / 'old_mitm_lane.py'
 # Sanitized historical CLI, checked in so a shallow clone needs no old object.
 shutil.copyfile(Path(__file__).with_name('prior_mitm_lane.py.fixture'), old_script)

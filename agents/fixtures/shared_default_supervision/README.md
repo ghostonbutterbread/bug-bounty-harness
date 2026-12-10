@@ -7,8 +7,9 @@ PYTHONNOUSERSITE=1 /usr/bin/python3 agents/fixtures/shared_default_supervision/l
 ```
 
 Requires Linux Landlock ABI 4+, libseccomp, pidfds, pytest and its dependencies,
-and private `TMPDIR`. The launcher copies the named test dependencies into
-private scratch without loading site `.pth` files. It isolates HOME and XDG state,
+and private `TMPDIR`. The launcher copies pytest and the runtime dependencies
+its installed metadata declares into private scratch without loading site
+`.pth` files. It isolates HOME and XDG state,
 denies execution of real systemd binaries (including `/bin` aliases), denies all
 TCP via Landlock and all socket/socketpair/connect syscalls via seccomp. Only the
 fixture scratch directory and `/dev/null` are writable. The

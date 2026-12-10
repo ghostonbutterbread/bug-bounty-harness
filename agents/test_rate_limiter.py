@@ -128,3 +128,12 @@ def test_host_burst_stays_narrower_than_the_global_burst() -> None:
     """An opening burst of the full global size can trip a per-second limit."""
     limiter = RateLimiter(requests_per_second=15, burst=30)
     assert limiter._host_bucket("target.example")._capacity == 15
+
+
+def test_wayback_preset_is_one_request_per_five_seconds():
+    from agents.rate_limiter import create_api_limiter
+
+    for name in ("wayback", "web.archive.org"):
+        limiter = create_api_limiter(name)
+        assert limiter.current_rate() <= 0.2
+        assert limiter._burst == 1

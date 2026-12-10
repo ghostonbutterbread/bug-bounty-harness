@@ -439,8 +439,10 @@ _API_LIMITS: dict[str, dict] = {
     "api.tavily.com":      {"rps": 2.0,   "burst": 5},
     "perplexity":          {"rps": 1.0,   "burst": 3},   # varies by plan
     "api.perplexity.ai":   {"rps": 1.0,   "burst": 3},
-    "wayback":             {"rps": 5.0,   "burst": 10},
-    "web.archive.org":     {"rps": 5.0,   "burst": 10},
+    # Wayback/CDX 429s at modest parallelism and the lockout lasts 15+ minutes:
+    # one request at a time, about one every 5 s.
+    "wayback":             {"rps": 0.2,   "burst": 1},
+    "web.archive.org":     {"rps": 0.2,   "burst": 1},
     "rdap":                {"rps": 10.0,  "burst": 20},
     "rdap.org":            {"rps": 10.0,  "burst": 20},
     "hackertarget":        {"rps": 1.0,   "burst": 3},
@@ -462,7 +464,7 @@ def create_api_limiter(api_name: str) -> RateLimiter:
         censys          → 2 req/s
         virustotal      → 0.25 req/s (free tier)
         securitytrails  → 2 req/s
-        wayback         → 5 req/s
+        wayback         → 0.2 req/s (one request per 5 s, burst 1)
 
     Falls back to a conservative 2 req/s for unknown APIs.
 

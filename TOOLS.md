@@ -114,7 +114,7 @@ Token bucket rate limiter for all HTTP requests and API calls.
 | shodan | 1 req/s |
 | censys | 2 req/s |
 | virustotal | 0.25 req/s (free tier) |
-| wayback / web.archive.org | 5 req/s |
+| wayback / web.archive.org | 0.2 req/s: one request at a time, about one per 5 s; back off on 429 (lockouts last 15+ min) |
 
 **Features:** token bucket, burst capacity, per-host buckets, jitter, exponential backoff on 429, Cloudflare detection, thread-safe, async-compatible.
 

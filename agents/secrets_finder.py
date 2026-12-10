@@ -49,9 +49,10 @@ except ImportError as exc:
 else:
     _scope_import_error = None
 try:
-    from rate_limiter import RateLimiter
+    from rate_limiter import RateLimiter, create_api_limiter
 except ImportError:
     RateLimiter = None
+    create_api_limiter = None
 
 try:
     from harness_core import CampaignState
@@ -231,8 +232,8 @@ class SecretsFinder:
         else:
             self.scope = None
 
-        # Setup rate limiter
-        self.limiter = RateLimiter(requests_per_second=5) if RateLimiter else None
+        # The only paced traffic is Wayback/CDX, so use its provider budget.
+        self.limiter = create_api_limiter("web.archive.org") if RateLimiter and create_api_limiter else None
 
     def _require_scope_validator(self) -> None:
         if ScopeValidator is None:

@@ -86,6 +86,11 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
    Intigriti rules text is still extracted from the whole page, not from a
    policy container. That is no longer polluted by CSS/JS, and the size
    warning catches the remaining chrome.
+8. Wayback budget (PC-20260914-184357-ec09ca34): the `wayback` and
+   `web.archive.org` presets in `agents/rate_limiter.py` drop from 5 rps/burst 10
+   to 0.2 rps/burst 1. TOOLS.md and recon SKILL.md (edited in place) now say one
+   request at a time, about one per 5 s, with 429 lockouts lasting 15+ minutes.
+   secrets_finder's Wayback path now uses that preset instead of a 5 rps limiter.
 
 ## Evidence and review
 

@@ -28,6 +28,11 @@ This preflight applies to **every** active profile, including `snap`, `full`,
 saved grant or exclusion restricts a path, scheme, or port, including mixed
 wildcard scope. Such coverage is deferred to a separately verified
 request-contained method; a scoped seed or output filter cannot enforce it.
+`/pullscope` saves a path-scoped exclusion as a URL rule (for example
+`http://www.magisto.com/blog`) rather than a whole-host deny, so a program whose
+re-pulled scope carries one is refused entirely. On 2026-12-10 that applies to
+vimeo, epicgames and zooplus. This is intended fail-closed behavior, not a
+wrapper bug: cover those programs with a request-contained method.
 `--allow-unscoped` does not override saved restrictions. This wrapper has no
 mechanism to accept a request-containment attestation.
 If there are no grants but any loaded exclusions, the wrapper refuses an

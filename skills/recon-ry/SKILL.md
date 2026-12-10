@@ -197,7 +197,7 @@ extra stages are justified and approved. Use the approved profile and target
 set as the durable broad collector: a wildcard baseline may use one broad run, while
 approved exact-host-only scope requires one distinct project per eligible host,
 started sequentially after the previous detached run completes. A grant
-limited to one origin or path does not authorize that active profile. Recon-Ry
+limited to one origin or path does not authorize that active profile, and any saved path exclusion makes the wrapper refuse the whole run (vimeo, epicgames and zooplus after a `/pullscope` re-pull; fail-closed by design). Recon-Ry
 already owns GAU/Wayback/archive URL collection and its own aggregate promotion
 path; do not start overlapping GAU, Wayback, or archive-URL jobs against the same
 scope merely because those tools are available.

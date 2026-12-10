@@ -89,3 +89,14 @@ reads exactly like "nothing is there".
   `dig @127.0.0.53 <host> A +time=5 +tries=2`) before you exclude any host.
 - Never drop a host that already loaded in a browser or appears in proxy
   history because pre-resolution missed it.
+
+## Recon-Ry and path-scoped exclusions
+
+- `/pullscope` keeps a path-scoped exclusion as a URL rule (for example
+  `http://www.magisto.com/blog`), so ScopeValidator denies only that path.
+  Recon-Ry's host filters cannot enforce a path, so `agents/recon_ry.py`
+  refuses the **whole** run for any program whose saved scope has one. On
+  2026-12-10 that is vimeo, epicgames and zooplus once their scope is re-pulled.
+  The refusal is intended, fail-closed behavior. Cover those programs with
+  request-contained tools (`tool-run` with per-request scope checks, the
+  browser lane) instead of forcing Recon-Ry.

@@ -8,8 +8,8 @@
 - **Intended integration target:** `beta`
 - **Last updated:** 2026-12-10
 - **Owning feature branch/ref:** `fix/papercuts-R3b`
-- **Latest immutable recovery checkpoint:** `1901cbb4` plus this dossier commit
-- **Feature implementation commit(s):** e984a2e1 3da8a4da a5b14a59 d01e5715 f2de0211 2a382ce1 59a68f5a 0fe169de aa4be1f6 d39d3b1a f9f9e1bf b32933ef 39355a5a c87c4765 1901cbb4
+- **Latest immutable recovery checkpoint:** the review-fix dossier commit (see Decision record)
+- **Feature implementation commit(s):** e984a2e1 3da8a4da a5b14a59 d01e5715 f2de0211 2a382ce1 59a68f5a 0fe169de aa4be1f6 d39d3b1a f9f9e1bf b32933ef 39355a5a c87c4765 1901cbb4; review fixes d985303b fede0de7 839f78b2 fdeeb76f 90e76553 plus the docs commit
 - **Inspiration / canonical references:** `~/Shared/PAPERCUTS.md` entries in package R3b;
   `~/.claude/skills/papercuts/references/repair.md`
 
@@ -149,6 +149,46 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
     it through the existing operator-reviewed `scope-review.json` mapping (or
     an explicit `www.` row) rather than with a validator rule.
 
+### Review fixes ("merge after fixes")
+
+R1. tool-run orphaned scanner (blocking, `d985303b`): `run_command` stops the
+    child, and its whole session when it has one, on any BaseException before
+    re-raising, and blocks repeat interrupts during cleanup. `main` turns
+    SIGTERM/SIGHUP into SystemExit. The child inherits the `--lock` fd, so the
+    lock is held until tool-run **and** the scanner are gone, even if tool-run
+    is SIGKILLed. Tests send SIGTERM/SIGINT/SIGHUP to tool-run's group, and
+    SIGTERM to tool-run alone with and without the watchdog and lock, then
+    assert no child survives and the lock is free. A SIGKILL test asserts the
+    lock stays held while the orphan runs. Non-claim: after SIGKILL of
+    tool-run, the scanner itself keeps running, because SIGKILL is
+    uncatchable; it still holds the lock.
+R2. asset_intelligence labels (blocking, `fede0de7`): exclusions are now also
+    matched with `_ScopeEntry(rule, exclusion=True)`, the validator's matcher.
+    `https://www.example.test/blog/x`, `http://www.example.test/blog?x=1`,
+    `http://www.example.test/blogpost` and the bare host are labelled
+    out-of-scope again. A grep found no other consumer that hand-matches
+    `out-of-scope.txt`; `scope_inventory` only labels enforcement.
+R3. secrets_finder CLI (`839f78b2`): `SavedScopeRefused` (a ValueError),
+    `OutOfScopeError` and `ScopeFileReadError`, including at construction,
+    now print `refused: ...` and exit 2.
+R4. secrets_finder `run_trufflehog(scan_type="git")` (`839f78b2`): a non-local
+    repository URL must pass the saved scope.
+R5. `--lock` area normalization and stale holder (`d985303b`): case, scheme,
+    port and path reduce to one host lock. The record carries `child_pid`, is
+    cleared on release, and a dead recorded holder is reported as unknown.
+R6. `_whole_host_rule` (`fdeeb76f`): an IP-literal head on an exclusion
+    (`10.0.0.0/*`, `2001:db8::/*`) stays as written and refuses broadly.
+R7. Script mode (`d985303b`): `python agents/recon/tool_run.py` works again
+    (tested with `--help` and no PYTHONPATH).
+R8. recon_docs (`90e76553`): aliases resolve against the scopes of the
+    `--root` in use, not the live `~/Shared/scopes`.
+R9. Recon-Ry refusal, stated plainly (docs commit): any saved path exclusion
+    makes `agents/recon_ry.py` refuse the whole run. After a `/pullscope`
+    re-pull that is vimeo, epicgames and zooplus. This is intended
+    fail-closed behavior with no code change. Stated in
+    `skills/recon-ry/SKILL.md` (in place), `prompts/recon-ry-playbook.md`, and
+    `skills/bounty-tools/references/scanner-pitfalls.md`.
+
 ## Evidence and review
 
 - Tests and commands: `PY=~/projects/bug_bounty_harness-runtime-beta/.venv/bin/python; $PY -m pytest -q <files>`
@@ -192,6 +232,13 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
   `pytest agents/test_recon_ry.py agents/test_scope_inventory.py`. Run alone,
   it passes (48/48).
 
+- Review-fix test runs: `tests/test_recon_tool_run.py` 16 passed + 5 signal
+  subtests (the signal, orphan-lock, normalization and script-mode tests fail
+  on the pre-fix code); `tests/test_secrets_finder_scope_gate.py` 10 passed (4
+  new, all failing before); `agents/test_recon_asset_intelligence.py` +
+  `tests/test_scope_gate_exclusions.py` 132 passed; scope + recon-ry handoff
+  suites 1055 passed; `agents/test_program_alias.py` 5 passed.
+
 ## Blockers and deferred work
 
 - **PC-20261002-181217-e2256c5f (blocked):** the five aswatson Intigriti
@@ -218,7 +265,10 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
 - `tests/test_skill_triage_routes.py`: `copy_recon_outputs` call updated to the
   new signature.
 - `agents/storage_resolver.py`: new `canonical_program()`; `resolve()` uses it.
-- `agents/scope_validator.py`: schemeless `host/*` normalization.
+- `agents/scope_validator.py`: schemeless `host/*` normalization (IP-literal
+  exclusions kept broad).
+- `agents/recon/asset_intelligence.py`: exclusion labels use the validator's
+  matcher.
 
 ## Activation
 
@@ -242,3 +292,5 @@ the skills symlink to the runtime checkout. `SharedPacer` writes state under
 - 2026-12-10 — created.
 - 2026-12-10 — all 28 package IDs handled (26 fixed, 1 blocked, 1 not_fixed);
   a trial merge into the current origin/beta (8747e39b) is clean.
+- 2026-12-10 — independent review said "merge after fixes"; R1-R9 addressed in
+  new commits (no amend or rebase).

@@ -184,6 +184,14 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
   ratchet also fails at base for artifact-decomposition-preflight, bug-goals,
   js-hunt, js-pull and map-store besides xss and chromium-test.
 
+- Pre-existing order dependency (not introduced here): any test module that
+  imports `agents.recon` or `agents.recon_ry` (both put `agents/` on
+  `sys.path`) before `agents/test_scope_inventory.py` in one session makes
+  15 of its tests fail, because `scope_inventory` then loads a second
+  `scope_puller` copy. Reproduce at base with
+  `pytest agents/test_recon_ry.py agents/test_scope_inventory.py`. Run alone,
+  it passes (48/48).
+
 ## Blockers and deferred work
 
 - **PC-20261002-181217-e2256c5f (blocked):** the five aswatson Intigriti

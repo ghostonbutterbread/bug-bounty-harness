@@ -693,51 +693,58 @@ def proxy_host_port(proxy_server: str | None) -> tuple[str | None, int | None]:
 
 
 def lane_ca_for_proxy(proxy_server: str | None) -> Path | None:
-    """CA of the one running local mitm lane recorded for a loopback proxy port."""
+    """CA of the one live local mitm lane serving a loopback proxy port.
+
+    A lane counts only when mitm_lane's own state reader reports it running, its
+    recorded PID is alive and something listens on its port, so a crashed
+    lane's stale `running` record is never trusted.
+    """
     host, port = proxy_host_port(proxy_server)
     if host not in LOOPBACK_PROXY_HOSTS or not port:
         return None
+    import mitm_lane
+
     found = set()
-    for state_file in MITM_LANE_ROOT.glob("*/state.json"):
+    for lane in sorted(path.parent.name for path in MITM_LANE_ROOT.glob("*/state.json")):
         try:
-            state = json.loads(state_file.read_text())
+            state = mitm_lane.read_state(MITM_LANE_ROOT, lane)
         except (OSError, ValueError):
             continue
-        if (isinstance(state, dict) and state.get("port") == port
-                and state.get("status") in {"running", "already-running"} and state.get("ca_cert")):
-            ca = Path(str(state["ca_cert"])).expanduser()
-            if ca.is_file():
-                found.add(ca)
+        if (not isinstance(state, dict) or state.get("port") != port
+                or state.get("status") not in {"running", "already-running"} or not state.get("ca_cert")
+                or not mitm_lane.pid_alive(state.get("pid")) or mitm_lane.can_bind_localhost(port)):
+            continue
+        ca = Path(str(state["ca_cert"])).expanduser()
+        if ca.is_file():
+            found.add(ca)
     return found.pop() if len(found) == 1 else None
 
 
-def resolve_mitm_ca_cert(configured: str, proxy_server: str | None) -> Path:
-    """The CA to import: an explicit one, else the listener's own lane CA.
+def resolve_mitm_ca(configured: str, proxy_server: str | None) -> tuple[Path, str]:
+    """The CA to import and how it relates to the listener.
 
-    The ~/.mitmproxy default is a different CA from every managed lane, so an
-    unmatched default would import a CA the listener never signs with.
+    `caller-supplied`: an explicit CA (the provisioner's task CA or --mitm-ca-cert).
+    `listener-lane`: the live local lane serving that loopback port.
+    `shared-lane-assumed`: the shared 8080 lane CA, by port convention only.
+    `default-unmatched`: still ~/.mitmproxy, a CA no managed lane signs with.
     """
     configured_path = Path(configured).expanduser()
-    if not proxy_server or configured_path != DEFAULT_CA_CERT.expanduser():
-        return configured_path
+    if configured_path != DEFAULT_CA_CERT.expanduser():
+        return configured_path, "caller-supplied"
+    if not proxy_server:
+        return configured_path, "default-unmatched"
     lane_ca = lane_ca_for_proxy(proxy_server)
     if lane_ca:
-        return lane_ca
+        return lane_ca, "listener-lane"
     host, port = proxy_host_port(proxy_server)
     if (host in {"hoster", *LOOPBACK_PROXY_HOSTS} and port == 8080
             and DEFAULT_HOSTER_CA_CERT.exists()):
-        return DEFAULT_HOSTER_CA_CERT
-    return configured_path
+        return DEFAULT_HOSTER_CA_CERT, "shared-lane-assumed"
+    return configured_path, "default-unmatched"
 
 
-def mitm_ca_source(configured: str, resolved: Path) -> str:
-    """How the imported CA relates to the listener; `trusted` alone means imported."""
-    configured_path = Path(configured).expanduser()
-    if resolved != configured_path:
-        return "listener-lane"
-    if configured_path == DEFAULT_CA_CERT.expanduser():
-        return "default-unmatched"
-    return "caller-supplied"
+def resolve_mitm_ca_cert(configured: str, proxy_server: str | None) -> Path:
+    return resolve_mitm_ca(configured, proxy_server)[0]
 
 
 def validate_extension_dirs(paths: Iterable[str] | None) -> list[dict[str, Any]]:
@@ -1319,7 +1326,7 @@ def main() -> int:
         )
     if args.proxy_cert_mode == "import" and not args.proxy_server:
         raise SystemExit("--proxy-cert-mode import requires a task MITM proxy listener")
-    mitm_ca_cert = resolve_mitm_ca_cert(args.mitm_ca_cert, args.proxy_server)
+    mitm_ca_cert, mitm_ca_origin = resolve_mitm_ca(args.mitm_ca_cert, args.proxy_server)
     if not args.dry_run:
         profile_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1337,7 +1344,7 @@ def main() -> int:
                     "home_dir": str(home_dir) if home_dir else None,
                     "ca_cert": str(mitm_ca_cert),
                     "cert_name": args.mitm_cert_name,
-                    "listener_ca": mitm_ca_source(args.mitm_ca_cert, mitm_ca_cert),
+                    "listener_ca": mitm_ca_origin,
                 }
             else:
                 try:
@@ -1367,7 +1374,7 @@ def main() -> int:
             else:
                 import hashlib
                 cert_status["ca_sha256"] = hashlib.sha256(mitm_ca_cert.read_bytes()).hexdigest()
-                cert_status["listener_ca"] = mitm_ca_source(args.mitm_ca_cert, mitm_ca_cert)
+                cert_status["listener_ca"] = mitm_ca_origin
         elif args.proxy_cert_mode == "ignore":
             cert_status = {"status": "ignored-by-flag"}
             args.ignore_certificate_errors = True

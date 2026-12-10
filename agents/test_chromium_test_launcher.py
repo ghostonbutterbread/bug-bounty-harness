@@ -1671,55 +1671,84 @@ def test_singleton_check_on_clean_profile(tmp_path):
     assert module.clear_stale_singleton(tmp_path) == {"status": "absent"}
 
 
-def write_lane(root, name, port, status="running"):
+def write_lane(root, name, port, status="running", pid=None):
     lane = root / name
     (lane / "mitmproxy").mkdir(parents=True)
     ca = lane / "mitmproxy" / "mitmproxy-ca-cert.pem"
     ca.write_text(f"{name}-ca")
-    (lane / "state.json").write_text(json.dumps({"port": port, "status": status, "ca_cert": str(ca)}))
+    (lane / "state.json").write_text(json.dumps(
+        {"port": port, "status": status, "ca_cert": str(ca), "pid": os.getpid() if pid is None else pid}))
     return ca
 
 
-@pytest.mark.parametrize("proxy", ["http://127.0.0.1:8085", "http://localhost:8085/", "127.0.0.1:8085"])
-def test_default_ca_resolves_to_the_listener_lane_ca(monkeypatch, tmp_path, proxy):
+@pytest.fixture
+def listening_port():
+    import socket as _socket
+    with _socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        yield server.getsockname()[1]
+
+
+def free_port():
+    import socket as _socket
+    with _socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+@pytest.mark.parametrize("host", ["http://127.0.0.1:{}", "http://localhost:{}/", "127.0.0.1:{}"])
+def test_default_ca_resolves_to_the_live_listener_lane_ca(monkeypatch, tmp_path, host, listening_port):
     module = load_launcher_module()
     monkeypatch.setattr(module, "MITM_LANE_ROOT", tmp_path)
     monkeypatch.setattr(module, "DEFAULT_HOSTER_CA_CERT", tmp_path / "absent.pem")
-    lane_ca = write_lane(tmp_path, "task-lane", 8085)
-    write_lane(tmp_path, "stopped-lane", 8086, status="stopped")
+    lane_ca = write_lane(tmp_path, "task-lane", listening_port)
+    write_lane(tmp_path, "stopped-lane", listening_port, status="stopped")
+    write_lane(tmp_path, "crashed-lane", listening_port, pid=dead_pid())
 
-    resolved = module.resolve_mitm_ca_cert(str(module.DEFAULT_CA_CERT), proxy)
+    resolved = module.resolve_mitm_ca(str(module.DEFAULT_CA_CERT), host.format(listening_port))
 
-    assert resolved == lane_ca
-    assert module.mitm_ca_source(str(module.DEFAULT_CA_CERT), resolved) == "listener-lane"
+    assert resolved == (lane_ca, "listener-lane")
+    assert module.resolve_mitm_ca_cert(str(module.DEFAULT_CA_CERT), host.format(listening_port)) == lane_ca
 
 
-def test_default_ca_without_a_single_listener_lane_is_reported_unmatched(monkeypatch, tmp_path):
+def test_stale_running_lane_records_are_not_trusted(monkeypatch, tmp_path, listening_port):
     module = load_launcher_module()
     monkeypatch.setattr(module, "MITM_LANE_ROOT", tmp_path)
     monkeypatch.setattr(module, "DEFAULT_HOSTER_CA_CERT", tmp_path / "absent.pem")
-    write_lane(tmp_path, "one", 8087)
-    write_lane(tmp_path, "two", 8087)
-    write_lane(tmp_path, "stopped", 8088, status="stopped")
+    closed = free_port()
+    write_lane(tmp_path, "crashed", listening_port, pid=dead_pid())   # port open, PID dead
+    write_lane(tmp_path, "port-closed", closed)                       # PID alive, nothing listening
     default = str(module.DEFAULT_CA_CERT)
 
-    for proxy in ("http://127.0.0.1:8087", "http://127.0.0.1:8088", "http://proxy.example.test:8085"):
-        resolved = module.resolve_mitm_ca_cert(default, proxy)
-        assert resolved == module.DEFAULT_CA_CERT.expanduser()
-        assert module.mitm_ca_source(default, resolved) == "default-unmatched"
+    for port in (listening_port, closed):
+        assert module.resolve_mitm_ca(default, f"http://127.0.0.1:{port}") == (
+            module.DEFAULT_CA_CERT.expanduser(), "default-unmatched")
+
+
+def test_default_ca_without_a_single_listener_lane_is_reported_unmatched(monkeypatch, tmp_path, listening_port):
+    module = load_launcher_module()
+    monkeypatch.setattr(module, "MITM_LANE_ROOT", tmp_path)
+    monkeypatch.setattr(module, "DEFAULT_HOSTER_CA_CERT", tmp_path / "absent.pem")
+    write_lane(tmp_path, "one", listening_port)
+    write_lane(tmp_path, "two", listening_port)
+    default = str(module.DEFAULT_CA_CERT)
+
+    for proxy in (f"http://127.0.0.1:{listening_port}", "http://proxy.example.test:8085"):
+        assert module.resolve_mitm_ca(default, proxy) == (module.DEFAULT_CA_CERT.expanduser(), "default-unmatched")
     explicit = tmp_path / "explicit.pem"
-    assert module.mitm_ca_source(str(explicit), module.resolve_mitm_ca_cert(str(explicit), "http://127.0.0.1:8087")) \
-        == "caller-supplied"
+    assert module.resolve_mitm_ca(str(explicit), f"http://127.0.0.1:{listening_port}") == (explicit, "caller-supplied")
 
 
-def test_loopback_default_port_uses_the_shared_lane_ca(monkeypatch, tmp_path):
+def test_loopback_default_port_falls_back_to_the_assumed_shared_lane_ca(monkeypatch, tmp_path):
     module = load_launcher_module()
     monkeypatch.setattr(module, "MITM_LANE_ROOT", tmp_path / "no-lanes")
     shared = tmp_path / "shared-ca.pem"
     shared.write_text("shared")
     monkeypatch.setattr(module, "DEFAULT_HOSTER_CA_CERT", shared)
 
-    assert module.resolve_mitm_ca_cert(str(module.DEFAULT_CA_CERT), "http://127.0.0.1:8080") == shared
+    for proxy in ("http://127.0.0.1:8080", "http://hoster:8080"):
+        assert module.resolve_mitm_ca(str(module.DEFAULT_CA_CERT), proxy) == (shared, "shared-lane-assumed")
 
 
 def test_singleton_cleanup_survives_replaced_artifacts(monkeypatch, tmp_path):

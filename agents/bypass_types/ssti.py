@@ -49,18 +49,23 @@ except ImportError:
 # Payloads
 # ---------------------------------------------------------------------------
 
+# 1337*7331 = 9801547. FreeMarker (and other number formatters) group digits by
+# locale, so ${1337*7331} renders 9,801,547 (en_US), 9.801.547 (de), 9 801 547
+# or 9'801'547; allow one separator between the digit groups.
+_PRODUCT = r"\b9[,.\u00a0\u202f' ]?801[,.\u00a0\u202f' ]?547\b"
+
 # (category/engine, expression, expected_result_pattern)
 _PROBES: list[tuple[str, str, str]] = [
-    ("jinja2_twig",   "{{1337*7331}}",                r"\b9801547\b"),
+    ("jinja2_twig",   "{{1337*7331}}",                _PRODUCT),
     ("jinja2_str",    "{{7*'7'}}",                   r"\b7{7}\b"),      # Jinja2 string repetition; Twig's 49 is left to the arithmetic probe
-    ("freemarker",    "${1337*7331}",                 r"\b9801547\b"),
-    ("velocity",      "#set($x=1337*7331)${x}",      r"\b9801547\b"),
-    ("erb_ruby",      "<%= 1337*7331 %>",            r"\b9801547\b"),
-    ("slim_pug",      "#{1337*7331}",                r"\b9801547\b"),
-    ("razor_dotnet",  "@(1337*7331)",                r"\b9801547\b"),
-    ("smarty",        "{1337*7331}",                 r"\b9801547\b"),
-    ("generic_dollar","${1337*7331}",                r"\b9801547\b"),
-    ("generic_at",    "@{1337*7331}",                r"\b9801547\b"),
+    ("freemarker",    "${1337*7331}",                 _PRODUCT),
+    ("velocity",      "#set($x=1337*7331)${x}",      _PRODUCT),
+    ("erb_ruby",      "<%= 1337*7331 %>",            _PRODUCT),
+    ("slim_pug",      "#{1337*7331}",                _PRODUCT),
+    ("razor_dotnet",  "@(1337*7331)",                _PRODUCT),
+    ("smarty",        "{1337*7331}",                 _PRODUCT),
+    ("generic_dollar","${1337*7331}",                _PRODUCT),
+    ("generic_at",    "@{1337*7331}",                _PRODUCT),
     # Deeper probes — look for config/class objects (confirms Jinja2/Python)
     ("jinja2_config", "{{config}}",                  r"Config|SECRET|DEBUG|SQLALCHEMY"),
     ("jinja2_request","{{request}}",                 r"Request|environ|werkzeug|flask"),
@@ -93,7 +98,7 @@ class SSTIBypass:
             async with limiter.http():
                 resp = await client.get(url)
                 limiter.adapt_to_response(resp)
-                return bool(re.search(r"\b9801547\b", resp.text))
+                return bool(re.search(_PRODUCT, resp.text))
         except httpx.RequestError:
             return False
 

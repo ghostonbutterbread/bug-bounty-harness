@@ -181,3 +181,33 @@ def test_ssti_guidance_uses_a_high_entropy_product_and_baseline_absence():
         assert "can only come from evaluation" not in norm(raw)
     assert "absent from the no-payload baseline" in skill
     assert "absent from the no-payload baseline body and present only with the payload" in pack
+    assert "9,801,547" in pack
+    playbook = (root.parents[1] / "prompts" / "ssti-playbook.md").read_text(encoding="utf-8")
+    assert "`{{1337*7331}}`" in playbook and "`{{7*7}}`" not in playbook
+    assert "9,801,547" in playbook and "absent from the no-payload baseline" in playbook
+
+
+def test_ssti_probe_accepts_locale_grouped_products():
+    """FreeMarker's default number_format renders ${1337*7331} with digit grouping."""
+    import re
+    from agents.bypass_types.ssti import _PRODUCT, SSTIBypass
+
+    for rendered in ('9801547', '9,801,547', '9.801.547', '9 801 547', '9 801 547',
+                     "9'801'547", '9 801 547'):
+        assert re.search(_PRODUCT, f'<p>{rendered}</p>'), rendered
+    for noise in ('19801547', '98015470', '49', '9-801-547'):
+        assert not re.search(_PRODUCT, f'<p>{noise}</p>'), noise
+
+    class Limiter:
+        @asynccontextmanager
+        async def http(self):
+            yield
+        def adapt_to_response(self, response):
+            pass
+
+    class Client:
+        async def get(self, url):
+            return httpx.Response(200, text='Total: 9,801,547', request=httpx.Request('GET', url))
+
+    results = asyncio.run(SSTIBypass().scan('https://app.example.test/p?q=1', Client(), asyncio.Semaphore(2), Limiter()))
+    assert 'q=${1337*7331}' in {r.payload for r in results if r.success}

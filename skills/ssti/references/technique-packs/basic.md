@@ -41,7 +41,7 @@ Use one probe family at a time and compare against a no-payload baseline:
 - Single-brace expression: `{1337*7331}`
 - Razor-style expression: `@(1337*7331)`
 
-Expected evidence: `9801547` present only with the payload, an engine-specific type/string result, or a clear template parse error.
+Expected evidence: `9801547` present only with the payload (a number formatter may group it by locale, so FreeMarker's default renders `9,801,547` or `9.801.547`), an engine-specific type/string result, or a clear template parse error.
 
 ## Which syntax implies which engine
 

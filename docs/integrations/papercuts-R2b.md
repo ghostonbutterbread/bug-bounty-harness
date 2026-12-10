@@ -77,6 +77,25 @@ owning surface; no target traffic, no host configuration change, no package inst
   `pytest --collect-only` from the root now collects 7230 with no error (base: 1 error on
   `test_catalog.py`; `pytest tests/` failed on `No module named agents`).
 
+- Host cgroup (PC-20261014-015535-287c98ff): `authorize_provisioner_child` also stubs
+  `current_cgroup_text`.
+- AF_UNIX path and fixture leak (PC-20261108-003856-3044eb3d + dup
+  PC-20261116-232331-fab4a7c7, PC-20261117-000018-1ca836e8): `short_socket_dir` fixture
+  in `agents/conftest.py`; `fake_pipe` sets up child and server inside its try.
+- Wayback TLS (PC-20261105-032708-384ca3d0): assert a verifying context, not `None`.
+- Fenced launcher deps (PC-20261108-023557-0d70b01e): derived from pytest's metadata.
+- Bare pytest in skill docs (PC-20261030-223828-05fb097d): converted, plus a hygiene test.
+
+### AGENTS.md (protected file: needs the protected-file approval at integration)
+
+- Truncated sentence (PC-20260825-223955-78c60f84) restored.
+- Feature-worktree test interpreter (PC-20260825-194731-d8e37b54 + dups
+  PC-20261022-213424-1f95b133, PC-20261116-235257-8c55580e; PC-20260825-194854-70b86f5d;
+  PC-20261017-bbh-worktree-tests): documents `./setup.sh --install-python-deps` in the
+  worktree or a read-only `.venv` link to the runtime checkout, with the import check and
+  the no-install and no-`PYTHONPATH` rules. Checked: with the link, the 29 bbh-dispatching
+  tests that fail in a bare worktree pass, and a linked worktree stays clean and removable.
+
 ## Evidence and review
 
 - Tests and commands: see the per-cause sections and the final run list below.

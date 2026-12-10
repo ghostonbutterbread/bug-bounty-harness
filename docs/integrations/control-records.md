@@ -1,6 +1,6 @@
 # Control records integration dossier
 
-- **Status:** feature
+- **Status:** review-ready; merge into `beta` approved by Ryushe 2026-12-10
 - **Owner:** Claude Code session for Ryushe (direct request, 2026-12-10)
 - **Branch:** `feat/control-records`
 - **Base commit:** `8747e39b` (origin/beta)
@@ -107,18 +107,21 @@ owners and formats.
 
 ## Blockers and deferred work
 
-- **Missing test or evidence:** merge into local `beta`.
-- **Command / fixture / environment needed:** the `beta` worktree
-  (`bug_bounty_harness-runtime-beta`) has an uncommitted
-  `skills/xss/scripts/domtaint.py` change that is not this task's.
-- **Trigger to run it:** Ryushe confirms how to treat that change.
-- **Why it blocks integration:** AGENTS.md merges into a clean beta worktree.
-- **Next completion step / successor reference:** merge, rerun focused tests on
-  beta, push `beta`, retire this branch and worktree.
+- **Resolved:** Ryushe had the uncommitted `domtaint.py` change committed on
+  `beta` (`77c55421`), which made the beta worktree clean.
+- **Reconciled:** `beta` advanced to `b8d53957` (papercuts R2a/R3a,
+  bypass-does-it-matter); merged into this branch. One conflict in
+  `tests/skill_size_budget.json` kept both sides (`blocker-first-analysis` 159
+  from beta, `blockers` 70 from here). Focused tests after the merge: 199 passed;
+  the only failure is the pre-existing skill-size budget for untouched skills.
+- **Deferred follow-ups (proposed to Ryushe, not in this branch):** a `matters`
+  field aligned with waf-live-policy's MATTERS line and MapStore needs/gives
+  vocabulary for ranking; a history backfill pass; the reference-vs-skill
+  placement question.
 
 ## Interruption / resume handoff
 
 - **Owning feature branch/ref:** `feat/control-records`
 - **Latest immutable recovery checkpoint:** none yet
 - **Feature implementation commit(s):** none yet
-- **Exact resume point:** merge into `beta` (see blocker), rerun focused tests there, push `beta`, retire this branch and worktree.
+- **Exact resume point:** none; merging into `beta`, then this dossier is removed from `beta`.

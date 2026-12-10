@@ -26,10 +26,14 @@ Lead with the issue—not a list of payloads:
 ```text
 BLOCKER — <narrowest evidenced condition stopping the conclusion>.
 WHY — <one short causal sentence, including what this does not prove>.
+MATTERS — <filter/WAF/sanitizer/CSP blockers only: what getting past it would get us>.
 NEXT — <smallest authorized check, fixture, or decision that resolves it>.
 ```
 
-Keep the default update to these three short lines. Add test inventory, variant
+`MATTERS` is `yes: <what it gets>`, `unknown: <why>, bypassing to find out`, or
+`no: <evidence you already have>`, never `no` because you cannot see past the
+control (`waf-live-policy`). `unknown` is fine; leaving the line out is not.
+Keep the default update to these short lines. Add test inventory, variant
 coverage, controls, and residual paths only when they materially change the
 operator's next decision. Never make the operator infer the blocker from a long
 payload inventory.

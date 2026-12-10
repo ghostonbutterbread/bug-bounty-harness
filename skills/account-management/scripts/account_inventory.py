@@ -15,6 +15,20 @@ from urllib.parse import unquote
 
 from inventory_paths import inventory_path, program_key
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+try:
+    from agents.auth_seed_health import auth_check_url_warning, classify_seed  # noqa: E402 - repository root is added above
+except ModuleNotFoundError as exc:  # pragma: no cover - exercised only outside a checkout
+    if not str(exc.name or "").startswith("agents"):
+        raise
+    raise SystemExit(
+        f"cannot import agents.auth_seed_health from {REPO_ROOT}; run this script via `bbh` "
+        "or from a skill directory linked into a BBH checkout"
+    ) from exc
+
 
 SCHEMA_VERSION = 6
 AUTH_SESSION_MODES = ("browser-bound", "proxy-replayable", "hybrid", "unknown")
@@ -22,6 +36,8 @@ LINK_STATUSES = ("linked", "unlinked", "unknown")
 INTEGRATION_STATUSES = ("connected", "disconnected", "unknown")
 INTEGRATION_PROFILE_STATUSES = ("active", "inactive", "unknown")
 LEGACY_LIFECYCLE_MIGRATIONS = {"live": "active"}
+# Applied only when add-account creates an alias; updates keep stored values.
+ADD_ACCOUNT_CREATE_DEFAULTS = {"lifecycle": "unknown", "destructible": "unknown", "source": "manual"}
 FORBIDDEN_HINTS = (
     "password",
     "passwd",
@@ -45,11 +61,15 @@ SECRET_VALUE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+TRIGGER_WORD_SPLIT = re.compile(r"[\s:=\[\"']")
+
+LEGACY_PWNFOX_COLOR_FILTER = 'req.raw.cont:"X-PwnFox-Color" AND req.raw.cont:"{color}"'
 PWNFOX_CONFIG = {
     "header_name": "X-PwnFox-Color",
     "header_value_format": "lowercase color string",
     "caido_httpql_presence_filter": 'req.raw.cont:"X-PwnFox-Color"',
-    "caido_httpql_color_filter_template": 'req.raw.cont:"X-PwnFox-Color" AND req.raw.cont:"{color}"',
+    # The whole header line: a bare colour also matches paths such as /redirects/.
+    "caido_httpql_color_filter_template": 'req.raw.cont:"X-PwnFox-Color: {color}"',
     "observed_values": [],
 }
 
@@ -124,6 +144,8 @@ def load_inventory(program: str) -> dict[str, Any]:
     data["proxy_identity"].setdefault("pwnfox", dict(PWNFOX_CONFIG))
     for key, value in PWNFOX_CONFIG.items():
         data["proxy_identity"]["pwnfox"].setdefault(key, value)
+    if data["proxy_identity"]["pwnfox"].get("caido_httpql_color_filter_template") == LEGACY_PWNFOX_COLOR_FILTER:
+        data["proxy_identity"]["pwnfox"]["caido_httpql_color_filter_template"] = PWNFOX_CONFIG["caido_httpql_color_filter_template"]
     data.setdefault("notes", [])
     normalized_aliases: set[str] = set()
     for account in data["accounts"]:
@@ -178,11 +200,18 @@ def reject_secretish(values: dict[str, Any]) -> None:
         # Prose and seed *references* may name auth concepts or .tokens.json
         # without containing credentials. Reject actual assignment/header forms.
         if key in {"notes", "source", "auth_refresh_hint", "auth_seed_ref"}:
-            secretish = bool(SECRET_VALUE_PATTERN.search(unquote(text)))
+            match = SECRET_VALUE_PATTERN.search(unquote(text))
+            # Name the trigger without echoing any value: the word before the separator.
+            word = TRIGGER_WORD_SPLIT.split(match.group(0), maxsplit=1)[0][:40] if match else ""
+            trigger = f"a credential-assignment form starting {word!r} at character {match.start()}" if match else None
         else:
-            secretish = any(hint in text for hint in FORBIDDEN_HINTS)
-        if secretish:
-            raise SystemExit(f"refusing to store possible secret material in field {key!r}")
+            hint = next((hint for hint in FORBIDDEN_HINTS if hint in text), None)
+            trigger = f"the word {hint.strip()!r} at character {text.index(hint)}" if hint else None
+        if trigger:
+            raise SystemExit(
+                f"refusing to store possible secret material in field {key!r}: matched {trigger}; "
+                "reword that part (this field stores non-secret metadata only)"
+            )
 
 
 def compact_record(values: dict[str, Any]) -> dict[str, Any]:
@@ -278,6 +307,7 @@ def cmd_show(args: argparse.Namespace) -> int:
 
             f"pwnfox={account.get('pwnfox_color')}" if account.get("pwnfox_color") else "",
             f"destructible={account.get('destructible')}" if account.get("destructible") else "",
+            seed_state_label(account),
         ]
         print("  - " + " ".join(part for part in parts if part))
     print(f"Resources: {len(data.get('resources', []))}")
@@ -300,9 +330,30 @@ def cmd_show(args: argparse.Namespace) -> int:
     return 0
 
 
+def seed_state_label(account: dict[str, Any]) -> str:
+    """Planning-time auth-seed usability, from non-secret inventory metadata only."""
+    verdict = classify_seed(account)
+    if verdict["state"] == "none":
+        return ""
+    return f"seed={verdict['state']}({','.join(verdict['reasons'])})"
+
+
+def positive_hours(value: str) -> float:
+    try:
+        hours = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected a positive number of hours") from exc
+    if not hours > 0 or hours == float("inf"):
+        raise argparse.ArgumentTypeError("expected a positive number of hours")
+    return hours
+
+
 def cmd_add_account(args: argparse.Namespace) -> int:
     if args.alias.lower() in {"integration-profile", "integration_profile"}:
         raise SystemExit("account alias integration-profile is reserved for the designated integration profile")
+    warning = auth_check_url_warning(args.auth_check_url)
+    if warning:
+        print(f"warning: {warning}", file=sys.stderr)
     values = compact_record(
         {
             "alias": args.alias,
@@ -322,9 +373,9 @@ def cmd_add_account(args: argparse.Namespace) -> int:
             "auth_refresh_source": args.auth_refresh_source,
             "auth_refresh_hint": args.auth_refresh_hint,
             "auth_session_mode": args.auth_session_mode,
-            "auth_check": compact_record({"url": args.auth_check_url, "method": args.auth_check_method}),
             "auth_check_url": args.auth_check_url,
             "auth_host_filter": args.auth_host_filter,
+            "auth_session_ttl_hours": args.auth_session_ttl_hours,
             "pwnfox_color": args.pwnfox_color,
             "destructible": args.destructible,
             "source": args.source,
@@ -339,13 +390,27 @@ def cmd_add_account(args: argparse.Namespace) -> int:
         for account in data["accounts"]
     ):
         raise SystemExit("account aliases must be unique without regard to case")
+    existing = next((account for account in data["accounts"] if account.get("alias") == args.alias), None)
+    # Update only what was passed: omitted flags keep stored values, and
+    # auth_check merges per key so a method-only update keeps its URL and
+    # required_header_names. Defaults apply when the alias is first created.
+    auth_check = compact_record({"url": args.auth_check_url, "method": args.auth_check_method})
+    if existing is None:
+        values = {**ADD_ACCOUNT_CREATE_DEFAULTS, **values, "auth_check": {"method": "GET", **auth_check}}
+    else:
+        if auth_check:
+            stored_check = existing.get("auth_check")
+            values["auth_check"] = {**(stored_check if isinstance(stored_check, dict) else {}), **auth_check}
+        # Recorded capture/verification metadata belongs to one seed; repointing drops it.
+        if args.auth_seed_ref and existing.get("auth_seed_ref") != args.auth_seed_ref:
+            existing.pop("auth_seed_status", None)
     action = upsert(data["accounts"], values, ("alias",))
     account_by_alias(data, args.alias).setdefault("linked_logins", [])
     account_by_alias(data, args.alias).setdefault("integrations", [])
     if args.pwnfox_color:
         upsert(
             data["pwnfox_lanes"],
-            compact_record({"color": args.pwnfox_color.lower(), "account": args.alias, "source": args.source}),
+            compact_record({"color": args.pwnfox_color.lower(), "account": args.alias, "source": args.source or values.get("source")}),
             ("color",),
         )
     path = save_inventory(args.program, data)
@@ -528,7 +593,7 @@ def build_parser() -> argparse.ArgumentParser:
     account.add_argument("--tier", choices=("admin", "user", "unknown"), help="Global principal tier; admin is the canonical owner-equivalent tier.")
     account.add_argument("--tenant-id")
     account.add_argument("--organization-access", action="append", help="Repeatable non-secret ORG[:TIER[:PLAN]] access record for this program.")
-    account.add_argument("--lifecycle", choices=("active", "inactive", "suspended", "deleted", "unknown"), help="Non-secret account lifecycle state.")
+    account.add_argument("--lifecycle", choices=("active", "inactive", "suspended", "deleted", "unknown"), help="Non-secret account lifecycle state (unknown when a new account omits it; only active is leasable).")
     account.add_argument("--browser-lease-enabled", choices=("yes", "no"), help="Whether this account may be offered to browser_profile_lease.py.")
     account.add_argument("--capability", action="append", help="Repeatable non-secret permission/resource label, e.g. org-member or shared-org:owned-team.")
     account.add_argument("--credential-ref")
@@ -552,21 +617,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     account.add_argument(
         "--auth-check-url",
-        help="Safe read-only URL used by auth_resolver.py to check whether this account is logged in.",
+        help=(
+            "Safe read-only URL used by auth_resolver.py to check whether this account is logged in. "
+            "It must respond differently by auth state (401 or a structured auth error when logged out); "
+            "a cached page or SPA shell that returns 200 either way is not a liveness check."
+        ),
+    )
+    account.add_argument(
+        "--auth-session-ttl-hours",
+        type=positive_hours,
+        help=(
+            "Declared session lifetime from auth-contract.md. Seeds older than this read as stale, "
+            "and a live check stays current for this long (default 24h when undeclared)."
+        ),
     )
     account.add_argument(
         "--auth-check-method",
         choices=("GET", "HEAD", "POST"),
-        default="GET",
-        help="Method the application's safe auth endpoint actually uses; stored as a reusable program auth-check contract.",
+        help="Method the application's safe auth endpoint actually uses; stored as a reusable program auth-check contract (GET when a new account omits it).",
     )
     account.add_argument(
         "--auth-host-filter",
         help="Non-secret host substring used to constrain Ryushe-proxy auth lookup, such as canva.com.",
     )
     account.add_argument("--pwnfox-color")
-    account.add_argument("--destructible", choices=("yes", "no", "unknown"), default="unknown")
-    account.add_argument("--source", default="manual")
+    account.add_argument("--destructible", choices=("yes", "no", "unknown"), help="unknown when a new account omits it; an update keeps the stored value.")
+    account.add_argument("--source", help="manual when a new account omits it; an update keeps the stored value.")
     account.add_argument("--notes")
     account.set_defaults(func=cmd_add_account)
 

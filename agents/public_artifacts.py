@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -36,8 +37,12 @@ def build_parser() -> argparse.ArgumentParser:
     record.add_argument("--object-id")
     record.add_argument("--visibility", default="unknown", choices=("private", "unlisted", "community", "public", "unknown"))
     record.add_argument("--purpose")
-    record.add_argument("--cleanup-method")
+    record.add_argument("--cleanup-method", help="How cleanup was done; required for a direct (hard) deleted event")
     record.add_argument("--cleanup-verified", action="store_true")
+    record.add_argument(
+        "--previous-url",
+        help="With --event updated: the artifact's recorded URL when a rename moved it to --url",
+    )
 
 
     current = subparsers.add_parser("current", help="List currently reusable owned artifacts")
@@ -66,20 +71,49 @@ def _latest_artifact(store: PublicArtifactStore, artifact_id: str | None) -> dic
 
 
 def _validate_cleanup_event(store: PublicArtifactStore, args: argparse.Namespace) -> None:
+    """Soft cleanup goes private -> cleanup_pending -> deleted; a hard delete may
+    record ``deleted`` directly at the artifact's recorded visibility."""
     if args.event not in {"cleanup_pending", "deleted", "cleanup_verified"}:
         return
     if not args.artifact_id:
         raise ValueError("artifact_id is required for lifecycle events after creation")
-    if args.visibility != "private":
-        raise ValueError(f"{args.event} requires --visibility private; make the artifact private before cleanup")
     latest = _latest_artifact(store, args.artifact_id)
     if args.event == "cleanup_pending":
+        if args.visibility != "private":
+            raise ValueError("cleanup_pending requires --visibility private; make the artifact private before cleanup")
         if latest is None or latest["visibility"] != "private":
             raise ValueError("cleanup_pending requires the artifact's prior recorded visibility to be private")
         return
-    required_prior = "cleanup_pending" if args.event == "deleted" else "deleted"
-    if latest is None or latest["event"] != required_prior:
-        raise ValueError(f"{args.event} requires a prior {required_prior} event for the same artifact")
+    if args.event == "deleted" and latest is not None and latest["event"] == "cleanup_pending":
+        if args.visibility != "private":
+            raise ValueError("deleted after cleanup_pending requires --visibility private")
+        return
+    if args.event == "deleted":
+        if latest is None or latest["event"] in {"deleted", "cleanup_verified"}:
+            raise ValueError("deleted requires a live recorded artifact")
+        if not args.cleanup_method:
+            raise ValueError(
+                "a direct deleted event (hard delete) requires --cleanup-method; for soft cleanup make the "
+                "artifact private and record cleanup_pending first"
+            )
+    elif latest is None or latest["event"] != "deleted":
+        raise ValueError("cleanup_verified requires a prior deleted event for the same artifact")
+    if args.visibility != latest["visibility"]:
+        raise ValueError(
+            f"{args.event} must repeat the artifact's recorded visibility ({latest['visibility']}); "
+            "do not change visibility only to record a deletion"
+        )
+
+
+def _previous_url_kwargs(args: argparse.Namespace) -> dict[str, str]:
+    if not args.previous_url:
+        return {}
+    if args.event != "updated":
+        raise ValueError("--previous-url is only valid with --event updated")
+    _validate_canonical_url(args.previous_url)
+    if "previous_url" not in inspect.signature(PublicArtifactStore.record).parameters:
+        raise ValueError("--previous-url needs a bounty-core release with URL-move support; record the move after the pin bump")
+    return {"previous_url": args.previous_url}
 
 
 def run(args: argparse.Namespace) -> dict[str, Any]:
@@ -87,6 +121,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "record":
         _validate_canonical_url(args.url)
         _validate_cleanup_event(store, args)
+        moved = _previous_url_kwargs(args)
         return store.record(
             event=args.event,
             producer=args.producer,
@@ -101,6 +136,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             cleanup_verified=args.cleanup_verified,
             details={},
             model_id=args.model_id,
+            **moved,
         )
     if args.command == "current":
         artifacts = store.current(include_cleaned=args.include_cleaned, limit=args.limit)

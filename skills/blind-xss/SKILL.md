@@ -31,6 +31,10 @@ The trigger is a property of the **consumer**, not of the response:
 - a form whose stated purpose is to be read by staff - support, contact,
   abuse, DMCA, appeal, refund, bug report, feedback, verification,
   partner/creator/grant application, careers
+- a survey, feedback widget, NPS prompt, or research questionnaire - the
+  consumer is an analytics dashboard, a BI tool, or a researcher's export, and
+  the thank-you page says nothing about the render context; treat it as blind
+  unless a review step or confirmation email echoes the value back
 - a moderation or review pipeline - report-a-user, report-content,
   marketplace or app submission
 - a value that lands in operational tooling - request headers (`User-Agent`,
@@ -154,6 +158,9 @@ This is written for the support agent's workflow: they see it, know to
 disregard, and close - instead of filing an IR ticket. Do not write "do not
 open this": the mechanism requires that a staff member opens the ticket in
 some view. Closing still requires opening.
+
+On a survey there is no ticket: say the response can be disregarded, in a
+free-text answer other than the one carrying the payload.
 
 The disclosure is for the *human*; the correlation token is for the *record*.
 It does not unlock programs that prohibit staff-facing testing entirely.

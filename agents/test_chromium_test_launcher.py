@@ -1280,6 +1280,7 @@ def test_default_backend_starts_kasmvnc_and_passes_display_to_chromium(monkeypat
 def test_auto_backend_falls_back_to_legacy_display_when_kasmvnc_is_unavailable(monkeypatch, tmp_path, capsys):
     module = load_launcher_module()
     monkeypatch.setattr(module, "detect_nvk_device", lambda: None)
+    monkeypatch.setenv("DISPLAY", ":99")
     authorize_provisioner_child(monkeypatch, module)
 
     class FakeProcess:
@@ -1311,6 +1312,78 @@ def test_auto_backend_falls_back_to_legacy_display_when_kasmvnc_is_unavailable(m
         "reason": "vncserver executable was not found",
     }
     assert "kasmvnc" not in result
+
+
+def displayless_launcher(monkeypatch, tmp_path):
+    module = load_launcher_module()
+    monkeypatch.setattr(module, "detect_nvk_device", lambda: None)
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    authorize_provisioner_child(monkeypatch, module)
+    monkeypatch.setattr(module, "find_chrome_binary", lambda explicit=None: "/usr/bin/chromium")
+    monkeypatch.setattr(module, "pick_port", lambda requested=None: 9444)
+    monkeypatch.setattr(module, "prepare_profile_ca", lambda *args, **kwargs: {"status": "trusted"})
+    monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(sys, "argv", [
+        "chromium_test.py", "demo", "manual", "--profile-dir", str(tmp_path / "profile"), "--json"])
+    return module
+
+
+def test_auto_backend_refuses_default_fallback_without_a_display(monkeypatch, tmp_path):
+    module = displayless_launcher(monkeypatch, tmp_path)
+    spawned = []
+    monkeypatch.setattr(module, "start_kasmvnc_session", lambda **kwargs: (_ for _ in ()).throw(
+        module.KasmVNCSessionError("KasmVNC display :20 did not open 127.0.0.1:8464")))
+    monkeypatch.setattr(module.subprocess, "Popen", lambda *args, **kwargs: spawned.append(args))
+
+    with pytest.raises(SystemExit) as refused:
+        module.main()
+
+    assert "no DISPLAY or WAYLAND_DISPLAY" in str(refused.value)
+    assert "did not open" in str(refused.value)
+    assert spawned == []
+
+
+def test_auto_backend_cdp_timeout_without_display_stops_kasmvnc_and_refuses(monkeypatch, tmp_path):
+    module = displayless_launcher(monkeypatch, tmp_path)
+    events = []
+
+    class FakeProcess:
+        pid = 12345
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            events.append("terminate")
+
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_popen(command, **kwargs):
+        events.append(("spawn", kwargs["env"].get("DISPLAY")))
+        return FakeProcess()
+
+    waits = []
+    monkeypatch.setattr(module, "start_kasmvnc_session", lambda **kwargs: {
+        "display": ":20", "listener_host": "127.0.0.1", "status": "ready",
+        "web_port": 8463, "web_url": "http://127.0.0.1:8463/"})
+    monkeypatch.setattr(module, "stop_kasmvnc_session", lambda display, state: events.append("stop-kasmvnc"))
+    monkeypatch.setattr(module, "wait_for_cdp_page",
+                        lambda url, timeout=8.0, alive=None: waits.append((timeout, alive())) or None)
+    monkeypatch.setattr(module.subprocess, "Popen", fake_popen)
+
+    with pytest.raises(SystemExit) as refused:
+        module.main()
+
+    assert "CDP did not become ready" in str(refused.value)
+    assert waits == [(module.KASMVNC_CDP_READY_SECONDS, True)]
+    assert events == [("spawn", ":20"), "terminate", "stop-kasmvnc"]
+
+
+def test_wait_for_cdp_page_stops_when_the_browser_exits():
+    module = load_launcher_module()
+    assert module.wait_for_cdp_page("http://127.0.0.1:9", timeout=30, alive=lambda: False) is None
 
 
 def test_kasmvnc_is_not_started_when_auth_validation_blocks_browser_launch(monkeypatch, tmp_path, capsys):

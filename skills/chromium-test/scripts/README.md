@@ -316,8 +316,13 @@ No host environment, sandbox, installed package or existing route is changed.
   provisioner rather than creating a second direct-launch path.
 
   Its JSON result includes the loopback `kasmvnc.web_url` and an exact scoped
-  `kasmvnc.stop_command`. The default display backend is unchanged; KasmVNC is
-  used only with `--display-backend kasmvnc`.
+  `kasmvnc.stop_command`. `--display-backend auto` (the default) starts KasmVNC
+  first and waits up to 20 s for a page target, stopping early if Chrome exits.
+  It falls back to the default display (recording `display_fallback`) only when
+  the launcher has a `DISPLAY` or `WAYLAND_DISPLAY`. Provisioner units have
+  neither, so there it fails with an explicit reason in the unit journal instead
+  of starting a Chrome that exits at once. `--display-backend kasmvnc` never
+  falls back.
 
 ## `browser_profile_lease.py`
 

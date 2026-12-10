@@ -803,10 +803,16 @@ def build_command(args: argparse.Namespace, port: int, profile_dir: Path) -> lis
     return command
 
 
-def wait_for_cdp_page(port: int | str, timeout: float = 8.0) -> dict[str, Any] | None:
+KASMVNC_CDP_READY_SECONDS = 20.0
+
+
+def wait_for_cdp_page(port: int | str, timeout: float = 8.0, alive: Any = None) -> dict[str, Any] | None:
+    """Wait for a page target; stop early once `alive()` reports the browser gone."""
     deadline = time.time() + timeout
     url = (port if isinstance(port, str) else f"http://127.0.0.1:{port}") + "/json/list"
     while time.time() < deadline:
+        if alive is not None and not alive():
+            return None
         try:
             with urllib.request.urlopen(url, timeout=1) as response:
                 targets = json.loads(response.read().decode("utf-8", errors="replace"))
@@ -902,6 +908,22 @@ def seed_header_continuation(
     merged += [{"name": name, "value": value} for name, value in headers.items()]
     params["headers"] = merged
     return params
+
+
+def refuse_displayless_fallback(reason: str) -> None:
+    """--display-backend auto may fall back only to a display this process has.
+
+    Provisioner units carry no DISPLAY, so a headed default-display Chrome there
+    exits at once and leaves an opaque launch failure.
+    """
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        return
+    raise SystemExit(
+        f"--display-backend auto could not use KasmVNC ({reason}) and no DISPLAY or "
+        "WAYLAND_DISPLAY exists for the default headed fallback; retry the request (the "
+        "provisioner picks a free KasmVNC display), or request --headless when no "
+        "interactive display is needed"
+    )
 
 
 def apply_auth_seed_via_cdp(port: int | str, target_url: str | None, seed: dict[str, Any] | None) -> dict[str, Any]:
@@ -1388,6 +1410,7 @@ def main() -> int:
             except KasmVNCSessionError as exc:
                 if requested_display_backend != "auto":
                     raise
+                refuse_displayless_fallback(str(exc))
                 use_kasmvnc = False
                 result["display_backend"] = "default"
                 result["display_fallback"] = {
@@ -1430,10 +1453,11 @@ def main() -> int:
             if kasmvnc_session:
                 stop_kasmvnc_session(args.kasmvnc_display, kasmvnc_state_dir)
             raise
-        if kasmvnc_session and requested_display_backend == "auto" and not wait_for_cdp_page(result['cdp_url'], timeout=4.0):
+        if kasmvnc_session and requested_display_backend == "auto" and not wait_for_cdp_page(
+                result['cdp_url'], timeout=KASMVNC_CDP_READY_SECONDS, alive=lambda: proc.poll() is None):
             # A GUI listener alone is not a usable KasmVNC browser session. Tear
             # down only this task's display, then retry the established Xvfb/
-            # screenshot lane inherited from the caller.
+            # screenshot lane inherited from the caller (never an absent one).
             if bridge:
                 bridge.close()
                 Path(args.control_socket).unlink(missing_ok=True)
@@ -1443,6 +1467,7 @@ def main() -> int:
                 proc.wait(timeout=5)
             stop_kasmvnc_session(args.kasmvnc_display, kasmvnc_state_dir)
             kasmvnc_session = None
+            refuse_displayless_fallback("Chromium CDP did not become ready on the KasmVNC display")
             result.pop("kasmvnc", None)
             result["display_backend"] = "default"
             result["display_fallback"] = {

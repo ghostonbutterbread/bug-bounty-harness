@@ -2287,12 +2287,18 @@ def release_lease(c, lease_id, agent, disp="cancelled", health: str | None = "he
         leases.execute('BEGIN IMMEDIATE')
         row = c.execute('SELECT * FROM browsers WHERE lease_id=?', (lease_id,)).fetchone()
         canonical = leases.execute('SELECT * FROM browser_profile_leases WHERE lease_id=?', (lease_id,)).fetchone()
+        # register-browser records cdp_url/service_unit even when CDP was
+        # unreachable. That start's own unit is accepted only together with the
+        # stopped-row, terminal-unit and dead-process proof required below.
+        unreachable_start = bool(canonical and row and canonical['browser_status'] == 'unreachable'
+                                 and canonical['service_unit'] == row['unit'])
         if (not canonical or canonical['status'] != 'active'
                 or canonical['manager_id'] != manager_id()
                 or canonical['owner_agent_id'] != agent
                 or (expected_run is not None and canonical['owner_run_id'] != expected_run)
-                or canonical['browser_status'] != 'not-started'
-                or canonical['cdp_url'] is not None or canonical['service_unit'] is not None
+                or (canonical['browser_status'] != 'not-started' and not unreachable_start)
+                or ((canonical['cdp_url'] is not None or canonical['service_unit'] is not None)
+                    and not unreachable_start)
                 or (row and (row['state'] != 'stopped'
                     or any(canonical[key] != value for key, value in (
                         ('program', row['program']), ('account_alias', row['account']),
@@ -4533,6 +4539,18 @@ def start(args):
         if not release_lease(c, lid, args.agent_id, health=None):
             emit({'status': 'cleanup-incomplete', 'reason': 'lease-release-not-verified'}, 2)
         emit({"status": "launch-failed", "detail": "requested unpacked extensions not confirmed by launcher"}, 2)
+    if (info.get("auth_seed") or {}).get("status") == "unusable":
+        # The launcher printed its plan and exited without a browser. Fail before
+        # register-browser can record an unreachable CDP URL on the lease.
+        if not failed_launch(c, lid, unit):
+            emit({"status": "cleanup-incomplete", "reason": "browser-stop-not-verified"}, 2)
+        if not rollback_failed_browser_proxy(c, task, created, prof):
+            emit({"status": "cleanup-incomplete", "reason": "task-proxy-cleanup-not-verified"}, 2)
+        if not release_lease(c, lid, args.agent_id, health=None):
+            emit({'status': 'cleanup-incomplete', 'reason': 'lease-release-not-verified'}, 2)
+        emit({"status": "launch-failed", "reason": "auth-seed-unusable",
+              "detail": "the account's stored auth seed is missing or unusable; the profile keeps its prior health",
+              "next": "refresh the auth seed (or re-authenticate with --recover-profile), then request again"}, 2)
     diagnostics.mark("registration")
     reg = lease(
         args,
@@ -4555,7 +4573,9 @@ def start(args):
         if not release_lease(c, lid, args.agent_id, health=None):
             emit({'status': 'cleanup-incomplete', 'reason': 'lease-release-not-verified'}, 2)
         emit(
-            {"status": "launch-failed", "detail": "could not register owned browser"}, 2
+            {"status": "launch-failed", "detail": "could not register owned browser",
+             "reason": "cdp-unreachable" if reg.get("status") == "registered-unreachable"
+             else "registration-rejected"}, 2
         )
     diagnostics.mark("registration", "ready")
     info["process_identity"] = (

@@ -286,7 +286,7 @@ def test_slug_collision_needs_adopt_and_controls_resist_behavior_write(controls:
                                                                        root: Path):
     obs = _observation(store)
     store.write_behavior(name="Renderer", kinds=["defense"], observation_paths=[obs], body="Prior notes here.\n",
-                         anchors=["csp"])
+                         anchors=["csp"], tags=["kept-tag"], summary="prior summary")
     fields = {"layer": "csp", "consumer": "c", "payoff": "p"}
     with pytest.raises(ValueError, match="--adopt"):
         controls.record(name="Renderer", observation_paths=[], anchors=None, fields=fields, mechanisms=None,
@@ -297,6 +297,8 @@ def test_slug_collision_needs_adopt_and_controls_resist_behavior_write(controls:
     assert detail["observation_paths"] == [obs] and detail["anchors"] == ["csp"]
     card = (store.maps_root / "_behaviors" / "renderer" / "index.md").read_text(encoding="utf-8")
     assert "Adopted from behavior kinds defense." in card and "Prior notes here." in card
+    entry = store.query_behaviors(kind="control")[0]
+    assert "kept-tag" in entry["tags"] and entry["summary"] == "prior summary"
     with pytest.raises(ValueError, match="is a control card"):
         store.write_behavior(name="Renderer", kinds=["renderer"], observation_paths=[obs], body="x\n")
     from agents import map_store as map_store_cli
@@ -379,3 +381,8 @@ def test_queue_puts_open_before_not_bypassed(controls: ControlStore, store: MapS
                         fields={"layer": "sanitizer", "consumer": "c", "payoff": "p", "impact": "high",
                                 "status": status}, mechanisms=None, summary=None, reason=None, agent="t", run_id=None)
     assert [row["id"] for row in controls.queue()] == ["fresh", "walked-out"]
+    controls.family("walked-out", name="new idea", state="open", next_check="try it", agent="t", run_id=None)
+    detail = controls.detail("walked-out")
+    assert detail["status"] == "open"
+    assert [(row["old"], row["new"]) for row in detail["revisions"]] == [("not-bypassed", "open")]
+    assert controls.queue()[0]["id"] == "walked-out"  # more open families than "fresh" at equal rank

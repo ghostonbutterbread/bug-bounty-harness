@@ -226,11 +226,14 @@ class ControlStore:
             all_paths = prepare(existing)
             if plain and not existing:
                 anchors = [*(plain.get("anchors") or []), *(anchors or [])]
+                values.setdefault("adopted_tags", plain.get("tags", []))
+                if summary is None and plain.get("summary"):
+                    summary = plain["summary"]
                 values.setdefault("background", "Adopted from behavior kinds "
                                   + ", ".join(plain.get("kinds", [])) + ".\n" + _behavior_body(
                                       (self.store.maps_root / plain["path"]).read_text(encoding="utf-8")))
             changes = {key: (existing[key], value) for key, value in values.items()
-                       if key != "background" and existing.get(key) not in (None, "", [], value)}
+                       if key not in ("background", "adopted_tags") and existing.get(key) not in (None, "", [], value)}
             if changes and not reason:
                 raise ValueError("changing " + ", ".join(sorted(changes))
                                  + " on an existing control needs --reason")
@@ -286,6 +289,12 @@ class ControlStore:
         with self._locked(key):
             record = self.require(key)
             with self._rows_rollback(key):
+                if state == "open" and record.get("status") == "not-bypassed":
+                    # a new idea reopens the card; it must not stay ranked below open controls
+                    self._append_row(key, {"type": "revision", "field": "status", "old": "not-bypassed",
+                                           "new": "open", "reason": f"open family logged: {name}",
+                                           "agent": agent, "run_id": run_id or ""})
+                    record = {**record, "status": "open", "updated": iso_now()}
                 row = self._append_row(key, {"type": "family", "family": name, "state": state,
                                              "result": result, "next": next_check,
                                              "attempt": attempt, "agent": agent, "run_id": run_id or ""})
@@ -354,7 +363,7 @@ class ControlStore:
                  model_id: str | None = None) -> Path:
         """Save the record and re-render the MapStore behavior card from it."""
         control_id = record["id"]
-        tags = [CONTROL_KIND, record.get("layer", "")]
+        tags = [CONTROL_KIND, record.get("layer", ""), *record.get("adopted_tags", [])]
         if record.get("impact"):
             tags.append(f"impact-{record['impact']}")
         path = self.store.write_behavior(

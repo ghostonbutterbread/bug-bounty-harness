@@ -325,9 +325,9 @@ with a supported `--status` such as `active`, not `--status confirmed`.
   `/leads` card or Hypothesis Ledger item, not promoted as a MapStore gadget or fact.
 - `defended`: a control was exercised and correctly enforced. This is a durable
   fact about the application, not an attempt failure. Record the enforcing
-  component, what was tried, and any material residual it disclosed. Use this
-  rather than `failed` when the target behaved correctly; for a control, the
-  card holds what was tried and the observation links it. If a load-bearing
+  component, what was tried (for a control, on its card, which the observation
+  links), and any material residual it disclosed. Use this rather than `failed`
+  when the target behaved correctly. If a load-bearing
   component, version, default, or derivation remains only self-sourced, use
   `needs_recheck` and record the source check required instead.
 - `failed`: the attempt did not work for attempt-specific reasons, such as a

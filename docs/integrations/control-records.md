@@ -12,7 +12,7 @@
 - **Inspiration / canonical references:** Ryushe asked for a way to go back and
   attack blockers (filters, sanitizers, WAF rules) instead of losing them in prose,
   built on the existing stores so one item is not kept in many places. Companion
-  policy commits on AI Policies `beta/grant-policies`: `e703937`, `fb083b1`.
+  policy commits on AI Policies `beta/grant-policies`: `e703937`, `fb083b1`, `b9df4e1`.
 
 ## Intent
 
@@ -87,7 +87,12 @@ owners and formats.
   `not-bypassed` ranks after `open`; torn row lines skipped; reads never init a
   program; unknown IDs leave no lock dir; one-line text fields, backslash
   escaping, note column; supersede limited to matrix rows. 9 regression tests
-  added (20 total). Reviewer re-check of the fixes: pending.
+  added (20 total). Reviewer re-check: every finding fixed; follow-ups (a new
+  open family reopens a `not-bypassed` card, adopt keeps tags and summary,
+  `defended` wording) fixed in the next commit. Remaining known nit: the
+  plain-behavior collision check runs before the lock, so a direct
+  `write_behavior(kinds=[control])` caller could still race it; only
+  controls.py makes that call today.
 - End-to-end: real CLI against the Pinterest MapStore seeded 7 control cards
   (www script-src intersection, widgets JSONP callback validator, markdown-to-jsx
   URL sanitizer, pidgets text encoder, profile location write sanitizer, www
@@ -116,4 +121,4 @@ owners and formats.
 - **Owning feature branch/ref:** `feat/control-records`
 - **Latest immutable recovery checkpoint:** none yet
 - **Feature implementation commit(s):** none yet
-- **Exact resume point:** reviewer re-check of the fix commit, then merge into `beta` (see blocker).
+- **Exact resume point:** merge into `beta` (see blocker), rerun focused tests there, push `beta`, retire this branch and worktree.

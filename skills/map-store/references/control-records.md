@@ -34,7 +34,8 @@ Each classified input is one `observe` row: the input or input class, the
 outcome (`accepted`, `rejected`, `stripped`, `encoded`, `truncated`,
 `transformed`, `error`), what came back, the position, and the Attempt ID. Each
 bypass family is a `family` row: `open` with the test that would check it, or
-`walked-negative`/`walked-positive` with the result. Rows append, so several
+`walked-negative`/`walked-positive` with the result, which also names any
+residual question the family left. Rows append, so several
 agents build on the same card; the latest row for a family is its current state.
 
 Correct a wrong row with `observe --supersedes <row-id>`; the old row stays in
@@ -46,8 +47,8 @@ note instead.
 
 - `open` (default): in the queue.
 - `not-bypassed`: every logged family came back negative and nobody has a new
-  one. It stays in the queue, after the open controls, so a new family reopens
-  work without a new card.
+  one. It stays in the queue, after the open controls. Logging a new open family
+  sets it back to `open` (with a revision row), so no new card is needed.
 - `bypassed`: a family worked. Record the finding through its owner and link it
   from a walked-positive family row; the card leaves the queue.
 - `retired`: the control was removed or changed beyond this card; give the

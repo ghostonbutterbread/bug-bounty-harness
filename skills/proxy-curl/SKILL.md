@@ -46,4 +46,4 @@ Stop if the request would perform a destructive action, touch non-owned data, us
 
 ## Evidence
 
-Record only sanitized shape: method, full URL, non-secret header names in original order, body field names, mutation, result, and artifact path. Do not store raw cookies, bearer tokens, CSRF tokens, or product session headers.
+Record only sanitized shape: method, full URL, non-secret header names in original order, body field names, mutation, result, and artifact path. Do not store raw cookies, bearer tokens, CSRF tokens, or product session headers. Save response headers only through `bbh skills/proxy-curl/scripts/mask_headers.py` (see `scripts/README.md`); a raw `curl -D` dump stays in node-local scratch, never a Shared run directory.

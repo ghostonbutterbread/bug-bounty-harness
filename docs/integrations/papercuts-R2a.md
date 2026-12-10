@@ -8,8 +8,8 @@
 - **Intended integration target:** `beta`
 - **Last updated:** 2026-12-10
 - **Owning feature branch/ref:** `fix/papercuts-R2a`
-- **Latest immutable recovery checkpoint:** see `git log origin/beta..fix/papercuts-R2a`
-- **Feature implementation commit(s):** see Decision record
+- **Latest immutable recovery checkpoint:** `7bf75460`
+- **Feature implementation commit(s):** `5ed825ea`, `7bf75460`
 - **Inspiration / canonical references:** `~/Shared/PAPERCUTS.md` entries listed below;
   `skills/coverage/SKILL.md`; `skills/coverage/references/cli-contract.md`
 
@@ -52,7 +52,7 @@ Non-claims:
 - Tests and commands (shared venv `~/projects/bug_bounty_harness-runtime-beta/.venv/bin/python`, `ME_AGENT` unset):
   - `pytest -q agents/test_coverage_cli.py agents/test_surface_coverage.py agents/test_coverage_store.py tests/test_coverage_worker_receipt.py tests/test_goal_router.py`
   - Broader: the above plus `agents/test_me_ledger.py agents/test_zero_day_team.py agents/test_sync_reports.py agents/test_manual_hunter.py agents/test_map_store.py agents/test_shared_skill_adoption.py tests/test_coverage_generic_route.py tests/test_coverage_cap_contracts.py tests/test_data_store_guidance.py tests/test_skill_command_lane_safety.py tests/test_skill_hygiene.py tests/test_script_policy.py tests/test_ledger_skill_visibility.py tests/test_lead_closure_guidance.py tests/test_skill_promotion_routes.py`
-  - Results: see Decision record.
+  - Results: focused set 95 passed (26 subtests). Broader set 524 passed and 2 failed; both failures exist at base (listed below).
 - Regression proof: the new tests (`CoverageCliContractTests`, the three new
   `SurfaceCoverageTests`, and `test_legacy_live_rows_file_is_moved_aside_not_read_as_empty`)
   fail when the three source files are reverted to `origin/beta`, and pass on this branch.
@@ -89,4 +89,6 @@ Non-claims:
 
 ## Decision record
 
-- 2026-12-10: created. Implementation commits are listed in the coordinator reply.
+- 2026-12-10: created. `5ed825ea` moves the legacy live-rows coverage.json aside (PC-20261015-170351-8d0daff9).
+  `7bf75460` fixes the coverage CLI and surface store contract, with docs, for the remaining 17 canonical causes.
+  Review-ready. All 18 canonical causes are fixed on the branch.

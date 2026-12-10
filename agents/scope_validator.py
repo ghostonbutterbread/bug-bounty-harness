@@ -184,6 +184,21 @@ def _glob_host_is_valid(pattern: str) -> bool:
     return bool(_safe_host("a." * bool(lead) + pattern[len(lead):].replace("*", "a")))
 
 
+def _whole_host_rule(value: str) -> str:
+    """Schemeless ``host/*`` or ``host/`` names every path on host: the bare host rule.
+
+    Left as written it classified as a host glob with an invalid authority, so
+    as a grant it matched nothing and as an exclusion it refused every target.
+    """
+    if "://" in value:
+        return value
+    for suffix in ("/*", "/"):
+        head = value[: -len(suffix)] if value.endswith(suffix) else ""
+        if head and "/" not in head and "*" not in head.removeprefix("*."):
+            return head
+    return value
+
+
 class _ScopeEntry:
     """
     Represents a single scope entry. Can be:
@@ -199,7 +214,7 @@ class _ScopeEntry:
     """
 
     def __init__(self, raw: str, source: Optional[str] = None, *, exclusion: bool = False):
-        self.raw = raw.strip()
+        self.raw = _whole_host_rule(raw.strip())
         self.source = (source if source is not None else raw).strip()
         # Exclusion globs may be wide; allow globs must stay narrow.
         self.exclusion = exclusion

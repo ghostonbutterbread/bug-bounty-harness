@@ -139,6 +139,15 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
     canonical tree, and the warning names the leftover one. `bounty_core`'s
     own `start_run`/`resolve_storage` (a pinned dependency used directly by
     recon_ry and others) is unchanged.
+15. www/apex (PC-20261119-scope-validator-www-wildcard, late add), partial:
+    `agents/scope_validator.py` now reads a schemeless `host/*` or `host/` row
+    as the bare host rule. Before, it classified as an invalid glob, so as a
+    grant it matched nothing and as an exclusion it refused every target. Not
+    done, by design: treating `www.<apex>` as equivalent to `<apex>` widens
+    authorization, so it needs a per-program decision. Proposal: after the
+    operator confirms the www host belongs to the named website asset, record
+    it through the existing operator-reviewed `scope-review.json` mapping (or
+    an explicit `www.` row) rather than with a validator rule.
 
 ## Evidence and review
 
@@ -154,6 +163,8 @@ DNS under VPN, BountyLens docs). No traffic to targets; every test is offline.
   - `skills/bountylens/scripts/test_bountylens_api.py`: 4 passed (4 failed before).
   - js suites (`agents/test_js_*.py`, `tests/test_js_hunt_skill.py`): 724 passed,
     including the new multi-host test (fails at base).
+  - Scope + recon-ry suites after the host/* change: 2003 passed; failures are the
+    known base set (fuzz_runner import x3, duplicate-chart guidance).
   - Scope suites (`agents/test_scope_puller_seed_files.py`, `test_scope_inventory.py`,
     `test_bugcrowd_scope_review_regressions.py`, `test_scope_review_*.py`,
     `test_scope_path_normalization.py`, `test_url_ingest.py`,

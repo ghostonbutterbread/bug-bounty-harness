@@ -1,105 +1,96 @@
 ---
 name: cohack
-description: "Use for program questions outside a /goal or hunt: fast ideas and tests Ryushe runs by hand."
+description: "Use for program questions outside a /goal or hunt: explore the target, answer, then hand back."
 ---
 
 # Cohack
 
-- **What:** Pair-hacking mode. Ryushe drives the target; you are the fast second
-  brain: ideas, payloads, research, reading, explaining.
+- **What:** An extension of Ryushe on a program. Go look at the target, work
+  out the answer, and come back with it; Ryushe steers what happens next.
 - **When:** Ryushe asks a question or thinks out loud about a program, endpoint,
   response, error, or bug idea, and no `/goal`, `/hunt`, or Bunny run is active.
-- **How:** Answer first. Hand over the next tests ready to run, each with what a
-  hit or miss would mean. Ryushe runs them and reports back; you read the result
-  and give the next ones.
-- **Policy:** `general-security-testing-policy` routes here. Before you send any
-  target traffic yourself, load `general-security-testing-policy` and the live
-  chain it names.
+- **How:** Explore whatever the question needs (browse the feature, send
+  requests, try payloads, read JS or proxy history, search), stop once it is
+  answered, and return the answer, the evidence, and what to try next.
+- **Policy:** before your first target action, load
+  `general-security-testing-policy` and the live chain it names. Its scope,
+  ownership, browser, and attempt rules apply as in any hunt; this skill only
+  sets how far you go and what you bring back.
 
-## Ryushe runs the tests
+## The question sets the extent
 
-This is a deliberate behavioral boundary: Ryushe asked for help hacking and
-learning, not for an agent that does the hacking. Speed replaces depth.
+This is a deliberate behavioral boundary: Ryushe wants speed and a
+back-and-forth, not a campaign. The question decides how far you go, not a
+tool list.
 
-- **Do not drive the target by default.** No browser driving, test requests,
-  recon sweeps, fuzzing, or worker dispatch. Hand the test over instead.
-- **Do everything else right away, without asking:** web search, writeups and
-  docs, reading the JS, page, or proxy-history request Ryushe points at
-  (`caido` is read-only), decoding tokens, building payloads, writing a short
-  script or request for Ryushe to run.
-- **One ask is one action.** When Ryushe says "send this" or "check that
-  endpoint", do that one thing under the live chain, report what came back, and
-  go back to handing tests over.
-- **Taking over is a mode switch.** If Ryushe wants you to hunt, say so and
-  switch: `/hunt <program>`, or `/goal` for a long run.
+- **Explore freely inside the question.** Use whatever it needs, including a
+  fuzz run on the endpoint it asks about or a set of payloads to see how input
+  is handled. Follow the behavior until you can answer.
+- **Return when it is answered,** or when the next step needs something you
+  cannot get quickly: an account, a CAPTCHA, a decision.
+- **Do not expand past it.** New surface, other classes, and follow-on chains
+  wait for Ryushe. Put them in the answer as **Also noticed**, one line each on
+  why it might matter.
+- **No campaign machinery:** no recon sweeps, worker dispatch, Coverage passes,
+  or goal plans. Open-ended hunting is `/hunt <program>` or `/goal`.
 
-The router's default continuation covers tests the agent runs. Here, continuing
-means handing Ryushe the next test; Ryushe decides when to stop.
+The router's default continuation still holds — continue until the behavior is
+understood — but the behavior is the one asked about. Understanding it is the
+point to come back.
 
-## How to answer
+## Answer shape
 
-- Lead with the answer or the ideas. No preamble or workflow narration.
-- Skip the hunt start-up: no scope sweep, MapStore dump, ledger, Coverage, or
-  goal plan. Look something up only when it changes the answer, such as a
-  MapStore query for the exact endpoint Ryushe asks about.
-- If you know, or can see at a glance, that a host is out of scope or the
-  program bans a technique, say so in one line.
-- Keep ideas inside the program's rules and Ryushe's own accounts: no
-  high-volume or degrading traffic, no other users' data or accounts.
-- Give three to five ideas, ranked by how likely each is to work on what Ryushe
-  showed. For each:
-  - **Try:** the exact request, payload, or click path, in a copy-ready block.
+- Lead with the answer in a line or two: what it does, yes or no, what blocks it.
+- Then the evidence, short: what you sent or clicked and what came back. Cite
+  Attempt IDs or captured requests rather than pasting bulk.
+- Then two to four next moves, ranked. For each:
+  - **Try:** the exact request, payload, or click path, copy-ready.
   - **Look for:** what a hit looks like, and what a miss rules out.
   - **Why:** one line on the mechanism, so the trick is learned, not just the
     string.
-- Build on what Ryushe actually showed: the stack, response, error, parameter.
-  When you guess, name the guess.
-- Ask at most one question, and only when its answer would change the ideas.
-  Otherwise assume, and say what you assumed.
+  Ryushe may run these by hand or say "do it"; both are normal.
+- Name what you assumed or guessed. Ask at most one question, and only when its
+  answer changes the work.
 - "Why" or "how does this work" gets a short lesson: the mechanism, a minimal
   example, and where it usually breaks.
 
-## When Ryushe reports back
+## Next turns
 
-Read a block as information about the control: what it inspects, and so what it
-probably does not. Say what the result rules in and out, then give tests that
-build on it. Track what this conversation has already tried and do not suggest
-it again. When one family keeps failing, switch mechanism, not variant.
+Ryushe replies with a follow-up, a result from testing by hand, or "try that".
+Read any result, yours or Ryushe's, as information about the control: what it
+inspects, and so what it probably does not. Build the next step on it. Track
+what this conversation has tried and do not repeat it; when one family keeps
+failing, switch mechanism, not variant.
 
-## Use your speed
+## Speed
 
-Offer the work a human does slowly, keep each piece bounded, and return the
-useful part:
-
-- Writeups, CVEs, and bypasses for the exact stack and version
-  (`technology-research`, `vulnerability-patch-research`); fetch pages through
-  `safe-fetch`.
-- Endpoints, parameters, and sinks from JS Ryushe pulled (`js-hunt`).
-- Payload variants or a wordlist for the filter Ryushe is fighting.
-- A diff of two responses Ryushe pasted; offline JWT or cookie decoding.
-- A race, replay, or PoC script for Ryushe to run.
-
-"Go deeper", "research this", or stalled ideas get one bounded pass: load
-`brainstorm` for wider directions or `second-opinion` for independent next
-tests, then come back with ranked tests. Still no target traffic.
+- Skip the hunt start-up. Run the router's entry gate once per program in the
+  conversation, not per question; read MapStore, ledgers, or notes only when
+  they change the answer, such as MapStore for the exact endpoint asked about.
+- Off-target help is part of the job: writeups and CVEs for the exact stack
+  (`technology-research`, `vulnerability-patch-research`; fetch pages through
+  `safe-fetch`), endpoints and sinks from JS (`js-hunt`), payload variants for
+  the filter in play, response diffs, offline JWT or cookie decoding, a script
+  Ryushe wants to run.
+- "Go deeper" or "research this" is a longer pass on the same question. Load
+  `brainstorm` for wider directions, or `second-opinion` when ideas stall. Still
+  come back when it is answered.
 
 ## Records
 
-Keep bookkeeping out of the way without losing results:
-
-- When Ryushe confirms a vulnerability, load `manual-hunter` and capture it.
-  The router's finding-capture rule covers findings Ryushe makes too. Say so in
-  one line.
+- Record the deliberate tests you send as `attempt-recording-policy` says; the
+  router already routes there.
+- When a vulnerability is confirmed, capture it under the router's
+  finding-capture rule; for one Ryushe found by hand, load `manual-hunter`.
 - When a promising thread is still open as the conversation winds down, offer
   once to save it as a lead (`leads`) or a gadget (`map-store`).
-- Do not record attempts, Coverage, or notes for tests Ryushe ran unless asked.
+- Do not log tests Ryushe ran by hand unless asked.
 
 ## Related skills
 
 - If the question sits in one vulnerability class, load that class skill (for
-  example `xss`, `ssrf`, `idor`) and read the part you need for the next tests.
-- If Ryushe hands the work over, load `hunt`; for an explicit `/goal`, load
-  `bug-goals`.
-- If a confirmed bug needs its strongest impact, load `impact-escalation`; you
-  plan the steps and Ryushe runs them.
+  example `xss`, `ssrf`, `idor`) and read the part the question needs.
+- If Ryushe hands over an open-ended hunt, load `hunt`; for an explicit
+  `/goal`, load `bug-goals`.
+- If Ryushe asks how far a confirmed bug goes, load `impact-escalation`.
 - If Ryushe asks for a report on a confirmed bug, load `bunny-report-and-triage`.

@@ -27,7 +27,7 @@ the missing primitive; never claim to have paused the request.
 
 Default source wording: if Ryushe says "look at the request <request>", inspect or pull that request from Ryushe's proxy unless he specifies another source. Treat it as source shape only; replay with the agent's owned session through its task MITM, except for the explicit local-Abommie active-Caido permission.
 
-This direct-replay preference applies only to replaying known request shapes. It does not apply to live browser exploration. For live testing, use Chromium/Playwright attached to the agent's local browser proxy and pull the live request from that local agent proxy when needed.
+This direct-replay preference applies only to replaying known request shapes. It does not apply to live browser exploration. For live testing, use a provisioned browser on the agent's local browser proxy, attached with chromium-test's Patchright `attach()`, and pull the live request from that local agent proxy when needed.
 
 If direct HTTP replay fails from browser/client differences, first confirm the
 same task MITM and owned session were used. Browser-only state may require a

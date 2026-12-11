@@ -513,14 +513,14 @@ unavailable or its required CDP readiness check fails**. Retain the launch
 receipt's `display_fallback` failure reason and verify the same task MITM gate:
 `proxy_cert_mode: import` and `proxy_cert_status.status: trusted`. Do not use a
 stale non-graphical browser, a convenience preference, or prior approval as a
-substitute for that recorded KasmVNC failure. A KasmVNC request creates a
-dedicated display and a loopback-only HTTP viewer; CDP stays on `127.0.0.1`:
+substitute for that recorded KasmVNC failure. The request below creates a
+dedicated KasmVNC display and a loopback-only HTTP viewer; CDP stays on `127.0.0.1`:
 
 ```bash
 bbh skills/chromium-test/scripts/browser_provisioner.py request \
   <program> <account> --agent-id <agent-id> --run-id <run-id> \
-  --purpose "manual handoff" --url https://target.example/ \
-  --display-backend kasmvnc --kasmvnc-display 20 --kasmvnc-web-port 8463
+  --purpose "manual handoff" --url about:blank \
+  --display-backend auto   # picks a free display and viewer port
 ```
 
 The JSON record includes `kasmvnc.web_url` (`http://127.0.0.1:<port>/`) and a

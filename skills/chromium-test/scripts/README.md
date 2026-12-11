@@ -859,8 +859,10 @@ Do not use this command to bypass a refusal with a different account/slot.
   a successful hold, pause agent commands, then use the unchanged full Tailscale
   KasmVNC view. The hold blocks automatic cleanup and takeover, not CDP commands
   or explicit owner release. Finish native input before resuming `active`.
-  On expiry normal idle policy resumes immediately; native typing does NOT
-  extend the hold. If more time is needed, stop human input and explicitly resume
+  On expiry an agent-driven browser's normal idle policy resumes immediately
+  (a manual-mode browser with a live owner gets one further 3600 s,
+  `MANUAL_RESUME_GRACE`; see `references/ownership-and-holds.md`); native
+  typing does NOT extend the hold. If more time is needed, stop human input and explicitly resume
   then reserve again while still owner; never assume an expired hold protects
   the browser. Continuous/co-driving native use must select manual mode.
 - **Retention:** The explicit `sweep-stale` command defaults to a dry run and

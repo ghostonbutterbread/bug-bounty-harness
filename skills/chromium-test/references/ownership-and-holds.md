@@ -54,9 +54,11 @@ boundary, not isolation against hostile same-UID processes.
 
 Use provisioner `touch --work-state awaiting-input --awaiting-seconds N` for a
 bounded manual wait (default 1800 seconds, maximum 3600). Repeated waiting
-touches do not extend the absolute deadline. A manually driven browser whose
-owner is still live keeps it for one further hold ceiling (3600 s) past that
-deadline, so the owner can still resume with `touch --work-state active`; after
+touches do not extend the absolute deadline. An agent-driven (activity-tracked)
+browser returns to normal idle policy at the deadline. A manual-mode browser
+(`--driving-mode manual`) whose owner is still live keeps it for one further hold
+ceiling (3600 s, `MANUAL_RESUME_GRACE`) past that deadline, so the owner can
+still resume with `touch --work-state active`; after
 that window the hold is expired and the browser is reclaimable like any other
 expired owner. Staying parked does not hold a profile slot indefinitely.
 Explicit release still supports early task completion; persistent profile state

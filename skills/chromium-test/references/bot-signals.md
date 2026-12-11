@@ -7,6 +7,39 @@ In stock Chromium, expose what the machine really has rather than patching
 single signals. When those signals are the block, move to the CloakBrowser
 engine (`SKILL.md`, *CloakBrowser engine*).
 
+## No WebGL
+
+Process-level GPU checks are not sufficient: a run can hold
+`/dev/dri/renderD128` with `eglinfo -B` reporting `NV134` while the page itself
+still has **zero WebGL** (`canvas.getContext('webgl')`/`'webgl2'` both `null`,
+`chrome://gpu` empty). Bot-scoring SDKs treat "no WebGL whatsoever" as a
+headless/automation signal, because almost no real desktop browser presents it.
+Observed consequence: a bot-score style rejection — token issued through a
+fully clean flow (`/init`, `/init/execute`, captcha `getcaptcha`, batch all
+2xx) and then silently rejected with `403 Captcha token validation failed`, no
+challenge displayed — purely because the provisioned browser had no WebGL.
+The same flow passed in Ryushe's ordinary browser, and went **403 → 201** in
+the provisioned browser once WebGL was exposed as the only changed variable.
+The in-page check and the steps that follow are in `SKILL.md` (*GPU/WebGL
+in-page verification*).
+
+How the provisioner picks the graphics path: on a host with a probed discrete
+Mesa NVK Vulkan device, the launcher chooses ANGLE/Vulkan and selects that
+device only for the spawned browser; no user-manager or session
+`CHROMIUM_TEST_CHROME` setting is needed. The provisioner masks an inherited
+wrapper setting for ordinary auto requests (even if the user manager retains
+it), while explicit `--graphics-backend external` keeps the selected wrapper.
+Without that device (or if the bounded probe fails), it retains the normal
+ANGLE/GL flags; verify the actual renderer in-page. An explicit
+`--chrome-binary` retains control of its own flags. A custom GL/Vulkan wrapper
+selected through the environment must use `--graphics-backend external` on the
+provisioner request; this task-scoped opt-out preserves its backend without
+guessing from the wrapper filename. An auto-mode provisioner request masks the
+inherited wrapper; a direct implementation-only launcher call with an
+environment wrapper but without `external` receives the default ANGLE/GL flags.
+Do not set a shared user-manager environment variable merely to enable ordinary
+WebGL.
+
 ## `navigator.webdriver`
 
 Cause, measured 2026-12-11: the provisioner's `--remote-debugging-pipe`

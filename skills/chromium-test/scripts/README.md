@@ -111,7 +111,11 @@ unit is affirmatively dead counts as no seat); a second
 request queues as `cloak-seat-busy` and names the holders. The launcher records
 a refusing browser's exit code (`browser-exit` diagnostics event, also after a
 `CLOAKBROWSER_SETTLE_SECONDS` post-handshake window, default 5), which the
-provisioner reports as `cloak_reason` (76-79). `CLOAKBROWSER_CACHE_DIR` and
+provisioner reports as `cloak_reason`: `cloak-session-limit` (exit 76, a seat
+is in use elsewhere; a crashed session frees it within about 4 minutes),
+`cloak-license-invalid` (77), `cloak-license-unverified` (78) or
+`cloak-local-config` (79). Any other cloak start failure reports `cloak_next`.
+`CLOAKBROWSER_CACHE_DIR` and
 `CLOAKBROWSER_BINARY_PATH` are forwarded to the browser unit; the license key
 never is, so the unit reads `<cache>/license.key`. A stock receipt on a profile
 holding `.cloakbrowser-seed` carries `profile_warning:

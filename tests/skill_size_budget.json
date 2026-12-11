@@ -34,7 +34,7 @@
   "bypass": 80,
   "caido": 37,
   "chromium-handoff": 220,
-  "chromium-test": 823,
+  "chromium-test": 613,
   "cloudflare-xss": 150,
   "cookie-session-analysis": 72,
   "coverage": 184,

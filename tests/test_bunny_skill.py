@@ -321,6 +321,28 @@ class BunnySkillTests(unittest.TestCase):
             "Fetcher-family reference missing",
         )
 
+    def test_coordinator_gifts_references_at_dispatch_and_on_checkpoints(self):
+        router = _skn(ROUTER.read_text(encoding="utf-8"))
+        dispatch = _skn((SKILLS / "bunny" / "references" / "dispatch.md").read_text(encoding="utf-8"))
+        collaborative = _skn(COLLABORATIVE.read_text(encoding="utf-8"))
+        offhand = _skn(OFFHAND.read_text(encoding="utf-8"))
+        # dispatch: a Read first line hands over references that already fit the surface
+        for phrase in ("Read first", "situation rows", "the signal that earned it", "none yet",
+                       "Read first reference the packet cites", "compares that list with Load first and Read first",
+                       "Read first: xss/references/technique-packs/sanitizer-library.md", "in that skill's own directory"):
+            self.assertIn(phrase, dispatch)
+        self.assertIn("gifts", router)
+        self.assertIn("gifted references it read in its first checkpoint or report", router)
+        # collaborative: workers checkpoint situations; the coordinator gifts on the checkpoint and checks the next one
+        for phrase in ("reads its Read first references", "Checkpoint an observation as soon as a situation",
+                       "Gift on the checkpoint", "Read now:", "at most two per steer",
+                       "Record gifts per worker in the campaign record",
+                       "re-steered before more live work on that path",
+                       "carries them on its packet's Read first line"):
+            self.assertIn(_skn(phrase), collaborative)
+        self.assertIn("Read first, What we know, Lead switch, and Chains lines", offhand)
+        self.assertIn("next packet's Read first line", offhand)
+
     def test_fetcher_family_reference_link_guard_rejects_a_broken_projection(self):
         import tempfile
         import shutil

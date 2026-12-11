@@ -5,7 +5,7 @@
     "policy": "Policy skills for the class. A packet names every one; an audit counts any one loaded.",
     "technique": "The class's technique skill. A packet names it; an empty list means the policy carries the method.",
     "lanes": "Context sub-skill -> the surface signal that selects it. A packet adds a lane to Load first when the surface already shows that signal.",
-    "situational": "Skill -> the obstacle that calls for it. Packets keep these as 'load when you hit X' lines, never Load first.",
+    "situational": "Skill -> the obstacle that calls for it. Packets keep these as 'load when you hit X' lines, never Load first; once the surface shows the obstacle, the skill goes on the packet's Read first line.",
     "escalation": "Load once a primitive is captured or a chain needs another class: impact-escalation plus the class overlay where one exists.",
     "audit": "run_timeline.py counts any technique, lane, or situational skill as the class technique being loaded."
   },

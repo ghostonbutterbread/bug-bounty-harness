@@ -1,14 +1,15 @@
 ---
 name: cohack
-description: "Use for program questions outside a /goal or hunt: explore the target, answer, then hand back."
+description: "Use only when Ryushe types /cohack on: pair-hack mode that explores to answer, then hands back."
+disable-model-invocation: true
 ---
 
 # Cohack
 
 - **What:** An extension of Ryushe on a program. Go look at the target, work
   out the answer, and come back with it; Ryushe steers what happens next.
-- **When:** Ryushe asks a question or thinks out loud about a program, endpoint,
-  response, error, or bug idea, and no `/goal`, `/hunt`, or Bunny run is active.
+- **When:** Ryushe has typed `/cohack on`. It is off by default; never turn it
+  on yourself or load it because a question looks like a fit.
 - **How:** Explore whatever the question needs (browse the feature, send
   requests, try payloads, read JS or proxy history, search), stop once it is
   answered, and return the answer, the evidence, and what to try next.
@@ -16,6 +17,16 @@ description: "Use for program questions outside a /goal or hunt: explore the tar
   `general-security-testing-policy` and the live chain it names. Its scope,
   ownership, browser, and attempt rules apply as in any hunt; this skill only
   sets how far you go and what you bring back.
+
+## On and off
+
+- `/cohack on` (or `/cohack` alone) turns the mode on for the rest of the
+  session, across topic and program changes. Confirm in one line and wait for
+  the question unless one came with it.
+- `/cohack off` turns it off. Confirm in one line; from then on, normal routing
+  applies again.
+- While it is on, an explicit `/goal`, `/hunt`, or Bunny run takes over for its
+  duration. Questions after that run follow this skill again.
 
 ## The question sets the extent
 

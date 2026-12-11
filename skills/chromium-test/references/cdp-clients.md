@@ -3,6 +3,31 @@
 Patterns for an agent's own CDP or Playwright client attached to a
 provisioner browser. Lifecycle, admission and leases stay in `SKILL.md`.
 
+## Attach with Patchright (default)
+
+Stock Playwright's attachment is visible to the page (Runtime domain,
+`UtilityScript` stack frames); detectors flag it. Patchright has the same API
+without those leaks. Run inside the BBH checkout environment:
+
+```python
+from browser_provisioner import attach            # chromium-test/scripts
+with attach(cdp_url) as browser:                  # cdp_url from control-url
+    page = browser.contexts[0].pages[0]
+    page.goto("https://app.example.test/")
+    page.evaluate("window.appState")                 # page JS globals, as in Playwright
+```
+
+- `attach()` keeps Playwright's semantics: `evaluate` runs in the page's own
+  world, so page globals and JS-global markers read normally. Patchright alone
+  defaults to an isolated world, where they read `undefined`; attach directly
+  only through `attach()`. Pass `isolated_context=True` to hide one call from a
+  page that hooks its own functions.
+- Dialog events, routing and screenshots work. Page `console` and `pageerror`
+  events do not fire. A proof that needs them gets its own browser, attached
+  with `attach(cdp_url, driver="playwright")`.
+- Do not add init scripts, `expose_function` or JS property overrides to hide
+  signals: each is itself detectable.
+
 ## Scope extra headers to in-scope origins
 
 `Network.setExtraHTTPHeaders` and Playwright `set_extra_http_headers` are

@@ -37,22 +37,11 @@ traces. Detectors catch both: bot-detector.rebrowser.net (`runtimeEnableLeak`,
 every stock-Playwright run, headed or not. The old Error-`stack`-getter check
 stopped working in May 2025, so a negative result from it proves nothing.
 Patchright attached to the same browser cleared both detectors, and BrowserScan
-rated it Normal. Attach with Patchright; it keeps Playwright's API:
-
-```python
-from patchright.sync_api import sync_playwright   # not playwright.sync_api
-with sync_playwright() as p:
-    browser = p.chromium.connect_over_cdp(cdp_url)
-    page = browser.contexts[0].pages[0]
-    page.evaluate("document.title")                          # isolated world
-    page.evaluate("window.appState", isolated_context=False) # page globals
-```
-
-Under Patchright, `page.on("console")` and `pageerror` do not fire. For a proof
-that needs console output (some XSS markers), request a separate browser and
-attach that one with stock Playwright. Do not add init scripts,
-`expose_function`, or JS property overrides to hide signals: each is itself
-detectable.
+rated it Normal. Attach through `browser_provisioner.attach(cdp_url)`, which
+uses Patchright with Playwright's main-world `evaluate` semantics; patterns and
+limits are in [CDP clients](cdp-clients.md#attach-with-patchright-default).
+Do not add init scripts, `expose_function`, or JS property overrides to hide
+signals: each is itself detectable.
 
 ## Timezone against the exit IP
 

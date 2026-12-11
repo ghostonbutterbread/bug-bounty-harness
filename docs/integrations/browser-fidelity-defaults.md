@@ -32,7 +32,20 @@ are out of scope.
 - `browser_provisioner.attach_driver()` / `team_browser(..., driver=)`: attach
   with Patchright by default; `driver='playwright'` opts back in; a missing
   Patchright falls back to stock Playwright with a stderr warning.
+- `browser_provisioner.attach(cdp_url, driver='patchright')`: the one-line
+  attach for an agent's own provisioned browser (disconnects on exit).
+  `attach()` and `team_browser` default Patchright's 11 `evaluate`-family
+  methods to the page's main world (stock Playwright semantics); Patchright's
+  own isolated default made page globals read `undefined` silently.
+  `isolated_context=True` remains available per call.
+  `control-url` replies carry an `attach` hint naming it. chromium-test
+  `references/cdp-clients.md` and the Nebula lane attach line say Patchright.
 - `requirements.txt` adds `patchright>=1.64,<2`.
+- Not converted: BBH tools that launch their own headless browser
+  (`screenshot_tool`, `autonomous_recon`, `browser_block_fix`, XSS tools).
+  Patchright 1.64 expects its own uninstalled browser build, headless is a
+  larger tell than the attach leaks, and the XSS tools need console events and
+  init scripts.
 - Non-claims: running browsers keep their launch zone after a rotation; no
   change to console-dependent XSS tooling, which stays on stock Playwright.
 
@@ -50,6 +63,10 @@ are out of scope.
   ipinfo.io), deviceandbrowserinfo "human" with no CDP/worker flags, rebrowser
   14 green / 1 red (`useragent`: no "Google Chrome" brand; needs branded Chrome,
   out of scope). Lease released, unit inactive.
+- Attach helper: unit tests plus opt-in real-Chrome smoke (page global reads
+  `7` by default, `undefined` only with `isolated_context=True`, browser still
+  running after detach); the unchanged team smoke passes through
+  `team_browser`; control-url test asserts the hint. 64 pass.
 - Independent review: self-review (proportional, see coding-reliability-policy).
 - Replay/cohort/fixture evidence: 2026-12-11 detector measurements in the
   session scratchpad; summarized in `bot-signals.md`.

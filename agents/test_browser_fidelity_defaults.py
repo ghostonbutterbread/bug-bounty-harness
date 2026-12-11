@@ -2,8 +2,13 @@
 import argparse
 import io
 import json
+import os
+import socket
+import subprocess
 import sys
+import time
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -121,3 +126,101 @@ def test_attach_driver_defaults_to_patchright_and_falls_back_loudly(monkeypatch,
     monkeypatch.setitem(sys.modules, "patchright.sync_api", None)
     assert manager.attach_driver().__module__.startswith("playwright.")
     assert "patchright is not installed" in capsys.readouterr().err
+
+
+class FakeBrowser:
+    def __init__(self, url):
+        self.url, self.closed = url, False
+
+    def close(self):
+        self.closed = True
+
+
+def fake_driver(seen):
+    class Chromium:
+        def connect_over_cdp(self, url):
+            seen.append(FakeBrowser(url))
+            return seen[-1]
+
+    class Driver:
+        chromium = Chromium()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+    return lambda: Driver()
+
+
+def test_attach_disconnects_on_exit_and_on_error(monkeypatch, tmp_path):
+    manager = provisioner(monkeypatch, tmp_path)
+    seen, drivers = [], []
+    monkeypatch.setattr(manager, "attach_driver",
+                        lambda driver="patchright": drivers.append(driver) or fake_driver(seen))
+    with manager.attach("http://127.0.0.1:9333/devtools/browser/gen") as browser:
+        assert browser.url.endswith("/gen") and not browser.closed
+    assert seen[-1].closed and drivers == ["patchright"]
+    with pytest.raises(RuntimeError):
+        with manager.attach("http://127.0.0.1:9333/x", driver="playwright"):
+            raise RuntimeError("boom")
+    assert seen[-1].closed and drivers == ["patchright", "playwright"]
+
+
+@pytest.mark.skipif(os.environ.get("BBH_LOCAL_BROWSER_SMOKE") != "1", reason="opt-in isolated local Chrome")
+def test_real_attach_reads_page_globals_and_leaves_browser_running(tmp_path):
+    pytest.importorskip("patchright")
+    from browser_provisioner import attach
+    chrome = load_launcher_module().find_chrome_binary(None)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    proc = subprocess.Popen([chrome, "--headless=new", f"--remote-debugging-port={port}",
+                             f"--user-data-dir={tmp_path / 'profile'}", "--no-first-run", "about:blank"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        url = f"http://127.0.0.1:{port}"
+        for _ in range(100):
+            try:
+                urllib.request.urlopen(url + "/json/version", timeout=1)
+                break
+            except OSError:
+                time.sleep(0.1)
+        with attach(url) as browser:
+            page = browser.contexts[0].pages[0]
+            page.set_content("<div id=x>dom</div><script>window.marker = 7</script>")
+            assert page.evaluate("document.getElementById('x').textContent") == "dom"
+            assert page.evaluate("window.marker") == 7
+            assert page.locator("#x").evaluate("el => el.textContent + window.marker") == "dom7"
+            assert page.evaluate("typeof window.marker", isolated_context=True) == "undefined"
+        assert proc.poll() is None
+        urllib.request.urlopen(url + "/json/version", timeout=2)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+def test_patchright_methods_default_to_main_world_once(monkeypatch, tmp_path):
+    manager = provisioner(monkeypatch, tmp_path)
+
+    class Page:
+        def evaluate(self, expression, arg=None, *, isolated_context=True):
+            return isolated_context
+
+    api = type(sys)("fake_patchright_api")
+    api.Page = Page
+    manager._patchright_main_world_default(api)
+    manager._patchright_main_world_default(api)
+    assert Page().evaluate("1") is False
+    assert Page().evaluate("1", isolated_context=True) is True
+    assert Page.evaluate.__wrapped__.__name__ == "evaluate" and not hasattr(Page.evaluate.__wrapped__, "__wrapped__")
+
+
+def test_real_patchright_api_exposes_every_patched_method(monkeypatch, tmp_path):
+    manager = provisioner(monkeypatch, tmp_path)
+    api = pytest.importorskip("patchright.sync_api")
+    import inspect
+    for class_name, name in manager.PATCHRIGHT_WORLD_METHODS:
+        method = getattr(getattr(api, class_name), name)
+        original = getattr(method, "__wrapped__", method)
+        assert inspect.signature(original).parameters["isolated_context"].default is True, (class_name, name)

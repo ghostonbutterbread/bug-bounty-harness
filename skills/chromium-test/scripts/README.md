@@ -46,11 +46,10 @@
   This does not create or release a Chrome process; the coordinator separately
   releases its original provisioner lease and task proxy at run completion.
   `team_browser` attaches with Patchright by default (`driver='patchright'`),
-  so the page cannot see the attachment. `evaluate` then runs in an isolated
-  world: pass `isolated_context=False` to read or set page globals, including
-  state one worker leaves for the next. Console and page-error events do not
-  fire under Patchright; for a proof that needs them, use `driver='playwright'`
-  on a separate browser.
+  so the page cannot see the attachment; `evaluate` keeps Playwright's
+  main-world semantics (page globals, including state one worker leaves for the
+  next). Console and page-error events do not fire under Patchright; for a
+  proof that needs them, use `driver='playwright'` on a separate browser.
 - `chromium_test.py` — isolated Chromium launcher used by the provisioner.
 - `egress_timezone.py` — resolves the IANA timezone of this host's live egress
   (geo-IP lookup) so each launch starts Chrome with a matching `TZ`; run it
@@ -482,7 +481,8 @@ multi-instance pane registry.
   bbh skills/chromium-test/scripts/browser_provisioner.py status --lease-id <lease-id> --agent-id <agent-id>
 
   # Your own browser's full generation-path CDP URL (owner-only secret: pass it
-  # to the CDP client, never log or share it; a bare port is not a substitute):
+  # to the CDP client, never log or share it; a bare port is not a substitute).
+  # Attach with Patchright: `with attach(cdp_url) as browser:` (browser_provisioner):
   bbh skills/chromium-test/scripts/browser_provisioner.py control-url --lease-id <lease-id> \
     --agent-id <agent-id> --run-id <run-id>
 

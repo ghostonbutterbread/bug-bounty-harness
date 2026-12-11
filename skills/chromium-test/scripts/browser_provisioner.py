@@ -3172,18 +3172,49 @@ def team_consume(reference, worker_agent_id, worker_run_id):
                if reason == 'dependency-missing' else {})}
 
 
+PATCHRIGHT_WORLD_METHODS = (
+    ('Page', 'evaluate'), ('Page', 'evaluate_handle'), ('Frame', 'evaluate'), ('Frame', 'evaluate_handle'),
+    ('Locator', 'evaluate'), ('Locator', 'evaluate_all'), ('Locator', 'evaluate_handle'),
+    ('JSHandle', 'evaluate'), ('JSHandle', 'evaluate_handle'), ('Worker', 'evaluate'), ('Worker', 'evaluate_handle'))
+
+
+def _patchright_main_world_default(api):
+    """Evaluate in the page's own world unless a call passes isolated_context=True.
+
+    Patchright defaults these methods to an isolated world, where page JS globals
+    read as undefined instead of failing: a silent false negative. Its attach
+    protections (no Runtime domain, no UtilityScript frames) do not depend on
+    isolation, so ours keep stock Playwright's main-world semantics.
+    """
+    for class_name, name in PATCHRIGHT_WORLD_METHODS:
+        cls = getattr(api, class_name, None)
+        method = getattr(cls, name, None) if cls else None
+        if method is None or getattr(method, '_bbh_main_world', False):
+            continue
+
+        @functools.wraps(method)
+        def main_world(*args, _method=method, **kwargs):
+            kwargs.setdefault('isolated_context', False)
+            return _method(*args, **kwargs)
+        main_world._bbh_main_world = True
+        setattr(cls, name, main_world)
+
+
 def attach_driver(driver='patchright'):
     """sync_playwright for attaching to a provisioned browser.
 
     Patchright (the default) has Playwright's API without its page-visible tells:
-    no Runtime domain, and no evaluate frames named UtilityScript. Pages cannot
-    see the attachment, but console/pageerror events do not fire; pass
-    driver='playwright' (ideally on a separate browser) when a proof needs them.
+    no Runtime domain, and no evaluate frames named UtilityScript. evaluate()
+    runs in the page's own world as in stock Playwright; pass
+    isolated_context=True to hide one call from a page that hooks its own
+    functions. Console/pageerror events do not fire; pass driver='playwright'
+    (ideally on a separate browser) when a proof needs them.
     """
     if driver == 'patchright':
         try:
-            from patchright.sync_api import sync_playwright
-            return sync_playwright
+            import patchright.sync_api as api
+            _patchright_main_world_default(api)
+            return api.sync_playwright
         except ImportError:
             print('patchright is not installed in this environment; attaching with stock Playwright, '
                   'which pages can detect (re-sync the checkout environment)', file=sys.stderr)
@@ -3191,6 +3222,27 @@ def attach_driver(driver='patchright'):
         raise ValueError("driver must be 'patchright' or 'playwright'")
     from playwright.sync_api import sync_playwright
     return sync_playwright
+
+
+ATTACH_HINT = ("attach with Patchright (default): from browser_provisioner import attach; "
+               "with attach(cdp_url) as browser: page = browser.contexts[0].pages[0]. "
+               "evaluate() sees page JS globals as in Playwright (isolated_context=True hides one call). "
+               "Stock Playwright only for console-dependent proofs, on a separate browser.")
+
+
+@contextlib.contextmanager
+def attach(cdp_url, driver='patchright'):
+    """Drive your own provisioned browser over its control URL; disconnect on exit.
+
+    cdp_url is the owner-only secret from `control-url`. Leaving the block only
+    disconnects: the browser keeps running until its lease is released.
+    """
+    with attach_driver(driver)() as playwright:
+        browser = playwright.chromium.connect_over_cdp(cdp_url)
+        try:
+            yield browser
+        finally:
+            browser.close()
 
 
 @contextlib.contextmanager
@@ -5233,7 +5285,8 @@ def control_url(args):
                   "detail": "lease, unit, generation or health no longer matches this browser; request it again"}, 2)
         emit({"status": "ok", "browser_id": r["browser_id"], "lease_id": r["lease_id"],
               "cdp_url": info["cdp_url"],
-              "handling": "owner-only control secret: pass it to your CDP client; never log, paste or share it"})
+              "handling": "owner-only control secret: pass it to your CDP client; never log, paste or share it",
+              "attach": ATTACH_HINT})
 
 
 def reap(args):

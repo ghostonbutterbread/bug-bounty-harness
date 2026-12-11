@@ -73,8 +73,9 @@ sys.exit(remote.wait())
 def start(env):
     assert HELPER.is_file(), "SSH-disconnect-safe lane holder is not implemented"
     launcher = Path(env["HOME"]) / "checkout/scripts/bbh"
+    # Pinned to the original lane: these tests check one slot's exclusion.
     return subprocess.Popen([sys.executable, str(launcher),
-                             "skills/nebula-browser-lane/scripts/hold_lane.py"], env=env,
+                             "skills/nebula-browser-lane/scripts/hold_lane.py", "--slot", "1"], env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, start_new_session=True)
 

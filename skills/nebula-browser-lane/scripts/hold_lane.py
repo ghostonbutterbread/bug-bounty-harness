@@ -25,11 +25,36 @@ def stop_signal(_signum, _frame):
     raise Stopped()
 
 
-def state_dir():
+# Two independent slots. Slot 1 is the original lane (same lock, port and state
+# directory as before), so holders started by older code stay mutually exclusive
+# with it. Each slot holds one agent or one team; a team never takes a second.
+SLOTS = (1, 2)
+
+
+def state_dir(slot=1):
     root = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
     directory = root / 'nebula-lane'
+    if slot != 1:
+        directory = directory / f'slot-{slot}'
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     return directory
+
+
+def slot_port(slot):
+    """Remote CDP port of a slot; the SSH forward binds the same local port."""
+    return 9332 + slot
+
+
+def slot_lock(slot):
+    return '/tmp/nebula-lane.lock' if slot == 1 else f'/tmp/nebula-lane.lock.{slot}'
+
+
+def receipt_slot(receipt):
+    """Slot a receipt belongs to; receipts from before slots are slot 1."""
+    slot = receipt.get('slot', 1)
+    if slot not in SLOTS:
+        raise ValueError('invalid lease receipt slot')
+    return slot
 
 
 def lock_state(directory):
@@ -121,7 +146,10 @@ import errno, fcntl, os, socket, subprocess, sys, time
 from pathlib import Path
 
 PORT = 9333
-action, browser_id, operation_id = sys.argv[1:]
+args = sys.argv[1:]
+slot = int(args.pop(0)) if len(args) == 4 else 1
+action, browser_id, operation_id = args
+PORT += slot - 1
 unit = 'nebula-lane-' + browser_id + '.service'
 runtime = '/run/user/' + str(os.getuid())
 env = dict(os.environ, DISPLAY=':0', XDG_RUNTIME_DIR=runtime,
@@ -228,7 +256,7 @@ command = ['systemd-run', '--user', '--unit=' + unit,
            '--', '/usr/bin/google-chrome-stable', '--user-data-dir=' + str(profile),
            '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + str(PORT),
            '--remote-allow-origins=*', '--no-first-run', '--no-default-browser-check',
-           '--start-maximized', 'about:blank']
+           '--window-name=Nebula lane ' + str(slot), '--start-maximized', 'about:blank']
 result = subprocess.run(command, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 if result.returncode:
     raise RuntimeError('browser unit start failed; exact cleanup may be required: ' + result.stderr.strip())
@@ -293,7 +321,7 @@ def browser(action, receipt_path, directory):
             if control('renew', receipt_path, directory):
                 return 1
             write_private(start_marker, receipt)
-        remote = shlex.join(['python3', '-c', REMOTE_BROWSER,
+        remote = shlex.join(['python3', '-c', REMOTE_BROWSER, str(receipt_slot(receipt)),
                              'start' if action == 'browser-start' else 'stop', browser_id, operation_id])
         try:
             ssh = subprocess.Popen(['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5',
@@ -412,56 +440,44 @@ def serve(child, listener, receipt, directory, timeout):
                         continue
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', nargs='?', choices=['hold', 'renew', 'begin-handoff', 'complete-handoff', 'release', 'browser-start', 'browser-stop'], default='hold')
-    parser.add_argument('--receipt', type=Path, help='private run-specific receipt; required for control commands')
-    parser.add_argument('--timeout', type=float, default=900, help='seconds since explicit renewal (default: 900)')
-    args = parser.parse_args()
-    if not math.isfinite(args.timeout) or args.timeout <= 0:
-        parser.error('--timeout must be positive and finite')
-    if args.action != 'hold' and args.receipt is None:
-        parser.error('--receipt is required for control commands')
-    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(signum, stop_signal)
+def hold(slot, args):
+    """Acquire one slot and serve its lease. Returns (exit code, served)."""
     child = None
     listener = None
     gate = None
     operation_gate = None
+    directory = state_dir(slot)
+    port = slot_port(slot)
     try:
-        directory = state_dir()
-        if args.action in ('browser-start', 'browser-stop'):
-            return browser(args.action, args.receipt, directory)
-        if args.action != 'hold':
-            return control(args.action, args.receipt, directory)
         try:
             gate = lock_state(directory)
         except BlockingIOError:
             print('nebula lane locked; defer', file=sys.stderr)
-            return 1
+            return 1, False
         try:
             operation_gate = lock_operation(directory)
         except BlockingIOError:
             print('browser operation busy; retry acquisition after cleanup', file=sys.stderr)
-            return 1
+            return 1, False
         if any((directory / name).exists() for name in ('browser-start.json', 'browser-stop.json')):
             print('browser operation outcome unknown; retry exact-receipt browser-stop before acquisition', file=sys.stderr)
-            return 1
+            return 1, False
         if (directory / 'handoff.json').exists():
             print('nebula lane has an unresolved human handoff; defer', file=sys.stderr)
-            return 1
+            return 1, False
         receipt = {'generation': secrets.token_hex(32), 'socket': 'nebula-lane-' + secrets.token_hex(24),
-                   'browser_id': secrets.token_hex(16)}
+                   'browser_id': secrets.token_hex(16), 'slot': slot,
+                   'cdp_url': f'http://127.0.0.1:{port}'}
         receipt_path = args.receipt or directory / ('lease-' + secrets.token_hex(16) + '.json')
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         listener.bind('\0' + receipt['socket'])
         listener.listen(8)
         token = 'nebula-lane-ready-' + secrets.token_hex(16)
         inner = f"printf '%s\\n' {shlex.quote(token)}; exec cat >/dev/null"
-        remote = 'flock -n -E 73 /tmp/nebula-lane.lock sh -c ' + shlex.quote(inner)
+        remote = f'flock -n -E 73 {slot_lock(slot)} sh -c ' + shlex.quote(inner)
         command = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes',
                    '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3',
-                   '-L', '9333:127.0.0.1:9333', 'nebula', remote]
+                   '-L', f'{port}:127.0.0.1:{port}', 'nebula', remote]
         child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         assert child.stdout is not None
         deadline = time.monotonic() + 15
@@ -477,32 +493,25 @@ def main():
                         code = child.wait(timeout=0.5)
                     except subprocess.TimeoutExpired:
                         print('nebula lane SSH closed readiness output; defer', file=sys.stderr)
-                        return 1
+                        return 1, False
                     if code == 73:
                         print('nebula lane locked; defer', file=sys.stderr)
                     else:
-                        print(f'nebula lane SSH failed before readiness (exit {code}); connection or local forwarding port 9333 may have failed; defer', file=sys.stderr)
-                    return 1
+                        print(f'nebula lane SSH failed before readiness (exit {code}); connection or local forwarding port {port} may have failed; defer', file=sys.stderr)
+                    return 1, False
                 buffer += data
                 if len(buffer) > 65536:
                     print('nebula lane unexpected SSH output; defer', file=sys.stderr)
-                    return 1
+                    return 1, False
                 if token.encode() in buffer.splitlines():
                     write_private(receipt_path, receipt)
                     os.close(operation_gate)
                     operation_gate = None
-                    print(f'nebula lane lock held (ssh pid {child.pid}); receipt {receipt_path}', flush=True)
-                    return serve(child, listener, receipt, directory, args.timeout)
+                    print(f'nebula lane lock held (slot {slot}, cdp {receipt["cdp_url"]}, ssh pid {child.pid}); '
+                          f'receipt {receipt_path}', flush=True)
+                    return serve(child, listener, receipt, directory, args.timeout), True
         print('nebula lane readiness timed out; defer', file=sys.stderr)
-        return 1
-    except Stopped:
-        if args.action == 'hold':
-            return 0
-        print('operation interrupted; outcome unknown; inspect state and reconcile before continuing', file=sys.stderr)
-        return 1
-    except (OSError, ValueError) as exc:
-        print(f'nebula lane operation failed: {exc}; defer', file=sys.stderr)
-        return 1
+        return 1, False
     finally:
         if child is not None:
             if child.stdin is not None:
@@ -522,6 +531,43 @@ def main():
             os.close(operation_gate)
         if gate is not None:
             os.close(gate)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', nargs='?', choices=['hold', 'renew', 'begin-handoff', 'complete-handoff', 'release', 'browser-start', 'browser-stop'], default='hold')
+    parser.add_argument('--receipt', type=Path, help='private run-specific receipt; required for control commands')
+    parser.add_argument('--timeout', type=float, default=900, help='seconds since explicit renewal (default: 900)')
+    parser.add_argument('--slot', type=int, choices=SLOTS,
+                        help='hold only this slot (default: the first free of 1, 2); control commands follow the receipt')
+    args = parser.parse_args()
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error('--timeout must be positive and finite')
+    if args.action != 'hold' and args.receipt is None:
+        parser.error('--receipt is required for control commands')
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, stop_signal)
+    try:
+        if args.action != 'hold':
+            directory = state_dir(receipt_slot(read_receipt(args.receipt)))
+            if args.action in ('browser-start', 'browser-stop'):
+                return browser(args.action, args.receipt, directory)
+            return control(args.action, args.receipt, directory)
+        slots = [args.slot] if args.slot else list(SLOTS)
+        for index, slot in enumerate(slots):
+            code, served = hold(slot, args)
+            if served or index == len(slots) - 1:
+                return code
+            print(f'nebula lane slot {slot} unavailable; trying slot {slots[index + 1]}', file=sys.stderr, flush=True)
+        return 1
+    except Stopped:
+        if args.action == 'hold':
+            return 0
+        print('operation interrupted; outcome unknown; inspect state and reconcile before continuing', file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as exc:
+        print(f'nebula lane operation failed: {exc}; defer', file=sys.stderr)
+        return 1
 
 
 if __name__ == '__main__':

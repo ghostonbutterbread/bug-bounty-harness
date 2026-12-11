@@ -2,6 +2,8 @@
 import argparse
 import json
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -124,6 +126,9 @@ def test_license_reaches_browser_env_from_cache_file_or_environment(monkeypatch,
 # --- provisioner ---------------------------------------------------------
 
 def browser_row(m, tmp_path, browser_id, *, state="running", engine=None, program="other"):
+    # Fixture units are not real systemd units; treat them as holding a process
+    # (each test loads a fresh provisioner module, so this does not leak).
+    m.unit_dead = lambda unit: False
     c = m.db()
     launch = tmp_path / f"{browser_id}.launch.json"
     launch.write_text(json.dumps({"browser_engine": engine} if engine else {}))
@@ -144,6 +149,33 @@ def test_seat_holders_count_live_cloak_browsers_only(monkeypatch, tmp_path):
     browser_row(m, tmp_path, "stock-live", engine="chromium")
     c = browser_row(m, tmp_path, "legacy-live")
     assert [h["browser_id"] for h in m.cloak_seat_holders(c)] == ["cloak-live", "cloak-stop-unverified"]
+    assert [h["browser_id"] for h in m.cloak_seat_holders(c, exclude="cloak-live")] == ["cloak-stop-unverified"]
+
+
+def test_unpublished_cloak_start_still_holds_the_seat(monkeypatch, tmp_path):
+    """A start killed after dispatch leaves a starting row with no launch record."""
+    m = provisioner(monkeypatch, tmp_path)
+    c = browser_row(m, tmp_path, "crashed-cloak", state="starting")
+    browser_row(m, tmp_path, "crashed-stock", state="starting")
+    Path(tmp_path / "crashed-cloak.launch.json").unlink()
+    Path(tmp_path / "crashed-stock.launch.json").unlink()
+    m.save_metadata(c, "lease-crashed-cloak", {"browser_engine": "cloak"})
+    assert [h["browser_id"] for h in m.cloak_seat_holders(c)] == ["crashed-cloak"]
+
+
+def test_row_whose_unit_is_dead_frees_the_seat(monkeypatch, tmp_path):
+    """A stuck starting/running row must not block the seat once its unit holds no process."""
+    m = provisioner(monkeypatch, tmp_path)
+    browser_row(m, tmp_path, "stuck-cloak", engine="cloak", state="starting")
+    c = browser_row(m, tmp_path, "live-cloak", engine="cloak")
+    monkeypatch.setattr(m, "unit_dead", lambda unit: unit == "unit-stuck-cloak")
+    assert [h["browser_id"] for h in m.cloak_seat_holders(c)] == ["live-cloak"]
+
+
+@pytest.fixture(autouse=True)
+def cloak_install(monkeypatch, tmp_path):
+    monkeypatch.setenv("CLOAKBROWSER_CACHE_DIR", str(install_cloak(tmp_path / "cloak-cache", "chromium-158.0.1.1")))
+    monkeypatch.delenv("CLOAKBROWSER_BINARY_PATH", raising=False)
 
 
 def test_second_cloak_request_queues_with_named_holder_before_any_lease(monkeypatch, tmp_path, capsys):
@@ -159,6 +191,40 @@ def test_second_cloak_request_queues_with_named_holder_before_any_lease(monkeypa
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "queued" and result["reason"] == "cloak-seat-busy"
     assert result["holders"][0]["browser_id"] == "cloak-live" and result["cloak_max_sessions"] == 1
+
+
+def test_busy_seat_queues_before_stopping_the_slots_other_browser(monkeypatch, tmp_path, capsys):
+    """Retiring a stock browser never frees a cloak seat, so the gate comes first."""
+    m = provisioner(monkeypatch, tmp_path)
+    from agents.test_browser_lease_recovery import record
+    from browser_lifecycle import process_identity
+    record(m, tmp_path, process_identity(os.getpid()))
+    browser_row(m, tmp_path, "cloak-live", engine="cloak")
+    monkeypatch.setattr(m, "cleanup_unused", lambda *_: [])
+    monkeypatch.setattr(m, "admission", lambda *_: {"status": "admitted"})
+    monkeypatch.setattr(m, "retire", lambda *_: pytest.fail("a busy seat must not stop another browser"))
+    monkeypatch.setattr(m, "lease", lambda *_: pytest.fail("a busy seat must not lease a profile"))
+    a = args()
+    a.browser_engine = "cloak"
+    with pytest.raises(SystemExit):
+        m.start(a)
+    result = json.loads(capsys.readouterr().out)
+    assert result["reason"] == "cloak-seat-busy" and result["retryable"] is True
+    assert [h["browser_id"] for h in result["holders"]] == ["cloak-live"]
+
+
+def test_missing_install_fails_before_any_lease(monkeypatch, tmp_path, capsys):
+    m = provisioner(monkeypatch, tmp_path)
+    monkeypatch.setenv("CLOAKBROWSER_CACHE_DIR", str(tmp_path / "no-cloak"))
+    monkeypatch.delenv("CLOAKBROWSER_BINARY_PATH", raising=False)
+    monkeypatch.setattr(m, "admission", lambda *_: {"status": "admitted"})
+    monkeypatch.setattr(m, "lease", lambda *_: pytest.fail("no lease without an install"))
+    a = args()
+    a.browser_engine = "cloak"
+    with pytest.raises(SystemExit):
+        m.start(a)
+    result = json.loads(capsys.readouterr().out)
+    assert result["reason"] == "cloak-not-installed" and "chromium-*/chrome" in result["detail"]
 
 
 @pytest.mark.parametrize("engine,existing", [("chromium", "cloak"), ("cloak", "chromium")])
@@ -214,16 +280,55 @@ def test_cloak_recipe_is_versioned_so_older_provisioners_refuse_it(monkeypatch, 
     assert m.resume_recipe_valid(row, recipe) is valid
 
 
-@pytest.mark.parametrize("code,reason", [(76, "cloak-session-limit"), (77, "cloak-license-invalid"),
-                                         (78, "cloak-license-unverified"), (79, "cloak-local-config")])
-def test_license_exit_codes_are_named_for_cloak_only(monkeypatch, tmp_path, code, reason):
+def test_refusing_browser_exit_code_survives_pipe_exec_and_names_the_reason(monkeypatch, tmp_path):
+    """The launcher's real failure path: pipe-ready fails without a code, then browser-exit records it."""
     m = provisioner(monkeypatch, tmp_path)
-    (tmp_path / "launcher.json").write_text(json.dumps({"events": [
-        {"phase": "spawn", "outcome": "begin"},
-        {"phase": "pipe-ready", "outcome": "failed", "returncode": code}]}))
+    from browser_control import PipeBrowser
+    from browser_lifecycle import StartupDiagnostics
+    receipts = tmp_path / "receipts"
+    monkeypatch.setenv("BROWSER_STARTUP_RECEIPT_DIR", str(receipts))
+    fake = tmp_path / "chrome"
+    fake.write_text("#!/bin/sh\nexit 76\n")
+    fake.chmod(0o755)
+    diag = StartupDiagnostics("launcher", receipts)
+    diag.mark("spawn")
+    bridge = PipeBrowser([str(fake)], diagnostics=diag, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with pytest.raises(Exception) as failure:
+        bridge.serve(0, str(tmp_path / "c.sock"))
+    diag.failed(failure.value, bridge.process.poll())
+    bridge.close()
+    diag.mark("browser-exit", "failed", failure.value, bridge.process.returncode)
+    assert bridge.process.returncode == 76
     cloak = argparse.Namespace(browser_engine="cloak")
-    assert m.cloak_startup_failure(cloak, tmp_path) == {"cloak_reason": reason, "browser_exit_code": code}
-    assert m.cloak_startup_failure(argparse.Namespace(browser_engine="chromium"), tmp_path) == {}
+    assert m.cloak_startup_failure(cloak, receipts) == {"cloak_reason": "cloak-session-limit", "browser_exit_code": 76}
+    assert m.cloak_startup_failure(argparse.Namespace(browser_engine="chromium"), receipts) == {}
+
+
+@pytest.mark.parametrize("code,reason", [(77, "cloak-license-invalid"), (78, "cloak-license-unverified"),
+                                         (79, "cloak-local-config")])
+def test_other_license_exit_codes_are_named(monkeypatch, tmp_path, code, reason):
+    m = provisioner(monkeypatch, tmp_path)
+    from browser_lifecycle import StartupDiagnostics
+    diag = StartupDiagnostics("launcher", tmp_path)
+    with pytest.raises(ConnectionError):
+        with diag.phase("pipe-ready"):
+            raise ConnectionError("pipe closed")
+    diag.mark("browser-exit", "failed", RuntimeError(), code)
+    assert m.cloak_startup_failure(argparse.Namespace(browser_engine="cloak"), tmp_path)["cloak_reason"] == reason
+
+
+def test_settle_window_reports_a_post_handshake_exit(monkeypatch):
+    module = load_launcher_module()
+    monkeypatch.setattr(module, "CLOAK_SETTLE_SECONDS", 3)
+    refusing = subprocess.Popen([sys.executable, "-c", "import time, sys; time.sleep(0.3); sys.exit(76)"])
+    assert module.cloak_startup_exit(refusing, time.monotonic()) == 76
+    monkeypatch.setattr(module, "CLOAK_SETTLE_SECONDS", 0.3)
+    alive = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert module.cloak_startup_exit(alive, time.monotonic()) is None
+    finally:
+        alive.kill()
+        alive.wait()
 
 
 def test_unexplained_cloak_startup_failure_points_at_sandbox_prerequisite(monkeypatch, tmp_path):
@@ -247,6 +352,20 @@ def test_request_forwards_engine_to_start(monkeypatch, tmp_path):
         m.request(a)
     cmd = seen[0]
     assert cmd[cmd.index("--browser-engine") + 1] == "cloak"
+
+
+def test_stock_receipt_warns_about_a_profile_with_cloak_identity(monkeypatch, tmp_path):
+    m = provisioner(monkeypatch, tmp_path)
+    assert m.launch_receipt({"profile_cloak_identity": True}, "/p")["profile_warning"] == "profile-has-cloak-identity"
+    assert "profile_warning" not in m.launch_receipt({"profile_cloak_identity": True, "browser_engine": "cloak"}, "/p")
+    assert "profile_warning" not in m.launch_receipt({}, "/p")
+
+
+def test_unit_gets_install_paths_but_never_the_license_key(monkeypatch, tmp_path):
+    source = (Path(__file__).resolve().parents[1] / "skills/chromium-test/scripts/browser_provisioner.py").read_text()
+    forwarded = source.split('# systemd user managers do not inherit the requesting shell environment.')[1].split("):")[0]
+    assert '"CLOAKBROWSER_CACHE_DIR"' in forwarded and '"CLOAKBROWSER_BINARY_PATH"' in forwarded
+    assert "LICENSE" not in forwarded.replace("license key", "")
 
 
 def test_skill_routes_cloak_as_opt_in_engine():

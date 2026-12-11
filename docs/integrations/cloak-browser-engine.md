@@ -46,10 +46,11 @@ captcha-policy ownership of challenge recovery, rate rules, the no-solver rule.
 
 ## Evidence and review
 
-- Tests and commands: `agents/test_browser_cloak_engine.py` (28 passed);
-  `agents/test_chromium_test_launcher.py` (78 passed); full browser set — see
-  decision record.
-- Independent review: see decision record.
+- Tests and commands: `agents/test_browser_cloak_engine.py` (35 passed);
+  launcher/startup-diagnostics/lifecycle-systemd/provisioner (237 passed with
+  it); browser set: same 25 failures as base, 0 new.
+- Independent review: fresh general-purpose subagent, two rounds; second round
+  found one remaining risk (dead-unit rows), fixed.
 - Replay/cohort/fixture evidence: real-path resolution on Hoster found
   `chromium-158.0.8127.36.1-pro/chrome` and the license file; AppArmor profile
   compiles with `apparmor_parser -Q -K -T`.
@@ -90,3 +91,10 @@ captcha-policy ownership of challenge recovery, rate rules, the no-solver rule.
 
 - 2026-12-10 — created from `origin/beta` `0a09c847`; default engine stays
   `chromium`; supersedes `feat/cloak-browser-trial`.
+- 2026-12-10 — independent review (fresh subagent, two rounds) of `1c26e624`:
+  fixed unobservable license exit codes (launcher `browser-exit` event + 5 s
+  settle window), unforwarded install env vars (key stays file-only), seat gate
+  blind to unpublished starts (lifecycle metadata) and to dead units
+  (`unit_dead`), gate placed after takeover retire (now first, always
+  retryable), stock reuse of cloak profiles (`profile_warning`), doc nits.
+  Browser set vs base `0a09c847`: 25 pre-existing failures, none new.

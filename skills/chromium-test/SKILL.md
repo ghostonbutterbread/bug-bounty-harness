@@ -98,7 +98,9 @@ in force.
    any revisit. For other blocks, revisit the blocked URL once only when rules
    and applicable stops permit, and capture only sanitized observations
    (challenge/app content visible, request shape, screenshots). If it remains
-   blocked, record that outcome; do not retry indiscriminately or pursue evasion.
+   blocked, record that outcome and do not retry indiscriminately; the next
+   steps are the in-page GPU/WebGL checks below, then the
+   [CloakBrowser engine](#cloakbrowser-engine).
 6. If the policy selects an existing-session handoff, preserve the eligible
    browser for handoff with its session and egress unchanged. At terminal task
    completion follow the normal Hoster lifecycle contract: stop the recorded
@@ -205,21 +207,25 @@ bbh skills/chromium-test/scripts/browser_provisioner.py request <program> <accou
   and vendor equivalents, which are bound to the old UA and fingerprint. Prefer
   `--task-owned` or a dedicated `--instance-key` for cloak work: the CloakBrowser
   build is usually a newer Chromium than stock, and stock Chromium can fail to
-  open profile databases a newer build has written.
+  open profile databases a newer build has written. A stock receipt on such a
+  profile carries `profile_warning: profile-has-cloak-identity`.
 - **Verify in-page** as for stock Chromium: `webgl: true`, a renderer string,
   and `navigator.webdriver` false.
 - **Prerequisites.** The binary at `~/.cloakbrowser/chromium-*/chrome`
-  (`CLOAKBROWSER_CACHE_DIR` or `CLOAKBROWSER_BINARY_PATH` select another
-  install); the license in `CLOAKBROWSER_LICENSE_KEY` or
-  `~/.cloakbrowser/license.key`, passed to the browser and never written to a
-  receipt; and, on a host that restricts unprivileged user namespaces, the
-  AppArmor profile [`apparmor/bbh-cloakbrowser`](apparmor/bbh-cloakbrowser)
-  installed by root so Chromium's sandbox works. The launcher never adds
-  `--no-sandbox`. A failed cloak start reports `cloak_reason` for a license
-  refusal: `cloak-session-limit` (exit 76, a seat is in use elsewhere; a
-  crashed session frees it within about 4 minutes), `cloak-license-invalid`
-  (77), `cloak-license-unverified` (78) or `cloak-local-config` (79).
-  Otherwise it reports `cloak_next`.
+  (`CLOAKBROWSER_CACHE_DIR` or `CLOAKBROWSER_BINARY_PATH`, forwarded to the
+  browser unit, select another install; a missing one fails early as
+  `cloak-not-installed`). The license in `<cache>/license.key`: a shell's
+  `CLOAKBROWSER_LICENSE_KEY` does not reach the provisioned unit, and the key
+  is passed only in the browser's environment, never in a receipt. On a host
+  that restricts unprivileged user namespaces, the AppArmor profile
+  [`apparmor/bbh-cloakbrowser`](apparmor/bbh-cloakbrowser), installed by root,
+  so Chromium's sandbox works; the launcher never adds `--no-sandbox`.
+- **Startup refusals.** A cloak start waits about 5 seconds for a license
+  refusal before it publishes. A refused start reports `cloak_reason`:
+  `cloak-session-limit` (exit 76, a seat is in use elsewhere; a crashed session
+  frees it within about 4 minutes), `cloak-license-invalid` (77),
+  `cloak-license-unverified` (78) or `cloak-local-config` (79). Any other cloak
+  start failure reports `cloak_next`.
 
 ### Remote CDP Navigation from Ghost
 

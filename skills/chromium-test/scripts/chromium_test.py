@@ -67,6 +67,9 @@ CLOAK_SEED_MIN, CLOAK_SEED_MAX = 10000, 99999
 # Defaults CloakBrowser's own launcher strips: --enable-automation exposes
 # navigator.webdriver and SwiftShader reports a software renderer string.
 CLOAK_STRIPPED_FLAGS = ("--enable-automation", "--enable-unsafe-swiftshader")
+# The Pro binary refuses a session (exit 76-79) at startup or shortly after the
+# CDP handshake (a seat check). Watch that window before publishing the record.
+CLOAK_SETTLE_SECONDS = float(os.environ.get("CLOAKBROWSER_SETTLE_SECONDS", "5"))
 
 
 def sanitize_slug(value: str) -> str:
@@ -322,6 +325,15 @@ def cloak_profile_seed(profile_dir: Path, *, create: bool) -> int | None:
     temporary.write_text(f"{seed}\n", encoding="ascii")
     os.replace(temporary, path)
     return seed
+
+
+def cloak_startup_exit(proc: subprocess.Popen[Any], spawned: float) -> int | None:
+    """The browser's exit code if it exits within the settle window, else None."""
+    while time.monotonic() < spawned + CLOAK_SETTLE_SECONDS:
+        if proc.poll() is not None:
+            break
+        time.sleep(0.2)
+    return proc.poll()
 
 
 def cloak_license_env() -> dict[str, str]:
@@ -1573,6 +1585,8 @@ def main() -> int:
     }
     if args._load_extensions:
         result["load_extensions"] = args._load_extensions
+    if browser_engine(args) == "chromium" and (profile_dir / CLOAK_SEED_FILE).exists():
+        result["profile_cloak_identity"] = True
 
     kasmvnc_session: dict[str, Any] | None = None
     kasmvnc_state_dir = profile_dir / "kasmvnc"
@@ -1624,6 +1638,10 @@ def main() -> int:
         except Exception as exc:
             STARTUP.failed(exc, bridge.process.poll())
             bridge.close()
+            if browser_engine(args) == "cloak":
+                # The pipe-ready failure above carries no exit code; a license
+                # refusal is only visible as the browser's own exit status.
+                STARTUP.mark("browser-exit", "failed", exc, bridge.process.returncode)
             raise
         return bridge.process
     if not args.dry_run:
@@ -1718,8 +1736,18 @@ def main() -> int:
                 env={**os.environ, **({"HOME": str(home_dir)} if home_dir else {})},
                 start_new_session=True,
             )
+        spawned = time.monotonic()
         time.sleep(1)
         result["pid"] = proc.pid
+        if browser_engine(args) == "cloak" and (code := cloak_startup_exit(proc, spawned)) is not None:
+            STARTUP.mark("browser-exit", "failed", RuntimeError("cloak browser exited"), code)
+            if bridge:
+                bridge.close()
+                Path(args.control_socket).unlink(missing_ok=True)
+            if kasmvnc_session:
+                stop_kasmvnc_session(args.kasmvnc_display, kasmvnc_state_dir)
+            raise SystemExit(f"CloakBrowser exited during startup with code {code} "
+                             "(76 seat limit, 77 invalid license, 78 license unverified, 79 local config)")
         with STARTUP.phase("auth-application"):
             result["auth_application"] = apply_auth_seed_via_cdp(result['cdp_url'], target_url, auth_seed_data)
             result["auth_next_step"] = auth_application_next_step(result["auth_application"], auth_next_step)

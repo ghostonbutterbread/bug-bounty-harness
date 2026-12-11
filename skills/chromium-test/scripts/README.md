@@ -95,10 +95,19 @@ Chromium (default `chromium`); see `SKILL.md`, *CloakBrowser engine*, for when.
 The engine keeps the same headed graphics probe without SwiftShader, is recorded
 as `browser_engine` in receipts, status and launch recipes (a cloak recipe is
 version 2, so an older provisioner refuses to resume it as Chromium), and never
-reuses a running browser of the other engine. The provisioner admits one live
-cloak browser per node (`CLOAK_MAX_SESSIONS`, the plan's seat count); a second
-request queues as `cloak-seat-busy` and names the holders. A launch the Pro
-binary refuses reports `cloak_reason` from its exit code (76-79).
+reuses a running browser of the other engine. Before any takeover stop or
+lease, the provisioner checks the install (`cloak-not-installed`) and admits one
+live cloak browser per node (`CLOAK_MAX_SESSIONS`, the plan's seat count; a
+start that never published counts through its lifecycle metadata, and a row whose
+unit is affirmatively dead counts as no seat); a second
+request queues as `cloak-seat-busy` and names the holders. The launcher records
+a refusing browser's exit code (`browser-exit` diagnostics event, also after a
+`CLOAKBROWSER_SETTLE_SECONDS` post-handshake window, default 5), which the
+provisioner reports as `cloak_reason` (76-79). `CLOAKBROWSER_CACHE_DIR` and
+`CLOAKBROWSER_BINARY_PATH` are forwarded to the browser unit; the license key
+never is, so the unit reads `<cache>/license.key`. A stock receipt on a profile
+holding `.cloakbrowser-seed` carries `profile_warning:
+profile-has-cloak-identity`.
 
 For a live browser request, invoke the selected lane's
 `bbh skills/chromium-test/scripts/browser_provisioner.py request ...`, **not**
@@ -921,9 +930,11 @@ Do not use this command to bypass a refusal with a different account/slot.
   pins the profile's seed in `<profile>/.cloakbrowser-seed` (upstream format,
   never written by `--dry-run`); adds `--fingerprint-platform=windows`; drops
   `--enable-automation`/`--enable-unsafe-swiftshader`; and passes the license
-  (`CLOAKBROWSER_LICENSE_KEY`, else `<cache>/license.key`) only in the browser's
-  environment. It refuses `--chrome-binary` and never adds `--no-sandbox`; a
-  host restricting user namespaces needs `../apparmor/bbh-cloakbrowser`.
+  (`CLOAKBROWSER_LICENSE_KEY` in its own environment, else
+  `<cache>/license.key`) only in the browser's environment. It refuses
+  `--chrome-binary` and never adds `--no-sandbox`; a host restricting user
+  namespaces needs `../apparmor/bbh-cloakbrowser`. A stock launch on a profile
+  holding `.cloakbrowser-seed` records `profile_cloak_identity: true`.
 - **Outputs:** Browser launch/status receipt with owned process and endpoint
   metadata, `browser_engine` and `browser_engine_info`, plus `load_extensions`
   when extensions were requested.

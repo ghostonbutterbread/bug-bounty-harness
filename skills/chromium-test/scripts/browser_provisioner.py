@@ -17,8 +17,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from browser_lifecycle import (StartupDiagnostics, agent_supervisor_identity, node_lock, owner_state,
                                private_json, process_identity)
-from chromium_test import (BROWSER_ENGINES, DEFAULT_BROWSER_ENGINE, resolve_mitm_ca_cert,
-                           validate_extension_dirs)
+from chromium_test import (BROWSER_ENGINES, DEFAULT_BROWSER_ENGINE, find_cloak_binary,
+                           resolve_mitm_ca_cert, validate_extension_dirs)
 from mitm_chromium_profile import DEFAULT_CA_CERT, remove_matching_ca
 from proxy_store import (
     DEFAULT_AGENT_PORT_MIN, DEFAULT_AGENT_PORT_MAX, DEFAULT_STORE,
@@ -1596,8 +1596,9 @@ def cloak_startup_failure(args, directory):
     code = startup_returncode(directory) if directory else None
     if code in CLOAK_EXIT_REASONS:
         return {"cloak_reason": CLOAK_EXIT_REASONS[code], "browser_exit_code": code}
-    return {"cloak_next": "check the CloakBrowser sandbox prerequisite (chromium-test SKILL.md, "
-                          "CloakBrowser engine), or request the default --browser-engine chromium"}
+    return {"cloak_next": "check the CloakBrowser prerequisites (license file, AppArmor sandbox "
+                          "profile; chromium-test SKILL.md, CloakBrowser engine), or request the "
+                          "default --browser-engine chromium"}
 
 
 def launcher_progressing(directory, within=10):
@@ -2353,11 +2354,23 @@ def recorded_browser_engine(info):
     return info.get("browser_engine") or (info.get("launch_recipe") or {}).get("browser_engine") or "chromium"
 
 
-def cloak_seat_holders(c):
-    """This node's browsers that may still hold a CloakBrowser seat."""
+def row_browser_engine(c, row):
+    """The launch record's engine; a start that never published keeps it in lifecycle metadata."""
+    info = record_info(row)
+    return recorded_browser_engine(info) if info else (metadata(c, row).get("browser_engine") or "chromium")
+
+
+def cloak_seat_holders(c, exclude=None):
+    """This node's browsers that may still hold a CloakBrowser seat.
+
+    The browser lives in its unit's cgroup, so a row whose unit is affirmatively
+    dead (an interrupted start, a stop never reconciled) holds no seat even
+    while the row itself awaits reconciliation.
+    """
     return [{key: row[key] for key in ("browser_id", "agent_id", "run_id", "program", "state", "created")}
             for row in c.execute("SELECT * FROM browsers WHERE state NOT IN ('stopped','idle-stopped','deleted')")
-            if recorded_browser_engine(record_info(row)) == "cloak"]
+            if row["browser_id"] != exclude and row_browser_engine(c, row) == "cloak"
+            and not unit_dead(row["unit"])]
 
 
 def backend_mismatch(info, args):
@@ -2428,6 +2441,8 @@ def launch_receipt(info, profile_dir):
                                    if key in applied} or {"status": "unknown"}}
     if seed == "loaded" and applied.get("status") != "applied":
         result["auth_warning"] = "auth-seed-resolved-but-not-applied"
+    if info.get("profile_cloak_identity") and recorded_browser_engine(info) == "chromium":
+        result["profile_warning"] = "profile-has-cloak-identity"
     return result
 
 
@@ -2565,7 +2580,7 @@ def stop_receipt(row):
     proof = {"cdp_url": info.get("cdp_url"), "unit_invocation": info.get("unit_invocation")}
     private_json(
         row["launch_file"],
-        {**{key: info.get(key) for key in ("process_identity", "unit_invocation", "pid", "instance_key", "instance_selection", "instance_id", "pane_id", "account_color", "driving_mode", "launch_recipe", "replaces_browser_id", "resumed_state_lost")},
+        {**{key: info.get(key) for key in ("process_identity", "unit_invocation", "pid", "instance_key", "instance_selection", "instance_id", "pane_id", "account_color", "driving_mode", "browser_engine", "launch_recipe", "replaces_browser_id", "resumed_state_lost")},
          **({"load_extensions": info["load_extensions"]} if info.get("load_extensions") else {}),
          "stop_proof": proof},
     )
@@ -4357,6 +4372,21 @@ def start(args):
                  ca_fingerprint(Path(args.mitm_ca_cert)) != recipe["ca_sha256"] or
                  not endpoint_open(args.proxy_server))):
             emit({"status": "recovery-blocked", "reason": "expected-proxy-changed"}, 2)
+    if requested_browser_engine(args) == "cloak":
+        # Before any takeover stop or lease: retiring another browser never frees
+        # a seat elsewhere. The selected running browser is excluded; its own
+        # paths (already-running, locked, reuse, retire) never add a session.
+        try:
+            find_cloak_binary()
+        except SystemExit as exc:
+            emit({"status": "launch-failed", "reason": "cloak-not-installed", "detail": str(exc.code)}, 2)
+        holders = cloak_seat_holders(c, exclude=row["browser_id"] if row and row["state"] == "running" else None)
+        if len(holders) >= CLOAK_MAX_SESSIONS:
+            emit({"status": "queued", "reason": "cloak-seat-busy", "retry_after_seconds": 60,
+                  "retryable": True, "cloak_max_sessions": CLOAK_MAX_SESSIONS, "holders": holders,
+                  "next": "CloakBrowser runs one session at a time: continue with the default "
+                          "--browser-engine chromium, or wait for the holder to release it "
+                          "(request --wait-seconds N keeps waiting)"}, 2)
     retired = False
     if row and row["state"] == "running":
         state = lifecycle_state(c, row)
@@ -4473,14 +4503,6 @@ def start(args):
             },
             2,
         )
-    if not reusable and requested_browser_engine(args) == "cloak":
-        holders = cloak_seat_holders(c)
-        if len(holders) >= CLOAK_MAX_SESSIONS:
-            emit({"status": "queued", "reason": "cloak-seat-busy", "retry_after_seconds": 60,
-                  "retryable": not retired, "cloak_max_sessions": CLOAK_MAX_SESSIONS, "holders": holders,
-                  "next": "CloakBrowser runs one session at a time: continue with the default "
-                          "--browser-engine chromium, or wait for the holder to release it "
-                          "(request --wait-seconds N keeps waiting)"}, 2)
     if not reusable:
         from kasmvnc_session import KasmVNCSessionError
         try:
@@ -4721,6 +4743,9 @@ def start(args):
               (lid, bid, slug(args.program), slug(got["lease"].get("account_alias", args.account)),
                resolved_domain, args.agent_id, args.run_id, args.purpose, unit,
                str(prof), str(launch), "starting", 0, t, t, t))
+    if requested_browser_engine(args) == "cloak":
+        # The seat gate must see a start that never publishes its launch record.
+        save_metadata(c, lid, {**metadata(c, {"lease_id": lid}), "browser_engine": "cloak"})
     c.commit()
     launch.unlink(missing_ok=True)
     # The unit stays foreground via sleep; Chromium remains inside its cgroup.
@@ -4802,6 +4827,10 @@ def start(args):
         "HARNESS_BOUNTY_ARTIFACT_ROOT",
         "HARNESS_SHARED_BASE",
         "CHROMIUM_TEST_CHROME",
+        # CloakBrowser install selection; the license key is read from
+        # <cache>/license.key so it never appears in the unit's environment.
+        "CLOAKBROWSER_CACHE_DIR",
+        "CLOAKBROWSER_BINARY_PATH",
         "DISPLAY",
         "XAUTHORITY",
     ):
@@ -4987,6 +5016,7 @@ def start(args):
         lid,
         {
             **lifecycle_owner,
+            **({"browser_engine": "cloak"} if requested_browser_engine(args) == "cloak" else {}),
             "ttl": args.ttl_seconds,
             "idle_claim_seconds": getattr(args, "idle_seconds", DEFAULT_IDLE),
             "proxy_ownership": getattr(args, "proxy_ownership", "task"),

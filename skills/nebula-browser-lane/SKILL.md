@@ -15,7 +15,7 @@ you here only after `chromium-test` has failed.
 
 When a prompt is on Nebula's screen, reserve the human handoff as described
 below **before** asking Ryushe to interact. Once reservation succeeds, tell
-Ryushe immediately (site + what to click) and wait. Do not loop image
+Ryushe immediately (site, the `Nebula lane N` window, what to click) and wait. Do not loop image
 challenges on harness Chromium (including llvmpipe WebGL).
 
 ## Policy boundary
@@ -64,10 +64,10 @@ configure or alter the remote device blindly or infer an unattended capability.
 
 ## Hard requirements (owner-designated)
 
-1. **Single-owner lock.** The lock-holder SSH session below owns the machine
-   for the segment; subagents it spawns inherit that ownership — do not
-   acquire again. Never steal, block-wait, or force-kill a live holder. If
-   `-n` fails, report "locked" and defer.
+1. **Single-owner lock per slot.** Two slots: a holder takes slot 1, else slot 2
+   (`--slot N` pins one). One agent or one team per slot: subagents inherit
+   their holder's slot, never acquire another. Never steal, block-wait, or
+   force-kill a live holder. If both slots fail, report "locked" and defer.
 2. **Never drop Mullvad** for target work (no `disconnect`, disable,
    lockdown-off, or clearing the Tailscale exit) — that exposes the owner's
    home residential IP. Rotation is allowed whenever a fresh exit is needed,
@@ -152,9 +152,9 @@ systemctl --user show "$unit" -p ActiveState -p ControlGroup -p MainPID
 journalctl --user -u "$unit" --no-pager -n 50
 ```
 
-Wait for `nebula lane lock held (ssh pid ...)` in that unit's journal before
+Wait for `nebula lane lock held (slot N, cdp URL, ssh pid ...)` in that unit's journal before
 starting Chrome or target work. The holder keeps SSH stdin open, and the remote
-`flock -n -E 73 /tmp/nebula-lane.lock` command prints a random readiness token
+`flock -n -E 73 /tmp/nebula-lane.lock` (slot 2: `.lock.2`) command prints a readiness token
 on the SSH stream only after acquisition, then reads until stdin EOF. The helper
 checks that token, reports a conflict or connection/forwarding/readiness error,
 and exits if SSH exits. A busy local port can fail before the remote flock is
@@ -225,8 +225,8 @@ bbh skills/nebula-browser-lane/scripts/hold_lane.py browser-start --receipt "$re
 ```
 
 Only after success, attach on Hoster with chromium-test's Patchright helper,
-`attach("http://127.0.0.1:9333")` (`browser_provisioner`). The command renews the
-current lease, checks a real remote bind of `127.0.0.1:9333`, and starts and
+`attach(cdp_url)` with the receipt's `cdp_url` (slot 1 `:9333`, slot 2 `:9334`). It renews the
+current lease, checks a real remote bind of the slot's port, and starts and
 checks a uniquely named user-systemd unit. Its independent non-secret browser ID
 selects `$HOME/AI/nebula-lane/runs/<browser_id>/chrome-profile`; the generation
 capability is never put in the remote profile path or process arguments. Chrome

@@ -17,11 +17,12 @@ def invoke(env, *args):
                           env=env, capture_output=True, text=True, timeout=5)
 
 
-def start(env, receipt, timeout='0.7'):
+def start(env, receipt, timeout='0.7', slot='1'):
+    # Pinned to the original lane: these tests check one slot's exclusion.
     launcher = Path(env['HOME']) / 'checkout/scripts/bbh'
     return subprocess.Popen([sys.executable, str(launcher),
                              'skills/nebula-browser-lane/scripts/hold_lane.py',
-                             '--receipt', str(receipt), '--timeout', timeout],
+                             '--receipt', str(receipt), '--timeout', timeout, '--slot', slot],
                             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, start_new_session=True)
 

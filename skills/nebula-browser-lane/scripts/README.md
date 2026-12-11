@@ -2,7 +2,7 @@
 
 ## `hold_lane.py`
 
-- **Purpose:** Hold the single-owner lock and CDP SSH tunnel with a live stdin
+- **Purpose:** Hold one of two single-owner slot locks and its CDP SSH tunnel with a live stdin
   pipe, confirm remote acquisition, expire after 900 seconds without explicit
   renewal, reap the exact local SSH child on exit, and start/stop an isolated
   generation-owned remote browser unit.
@@ -13,9 +13,12 @@
   `complete-handoff`, `browser-start`, `browser-stop`, and `release` as documented
   in the [lane skill](../SKILL.md).
   Use `--help` for all options.
-- **Inputs:** SSH configuration/key; optional `--timeout SECONDS` and
-  `--receipt PATH`. Control operations require the private generation receipt.
-- **Outputs:** Reports readiness, receipt path, and state/errors.
+- **Inputs:** SSH configuration/key; optional `--timeout SECONDS`,
+  `--receipt PATH` and `--slot 1|2` (default: first free). Control operations
+  require the private generation receipt, which records its slot.
+- **Outputs:** Reports readiness (slot, local CDP URL), receipt path, and state/errors.
+  Slot 1 is the original lane (`/tmp/nebula-lane.lock`, port 9333, the base state
+  directory); slot 2 uses `/tmp/nebula-lane.lock.2`, port 9334 and `slot-2/`.
 - **Mutates:** Opens the existing remote flock and loopback port forward; writes
   a private local receipt, coordination and operation locks, durable handoff and
   uncertain-start/stop markers, and remote generation tombstones and stop-operation
@@ -23,11 +26,11 @@
   user-systemd browser unit. Stopping permanently fences that browser ID; a new
   start requires a new lease.
   Never removes the remote lock inode, browser profile, or VPN state.
-- **Verification:** `pytest tests/test_nebula_browser_isolation.py tests/test_nebula_abandoned_lock_regression.py tests/test_nebula_disconnect_lock.py tests/test_nebula_browser_lane_skill.py -q` (local disposable SSH/lock and systemd fixtures, no live hosts).
-- **Owner/scope:** Nebula Browser Lane; one named SSH session and lock only.
+- **Verification:** `pytest tests/test_nebula_browser_isolation.py tests/test_nebula_abandoned_lock_regression.py tests/test_nebula_disconnect_lock.py tests/test_nebula_browser_lane_skill.py tests/test_nebula_two_slots.py -q` (local disposable SSH/lock and systemd fixtures, no live hosts).
+- **Owner/scope:** Nebula Browser Lane; one named SSH session and slot lock per holder.
 - **Limits:** Explicit renewal only; no in-flight detection, global SSH/CDP
   fencing, or retroactive timeout. SSH/network disconnect may be delayed. Handoff
   recovery requires the original receipt and the same local state directory.
   Browser leftovers outlive lease expiry; an occupied CDP port blocks startup
   until exact-receipt cleanup or legacy-owner reconciliation. Profiles remain.
-- **Last verified:** 2026-11-17 (offline fixture; review pending).
+- **Last verified:** 2026-12-11 (offline fixture; two slots).

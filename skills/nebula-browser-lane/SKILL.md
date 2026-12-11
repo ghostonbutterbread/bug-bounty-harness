@@ -224,8 +224,8 @@ holder's launch command for the chosen ordinary-work interval.
 bbh skills/nebula-browser-lane/scripts/hold_lane.py browser-start --receipt "$receipt"
 ```
 
-Only after success, connect on Hoster with
-`chromium.connect_over_cdp("http://127.0.0.1:9333")`. The command renews the
+Only after success, connect on Hoster with chromium-test's Patchright helper:
+`attach("http://127.0.0.1:9333")` (`browser_provisioner`). The command renews the
 current lease, checks a real remote bind of `127.0.0.1:9333`, and starts and
 checks a uniquely named user-systemd unit. Its independent non-secret browser ID
 selects `$HOME/AI/nebula-lane/runs/<browser_id>/chrome-profile`; the generation

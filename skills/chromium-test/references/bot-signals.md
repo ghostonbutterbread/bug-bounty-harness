@@ -9,24 +9,55 @@ engine (`SKILL.md`, *CloakBrowser engine*).
 
 ## `navigator.webdriver`
 
-A provisioned Chromium driven over CDP can report `navigator.webdriver === true`
-even when no client is attached. This was observed on a headed KasmVNC Chromium
-148 behind the pipe adapter, with real WebGL. Cloudflare Turnstile and Akamai
-Bot Manager key on it: Turnstile retry-loops (the URL gains `__cf_chl_rt_tk`),
-and Akamai's `_abck` flips within about 10 s while identity routes stay 403.
+Cause, measured 2026-12-11: the provisioner's `--remote-debugging-pipe`
+control channel turns on Blink's AutomationControlled feature, so a headed
+browser reports `navigator.webdriver === true` (headless always does).
+Cloudflare Turnstile and Akamai Bot Manager key on it: Turnstile retry-loops
+(the URL gains `__cf_chl_rt_tk`), and Akamai's `_abck` flips within about 10 s
+while identity routes stay 403.
 
-- Read it in the same in-page check as WebGL:
-  ```js
-  ({webdriver: navigator.webdriver, webgl: !!document.createElement('canvas').getContext('webgl')})
-  ```
-- `webdriver: true` with real WebGL means more GPU/WebGL work will not help.
-  For a CAPTCHA or challenge, follow `captcha-policy`. For a scoped flow it
-  blocks, request a `--browser-engine cloak` browser, whose binary reports
-  `webdriver: false`. For an interactive flow, the eligible KasmVNC operator
-  handoff (`SKILL.md`, KasmVNC manual-display handoff) remains available.
-- Do not mask it in stock Chromium. Stealth plugins, init scripts that redefine
-  the property and ad-hoc launch flags fix one property and leave others
-  contradicting it, which scores worse than the honest value.
+The launcher now passes `--disable-blink-features=AutomationControlled` to
+stock Chromium, which disables the feature at its source: the property reads
+`false` as in a person's Chrome, in workers and iframes too. That is not the
+same as JS masking. Still check it in-page:
+
+```js
+({webdriver: navigator.webdriver, webgl: !!document.createElement('canvas').getContext('webgl')})
+```
+
+If it still reads `true`, the browser was not launched by the current
+launcher (or is headless); re-provision rather than patch it.
+
+## How the client attaches
+
+Stock Playwright enables the CDP Runtime domain on every page and runs
+`evaluate` through a `UtilityScript` frame that page code can see in stack
+traces. Detectors catch both: bot-detector.rebrowser.net (`runtimeEnableLeak`,
+`sourceUrlLeak`) and deviceandbrowserinfo.com (`isAutomatedWithCDP`) flagged
+every stock-Playwright run, headed or not. The old Error-`stack`-getter check
+stopped working in May 2025, so a negative result from it proves nothing.
+Patchright attached to the same browser cleared both detectors, and BrowserScan
+rated it Normal. Attach through `browser_provisioner.attach(cdp_url)`, which
+uses Patchright with Playwright's main-world `evaluate` semantics; patterns and
+limits are in [CDP clients](cdp-clients.md#attach-with-patchright-default).
+Do not add init scripts, `expose_function`, or JS property overrides to hide
+signals: each is itself detectable.
+
+## Timezone against the exit IP
+
+Fingerprinting vendors compare the browser's timezone with the zone their
+geo-IP data gives the address (Fingerprint's `timezone_mismatch`); a Houston
+exit with a Los Angeles clock is that mismatch. The launcher sets `TZ` from
+the live egress at each launch (`egress_timezone.py`). A browser that was
+already running when the exit rotated keeps its old zone: start a new one for
+target work on the new exit, which a rotation needs anyway, because clearance
+cookies are tied to the session that earned them.
+
+## What the browser cannot fix
+
+On a Mullvad exit, a Cloudflare interactive challenge appeared for every
+browser tested, including a real Chrome on a laptop. Past a clean browser, the
+IP decides; that is a human-handoff or egress decision, not more browser work.
 
 ## The task MITM's own TLS fingerprint
 

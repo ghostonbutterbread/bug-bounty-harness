@@ -46,6 +46,7 @@ def test_owner_gets_its_own_generation(monkeypatch, tmp_path, capsys):
     m, _ = fixture(monkeypatch, tmp_path)
     code, result = call(monkeypatch, m, capsys)
     assert code == 0 and result["cdp_url"] == URL
+    assert "attach(cdp_url)" in result["attach"] and "isolated_context=True" in result["attach"]
 
 
 def test_other_run_is_not_owner(monkeypatch, tmp_path, capsys):

@@ -22,7 +22,9 @@
   took more than 120 s on Hoster. If `ManualHunter` passed no identity, Bounty
   Core's `VersionedFindingsLedger.__init__` would compute its own instead.
 - The root that gets hashed is the lane's shared-brain index `target_root`, or
-  `--source-root`. With neither, it is the **process cwd**. `bbh` does not
+  `--source-root`. With neither, it is the **process cwd** (since 2026-12-10,
+  `fix/manual-hunter-cwd-snapshot`: the program's default source root
+  `~/source/<program>`, as `hunt()` already used, never the cwd). `bbh` does not
   change directory, so for the Board the cwd is the Board's own working
   directory. A git checkout there is cheap (`git rev-parse HEAD`). Real indexes
   under `~/Shared` point at `input/app_asar`, an offline JS campaign

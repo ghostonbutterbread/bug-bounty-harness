@@ -1355,7 +1355,7 @@ class ManualHunter:
         )
         self.source_root = self._resolve_source_root(source_root)
         self.migrate = bool(migrate)
-        target_root = self.source_root or Path.cwd()
+        target_root = self._effective_source_root()
         # The snapshot identity hashes every file of a non-git source root, so it
         # is resolved lazily (see the ``snapshot_identity`` property): only
         # ingesting a new finding/sighting stamps it. ``version_label`` is the
@@ -1414,6 +1414,14 @@ class ManualHunter:
     @property
     def snapshot_id(self) -> str:
         return _normalize_text(self.snapshot_identity.get("snapshot_id"))
+
+    def _effective_source_root(self) -> Path:
+        """The resolved source root, else the program's default source root.
+
+        Never the working directory: agents run this from a shared artifact tree,
+        and a non-git snapshot root is hashed file by file.
+        """
+        return self.source_root or _default_source_root(self.program)
 
     def _resolve_source_root(self, override: str | Path | None) -> Path | None:
         return resolve_source_root(
@@ -1704,7 +1712,7 @@ class ManualHunter:
             return 0
 
     def hunt(self, *, timeout: int = 1800, fresh: bool = False) -> int:
-        target_root = self.source_root or _default_source_root(self.program)
+        target_root = self._effective_source_root()
         reports_dir = (self.storage.reports_root / "raw").resolve(strict=False)
         reports_dir.mkdir(parents=True, exist_ok=True)
         self.snapshot_identity = get_snapshot_identity(
@@ -1859,7 +1867,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--root", dest="storage_root", help="Explicit local canonical root override. Defaults to Shared family roots.")
     parser.add_argument("--migrate", action="store_true", help="Explicitly trigger migration-aware mode for legacy layouts.")
-    parser.add_argument("--source-root", help="Override the source root used for file resolution and coverage.")
+    parser.add_argument("--source-root", help="Override the source root used for file resolution, coverage, and the snapshot identity (default: the lane's shared-brain target, else ~/source/<program>).")
     parser.add_argument("--version", dest="version_label", help="Override the snapshot version label.")
     parser.add_argument("--poll-interval", type=float, default=2.0, help="Watch mode polling interval in seconds.")
     parser.add_argument(

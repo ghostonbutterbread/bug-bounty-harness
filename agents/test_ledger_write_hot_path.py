@@ -85,6 +85,45 @@ class _LaneCase(unittest.TestCase):
         self.ledger_file().write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
+class DefaultSourceRootTests(_LaneCase):
+    """Without --source-root, ingest stamps the program's default source root, never the working directory."""
+
+    def test_ingest_without_source_root_never_hashes_the_working_directory(self) -> None:
+        workdir = self.tmp / "big-unrelated-cwd"
+        (workdir / "notes").mkdir(parents=True)
+        (workdir / "notes" / "huge.bin").write_bytes(b"x" * 1024)
+        previous = os.getcwd()
+        os.chdir(workdir)
+        self.addCleanup(os.chdir, previous)
+        walked = []
+        real_entries = snap._manifest_entries
+
+        def recording(root, *args, **kwargs):
+            walked.append(Path(root).resolve())
+            return real_entries(root, *args, **kwargs)
+
+        note = self.tmp / "note-default-root.md"
+        note.write_text(
+            "Title: Default root finding\nClass: idor\nFile: smali/C1.smali:9\n"
+            "Description: Owned synthetic fixture.\nAttacker gets: a record owned by the second test account.\n"
+            "Attacker needs: one owned test account.\nProof: the response returned the second account record.\n",
+            encoding="utf-8",
+        )
+        with patch.object(snap, "_manifest_entries", side_effect=recording):
+            rc, out, err = self.run_main("--from-file", str(note))
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn(workdir.resolve(), walked)
+        default_root = Path(os.environ["HOME"]) / "source" / PROGRAM
+        expected = snap.get_snapshot_identity(default_root)["snapshot_id"]
+        self.assertEqual(self.findings()[-1]["first_snapshot"], expected)
+
+    def test_constructor_and_hunt_share_one_default_root(self) -> None:
+        from agents.manual_hunter import ManualHunter, _default_source_root
+
+        hunter = ManualHunter(PROGRAM, family="binaries", lane="apk", storage_root=self.root)
+        self.assertEqual(hunter._snapshot_root, _default_source_root(PROGRAM))
+
+
 class LazySnapshotIdentityTests(_LaneCase):
     def test_new_finding_is_stamped_with_the_unchanged_identity(self) -> None:
         fid = self.add_finding("Stamped finding", 3)

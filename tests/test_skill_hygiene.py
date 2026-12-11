@@ -44,6 +44,7 @@ EXTERNAL_SKILLS = {
     # installed from other sources
     "bunny-report-and-triage", "hoster-ssh", "script-manager",
     "agent-network", "web-data-source-analysis", "mail", "bitwarden",
+    "brainstorm", "second-opinion",
 }
 
 

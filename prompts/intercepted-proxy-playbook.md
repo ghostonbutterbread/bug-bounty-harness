@@ -53,8 +53,8 @@ bbh skills/chromium-test/scripts/browser_provisioner.py request \
 On `queued` or `queued-timeout`, preserve the exact account/task, perform only
 non-browser preparation, and retry with bounded backoff. Never call
 `chromium_test.py` directly to bypass this admission step. The underlying
-launcher prefers Playwright's bundled Chromium when available and otherwise
-falls back to system Chromium/Chrome. Verify the provisioned browser's
+launcher prefers installed Google Chrome stable, then Playwright's bundled
+Chromium, then system Chromium/Chrome. Verify the provisioned browser's
 owner-recorded route uses the expected listener. If using Playwright directly
 for an explicitly approved implementation/recovery path, pass the equivalent
 proxy and trusted CA configuration; do not treat `--ignore-certificate-errors`

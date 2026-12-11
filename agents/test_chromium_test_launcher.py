@@ -32,6 +32,7 @@ def test_finds_playwright_cache_through_real_lookup_when_playwright_is_unavailab
     executable.chmod(0o755)
     monkeypatch.setattr(module.Path, "home", lambda: tmp_path)
     monkeypatch.delenv("CHROMIUM_TEST_CHROME", raising=False)
+    monkeypatch.setattr(module, "find_branded_chrome", lambda: None)
 
     original_import = builtins.__import__
 

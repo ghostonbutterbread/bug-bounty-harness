@@ -224,3 +224,48 @@ def test_real_patchright_api_exposes_every_patched_method(monkeypatch, tmp_path)
         method = getattr(getattr(api, class_name), name)
         original = getattr(method, "__wrapped__", method)
         assert inspect.signature(original).parameters["isolated_context"].default is True, (class_name, name)
+
+
+@pytest.mark.parametrize("version,accepted", [
+    ("Google Chrome 159.0.8154.58 \n", True),
+    ("Google Chrome for Testing 150.0.7871.24 \n", False),
+    ("Chromium 148.0.7778.0\n", False),
+    ("", False),
+])
+def test_branded_chrome_is_confirmed_by_its_version_string(monkeypatch, version, accepted):
+    module = load_launcher_module()
+    monkeypatch.setattr(module.shutil, "which", lambda name: "/usr/bin/google-chrome-stable"
+                        if name == "google-chrome-stable" else None)
+    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: argparse.Namespace(stdout=version))
+    assert module.find_branded_chrome() == ("/usr/bin/google-chrome-stable" if accepted else None)
+
+
+def test_branded_chrome_absent_is_none(monkeypatch):
+    module = load_launcher_module()
+    monkeypatch.setattr(module.shutil, "which", lambda name: None)
+    assert module.find_branded_chrome() is None
+
+
+def test_binary_preference_branded_then_playwright_with_explicit_overrides(monkeypatch):
+    module = load_launcher_module()
+    monkeypatch.delenv("CHROMIUM_TEST_CHROME", raising=False)
+    monkeypatch.setattr(module, "find_branded_chrome", lambda: "/usr/bin/google-chrome-stable")
+    monkeypatch.setattr(module, "find_playwright_chromium_binary", lambda: "/pw/chrome")
+    assert module.find_chrome_binary() == "/usr/bin/google-chrome-stable"
+    monkeypatch.setattr(module, "find_branded_chrome", lambda: None)
+    assert module.find_chrome_binary() == "/pw/chrome"
+    monkeypatch.setattr(module, "find_branded_chrome", lambda: pytest.fail("override must win"))
+    monkeypatch.setenv("CHROMIUM_TEST_CHROME", "/bin/sh")
+    assert module.find_chrome_binary() == "/bin/sh"
+
+
+def test_extension_requests_use_playwright_chromium_not_branded(monkeypatch, tmp_path):
+    module = load_launcher_module()
+    monkeypatch.delenv("CHROMIUM_TEST_CHROME", raising=False)
+    monkeypatch.setattr(module, "find_branded_chrome", lambda: "/usr/bin/google-chrome-stable")
+    monkeypatch.setattr(module, "find_playwright_chromium_binary", lambda: "/pw/chrome")
+    plain = module.build_command(launch_args(), 9223, tmp_path / "p")
+    assert plain[0] == "/usr/bin/google-chrome-stable"
+    ext = launch_args()
+    ext._load_extensions = [{"path": str(tmp_path / "ext")}]
+    assert module.build_command(ext, 9223, tmp_path / "p")[0] == "/pw/chrome"

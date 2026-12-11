@@ -2,7 +2,7 @@
 
 Use this playbook when a scoped test needs a fresh Chromium/Chrome instance with remote debugging, a per-program profile, and MITM proxy observation.
 
-The launcher prefers Playwright's bundled Chromium when Playwright is installed, then falls back to system Chromium/Chrome.
+The launcher prefers installed Google Chrome stable (verified by `--version`; real users' brand, codecs and Widevine), then Playwright's bundled Chromium, then system Chromium/Chrome. `--load-extension` requests use Playwright's Chromium, because branded Chrome 137+ ignores the flag. A named profile opened by the newer branded Chrome may not reopen in an older Chromium; keep extension work on task-owned profiles.
 
 Use this as the required escalation path when raw HTTP tooling cannot see the
 application layer because of Cloudflare/managed challenge pages, browser-only

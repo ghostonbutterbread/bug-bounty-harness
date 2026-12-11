@@ -263,6 +263,8 @@ def test_launcher_refuses_only_an_auto_selected_branded_chrome(monkeypatch, tmp_
     monkeypatch.setattr(chromium_test, "current_runtime", lambda: "unrouted")
     monkeypatch.setattr(chromium_test, "load_runtime_route", lambda _runtime: {})
     monkeypatch.setattr(chromium_test, "find_chrome_binary", lambda explicit=None: "/opt/fixture/google-chrome")
+    # Extension requests prefer Playwright's Chromium; this case has none installed.
+    monkeypatch.setattr(chromium_test, "find_playwright_chromium_binary", lambda: None)
     probed = []
     monkeypatch.setattr(chromium_test, "branded_chrome_ignores_extensions", lambda binary: probed.append(binary) or True)
     monkeypatch.setattr(chromium_test.subprocess, "Popen", lambda *_a, **_k: (_ for _ in ()).throw(LaunchReached()))

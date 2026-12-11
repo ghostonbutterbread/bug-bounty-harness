@@ -254,6 +254,24 @@ def find_playwright_chromium_binary() -> str | None:
     return find_cached_playwright_chromium_binary()
 
 
+def find_branded_chrome() -> str | None:
+    """Installed Google Chrome stable, confirmed by its own version string.
+
+    Branded Chrome is what people run: "Google Chrome" in the UA-CH brands,
+    proprietary codecs and Widevine; bot detectors flag Chromium and Chrome for
+    Testing. `google-chrome` on PATH can be a Chrome-for-Testing link, which
+    reports "Google Chrome for Testing" and is not accepted here.
+    """
+    path = shutil.which("google-chrome-stable")
+    if not path:
+        return None
+    try:
+        probe = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=15, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return path if re.match(r"\s*Google Chrome \d+\.", probe.stdout or "") else None
+
+
 def find_chrome_binary(explicit: str | None = None) -> str:
     if explicit:
         path = shutil.which(explicit) if os.path.sep not in explicit else explicit
@@ -264,6 +282,10 @@ def find_chrome_binary(explicit: str | None = None) -> str:
     env_binary = os.environ.get("CHROMIUM_TEST_CHROME")
     if env_binary:
         return find_chrome_binary(env_binary)
+
+    branded = find_branded_chrome()
+    if branded:
+        return branded
 
     playwright_chromium = find_playwright_chromium_binary()
     if playwright_chromium:
@@ -935,7 +957,12 @@ def build_command(args: argparse.Namespace, port: int, profile_dir: Path) -> lis
         args._browser_engine_info = {"name": "cloak", "build": Path(chrome).parent.name,
                                      "fingerprint_seed": "profile" if seed else "created-at-launch"}
     else:
-        chrome = find_chrome_binary(args.chrome_binary)
+        chrome = None
+        if (getattr(args, "_load_extensions", None) and not getattr(args, "chrome_binary", None)
+                and not os.environ.get("CHROMIUM_TEST_CHROME")):
+            # Branded Chrome 137+ ignores --load-extension; Playwright's Chromium loads it.
+            chrome = find_playwright_chromium_binary()
+        chrome = chrome or find_chrome_binary(args.chrome_binary)
         args._browser_engine_info = {"name": "chromium"}
     command = [
         chrome,

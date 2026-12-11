@@ -332,13 +332,19 @@ class BunnySkillTests(unittest.TestCase):
                        "Read first: xss/references/technique-packs/sanitizer-library.md", "in that skill's own directory"):
             self.assertIn(phrase, dispatch)
         self.assertIn("gifts", router)
+        # the coordinator holds the situation rows it gifts from: it loads the class skill itself
+        self.assertIn("loads each assigned class skill itself, once", router)
+        self.assertIn("a sibling relay that reports a new situation", router)
+        self.assertIn("which the coordinator loads itself before the first packet", dispatch)
         self.assertIn("gifted references it read in its first checkpoint or report", router)
         # collaborative: workers checkpoint situations; the coordinator gifts on the checkpoint and checks the next one
         for phrase in ("reads its Read first references", "Checkpoint an observation as soon as a situation",
                        "Gift on the checkpoint", "Read now:", "at most two per steer",
                        "Record gifts per worker in the campaign record",
                        "re-steered before more live work on that path",
-                       "carries them on its packet's Read first line"):
+                       "carries them on its packet's Read first line",
+                       "including one you relay from a sibling worker",
+                       "the class skill you loaded before dispatch"):
             self.assertIn(_skn(phrase), collaborative)
         self.assertIn("Read first, What we know, Lead switch, and Chains lines", offhand)
         self.assertIn("next packet's Read first line", offhand)

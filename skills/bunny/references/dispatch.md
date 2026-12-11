@@ -23,8 +23,8 @@ lines without a mode skill.
 - **Read first:** the references, technique packs, or situational skills that
   already fit what you know about this surface (from What we know, a recon
   catalog, or a prior checkpoint), two to four, each with the signal that
-  earned it. Pick them from the assigned class skill's situation rows: its
-  lane or technique-pack list, or its next-question table, where an observed
+  earned it. Pick them from the situation rows of the assigned class skill,
+  which the coordinator loads itself before the first packet: its lane or technique-pack list, or its next-question table, where an observed
   signal points at a `references/` file or a skill. A signal from another class
   uses that class's skill. Write each in backticks as
   `<skill>/references/<file>.md`, which the worker opens in that skill's own

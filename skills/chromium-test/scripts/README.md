@@ -90,6 +90,25 @@ binaries, wrapper-backed sessions, `--graphics-backend external`, and
 headless launches retain their own backend choices. CDP readiness alone does
 not prove hardware rendering: verify WebGL and its renderer inside the page.
 
+`request`/`start --browser-engine cloak` launches CloakBrowser instead of stock
+Chromium (default `chromium`); see `SKILL.md`, *CloakBrowser engine*, for when.
+The engine keeps the same headed graphics probe without SwiftShader, is recorded
+as `browser_engine` in receipts, status and launch recipes (a cloak recipe is
+version 2, so an older provisioner refuses to resume it as Chromium), and never
+reuses a running browser of the other engine. Before any takeover stop or
+lease, the provisioner checks the install (`cloak-not-installed`) and admits one
+live cloak browser per node (`CLOAK_MAX_SESSIONS`, the plan's seat count; a
+start that never published counts through its lifecycle metadata, and a row whose
+unit is affirmatively dead counts as no seat); a second
+request queues as `cloak-seat-busy` and names the holders. The launcher records
+a refusing browser's exit code (`browser-exit` diagnostics event, also after a
+`CLOAKBROWSER_SETTLE_SECONDS` post-handshake window, default 5), which the
+provisioner reports as `cloak_reason` (76-79). `CLOAKBROWSER_CACHE_DIR` and
+`CLOAKBROWSER_BINARY_PATH` are forwarded to the browser unit; the license key
+never is, so the unit reads `<cache>/license.key`. A stock receipt on a profile
+holding `.cloakbrowser-seed` carries `profile_warning:
+profile-has-cloak-identity`.
+
 For a live browser request, invoke the selected lane's
 `bbh skills/chromium-test/scripts/browser_provisioner.py request ...`, **not**
 system Python or the script directly.
@@ -904,9 +923,21 @@ Do not use this command to bypass a refusal with a different account/slot.
 - **Purpose:** Launch or reuse the isolated Chromium process selected by the
   browser provisioner.
 - **Inputs:** Profile, CDP, proxy, certificate, display, and target URL controls;
-  repeatable validated `--load-extension DIR` (provisioner-forwarded).
+  repeatable validated `--load-extension DIR` (provisioner-forwarded);
+  `--browser-engine chromium|cloak` (provisioner-forwarded, default `chromium`).
+  `cloak` resolves `CLOAKBROWSER_BINARY_PATH`, else the newest
+  `chromium-*/chrome` under `CLOAKBROWSER_CACHE_DIR` (default `~/.cloakbrowser`);
+  pins the profile's seed in `<profile>/.cloakbrowser-seed` (upstream format,
+  never written by `--dry-run`); adds `--fingerprint-platform=windows`; drops
+  `--enable-automation`/`--enable-unsafe-swiftshader`; and passes the license
+  (`CLOAKBROWSER_LICENSE_KEY` in its own environment, else
+  `<cache>/license.key`) only in the browser's environment. It refuses
+  `--chrome-binary` and never adds `--no-sandbox`; a host restricting user
+  namespaces needs `../apparmor/bbh-cloakbrowser`. A stock launch on a profile
+  holding `.cloakbrowser-seed` records `profile_cloak_identity: true`.
 - **Outputs:** Browser launch/status receipt with owned process and endpoint
-  metadata, plus `load_extensions` when extensions were requested.
+  metadata, `browser_engine` and `browser_engine_info`, plus `load_extensions`
+  when extensions were requested.
 - **Proxy CA:** `proxy_cert_status.status: trusted` means the CA was imported
   into the profile, not that the listener signs with it. `listener_ca` says
   which CA it is: `caller-supplied` (the provisioner's task CA, or an explicit
@@ -925,9 +956,9 @@ Do not use this command to bypass a refusal with a different account/slot.
   was replaced mid-cleanup). Provisioner-side refusals that block profile
   recovery (`stale_singleton_lock` in `browser_provisioner.py`, the row-repair
   lock check) are separate and unchanged.
-- **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest agents/test_chromium_test_launcher.py agents/test_browser_recovery_extension_legacy.py -q`
+- **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest agents/test_chromium_test_launcher.py agents/test_browser_recovery_extension_legacy.py agents/test_browser_cloak_engine.py -q`
 - **Owner/scope:** Chromium Test skill.
-- **Last verified:** 2026-11-24.
+- **Last verified:** 2026-12-10.
 
 ## `mitm_lane.py`
 

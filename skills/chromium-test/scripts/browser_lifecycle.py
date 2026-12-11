@@ -131,7 +131,7 @@ class StartupDiagnostics:
 
     PHASES = frozenset({"dispatch", "publication", "registration", "launcher-entry",
                         "preparation", "adapter-import", "spawn", "adapter-bind", "pipe-ready",
-                        "auth-application", "record-publication", "exec"})
+                        "auth-application", "record-publication", "exec", "browser-exit"})
     LIMIT = 65536
 
     def __init__(self, component, directory=None):

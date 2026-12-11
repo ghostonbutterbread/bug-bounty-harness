@@ -1,0 +1,18 @@
+# CloakBrowser's Chromium needs an unprivileged user namespace for its sandbox.
+# Hosts that restrict those (kernel.apparmor_restrict_unprivileged_userns=1,
+# Ubuntu 23.10+) grant it per binary, as the stock chrome and Playwright
+# Chromium profiles do; the build ships no SUID chrome-sandbox fallback.
+# Unconfined otherwise. Install (root):
+#   sudo install -m 0644 bbh-cloakbrowser /etc/apparmor.d/bbh-cloakbrowser
+#   sudo apparmor_parser -r /etc/apparmor.d/bbh-cloakbrowser
+# Covers the default cache root only; a CLOAKBROWSER_CACHE_DIR or
+# CLOAKBROWSER_BINARY_PATH install elsewhere needs its own attachment path.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bbh-cloakbrowser @{HOME}/.cloakbrowser/chromium-*/chrome flags=(unconfined) {
+  userns,
+
+  include if exists <local/bbh-cloakbrowser>
+}

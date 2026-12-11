@@ -28,6 +28,8 @@ For real challenge/fingerprint/browser-only cases, escalate into a proxied
 browser context instead of treating raw HTTP as app-layer coverage.
 
 The launcher prefers Playwright's bundled Chromium when Playwright is installed, then falls back to system Chromium/Chrome.
+Stock Chromium is the default engine; `--browser-engine cloak` selects the
+fingerprint-patched CloakBrowser instead (see [CloakBrowser engine](#cloakbrowser-engine)).
 
 ## Required browser admission
 
@@ -96,7 +98,9 @@ in force.
    any revisit. For other blocks, revisit the blocked URL once only when rules
    and applicable stops permit, and capture only sanitized observations
    (challenge/app content visible, request shape, screenshots). If it remains
-   blocked, record that outcome; do not retry indiscriminately or pursue evasion.
+   blocked, record that outcome and do not retry indiscriminately; the next
+   steps are the in-page GPU/WebGL checks below, then the
+   [CloakBrowser engine](#cloakbrowser-engine).
 6. If the policy selects an existing-session handoff, preserve the eligible
    browser for handoff with its session and egress unchanged. At terminal task
    completion follow the normal Hoster lifecycle contract: stop the recorded
@@ -161,13 +165,67 @@ rejection pattern, when program rules and rate limits allow continued work:
    `llvmpipe` software renderer is acceptable; it is what KasmVNC GLX
    provides). If it still rejects, stop this GPU escalation and record it; see
    `references/bot-signals.md`. For CAPTCHA recovery follow
-   `captcha-policy`; otherwise hand the interactive flow to Ryushe via the
-   eligible KasmVNC handoff instead of moving toward evasion.
-4. **Environment repair only.** This exposes the GPU/WebGL capability the
-   machine actually has and reports a truthful renderer string. Do not extend
-   it into fingerprint spoofing, stealth patches, faked renderer strings,
-   or CAPTCHA-solving services. This is not permission for direct IP rotation;
+   `captcha-policy`. For other bot blocks, the next step is a CloakBrowser
+   browser ([CloakBrowser engine](#cloakbrowser-engine)) or, for an
+   interactive flow, the eligible KasmVNC handoff to Ryushe.
+4. **Repair stock Chromium; don't patch it.** This workflow exposes the
+   GPU/WebGL capability the machine actually has and reports a truthful
+   renderer string. Do not bolt stealth plugins, init scripts or faked renderer
+   strings onto stock Chromium: each fixes one signal and leaves the rest
+   contradicting it. When the browser's own signals are the block, use the
+   CloakBrowser engine, which patches them coherently in the binary. No
+   CAPTCHA-solving services. This is not permission for direct IP rotation;
    CAPTCHA recovery decisions belong to `captcha-policy`.
+
+### CloakBrowser engine
+
+CloakBrowser is a Chromium build with source-level fingerprint patches
+(`navigator.webdriver`, GPU, canvas, platform). The provisioner runs it as a
+second engine with the same admission, lease, task MITM, CA import, CDP
+control and cleanup as stock Chromium:
+
+```bash
+bbh skills/chromium-test/scripts/browser_provisioner.py request <program> <account> \
+  --agent-id <agent> --run-id <run> --purpose <purpose> --browser-engine cloak
+```
+
+- **Stock first.** Request the default engine. Switch to `cloak` when a bot
+  challenge or fingerprint block still stops scoped coverage in a headed stock
+  browser with real WebGL (`navigator.webdriver: true`, a Turnstile retry
+  loop, an Akamai `_abck` flip, a silent bot-score rejection), or when Ryushe
+  asks for it. `captcha-policy` still owns challenge recovery. Program rules,
+  pace, `adaptive-rate-control` back-off and the no-solver rule are unchanged.
+- **One seat per node.** The current CloakBrowser plan runs one session at a
+  time. A second cloak request returns `queued`/`cloak-seat-busy` with the
+  holder's browser, agent and run IDs. Keep working in stock Chromium or wait
+  with `--wait-seconds N`. Release a cloak browser as soon as the blocked flow
+  is done; never park it.
+- **One engine per profile.** A running browser never satisfies a request for
+  the other engine (`browser-engine-mismatch`). Each profile keeps one
+  CloakBrowser identity in `<profile>/.cloakbrowser-seed`. Before reopening a
+  named account profile in the other engine, drop its `cf_clearance`/`__cf_bm`
+  and vendor equivalents, which are bound to the old UA and fingerprint. Prefer
+  `--task-owned` or a dedicated `--instance-key` for cloak work: the CloakBrowser
+  build is usually a newer Chromium than stock, and stock Chromium can fail to
+  open profile databases a newer build has written. A stock receipt on such a
+  profile carries `profile_warning: profile-has-cloak-identity`.
+- **Verify in-page** as for stock Chromium: `webgl: true`, a renderer string,
+  and `navigator.webdriver` false.
+- **Prerequisites.** The binary at `~/.cloakbrowser/chromium-*/chrome`
+  (`CLOAKBROWSER_CACHE_DIR` or `CLOAKBROWSER_BINARY_PATH`, forwarded to the
+  browser unit, select another install; a missing one fails early as
+  `cloak-not-installed`). The license in `<cache>/license.key`: a shell's
+  `CLOAKBROWSER_LICENSE_KEY` does not reach the provisioned unit, and the key
+  is passed only in the browser's environment, never in a receipt. On a host
+  that restricts unprivileged user namespaces, the AppArmor profile
+  [`apparmor/bbh-cloakbrowser`](apparmor/bbh-cloakbrowser), installed by root,
+  so Chromium's sandbox works; the launcher never adds `--no-sandbox`.
+- **Startup refusals.** A cloak start waits about 5 seconds for a license
+  refusal before it publishes. A refused start reports `cloak_reason`:
+  `cloak-session-limit` (exit 76, a seat is in use elsewhere; a crashed session
+  frees it within about 4 minutes), `cloak-license-invalid` (77),
+  `cloak-license-unverified` (78) or `cloak-local-config` (79). Any other cloak
+  start failure reports `cloak_next`.
 
 ### Remote CDP Navigation from Ghost
 

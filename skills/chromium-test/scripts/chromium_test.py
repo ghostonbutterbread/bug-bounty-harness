@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Launch an isolated Chromium/Chrome instance for scoped testing."""
+"""Launch an isolated Chromium/Chrome (or CloakBrowser) instance for scoped testing."""
 
 from __future__ import annotations
 
@@ -56,6 +56,20 @@ CHROME_BINARIES = (
     "google-chrome",
     "google-chrome-stable",
 )
+# Stock Chromium is the default engine; CloakBrowser (a fingerprint-patched
+# Chromium build) is an explicit per-request alternative.
+BROWSER_ENGINES = ("chromium", "cloak")
+DEFAULT_BROWSER_ENGINE = "chromium"
+# Conventions shared with CloakBrowser's upstream wrappers, so a profile keeps
+# one identity whichever launcher opens it.
+CLOAK_SEED_FILE = ".cloakbrowser-seed"
+CLOAK_SEED_MIN, CLOAK_SEED_MAX = 10000, 99999
+# Defaults CloakBrowser's own launcher strips: --enable-automation exposes
+# navigator.webdriver and SwiftShader reports a software renderer string.
+CLOAK_STRIPPED_FLAGS = ("--enable-automation", "--enable-unsafe-swiftshader")
+# The Pro binary refuses a session (exit 76-79) at startup or shortly after the
+# CDP handshake (a seat check). Watch that window before publishing the record.
+CLOAK_SETTLE_SECONDS = float(os.environ.get("CLOAKBROWSER_SETTLE_SECONDS", "5"))
 
 
 def sanitize_slug(value: str) -> str:
@@ -260,6 +274,83 @@ def find_chrome_binary(explicit: str | None = None) -> str:
             return path
     raise SystemExit("No Chromium/Chrome binary found")
 
+
+def cloak_cache_dir() -> Path:
+    """CloakBrowser's own cache root: CLOAKBROWSER_CACHE_DIR, else ~/.cloakbrowser."""
+    custom = os.environ.get("CLOAKBROWSER_CACHE_DIR")
+    return Path(custom).expanduser() if custom else Path.home() / ".cloakbrowser"
+
+
+def find_cloak_binary() -> str:
+    """CLOAKBROWSER_BINARY_PATH, else the newest build installed in the cache root."""
+    override = os.environ.get("CLOAKBROWSER_BINARY_PATH")
+    if override:
+        path = Path(override).expanduser()
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+        raise SystemExit(f"CLOAKBROWSER_BINARY_PATH is not an executable file: {path}")
+    root = cloak_cache_dir()
+    builds = [path for path in root.glob("chromium-*/chrome") if path.is_file() and os.access(path, os.X_OK)]
+    if not builds:
+        raise SystemExit(
+            f"CloakBrowser is not installed: no executable {root}/chromium-*/chrome "
+            "(CLOAKBROWSER_CACHE_DIR or CLOAKBROWSER_BINARY_PATH select another install). "
+            "Install it with the upstream `cloakbrowser install`, or use the default "
+            "--browser-engine chromium.")
+    return str(max(builds, key=lambda path: (
+        tuple(int(part) for part in re.findall(r"\d+", path.parent.name)), path.stat().st_mtime)))
+
+
+def cloak_profile_seed(profile_dir: Path, *, create: bool) -> int | None:
+    """The profile's pinned fingerprint seed, in upstream's `.cloakbrowser-seed` format.
+
+    One seed per profile keeps earned clearance cookies valid across restarts.
+    A missing or corrupt file gets a new seed (a new identity); dry runs never
+    write it.
+    """
+    path = profile_dir / CLOAK_SEED_FILE
+    try:
+        text = path.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    if text.isdigit() and CLOAK_SEED_MIN <= int(text) <= CLOAK_SEED_MAX:
+        return int(text)
+    if not create:
+        return None
+    import secrets
+
+    seed = CLOAK_SEED_MIN + secrets.randbelow(CLOAK_SEED_MAX - CLOAK_SEED_MIN + 1)
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{CLOAK_SEED_FILE}.{os.getpid()}.tmp")
+    temporary.write_text(f"{seed}\n", encoding="ascii")
+    os.replace(temporary, path)
+    return seed
+
+
+def cloak_startup_exit(proc: subprocess.Popen[Any], spawned: float) -> int | None:
+    """The browser's exit code if it exits within the settle window, else None."""
+    while time.monotonic() < spawned + CLOAK_SETTLE_SECONDS:
+        if proc.poll() is not None:
+            break
+        time.sleep(0.2)
+    return proc.poll()
+
+
+def cloak_license_env() -> dict[str, str]:
+    """The Pro license for the browser's environment, never for its receipt.
+
+    The binary finds ~/.cloakbrowser/license.key by HOME, which a task-isolated
+    profile replaces, so pass the key explicitly.
+    """
+    key = os.environ.get("CLOAKBROWSER_LICENSE_KEY", "").strip()
+    if not key:
+        try:
+            key = (cloak_cache_dir() / "license.key").read_text().strip()
+        except OSError:
+            key = ""
+    return {"CLOAKBROWSER_LICENSE_KEY": key} if key else {}
+
+
 def detect_nvk_device() -> str | None:
     """Find a real Mesa NVK GPU for ANGLE/Vulkan without a host-specific ID."""
     vulkaninfo = shutil.which("vulkaninfo")
@@ -284,6 +375,10 @@ def detect_nvk_device() -> str | None:
 def browser_graphics_env(args: argparse.Namespace) -> dict[str, str]:
     device = getattr(args, "_auto_vulkan_device", None)
     return {"MESA_VK_DEVICE_SELECT": device} if device else {}
+
+
+def browser_engine(args: argparse.Namespace) -> str:
+    return getattr(args, "browser_engine", None) or DEFAULT_BROWSER_ENGINE
 
 
 def default_profile_dir(program: str, account: str) -> Path:
@@ -805,9 +900,24 @@ def branded_chrome_ignores_extensions(binary: str) -> bool:
 
 
 def build_command(args: argparse.Namespace, port: int, profile_dir: Path) -> list[str]:
-    chrome = find_chrome_binary(args.chrome_binary)
+    cloak = browser_engine(args) == "cloak"
+    engine_flags: list[str] = []
+    if cloak:
+        if getattr(args, "chrome_binary", None):
+            raise SystemExit("--chrome-binary selects a stock executable; it cannot be combined "
+                             "with --browser-engine cloak")
+        chrome = find_cloak_binary()
+        seed = cloak_profile_seed(profile_dir, create=not getattr(args, "dry_run", False))
+        engine_flags = [f"--fingerprint={seed if seed else 'new-profile-seed'}",
+                        "--fingerprint-platform=windows"]
+        args._browser_engine_info = {"name": "cloak", "build": Path(chrome).parent.name,
+                                     "fingerprint_seed": "profile" if seed else "created-at-launch"}
+    else:
+        chrome = find_chrome_binary(args.chrome_binary)
+        args._browser_engine_info = {"name": "chromium"}
     command = [
         chrome,
+        *engine_flags,
         f"--remote-debugging-port={port}",
         "--remote-debugging-address=127.0.0.1",
         f"--remote-allow-origins={args.remote_allow_origins}",
@@ -838,15 +948,15 @@ def build_command(args: argparse.Namespace, port: int, profile_dir: Path) -> lis
         # Xvfb/KasmVNC may expose only software GLX even when Nouveau's NVK
         # Vulkan driver can reach the real GPU. Probe only the ordinary headed
         # binary path; caller-selected wrappers retain their own graphics flags.
-        device = None if os.environ.get("CHROMIUM_TEST_CHROME") else detect_nvk_device()
+        device = None if os.environ.get("CHROMIUM_TEST_CHROME") and not cloak else detect_nvk_device()
         args._auto_vulkan_device = device
-        command[1:1] = [
+        command[1 + len(engine_flags):1 + len(engine_flags)] = [
             "--use-gl=angle", f"--use-angle={'vulkan' if device else 'gl'}",
             "--ignore-gpu-blocklist",
             "--enable-gpu-rasterization", "--enable-unsafe-swiftshader",
         ]
         if device:
-            command.insert(3, "--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE")
+            command.insert(3 + len(engine_flags), "--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE")
 
     proxy_server = None if getattr(args, "no_proxy", False) else args.proxy_server or os.environ.get("CHROMIUM_TEST_PROXY_SERVER")
     if getattr(args, "no_proxy", False):
@@ -857,6 +967,8 @@ def build_command(args: argparse.Namespace, port: int, profile_dir: Path) -> lis
         command.append("--ignore-certificate-errors")
 
     command.append(args.url or "about:blank")
+    if cloak:
+        command = [flag for flag in command if flag not in CLOAK_STRIPPED_FLAGS]
     return command
 
 
@@ -1234,6 +1346,8 @@ def parse_args() -> argparse.Namespace:
         default=os.environ.get("CHROMIUM_TEST_REMOTE_ALLOW_ORIGINS", "*"),
         help="Value for Chromium --remote-allow-origins. Defaults to '*'.",
     )
+    parser.add_argument("--browser-engine", choices=BROWSER_ENGINES, default=DEFAULT_BROWSER_ENGINE,
+                        help="chromium (default) is stock Chromium; cloak is the installed CloakBrowser build.")
     parser.add_argument("--chrome-binary", help="Override Chromium/Chrome executable.")
     parser.add_argument("--graphics-backend", choices=("auto", "external"), default="auto",
                         help="auto probes headed NVK/Vulkan and otherwise uses ANGLE/GL; external leaves graphics flags to the selected executable.")
@@ -1412,7 +1526,8 @@ def main() -> int:
     # Probe only an automatically selected binary (e.g. the google-chrome
     # fallback when Playwright Chromium is absent); explicit binaries and
     # environment wrappers are operator choices and are not executed here.
-    auto_binary = not getattr(args, "chrome_binary", None) and not os.environ.get("CHROMIUM_TEST_CHROME")
+    auto_binary = (browser_engine(args) == "chromium" and not getattr(args, "chrome_binary", None)
+                   and not os.environ.get("CHROMIUM_TEST_CHROME"))
     if (args._load_extensions and not args.dry_run and auto_binary
             and branded_chrome_ignores_extensions(command[0])):
         raise SystemExit("--load-extension is ignored by branded Google Chrome 137+; use Playwright "
@@ -1463,11 +1578,15 @@ def main() -> int:
         "proxy_cert_status": cert_status,
         "auth_application": {"status": "dry-run" if auth_seed_data and args.dry_run else "none"},
         "command": command,
+        "browser_engine": browser_engine(args),
+        "browser_engine_info": args._browser_engine_info,
         "display_backend": args.display_backend,
         "dry_run": args.dry_run,
     }
     if args._load_extensions:
         result["load_extensions"] = args._load_extensions
+    if browser_engine(args) == "chromium" and (profile_dir / CLOAK_SEED_FILE).exists():
+        result["profile_cloak_identity"] = True
 
     kasmvnc_session: dict[str, Any] | None = None
     kasmvnc_state_dir = profile_dir / "kasmvnc"
@@ -1492,7 +1611,8 @@ def main() -> int:
     bridge = None
     def spawn(command, **kwargs):
         nonlocal bridge
-        kwargs["env"] = {**kwargs["env"], **browser_graphics_env(args)}
+        kwargs["env"] = {**kwargs["env"], **browser_graphics_env(args),
+                         **(cloak_license_env() if browser_engine(args) == "cloak" else {})}
         if kasmvnc_session:
             # DISPLAY alone does not select X11 on Wayland hosts. Keep this
             # browser on its owned KasmVNC display, not the ambient desktop.
@@ -1518,6 +1638,10 @@ def main() -> int:
         except Exception as exc:
             STARTUP.failed(exc, bridge.process.poll())
             bridge.close()
+            if browser_engine(args) == "cloak":
+                # The pipe-ready failure above carries no exit code; a license
+                # refusal is only visible as the browser's own exit status.
+                STARTUP.mark("browser-exit", "failed", exc, bridge.process.returncode)
             raise
         return bridge.process
     if not args.dry_run:
@@ -1612,8 +1736,18 @@ def main() -> int:
                 env={**os.environ, **({"HOME": str(home_dir)} if home_dir else {})},
                 start_new_session=True,
             )
+        spawned = time.monotonic()
         time.sleep(1)
         result["pid"] = proc.pid
+        if browser_engine(args) == "cloak" and (code := cloak_startup_exit(proc, spawned)) is not None:
+            STARTUP.mark("browser-exit", "failed", RuntimeError("cloak browser exited"), code)
+            if bridge:
+                bridge.close()
+                Path(args.control_socket).unlink(missing_ok=True)
+            if kasmvnc_session:
+                stop_kasmvnc_session(args.kasmvnc_display, kasmvnc_state_dir)
+            raise SystemExit(f"CloakBrowser exited during startup with code {code} "
+                             "(76 seat limit, 77 invalid license, 78 license unverified, 79 local config)")
         with STARTUP.phase("auth-application"):
             result["auth_application"] = apply_auth_seed_via_cdp(result['cdp_url'], target_url, auth_seed_data)
             result["auth_next_step"] = auth_application_next_step(result["auth_application"], auth_next_step)

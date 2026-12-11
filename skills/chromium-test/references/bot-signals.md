@@ -3,8 +3,9 @@
 Before blaming a target's bot defense, a payload or the request shape, separate
 the signals our own environment adds. Change one variable per browser
 generation, keep the same egress, and record which signal moved the outcome.
-The environment-repair-only rule in `SKILL.md` still applies: expose what the
-machine really has; never spoof, mask or patch a signal.
+In stock Chromium, expose what the machine really has rather than patching
+single signals. When those signals are the block, move to the CloakBrowser
+engine (`SKILL.md`, *CloakBrowser engine*).
 
 ## `navigator.webdriver`
 
@@ -19,11 +20,13 @@ and Akamai's `_abck` flips within about 10 s while identity routes stay 403.
   ({webdriver: navigator.webdriver, webgl: !!document.createElement('canvas').getContext('webgl')})
   ```
 - `webdriver: true` with real WebGL means more GPU/WebGL work will not help.
-  For a CAPTCHA or challenge, follow `captcha-policy`. For an interactive flow,
-  use the eligible KasmVNC operator handoff (`SKILL.md`, KasmVNC manual-display
-  handoff).
-- Do not mask it. Stealth plugins, init scripts that redefine the property, and
-  launch flags added to hide automation are evasion, not environment repair.
+  For a CAPTCHA or challenge, follow `captcha-policy`. For a scoped flow it
+  blocks, request a `--browser-engine cloak` browser, whose binary reports
+  `webdriver: false`. For an interactive flow, the eligible KasmVNC operator
+  handoff (`SKILL.md`, KasmVNC manual-display handoff) remains available.
+- Do not mask it in stock Chromium. Stealth plugins, init scripts that redefine
+  the property and ad-hoc launch flags fix one property and leave others
+  contradicting it, which scores worse than the honest value.
 
 ## The task MITM's own TLS fingerprint
 
@@ -36,6 +39,6 @@ block.
 
 On a fingerprinting edge, compare two fresh-profile generations with the same
 egress before blaming the target: one `--proxy mitm` and one `--proxy none`.
-Record which signal changed the outcome: proxy TLS, egress ASN, WebGL or
-webdriver. `--proxy none` loses the task capture, so observe that generation
+Record which signal changed the outcome: proxy TLS, egress ASN, WebGL,
+webdriver or engine (stock vs `cloak`). `--proxy none` loses the task capture, so observe that generation
 through CDP `Network` events. Keep both within program rules and rate limits.

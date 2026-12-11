@@ -15,7 +15,7 @@ This is Ghost-only account provisioning. Do not hand this skill to Codex/Claude 
 2. Check for a site-specific auth flow note under `references/site-flows/` before opening the browser.
 3. Use the general/researcher email path Ryushe provides or has approved.
 4. Do not invent forwarded aliases. Current generic aliases are `ryushe+ai`, `ryushe+ai1`, `ryushe+ai2`, and `ryushe+ai3` at approved Bugcrowd/HackerOne domains unless Ryushe gives another alias.
-5. Use the approved Stealth browser for target signup flows when available; otherwise sign up in a run-scoped `browser_provisioner.py request --task-owned` (or anon) browser, because a named-account profile lease needs the account recorded first (step 10).
+5. Sign up in a run-scoped `browser_provisioner.py request --task-owned` (or anon) browser, because a named-account profile lease needs the account recorded first (step 10). If the signup's bot check blocks stock Chromium, repeat the request with `--browser-engine cloak` (`chromium-test`, *CloakBrowser engine*).
 6. CAPTCHA and Cloudflare prompt solving are allowed for approved setup/testing. Do not use solving for bulk account creation, spam, scraping, rate-limit evasion, denial of service, or disruptive traffic.
 7. Ghost/parent may use `/gmail` to read Ghost's mailbox for verification, login, registration, and reset mail. Do not require child agents to use `/gmail`; Ryushe manages forwarding rules.
 8. Wait 30-60 seconds for expected mail, refresh/search narrowly, then ask Ryushe if the code still is not available.

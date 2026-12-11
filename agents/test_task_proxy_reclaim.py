@@ -228,3 +228,69 @@ def test_task_allocator_skips_active_standalone_lease_ports(monkeypatch, tmp_pat
     args = argparse.Namespace(agent_id="agent", run_id="run", program="demo", account="fixture", purpose="test")
     row, created = m.start_proxy(m.db(), args)
     assert created and row["port"] == 8082
+
+
+def recover(m, capsys, code):
+    with pytest.raises(SystemExit) as exc:
+        m.task_proxy_recover(argparse.Namespace(agent_id="agent", run_id="run", expected_lane="task-fixture"))
+    assert exc.value.code == code
+    return json.loads(capsys.readouterr().out)
+
+
+def test_lane_dir_gone_with_its_capture_releases_as_capture_lost(monkeypatch, tmp_path, capsys):
+    """CA key and capture both lived in the vanished lane dir: nothing to protect, so release."""
+    import shutil
+    m = load(monkeypatch, tmp_path)
+    c = proxy(m, tmp_path, state="stopped")
+    quiet_host(monkeypatch, m)
+    monkeypatch.setattr(m, "remove_matching_ca", lambda *_a, **_k: pytest.fail("no CA left to match"))
+    shutil.rmtree(tmp_path / "task-proxies" / "task-fixture")
+    assert recover(m, capsys, 0) == {"status": "capture-lost", "lane": "task-fixture", "reservation": "released"}
+    assert m.proxy_row(c, ids()) is None
+    # A later finish for the same run reports the recorded terminal outcome.
+    assert recover(m, capsys, 0)["status"] == "capture-lost"
+
+
+def test_lane_dir_gone_with_capture_elsewhere_still_indexes_it(monkeypatch, tmp_path, capsys):
+    """A capture kept outside the lane dir survives; skip only the moot CA cleanup and index it."""
+    m = load(monkeypatch, tmp_path)
+    c = proxy(m, tmp_path, state="stopped")
+    lane = tmp_path / "task-proxies" / "task-fixture"
+    elsewhere = tmp_path / "mount" / "flows.mitm"
+    elsewhere.parent.mkdir()
+    (lane / "flows.mitm").rename(elsewhere)
+    elsewhere.chmod(0o600)
+    import os
+    d, f = os.stat(elsewhere.parent), os.stat(elsewhere)
+    identity = json.dumps({"directory": [d.st_dev, d.st_ino], "file": [f.st_dev, f.st_ino]})
+    c.execute("update task_proxies set flow_path=?, capture_identity=? where lane='task-fixture'",
+              (str(elsewhere), identity))
+    c.commit()
+    (lane / "mitmproxy").rmdir(); lane.rmdir()
+    # The released browser's profile still exists and still lists the old CA.
+    c.execute("insert into browsers(lease_id,browser_id,program,account,agent_id,run_id,purpose,unit,profile_dir,"
+              "launch_file,state,tab_count,last_activity,created,updated,auth_domain) "
+              "values('lease','browser','demo','fixture','agent','run','test','browser-unit',?,'',"
+              "'stopped',0,0,0,0,'')", (str(tmp_path / "profile"),))
+    c.commit()
+    _, commands = quiet_host(monkeypatch, m)
+    monkeypatch.setattr(m, "remove_matching_ca", lambda *_a, **_k: pytest.fail("no CA left to match"))
+    monkeypatch.setattr(m, "verify_task_capture", lambda _row: None)
+    result = recover(m, capsys, 0)
+    assert result["status"] == "finished" and result["indexed"] is True
+    assert commands and str(elsewhere) in commands[-1]
+    assert m.proxy_row(c, ids()) is None
+
+
+def test_missing_capture_with_lane_dir_present_still_retains(monkeypatch, tmp_path, capsys):
+    """Only a vanished lane dir proves the loss; a capture missing beside a live dir stays retained."""
+    m = load(monkeypatch, tmp_path)
+    c = proxy(m, tmp_path, state="stopped")
+    flow = Path(m.proxy_metadata(m.proxy_row(c, ids()))["flow_file"])
+    c.execute("update task_proxies set flow_path=? where lane='task-fixture'", (str(flow),))
+    c.commit()
+    flow.unlink()
+    quiet_host(monkeypatch, m)
+    result = recover(m, capsys, 2)
+    assert (result["status"], result["reservation"]) == ("proxy-capture-unavailable", "retained")
+    assert m.proxy_row(c, ids()) is not None

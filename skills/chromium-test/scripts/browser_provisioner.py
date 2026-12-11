@@ -5597,7 +5597,7 @@ def finish_proxy(args, recovery=False, orphan_proven=False):
             emit({"status": "proxy-conflict", "detail": "task proxy generation mismatch"}, 2)
         if attempt and attempt["outcome"] != "finished":
             c.rollback()
-            terminal = attempt["outcome"] in ("aborted", "admission-unknown", "unindexed")
+            terminal = attempt["outcome"] in ("aborted", "admission-unknown", "unindexed", "capture-lost")
             emit({"status": attempt["outcome"] if terminal else "proxy-conflict",
                   "lane": attempt["lane"], "already_finished": False},
                  0 if terminal else 2)
@@ -5672,9 +5672,30 @@ def finish_proxy(args, recovery=False, orphan_proven=False):
         emit({"status": "proxy-stop-failed", "reservation": "retained"}, 2)
     c.execute("update task_proxies set state='stopped',updated=? where lane=?", (now(), row["lane"]))
     c.commit()
+    lane_dir = Path(row["run_dir"])
+    flow_file = proxy_metadata(row)["flow_file"]
+    if (not lane_dir.exists() and flow_file and lane_dir in Path(flow_file).parents
+            and not Path(flow_file).exists()):
+        # The lane directory held both this proxy's CA key and its capture. With
+        # it gone there is no trust left to revoke and nothing left to index;
+        # retaining the reservation would only pin the port forever.
+        try:
+            c.execute("insert or replace into proxy_attempts values(?,?,?,?)",
+                      (row["agent_id"], row["run_id"], row["lane"], "capture-lost"))
+            c.execute("delete from task_proxies where lane=?", (row["lane"],))
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
+        emit({"status": "capture-lost", "lane": row["lane"], "reservation": "released",
+              **({"foreign_listener": True} if foreign_listener else {})})
     ca = Path(proxy_metadata(row)["ca_cert"])
     try:
-        for browser in browsers:
+        # The CA key lived only in the lane's mitmproxy directory. Once that
+        # directory is gone the profiles' copy of the certificate can no longer
+        # vouch for anything, so there is nothing to remove (and no copy to
+        # match against).
+        for browser in (browsers if ca.parent.exists() else ()):
             if browser["state"] == "deleted":
                 continue
             profile = Path(browser["profile_dir"])

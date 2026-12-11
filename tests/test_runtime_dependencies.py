@@ -35,6 +35,7 @@ class RuntimeDependencyTests(unittest.TestCase):
             "aiohttp>=3.12,<4",
             "mitmproxy>=11,<12",
             "playwright>=1.64,<2",
+            "patchright>=1.64,<2",
             "tree-sitter==0.26.0",
             "tree-sitter-javascript==0.25.0",
         ])

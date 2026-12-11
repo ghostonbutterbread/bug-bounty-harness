@@ -3224,7 +3224,8 @@ def attach_driver(driver='patchright'):
     return sync_playwright
 
 
-ATTACH_HINT = ("attach with Patchright (default): from browser_provisioner import attach; "
+ATTACH_HINT = ("attach with Patchright (default): sys.path += [$(bbh --root)/skills/chromium-test/scripts]; "
+               "from browser_provisioner import attach; "
                "with attach(cdp_url) as browser: page = browser.contexts[0].pages[0]. "
                "evaluate() sees page JS globals as in Playwright (isolated_context=True hides one call). "
                "Stock Playwright only for console-dependent proofs, on a separate browser.")

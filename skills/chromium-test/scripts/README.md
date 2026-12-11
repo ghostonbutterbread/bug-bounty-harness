@@ -1105,6 +1105,20 @@ or discard rows automatically.
 - **Owner/scope:** Chromium Test skill.
 - **Last verified:** 2026-09-10.
 
+## `egress_timezone.py`
+
+- **Purpose:** Resolve the IANA timezone of this host's live egress so each
+  browser launch starts Chrome with a matching `TZ` (bot managers compare the
+  browser zone with their geo-IP zone for the exit).
+- **Inputs:** None when run directly; the launcher passes its `--timezone` mode
+  (`auto`, `system`, or an IANA zone) and browser proxy.
+- **Outputs:** JSON `{status, zone, source, city}` or `{status: unavailable, reason}`.
+- **Mutates:** Nothing. Sends one HTTPS request to ipinfo.io (then ipapi.co if
+  needed) directly, without any ambient proxy.
+- **Verification:** `agents/test_browser_fidelity_defaults.py`.
+- **Owner/scope:** Chromium Test skill.
+- **Last verified:** 2026-12-11.
+
 ## `install.sh`
 
 - **Purpose:** Install the `certutil` dependency through a supported system

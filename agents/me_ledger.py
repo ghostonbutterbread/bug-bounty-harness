@@ -16,6 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from agents.agent_session import current_agent_session
 from agents.coverage_store import CoverageStore, is_reviewed_coverage_entry
 from agents.coverage import register_commands
 from agents.finding_visibility import is_confirmed_finding, normalize_submission, visible_for_default_work
@@ -417,6 +418,10 @@ def cmd_add(args: argparse.Namespace) -> int:
         "fid_prefix": args.fid_prefix,
         "verification": verification,
     }
+    # The writing agent (Herdr pane, CLI session), so Bounty Board can attach to it from the report.
+    writer = current_agent_session()
+    if writer:
+        finding["agent_session"] = writer
     for extra_attr, extra_key in (
         ("scoring_authority", "scoring_authority"),
         ("severity_rationale", "severity_rationale"),

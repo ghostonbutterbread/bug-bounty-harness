@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import io
 import json
 import tempfile
@@ -83,6 +84,7 @@ class MeLedgerCliAdapterTests(unittest.TestCase):
         "agents.me_ledger._resolve_snapshot",
         return_value={"snapshot_id": "snap-1", "version_label": "v2.2.0"},
     )
+    @patch("agents.me_ledger.current_agent_session", return_value=None)
     @patch("agents.me_ledger.ledger_get")
     @patch("agents.me_ledger.ledger_add")
     @patch("agents.me_ledger.update_team_finding")
@@ -91,6 +93,7 @@ class MeLedgerCliAdapterTests(unittest.TestCase):
         mock_update,
         mock_add,
         mock_get,
+        _mock_session,
         _mock_resolve_snapshot,
         _mock_default_run_id,
     ) -> None:
@@ -658,6 +661,26 @@ class MeLedgerCliAdapterTests(unittest.TestCase):
         self.assertEqual(args.severity_rationale, "Demonstrated admin session theft.")
         self.assertEqual(args.program_constraint, "Program caps XSS at High without account takeover proof.")
         self.assertEqual(args.verification, "attempt:verify-run:3")
+
+    @patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "sess-1", "HERDR_PANE_ID": "w1:p3", "HERDR_SESSION": "work"})
+    @patch("agents.me_ledger._default_run_id", return_value="run-1")
+    @patch("agents.me_ledger._resolve_snapshot", return_value={"snapshot_id": "snap", "version_label": "v1"})
+    @patch("agents.me_ledger.ledger_get", return_value={"fid": "D1"})
+    @patch("agents.me_ledger.update_team_finding")
+    @patch("agents.me_ledger.ledger_add", return_value=(True, "D1"))
+    def test_cmd_add_records_the_writing_agent(self, mock_add, *_mocks) -> None:
+        """Bounty Board attaches to the agent that added a finding: the Herdr pane and CLI session go in agent_session."""
+        args = argparse.Namespace(
+            program="notion", type="XSS", class_name="dom-xss", file="src/x.js", severity="HIGH",
+            scoring_authority="", severity_rationale="", program_constraint="", verification="attempt:verify-run:3",
+            agent="unit-agent", fid_prefix="D", version_label=None, lane="web", family="web_bounty",
+            root_override="/tmp/me-root",
+        )
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(me_ledger.cmd_add(args), 0)
+        writer = mock_add.call_args.args[1]["agent_session"]
+        self.assertEqual({k: writer[k] for k in ("cli", "id", "pane_id", "herdr_session")},
+                         {"cli": "claude", "id": "sess-1", "pane_id": "w1:p3", "herdr_session": "work"})
 
     @patch("agents.me_ledger.ledger_add")
     def test_cmd_add_refuses_without_verifier_verdict(self, mock_add) -> None:

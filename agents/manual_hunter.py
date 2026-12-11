@@ -23,6 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from agents.agent_session import current_agent_session
 from agents.chain_matrix import build_chain_graph, get_chainable_findings
 from agents.coverage_store import CoverageStore
 from agents.finding_visibility import SUBMISSION_OUTCOMES, SUBMISSION_RESULTS, normalize_submission
@@ -1457,8 +1458,13 @@ class ManualHunter:
         )
 
     def ingest(self, parsed: ParsedFinding, *, link_duplicate_comment: bool = False) -> int:
+        candidate = parsed.finding
+        # The importing agent (Herdr pane, CLI session), so Bounty Board can attach to it from the report.
+        writer = current_agent_session()
+        if writer and isinstance(candidate, dict) and "agent_session" not in candidate:
+            candidate = {**candidate, "agent_session": writer}
         is_duplicate, existing_fid, finding = self.ledger.import_finding(
-            parsed.finding, packet_mode=EVIDENCE_ONLY
+            candidate, packet_mode=EVIDENCE_ONLY
         )
         finding["fid"] = existing_fid or finding.get("fid", "")
         title = _normalize_text(finding.get("title") or finding.get("type"))

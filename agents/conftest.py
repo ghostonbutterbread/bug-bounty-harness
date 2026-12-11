@@ -21,3 +21,9 @@ def short_socket_dir():
         yield path
     finally:
         shutil.rmtree(path, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def _no_egress_timezone_lookup(monkeypatch):
+    """Launcher tests never call a geo-IP service; real launches default to auto."""
+    monkeypatch.setenv("CHROMIUM_TEST_TIMEZONE", "system")

@@ -26,6 +26,7 @@ ACCOUNT_MANAGEMENT_SCRIPTS = Path(__file__).resolve().parents[2] / "account-mana
 if str(ACCOUNT_MANAGEMENT_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(ACCOUNT_MANAGEMENT_SCRIPTS))
 
+import egress_timezone
 from kasmvnc_session import KasmVNCSessionError
 from kasmvnc_session import LISTENER_HOST as KASMVNC_LISTENER_HOST
 from kasmvnc_session import start_session as start_kasmvnc_session
@@ -375,6 +376,27 @@ def detect_nvk_device() -> str | None:
 def browser_graphics_env(args: argparse.Namespace) -> dict[str, str]:
     device = getattr(args, "_auto_vulkan_device", None)
     return {"MESA_VK_DEVICE_SELECT": device} if device else {}
+
+
+def browser_timezone_env(args: argparse.Namespace) -> dict[str, str]:
+    """TZ for the browser process: by default the zone of this host's live egress.
+
+    Resolved once per launch (see egress_timezone.py) and kept on ``args`` so the
+    receipt records exactly what the browser was given.
+    """
+    info = getattr(args, "_timezone", None)
+    if info is None:
+        proxy = None if getattr(args, "no_proxy", False) else (
+            getattr(args, "proxy_server", None) or os.environ.get("CHROMIUM_TEST_PROXY_SERVER"))
+        mode = getattr(args, "timezone", None) or os.environ.get("CHROMIUM_TEST_TIMEZONE", "auto")
+        info = args._timezone = egress_timezone.resolve(mode, proxy)
+    return {"TZ": info["zone"]} if info.get("status") == "resolved" else {}
+
+
+def timezone_mode(value: str) -> str:
+    if value in {"auto", "system"} or egress_timezone.valid_zone(value):
+        return value
+    raise argparse.ArgumentTypeError("use auto, system, or an IANA zone such as America/Chicago")
 
 
 def browser_engine(args: argparse.Namespace) -> str:
@@ -932,6 +954,12 @@ def build_command(args: argparse.Namespace, port: int, profile_dir: Path) -> lis
         "--safebrowsing-disable-auto-update",
         "--new-window",
     ]
+    if not cloak:
+        # A remote-debugging pipe (the provisioner's control channel) turns on
+        # Blink's AutomationControlled feature, so navigator.webdriver is true.
+        # Disabling the feature makes it false, as in a person's Chrome.
+        # CloakBrowser patches this in its binary.
+        command.append("--disable-blink-features=AutomationControlled")
     extensions = [entry["path"] for entry in getattr(args, "_load_extensions", None) or ()]
     if extensions:
         # --disable-extensions would also block command-line extensions; the
@@ -1349,6 +1377,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--browser-engine", choices=BROWSER_ENGINES, default=DEFAULT_BROWSER_ENGINE,
                         help="chromium (default) is stock Chromium; cloak is the installed CloakBrowser build.")
     parser.add_argument("--chrome-binary", help="Override Chromium/Chrome executable.")
+    parser.add_argument("--timezone", type=timezone_mode,
+                        default=os.environ.get("CHROMIUM_TEST_TIMEZONE", "auto"),
+                        help="Browser TZ: auto (default) follows this host's live egress, so it changes when the "
+                             "exit rotates; system leaves the host zone; or an explicit IANA zone.")
     parser.add_argument("--graphics-backend", choices=("auto", "external"), default="auto",
                         help="auto probes headed NVK/Vulkan and otherwise uses ANGLE/GL; external leaves graphics flags to the selected executable.")
     parser.add_argument(
@@ -1611,8 +1643,9 @@ def main() -> int:
     bridge = None
     def spawn(command, **kwargs):
         nonlocal bridge
-        kwargs["env"] = {**kwargs["env"], **browser_graphics_env(args),
+        kwargs["env"] = {**kwargs["env"], **browser_graphics_env(args), **browser_timezone_env(args),
                          **(cloak_license_env() if browser_engine(args) == "cloak" else {})}
+        result["timezone"] = args._timezone
         if kasmvnc_session:
             # DISPLAY alone does not select X11 on Wayland hosts. Keep this
             # browser on its owned KasmVNC display, not the ambient desktop.

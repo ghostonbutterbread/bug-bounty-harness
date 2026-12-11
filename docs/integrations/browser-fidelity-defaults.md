@@ -1,0 +1,77 @@
+# Browser fidelity defaults integration dossier
+
+- **Status:** feature
+- **Owner:** Claude Code session on Hoster, at Ryushe's direction (2026-12-11)
+- **Branch:** `feat/browser-fidelity-defaults`
+- **Base commit:** `4e1032dd` (`origin/beta`)
+- **Intended integration target:** `beta`
+- **Last updated:** 2026-12-11
+- **Owning feature branch/ref:** `feat/browser-fidelity-defaults`
+- **Latest immutable recovery checkpoint:** none yet
+- **Feature implementation commit(s):** none yet
+- **Inspiration / canonical references:** `skills/chromium-test/references/bot-signals.md`
+  (updated here with the 2026-12-11 measurements).
+
+## Intent
+
+Make provisioned browsers carry fewer automation tells by default, per Ryushe:
+remove `navigator.webdriver`, make the attachment invisible, and keep the
+browser timezone matched to the exit IP, including after exit rotation. The
+task MITM and its TLS fingerprint, IP choice, headless team browsers, and input
+are out of scope.
+
+## Implemented contract
+
+- `chromium_test.py` adds `--disable-blink-features=AutomationControlled` to
+  stock-Chromium launches (not CloakBrowser, which patches this natively).
+- `chromium_test.py --timezone auto|system|<IANA>` (default `auto`, env
+  `CHROMIUM_TEST_TIMEZONE`): `auto` resolves the host's live egress zone via
+  `egress_timezone.py` (ipinfo.io, then ipapi.co; direct, no ambient proxy) at
+  each real launch and starts Chrome with `TZ`. A non-loopback proxy leaves the
+  host zone. The receipt records `timezone`. Dry runs do no lookup.
+- `browser_provisioner.attach_driver()` / `team_browser(..., driver=)`: attach
+  with Patchright by default; `driver='playwright'` opts back in; a missing
+  Patchright falls back to stock Playwright with a stderr warning.
+- `requirements.txt` adds `patchright>=1.64,<2`.
+- Non-claims: running browsers keep their launch zone after a rotation; no
+  change to console-dependent XSS tooling, which stays on stock Playwright.
+
+## Evidence and review
+
+- Tests and commands: `agents/test_browser_fidelity_defaults.py` (13 pass);
+  opt-in `BBH_LOCAL_BROWSER_SMOKE=1` real-Chrome team grant/handover smoke
+  passes under Patchright. `pytest agents/test_chromium_test_launcher.py
+  agents/test_browser_*.py tests/test_skill_hygiene.py`: 26 failures on beta
+  `4e1032dd` and the identical 26 on this branch (none new). The pre-existing
+  skill-size ratchet failure includes chromium-test (885 > 823 on beta; 887 here).
+- End-to-end: provisioner `request --task-owned --proxy none` from this branch
+  (headed KasmVNC, pipe adapter) attached with Patchright: `webdriver` false
+  (frames too), page zone `America/Chicago` on the Houston exit (receipt source
+  ipinfo.io), deviceandbrowserinfo "human" with no CDP/worker flags, rebrowser
+  14 green / 1 red (`useragent`: no "Google Chrome" brand; needs branded Chrome,
+  out of scope). Lease released, unit inactive.
+- Independent review: self-review (proportional, see coding-reliability-policy).
+- Replay/cohort/fixture evidence: 2026-12-11 detector measurements in the
+  session scratchpad; summarized in `bot-signals.md`.
+- Merge/ancestry evidence: pending.
+
+## Blockers and deferred work
+
+- **Missing test or evidence:** runtime `.venv` lacks Patchright until the
+  merged manifest is installed.
+- **Command / fixture / environment needed:** `./setup.sh --install-python-deps`
+  in the runtime checkout after merge.
+- **Trigger to run it:** the beta merge of this branch.
+- **Why it blocks integration, activation, or promotion:** without it,
+  `team_browser` falls back to stock Playwright (warned) and agents cannot
+  import Patchright.
+- **Next completion step / successor reference:** MITM pass-through for strict
+  hosts (TLS fingerprint) is a separate follow-up.
+
+## Interruption / resume handoff
+
+- **Owning feature branch/ref:** `feat/browser-fidelity-defaults`
+- **Latest immutable recovery checkpoint:** none yet
+- **Feature implementation commit(s):** none yet
+- **Exact resume point:** finish regression comparison and provisioner
+  end-to-end check, commit, merge to beta, sync runtime venv.

@@ -75,8 +75,10 @@ eligible browser for handoff; 429 cooldowns, account and program limits remain
 in force.
 
 1. Keep the default headed mode: do **not** pass `--headless`. Connect to the
-   returned CDP endpoint from the automation client or a permitted manual
-   display workflow. Completion: the launch plan has no `--headless` flag.
+   returned CDP endpoint with Patchright (`patchright.sync_api`: Playwright's
+   API without its detectable attach leaks; see [how the client
+   attaches](references/bot-signals.md#how-the-client-attaches)) or a permitted
+   manual display workflow. Completion: the launch plan has no `--headless` flag.
 2. **Route to Hoster deliberately.** If the agent is already on Hoster, launch
    locally only from a Hoster user-systemd service. If it is on another machine,
    use the canonical `hoster-ssh` dispatch helper—not a raw remote launcher or

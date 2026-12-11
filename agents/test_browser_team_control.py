@@ -741,8 +741,10 @@ def test_real_chrome_two_workers_same_process_private_grants_and_exact_cleanup(m
         assert first['status'] == 'granted', first
         with manager.team_browser(first['reference'], 'worker-a', 'run-a') as controller:
             page = controller.contexts[0].pages[0]
-            page.evaluate("window.teamMarker = 'first-worker'")
-            assert page.evaluate('window.teamMarker') == 'first-worker'
+            # Patchright (the default driver) evaluates in an isolated world;
+            # state shared between workers lives in the page's main world.
+            page.evaluate("window.teamMarker = 'first-worker'", isolated_context=False)
+            assert page.evaluate('window.teamMarker', isolated_context=False) == 'first-worker'
             busy = manager.team_grant('team-lease', 'bunny', 'coordinator', 'worker-b', 'run-b')
             assert busy['status'] == 'busy'
         assert manager.team_control_status('team-lease', 'bunny', 'coordinator')['grant_activity_count'] > 0
@@ -757,8 +759,9 @@ def test_real_chrome_two_workers_same_process_private_grants_and_exact_cleanup(m
             urllib.request.urlopen(original + '/json/version', timeout=5)
         assert old.value.code == 410
         with manager.team_browser(second['reference'], 'worker-b', 'run-b') as controller:
-            assert controller.contexts[0].pages[0].evaluate('window.teamMarker') == 'first-worker'
-            assert controller.contexts[0].pages[0].evaluate('window.teamMarker = "second-worker"') == 'second-worker'
+            page = controller.contexts[0].pages[0]
+            assert page.evaluate('window.teamMarker', isolated_context=False) == 'first-worker'
+            assert page.evaluate('window.teamMarker = "second-worker"', isolated_context=False) == 'second-worker'
         assert manager.team_return(second['reference'], 'worker-b', 'run-b')['status'] == 'returned'
         assert not list((state.parent / 'team-grants').glob('*/reference.json'))
         successor = json.loads(launch.read_text())['cdp_url']

@@ -3172,13 +3172,34 @@ def team_consume(reference, worker_agent_id, worker_run_id):
                if reason == 'dependency-missing' else {})}
 
 
+def attach_driver(driver='patchright'):
+    """sync_playwright for attaching to a provisioned browser.
+
+    Patchright (the default) has Playwright's API without its page-visible tells:
+    no Runtime domain, and no evaluate frames named UtilityScript. Pages cannot
+    see the attachment, but console/pageerror events do not fire; pass
+    driver='playwright' (ideally on a separate browser) when a proof needs them.
+    """
+    if driver == 'patchright':
+        try:
+            from patchright.sync_api import sync_playwright
+            return sync_playwright
+        except ImportError:
+            print('patchright is not installed in this environment; attaching with stock Playwright, '
+                  'which pages can detect (re-sync the checkout environment)', file=sys.stderr)
+    elif driver != 'playwright':
+        raise ValueError("driver must be 'patchright' or 'playwright'")
+    from playwright.sync_api import sync_playwright
+    return sync_playwright
+
+
 @contextlib.contextmanager
-def team_browser(reference, worker_agent_id, worker_run_id):
+def team_browser(reference, worker_agent_id, worker_run_id, driver='patchright'):
     """Worker Playwright controller. Raw CDP stays inside this API, not stdout."""
     url = _team_worker_url(reference, worker_agent_id, worker_run_id)
     if not url:
         raise RuntimeError('team browser reference unavailable')
-    from playwright.sync_api import sync_playwright
+    sync_playwright = attach_driver(driver)
     with sync_playwright() as playwright:
         try:
             browser = playwright.chromium.connect_over_cdp(url)

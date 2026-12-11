@@ -1,14 +1,14 @@
 # Browser fidelity defaults integration dossier
 
-- **Status:** feature
+- **Status:** review-ready
 - **Owner:** Claude Code session on Hoster, at Ryushe's direction (2026-12-11)
 - **Branch:** `feat/browser-fidelity-defaults`
 - **Base commit:** `4e1032dd` (`origin/beta`)
 - **Intended integration target:** `beta`
 - **Last updated:** 2026-12-11
 - **Owning feature branch/ref:** `feat/browser-fidelity-defaults`
-- **Latest immutable recovery checkpoint:** none yet
-- **Feature implementation commit(s):** none yet
+- **Latest immutable recovery checkpoint:** `f0551922`
+- **Feature implementation commit(s):** `92ad74a1`, `f0551922`
 - **Inspiration / canonical references:** `skills/chromium-test/references/bot-signals.md`
   (updated here with the 2026-12-11 measurements).
 
@@ -88,7 +88,7 @@ are out of scope.
 ## Interruption / resume handoff
 
 - **Owning feature branch/ref:** `feat/browser-fidelity-defaults`
-- **Latest immutable recovery checkpoint:** none yet
-- **Feature implementation commit(s):** none yet
-- **Exact resume point:** finish regression comparison and provisioner
-  end-to-end check, commit, merge to beta, sync runtime venv.
+- **Latest immutable recovery checkpoint:** `f0551922`
+- **Feature implementation commit(s):** `92ad74a1`, `f0551922`
+- **Exact resume point:** merge into `beta`, run the full suite, push, then
+  `./setup.sh --install-python-deps` in the runtime checkout.

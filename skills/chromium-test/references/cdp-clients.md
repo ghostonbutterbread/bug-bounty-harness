@@ -7,11 +7,14 @@ provisioner browser. Lifecycle, admission and leases stay in `SKILL.md`.
 
 Stock Playwright's attachment is visible to the page (Runtime domain,
 `UtilityScript` stack frames); detectors flag it. Patchright has the same API
-without those leaks. Run inside the BBH checkout environment:
+without those leaks. The helper works from the system `python3` or the BBH venv:
 
 ```python
-from browser_provisioner import attach            # chromium-test/scripts
-with attach(cdp_url) as browser:                  # cdp_url from control-url
+import subprocess, sys
+sys.path.insert(0, subprocess.check_output(["bbh", "--root"], text=True).strip()
+                + "/skills/chromium-test/scripts")
+from browser_provisioner import attach
+with attach(cdp_url) as browser:   # control-url secret, or Nebula's http://127.0.0.1:9333
     page = browser.contexts[0].pages[0]
     page.goto("https://app.example.test/")
     page.evaluate("window.appState")                 # page JS globals, as in Playwright

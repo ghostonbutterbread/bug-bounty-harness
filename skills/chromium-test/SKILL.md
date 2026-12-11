@@ -75,9 +75,9 @@ or its profile lease running.
    `--account-label`) may resolve
    `$HARNESS_SHARED_BASE/{normalized-program}/credentials/account_inventory.json`,
    whose entries are non-secret pointers only (`credential_ref`,
-   `auth_seed_ref`), never cookie/token/header values. A selected account with
-   no usable seed is refreshed automatically, for that exact account only, when
-   its record permits `auth_refresh_source=ryushe-proxy`; existing auth seeds
+   `auth_seed_ref`), never cookie/token/header values. An account Ryushe asked
+   for ("blue credentials") with no usable seed is refreshed automatically, that
+   account only, when its record permits `auth_refresh_source=ryushe-proxy`; existing auth seeds
    are never reset or replaced merely because the launcher starts. If that
    yields no usable evidence, use the exact account's browser profile (existing
    session or browser-native login). If login still needs Ryushe, retain the

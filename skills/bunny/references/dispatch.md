@@ -20,6 +20,21 @@ lines without a mode skill.
   backticks so an audit can compare. A class's `situational` skills and
   conditional policies such as `captcha-policy` go on a **Load when you hit**
   line, never in Load first.
+- **Read first:** the references, technique packs, or situational skills that
+  already fit what you know about this surface (from What we know, a recon
+  catalog, or a prior checkpoint), two to four, each with the signal that
+  earned it. Pick them from the assigned class skill's situation rows: its
+  lane or technique-pack list, or its next-question table, where an observed
+  signal points at a `references/` file or a skill. A signal from another class
+  uses that class's skill. Write each in backticks as
+  `<skill>/references/<file>.md`, which the worker opens in that skill's own
+  directory (where it loads the skill from, BBH or AI Policies alike), or as a
+  skill name; or write `none yet`. Workers read what their packet names (a reference named in the
+  verifier's role was read in 21 of 21 runs) but act on a "read X when Y" line
+  in a skill they loaded about 3% of the time (transcript audit, 2026-12-10),
+  so a reference that fits is handed over, not left for the worker to recall.
+  A situational skill whose obstacle the surface already shows moves here from
+  Load when you hit.
 - **What we know:** the MapStore query for the leased surface (target-specific
   behaviors and prior negatives; gadgets come from the close-to-bug query
   below) and any technology research already recorded for the stack (a program
@@ -37,9 +52,9 @@ lines without a mode skill.
   copied verbatim from its owning skill or doc: `bbh scripts/goal_router.py`, not
   `agents/goal_router.py`, and never a bare python3 run of the script path, which
   cannot import the pinned `bounty_core`.
-- **Skills loaded:** the worker lists the skills it actually loaded in its
-  first checkpoint (offhand: its report). The coordinator compares that list
-  with Load first; in collaborative mode it steers a missing load before more
+- **Skills loaded:** the worker lists the skills it actually loaded and the
+  Read first references it read in its first checkpoint (offhand: its report).
+  The coordinator compares that list with Load first and Read first; in collaborative mode it steers a missing load before more
   live work, in offhand it records the gap with the result. `agent-audit`'s
   `run_timeline.py` shows the same comparison per subagent.
 - **Scratch:** the worker's own directory, `<scratchpad>/<worker-name>/`, with
@@ -65,12 +80,13 @@ Surface: https://app.example/search?q= (the router writes q into innerHTML)
 Load first: `general-security-testing-policy`, `live-testing-policy`, `bunny-collaborative`,
   `injection-testing-policy`, `xss`, `dom-xss`
 Load when you hit: a CSP → `csp-bypass`; a Cloudflare block → `cloudflare-xss`; a CAPTCHA → `captcha-policy`
+Read first: `xss/references/technique-packs/sanitizer-library.md` (recon: DOMPurify 3.1.6 in the search bundle)
 What we know: bbh agents/map_store.py query --program acme --family web_bounty --lane web \
   --url "https://app.example/search" --surface xss --intent dedupe; research: none recorded
 Lead switch: another class → look it up in agents/class-skills.json and load its set before testing it.
 Chains: a primitive that needs another class → `impact-escalation`, `xss-escalation`, and that class's set.
 Scratch: <scratchpad>/hunter-xss-search/ (yours alone; never write at the scratchpad root)
-First checkpoint: list the skills you loaded.
+First checkpoint: list the skills you loaded and the Read first references you read.
 ```
 
 ## Before dispatch: check the packet's premises
@@ -98,7 +114,7 @@ coordinator checks:
   to a sibling lane. Otherwise mark those tests operator-relayed in the packet,
   or move them to an account whose inbox the worker can read.
 - **Every pointer opened.** Open each script, campaign-note section, MapStore
-  entry, Attempt stream and Coverage row the packet cites; one that does not
+  entry, Attempt stream, Coverage row and Read first reference the packet cites; one that does not
   resolve, or resolves to something else, is fixed or dropped, never sent. Name
   reused scripts on a **Reuse:** line as a repository- or lane-relative path plus
   a one-line purpose (`Reuse: skills/xss/scripts/<name>.py — <what it does>`),

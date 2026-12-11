@@ -1044,3 +1044,22 @@ moves the rendered text to `+7 more`.
 **Impact:** a permanently red test that says nothing about the timeline renderer.
 Fix by computing the expected overflow count from `class-skills.json` instead of
 hardcoding it. Do not bundle into a skill change.
+
+## Three skill-route tests are red on beta `3e20dd54` and not logged elsewhere
+
+**Location:** `tests/test_lead_closure_guidance.py::test_closure_owner_route_and_negative_cases[coverage]`,
+`tests/test_methodology_promotion.py::MethodologyPromotionTest::test_research_synthesis_is_on_demand_and_recon_schedule_is_inactive`,
+and four tests in `tests/test_research_source_routes.py`.
+
+**Evidence:** on clean beta `3e20dd54` (found while testing `feat/bunny-reference-gifting`, which
+does not change their outcome):
+- the coverage closure test expects `` `references/testing-posture.md` `` in `skills/coverage/SKILL.md`;
+- the methodology test expects ``consult `/bounty-tools` `` in `skills/recon/SKILL.md`;
+- the research-source tests report `` `references/research-source-map.md` `` and the
+  `intake-to-owner` route as missing.
+
+Each skill's text moved, and its test still pins the old wording.
+
+**Impact:** permanently red tests hide real regressions in these routes. Fix each by checking
+whether the route itself was lost (restore it) or only reworded (update the test). Do not
+bundle into an unrelated skill change.

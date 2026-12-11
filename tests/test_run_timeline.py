@@ -371,6 +371,27 @@ EXPECTED_HUNTER_PACKET = (
 )
 
 
+def test_read_first_line_ends_the_load_first_block(tmp_path: Path) -> None:
+    packet = (
+        "**Load first:** `general-security-testing-policy`, `xss`\n"
+        "**Read first:** `xss/references/technique-packs/sanitizer-library.md` (DOMPurify), `csp-bypass`\n"
+    )
+    session = tmp_path / "projects" / "-lab" / "sess-r.jsonl"
+    subagents = session.with_suffix("") / "subagents"
+    _write(session, Claude("sess-r").user("Bunny on the lab").assistant(
+        tool("s1", "Agent", description="Hunt1 xss", subagent_type="bunny-hunter", prompt=packet)).rows)
+    _write(subagents / "agent-rrr.jsonl", Claude("sess-r", "rrr").assistant(
+        tool("r1", "Skill", skill="general-security-testing-policy")).rows)
+    (subagents / "agent-rrr.meta.json").write_text(
+        json.dumps({"agentType": "bunny-hunter", "description": "Hunt1 xss", "toolUseId": "s1"}), encoding="utf-8")
+
+    out = _run([str(subagents / "agent-rrr.jsonl")], tmp_path)
+    assert out.returncode == 0, out.stderr
+    assert ("- **Packet compliance:** packet named (Load first): `general-security-testing-policy`, `xss`; "
+            "loaded: `general-security-testing-policy` @1; not loaded: `xss`") in out.stdout
+    assert "csp-bypass" not in out.stdout and "sanitizer-library" not in out.stdout
+
+
 def test_subagent_header_compares_load_first_packet_with_loads(tmp_path: Path) -> None:
     session, subagents = _packet_family(tmp_path)
 

@@ -6,8 +6,33 @@ browser or framework rule, a model guard, or a third-party endpoint's escaper.
 It is a MapStore Application Behavior of kind `control`, so `behavior query
 --kind control` and `behavior show` see it too. The [MapStore owner](../SKILL.md)
 holds the record requirement; this file holds the method. The cards together
-are the bypass board (`controls.py board`), whose fields and ranking `bypass`'s
-`references/bypass-board.md` owns.
+are the bypass board (`controls.py board`), whose fields, gem gate and ranking
+`bypass`'s `references/bypass-board.md` owns.
+
+## When a control stops you: triage, match, record
+
+One card per control, not one per input. In the same turn:
+
+1. **Triage (about 30 seconds).** Send one benign canary through the blocked
+   input: a unique marker plus the characters in question. Read what comes back
+   and name the verdict: `encoded`, `stripped`, `rejected`, `raw`,
+   `truncated` or `transformed`. The canary is an ordinary Attempt under the
+   live-testing chain.
+2. **Match before filing.** Look for the card this control already has:
+   `controls.py match` with what you know (`--url` or `--host`, `--layer`,
+   `--anchor`, `--text` from what it stops, `--library`). A match on host and
+   behavior is the same control; a closed match comes back to life as an update
+   to its card, not a new one.
+3. **Record the sighting.** Put the card's ID in each canary's Attempt as
+   `control_id`, with its `verdict`; a sighting always carries both.
+   `append_attempt.py` refuses a `control_id` without a verdict from that list
+   and one that names no card in the lane.
+   The card counts every sighting (how many, at how many input locations, the
+   verdict mix), so many canaries against one control roll up onto one card.
+4. **File the card only when nothing matched**, with `record` (below), then
+   record the sighting against it.
+
+Fill the shape axes as evidence arrives; `unknown` is fine until then.
 
 ## Classify it when it first stops you
 
@@ -22,11 +47,12 @@ layer, a consumer and a payoff; `unknown` is a valid consumer or payoff.
   is an owned-pair comparison, and its families are the enforcer index's
   reference-divergence and resource-identity families.
 - **existing behavior** — if the name matches an existing Application Behavior,
-  `record` refuses; pass `--adopt` to turn that behavior into this card. Its
+  `record` refuses; pass `--adopt` to turn it into this card. Its
   evidence and anchors carry over and its old body is kept under *Background*.
 - **mechanism** — `allowlist`, `blocklist`, `strip`, `encode`, `canonicalize`,
-  `truncate`, `length-cap`, `reject`, `rewrite`, or `challenge` for a CAPTCHA
-  or bot challenge, which is never a board target (repeat for several).
+  `truncate`, `length-cap`, `reject`, `rewrite`, `exact-match` (a whole-value
+  comparison), or `challenge` for a CAPTCHA or bot challenge, which is never a
+  board target (repeat for several).
 - **origin and visibility** — `custom`, `library` or `vendor` (name it with
   `--library`), and whether the code is in hand (`code` plus `--code-ref`) or
   only observable (`black-box`).
@@ -39,19 +65,30 @@ layer, a consumer and a payoff; `unknown` is a valid consumer or payoff.
   the rubric. Fill what you know when you file the card; empty ones show as
   `unclassified`. Pass `--run-id` on every write so the run's board finds the
   card. How to fill each: `bypass`'s `references/bypass-board.md`.
+- **shape axes** — `--decides-by` (it adds the mechanisms decides-by is read
+  from), `--behind`, `--reach` with `--reach-evidence` (the Attempt ID or
+  MapStore path that proves it) or `--sink <gadget path>`, `--delivery`,
+  `--feedback` and `--gate`. They drive the computed gem gate; their values and
+  the gate's rules are in `bypass-board.md`, *Shape and the gem gate*.
 - **older cards** — a card with the old `impact` field reads it as
   `severity` and stores it that way on its next write; `--impact` still
-  works as an alias for `--severity`.
+  works as an alias for `--severity`. A card written before the shape axes
+  reads each as `unknown`. An exact-match check recorded only as a difficulty
+  override reads decides-by `unknown`: add `--mechanism exact-match` (or
+  `--decides-by exact-match`).
 
 ## Add to it; do not rewrite it
 
-Each classified input is one `observe` row: the input or input class, the
-outcome (`accepted`, `rejected`, `stripped`, `encoded`, `truncated`,
-`transformed`, `error`), what came back, the position, and the Attempt ID. Each
-bypass family is a `family` row: `open` with the test that would check it, or
-`walked-negative`/`walked-positive` with the result, which also names any
-residual question the family left. Rows append, so several
-agents build on the same card; the latest row for a family is its current state.
+A sighting (an Attempt with `control_id` and `verdict`) says the control acted
+again. An `observe` row says what a classified input teaches the matrix: the
+input or input class, the outcome (`accepted`, `rejected`, `stripped`,
+`encoded`, `truncated`, `transformed`, `error`), what came back, the position,
+and the Attempt ID. Each bypass family is a `family` row: `open` with the test
+that would check it, or `walked-negative`/`walked-positive` with the result,
+which also names any residual question the family left. When the family is a
+parser mismatch between the control and its consumer, name both parsers with
+`--mismatch`; the gem gate counts it. Rows append, so several agents build on
+the same card; the latest row for a family is its current state.
 
 Correct a wrong row with `observe --supersedes <row-id>`; the old row stays in
 history and drops off the card. Change a classification with `record --reason`;
@@ -79,7 +116,8 @@ lead's next discriminator names the family instead of restating it.
 
 ## One home per fact
 
-- Exact payloads and requests: Attempts. Rows carry only the Attempt ID.
+- Exact payloads and requests: Attempts. Rows carry only the Attempt ID; a
+  sighting carries the card's ID.
 - The surface fact (this route answered this way): its MapStore observation,
   linked to the card with `write --behavior <control-id>` or
   `controls.py record --observation <path>`.
@@ -87,28 +125,37 @@ lead's next discriminator names the family instead of restating it.
   <control-id>`. It appears on the card; do not copy the matrix into it.
 - Private reasoning and branches: Hypothesis Ledger.
 - Portable bypass knowledge for a library or vendor control: a ResearchMap
-  card, linked with `--research-card`.
+  card, linked with `--research-card`. Walked families across programs already
+  feed the board's prior; use the same family names so they add up.
 - Notes, handoffs and memory: cite the control ID.
 
 ## Campaigns on one control
 
 `board` answers "what can we bypass?" across the program or one run
-(`--run-id`). `queue` lists open controls with each one's next family check,
+(`--run-id`); `weak-points` shows where the app is soft and where it holds.
+`queue` lists open controls with each one's next family check,
 ranked by estimated severity, then whether the code is in hand, then how custom
 the control is (hand-rolled before library before vendor), then the number of
-open families. A campaign on one control starts from `show`. When
-the code is in hand, lift it into a local harness and test candidates against
-it offline before sending them live; only survivors need target traffic. When
-it is a black box, build the matrix one property at a time (character class,
-encoding depth, decode order, position) under the live and WAF policies' rate
-rules.
+open families. A campaign on one control starts from `show`, which adds the
+computed gate with each gate's reason, the sightings and the prior from similar
+controls. When the code is in hand, lift it into a local harness and test
+candidates against it offline before sending them live; only survivors need
+target traffic. When it is a black box, build the matrix one property at a time
+(character class, encoding depth, decode order, position) under the live and
+WAF policies' rate rules. Go as deep as the evidence supports.
 
 ```bash
+bbh agents/controls.py match --program <program> --host <host> --layer sanitizer --text "<words from what it stops>"
+bbh scripts/append_attempt.py --program <program> --lane web --run-id <run> --timestamp-now <<'JSON'
+{"tool": "canary", "target": "<url>", "input_location": "<where>", "outcome": "blocked", "stop_reason": "<what came back>", "control_id": "<control-id>", "verdict": "stripped"}
+JSON
 bbh agents/controls.py record --program <program> --name "<stable control name>" --observation <mapstore-path> --layer sanitizer --mechanism strip --origin custom --visibility code --code-ref "<file and function>" --consumer "<what sits behind it>" --payoff "<what getting past it buys>" --anchor <param> --run-id <run>
 bbh agents/controls.py record --program <program> --name "<stable control name>" --class stored-xss --description "<what it actually is, and where>" --stops "<what it stops>" --gives "xss@<host>" --severity high --victim-action "visits a page" --run-id <run>
+bbh agents/controls.py record --program <program> --name "<stable control name>" --decides-by strip --behind raw --reach reach-proven --reach-evidence <attempt-id> --delivery cross-user-stored --feedback instant --gate none --reason "<evidence>" --run-id <run>
 bbh agents/controls.py observe --program <program> --id <control-id> --input "<input class>" --outcome stripped --output "<what came back>" --attempt <attempt-id> --run-id <run>
-bbh agents/controls.py family --program <program> --id <control-id> --name "<family>" --state open --next "<test to send>" --run-id <run>
+bbh agents/controls.py family --program <program> --id <control-id> --name "<family>" --state open --next "<test to send>" [--mismatch "<parser A>; <parser B>"] --run-id <run>
 bbh agents/controls.py show --program <program> --id <control-id>
 bbh agents/controls.py queue --program <program>
 bbh agents/controls.py board --program <program> [--run-id <run> ...] [--class <class>] [--host <host>]
+bbh agents/controls.py weak-points --program <program>
 ```

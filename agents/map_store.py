@@ -685,6 +685,11 @@ class MapStore:
         return self._maps_root
 
     @property
+    def layout(self):
+        """The resolved storage layout (lane and family roots) this store reads and writes under."""
+        return self._layout
+
+    @property
     def index_path(self) -> Path:
         return self._maps_root / MAP_INDEX
 

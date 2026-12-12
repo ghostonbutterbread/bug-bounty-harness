@@ -50,7 +50,12 @@ checkout-local interpreter.
 - **Inputs:** One JSON object on stdin or `--json` with nonempty string
   `timestamp` (or `--timestamp-now`; a null timestamp counts as absent),
   `tool`, `target`, `outcome`, `stop_reason`, plus optional Core enrichment
-  fields; a JSON `run_id` must equal the destination run or be omitted.
+  fields; a JSON `run_id` must equal the destination run or be omitted. A
+  control sighting adds both `control_id` (normalized to the card ID; in
+  program/lane mode or a lane-shaped `--path` it must name a control card in
+  that lane) and its `verdict` (`encoded`, `stripped`, `rejected`, `raw`,
+  `truncated`, `transformed`); a `control_id` without a valid verdict is
+  refused. A `verdict` with no `control_id` is an ordinary open-world field.
   Destination `--program`, `--lane` (plain names, not `.`/`..`/paths),
   `--run-id` (`[A-Za-z0-9][A-Za-z0-9._-]*`), optional `--family` for custom
   lanes and `--root` shared base; or an exact `--path`. Optional
@@ -62,16 +67,17 @@ checkout-local interpreter.
   that run directory; it never rescaffolds the lane or rewrites
   `context/target_profile.json`. Program/lane mode refuses a missing lane
   instead of creating a program tree. Missing/closed/invalid input, missing or
-  non-string required fields, a conflicting `run_id`, path-like names, and
-  option conflicts exit 2 without writing an Attempt. No target traffic.
+  non-string required fields, a conflicting `run_id`, path-like names, an
+  unknown `control_id` or its invalid verdict, and option conflicts exit 2 without
+  writing an Attempt. No target traffic.
 - **Example:** `scripts/bbh scripts/append_attempt.py --program example --lane web --run-id xss-search-20261124 --timestamp-now --json '{"tool": "xss-probe", "target": "https://app.example/search?q=REDACTED", "outcome": "inert", "stop_reason": "marker HTML-encoded"}'`
-- **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest tests/test_append_attempt_cli.py agents/test_attempts.py -q`
+- **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest tests/test_append_attempt_cli.py agents/test_attempts.py agents/test_control_gems.py -q`
   (disposable shared root; fake-runtime `bbh` dispatch with a stale
-  `PYTHONPATH`; no target traffic).
+  `PYTHONPATH`; sightings against a synthetic control card; no target traffic).
 - **Owner/scope:** Bug Bounty Harness CLI adapter / `agents/attempts.py` and
   Bounty Core evidence writer; contract in
   [`../docs/attempt-recording-contract.md`](../docs/attempt-recording-contract.md).
-- **Last verified:** 2026-11-24.
+- **Last verified:** 2026-12-11.
 
 ## `bbh`
 

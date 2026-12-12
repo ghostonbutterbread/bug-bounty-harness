@@ -444,7 +444,7 @@ def test_old_cards_read_impact_as_severity_and_migrate_on_write(controls: Contro
     assert controls.queue()[0]["severity"] == "high"
     row = controls.board()["rows"][0]
     assert (row["severity"], row["class"], row["gives"]) == ("high", "", [])
-    assert controls_cli.you_get(row) == "unclassified (High, est.; payoff: arbitrary JS)"
+    assert controls_cli.you_get(row) == "unclassified (High, est.; reach unknown; payoff: arbitrary JS)"
     # its rubric still applies: a custom validator reads medium by parser differentials
     assert (row["difficulty"], row["approach"], row["difficulty_source"]) == ("medium", "parser-differential", "rubric")
     controls.observe("widgets-callback-validator", input_text="x", outcome="accepted", agent="t", run_id=None)
@@ -473,7 +473,8 @@ def test_board_sorts_by_severity_then_easiest_with_no_payoff_last(controls: Cont
     assert board["suggested"]["id"] == "critical-vendor"
     text = controls_cli.board_markdown(board, program="testprog", filters={})
     assert text.splitlines()[-1].startswith("Severity is an estimate for ranking work, not a rating.")
-    assert "| Easy-medium: grind payloads, but buys nothing |" in text
+    assert ("| Nothing: every reader escapes after it | Knowledge (gives none) | Easy-medium: grind payloads,"
+            " but buys nothing. Shape: decides by strip." in text)
     assert "**unclassified (Blocklist high)** (custom) `blocklist-high`" in text
 
 
@@ -539,10 +540,10 @@ def test_board_chain_hint_follows_stored_gadgets_to_a_payout(controls: ControlSt
     assert [hint["title"] for hint in comment["chain"]] == ["Email change without re-auth", "Export by object ID"]
     assert comment["chain"][1]["also_needs"] == ["known-id"]
     assert controls_cli.you_get(comment) == (
-        "ATO (Critical, est.): anyone who views the page. Via: Email change without re-auth (+1 more)")
+        "ATO (Critical, est.; reach unknown): anyone who views the page. Via: Email change without re-auth (+1 more)")
     assert controls_cli.you_get(rows["widget-sanitizer"]) == (
-        "XSS on widgets.example.net, no ATO (Medium, est.): visits a page")
-    assert controls_cli.you_get(rows["webhook-allowlist"]) == "Internal read (High, est.): zero-click"
+        "XSS on widgets.example.net, no ATO (Medium, est.; reach unknown): visits a page")
+    assert controls_cli.you_get(rows["webhook-allowlist"]) == "Internal read (High, est.; reach unknown): zero-click"
 
 
 def test_board_empty_store_and_cli(store: MapStore, root: Path, capsys: pytest.CaptureFixture[str]):
@@ -562,11 +563,15 @@ def test_board_empty_store_and_cli(store: MapStore, root: Path, capsys: pytest.C
     assert controls_cli.main(["board", *base, "--run-id", "run-1"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("## What can we bypass? testprog (run run-1)\n")
-    assert ("| stored-xss | XSS on app.example.com, no ATO (High, est.): visits a page |"
-            " Medium: parser differentials | **Hand-written sanitizer for comment bodies** (custom, code in hand)"
-            " `comment-sanitizer` | script tags, on* handlers |") in out
-    assert ("Suggested pick: `comment-sanitizer` (stored-xss; XSS on app.example.com, no ATO (High, est.): visits a page;"
-            " Medium: parser differentials). Next: lift the code into an offline harness") in out
+    assert ("| XSS on app.example.com, no ATO (High, est.; reach unknown): visits a page |"
+            " Candidate, unknown: reach, behind, decides-by, delivery |"
+            " Medium: parser differentials. Shape: decides by unknown. Evidence: none yet. Prior: none yet"
+            " (sanitizer, unknown, custom) | Next: lift the code into an offline harness and test candidates against"
+            " it | stored-xss: **Hand-written sanitizer for comment bodies** (custom, code in hand)"
+            " `comment-sanitizer`. Stops: script tags, on* handlers |") in out
+    assert ("Suggested pick: `comment-sanitizer` (candidate; stored-xss; XSS on app.example.com, no ATO (High, est.;"
+            " reach unknown): visits a page; Medium: parser differentials). Next: lift the code into an offline"
+            " harness") in out
     assert controls_cli.main(["board", *base, "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["suggested"]["id"] == "comment-sanitizer" and payload["open"] == 1
@@ -630,7 +635,8 @@ def test_chain_hint_skips_dead_gadgets_and_uses_the_best_needs_group(controls: C
     _card(controls, obs, "Sanitizer", origin="custom", gives="xss@app.example.com", severity="critical")
     row = controls.board()["rows"][0]
     assert [(hint["title"], hint["also_needs"]) for hint in row["chain"]] == [("Two ways in", [])]
-    assert controls_cli.you_get(row) == "ATO (Critical, est.): victim action unclassified. Via: Two ways in"
+    assert controls_cli.you_get(row) == ("ATO (Critical, est.; reach unknown): victim action unclassified."
+                                         " Via: Two ways in")
 
 
 def test_run_filter_counts_the_run_that_wrote_the_evidence(controls: ControlStore, store: MapStore):
@@ -677,13 +683,14 @@ def test_a_hostless_need_is_a_possible_chain_not_a_confirmed_one(controls: Contr
           victim_action="visits a page")
     row = controls.board()["rows"][0]
     assert row["chain"][0]["host_matched"] is False
-    assert controls_cli.you_get(row) == ("XSS on widgets.example.net, maybe ATO (Medium, est.): visits a page."
-                                         " Host not recorded: Session action on the main site")
+    assert controls_cli.you_get(row) == ("XSS on widgets.example.net, maybe ATO (Medium, est.; reach unknown):"
+                                         " visits a page. Host not recorded: Session action on the main site")
     store.write(url="https://widgets.example.net/b", surface="xss", title="Widget token read",
                 body="Capability: y.\n", tags=["gadget"], needs="xss@widgets.example.net", gives="token-theft")
     row = controls.board()["rows"][0]
     assert [hint["host_matched"] for hint in row["chain"]] == [True, False]  # the host-matched chain ranks first
-    assert controls_cli.you_get(row).startswith("Token theft (Medium, est.): visits a page. Via: Widget token read")
+    assert controls_cli.you_get(row).startswith("Token theft (Medium, est.; reach unknown): visits a page."
+                                                " Via: Widget token read")
 
 
 def test_the_chain_shows_once_and_short(controls: ControlStore, store: MapStore, root: Path):
@@ -694,7 +701,8 @@ def test_the_chain_shows_once_and_short(controls: ControlStore, store: MapStore,
     _card(controls, obs, "Comment sanitizer", origin="custom", gives="xss@app.example.com", severity="high",
           victim_action="views the page")
     text = controls_cli.you_get(controls.board()["rows"][0])
-    assert text == "ATO (High, est.): views the page. Via: Disabling the second factor needs no re-authentication on…"
+    assert text == ("ATO (High, est.; reach unknown): views the page. Via: Disabling the second factor needs no"
+                    " re-authentication on…")
     from agents import map_store as map_store_cli
     assert map_store_cli.main(["chain", "--program", "testprog", "--root", str(root), "--path",
                                path.relative_to(store.maps_root).as_posix(), "--headline",

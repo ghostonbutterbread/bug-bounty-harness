@@ -169,6 +169,13 @@ Every record must identify:
 Use open-world top-level fields or `details` for class-specific information; a
 new class never needs an adapter before it can record attempts.
 
+A canary or payload that a control stopped is also a **sighting** of that
+control: add `control_id` (its control card's ID) and `verdict` (`encoded`,
+`stripped`, `rejected`, `raw`, `truncated` or `transformed`). The shell writer
+refuses a `control_id` without a verdict from that list, or with no card in the
+lane;
+the card counts its sightings (`skills/map-store/references/control-records.md`).
+
 ## Reading without noise
 
 A run file is the forensic view for one execution. Agents do **not** need to

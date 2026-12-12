@@ -26,16 +26,16 @@ Lead with the issue—not a list of payloads:
 BLOCKER — <narrowest evidenced condition stopping the conclusion>.
 WHY — <one short causal sentence, including what this does not prove>.
 MATTERS — <filter/WAF/sanitizer/CSP blockers only: what getting past it would get us>.
-CARD — <a control only: the control card ID you filed or updated this turn>.
+CARD — <a control only: the card ID you matched or filed this turn, and the canary's verdict>.
 NEXT — <smallest authorized check, fixture, or decision that resolves it>.
 ```
 
 `MATTERS` is `yes: <what it gets>`, `unknown: <why>, bypassing to find out`, or
 `no: <evidence you already have>`, never `no` because you cannot see past the
 control (`waf-live-policy`). `unknown` is fine; leaving the line out is not.
-`CARD` is required when a control stopped the test (`map-store`'s record requirement): file or update its card in
-the same turn, since a card left for later is rarely filed, with what the control actually is, what it stops, the
-MATTERS answer as `--gives`, and `--run-id` (`bypass`'s `references/bypass-board.md`).
+`CARD` is required when a control stopped the test (`map-store`'s record requirement), in the same turn, since a card
+left for later is rarely filed: triage it with one canary, match its existing card before filing one, record the canary
+as an Attempt with that `control_id` and `verdict`, and put MATTERS in `--gives` (`map-store`'s `references/control-records.md`).
 Keep the default update to these short lines; add test inventory, variants, or residual paths only when they
 change the operator's next decision, never in place of naming the blocker.
 

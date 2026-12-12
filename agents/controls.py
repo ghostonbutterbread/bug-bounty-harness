@@ -9,11 +9,15 @@ plain behavior body cannot: a structured classification, an append-only
 behavior matrix (input -> outcome) and bypass-family log that many agents add
 to without rewriting each other, a ranked queue of controls worth a dedicated
 bypass campaign, and the bypass board: one table answering "what can we
-bypass?" (class, what getting past it gives and its estimated severity, how
-hard the bypass looks, what the control actually is, what it stops).
+bypass?" per row: what getting past it gets (with its proof state), how hard it
+looks (shape, measured evidence, the cross-program prior), and what it still
+needs. A computed gem gate (gem / candidate / knowledge) reads the card's shape
+axes; payoff ranks first. Proven sinks that nothing feeds yet are listed too.
 
 Ownership, so nothing is written twice:
-- exact payloads and requests stay in Attempts; rows here carry the Attempt ID;
+- exact payloads and requests stay in Attempts; rows here carry the Attempt ID,
+  and an Attempt that names a ``control_id`` and ``verdict`` is a sighting the
+  card counts (many canaries against one control roll up onto one card);
 - surface facts stay in MapStore observations, linked as evidence (``--observation``)
   or by ``map_store.py write --behavior <control-id>``;
 - a bypass question worth a goal run is a Lead created with ``leads.py create --control``;
@@ -22,8 +26,9 @@ Ownership, so nothing is written twice:
 - what getting past the control gives uses the gadget chain words
   (agents/gadget_chain.py), so the board can follow stored gadgets to a payout.
 
-The board's doctrine (columns, difficulty rubric, naming rule, severity
-estimate) lives in skills/bypass/references/bypass-board.md.
+The board's doctrine (columns, shape axes, gem gate, ranking, difficulty
+rubric, technique memory, naming rule, severity estimate) lives in
+skills/bypass/references/bypass-board.md.
 """
 from __future__ import annotations
 
@@ -34,18 +39,25 @@ import json
 import re
 import sys
 import uuid
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterable
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from agents.attempts import iter_lane_attempts  # noqa: E402
 from agents.gadget_chain import (  # noqa: E402
     PRECONDITIONS, hosts_compatible, parse_gives, satisfies, term_host, term_word,
 )
-from agents.map_store import BEHAVIORS_DIR, MapStore, _atomic_write_text, iso_now, slugify  # noqa: E402
+from agents.leads import OPEN_LEAD_STATUSES  # noqa: E402
+from agents.map_store import (  # noqa: E402
+    BEHAVIORS_DIR, CLOSE_TO_BUG_TAG, UNTRIED_LINE, MapStore, _atomic_write_text, iso_now, normalize_status,
+    normalize_url, slugify,
+)
 
 CONTROL_KIND = "control"
 CONTROL_FILE = "control.json"
@@ -58,8 +70,9 @@ CLASS_SKILLS = ROOT / "agents" / "class-skills.json"
 LAYERS = ("edge-waf", "route-matcher", "authorization", "input-validator", "sanitizer",
           "output-encoder", "csp", "browser", "framework", "model", "third-party", "unknown")
 # `challenge` marks a CAPTCHA, bot or managed challenge in our testing's way: not a bypass target (captcha-policy).
+# `exact-match` marks a whole-value comparison (an exact origin, a fixed host list compared whole).
 MECHANISMS = ("allowlist", "blocklist", "strip", "encode", "canonicalize", "truncate", "challenge",
-              "length-cap", "reject", "rewrite", "unknown")
+              "length-cap", "reject", "rewrite", "exact-match", "unknown")
 ORIGINS = ("custom", "library", "vendor", "unknown")
 VISIBILITIES = ("code", "black-box")
 # Estimated severity of what getting past the control leads to. It replaced the
@@ -75,11 +88,32 @@ APPROACHES = ("grind-payloads", "parser-differential", "seams", "go-around")
 # `gives` takes chain words, or one of these when nothing (or nothing yet known) follows.
 GIVES_NONE, GIVES_UNKNOWN = "none", "unknown"
 
+# Shape axes (bypass-board.md, "Shape and the gem gate"). Each is optional and reads as unknown
+# until set, so older cards need no migration. What decides is never stored: decides_by() reads it
+# from mechanism, origin and layer, so the two cannot disagree.
+DECIDES_BY = ("blocklist", "strip", "reject-on-match", "canonicalize", "allowlist", "exact-match", "encoder",
+              "library-sanitizer", "unknown")
+LIST_SHAPED = ("blocklist", "strip", "reject-on-match", "canonicalize")
+# What `record --decides-by` adds to the mechanism list (library-sanitizer sets origin and layer instead).
+DECIDES_BY_MECHANISMS = {"blocklist": ("blocklist",), "strip": ("blocklist", "strip"),
+                         "reject-on-match": ("blocklist", "reject"), "canonicalize": ("canonicalize",),
+                         "allowlist": ("allowlist",), "exact-match": ("exact-match",), "encoder": ("encode",),
+                         "library-sanitizer": ()}
+BEHIND = ("raw", "encoded", "sanitized", "transformed-after", "unknown")
+REACH = ("hypothetical", "sink-proven", "reach-proven", "unknown")
+REACH_RANK = {"unknown": -1, "hypothetical": 0, "sink-proven": 1, "reach-proven": 2}
+DELIVERIES = ("cross-user-stored", "link", "self-only", "unknown")
+FEEDBACKS = ("instant", "slow", "human-queue", "unknown")
+COST_GATES = ("none", "paid-plan", "captcha", "human-action", "approval", "other")
+# The 30-second triage verdict an Attempt carries with its control_id: one sighting of the control.
+VERDICTS = ("encoded", "stripped", "rejected", "raw", "truncated", "transformed")
+
 # Fields `record` may set; the value of each is a plain string or a list of strings.
 SCALAR_FIELDS = ("layer", "origin", "library", "visibility", "code_ref", "consumer",
                  "payoff", "severity", "research_card", "status", "vuln_class", "description",
-                 "stops", "gives_reason", "victim_action", "difficulty", "approach", "difficulty_note")
-LIST_FIELDS = ("mechanisms", "gives")
+                 "stops", "gives_reason", "victim_action", "difficulty", "approach", "difficulty_note",
+                 "behind", "reach", "reach_evidence", "sink", "delivery", "feedback")
+LIST_FIELDS = ("mechanisms", "gives", "gates")
 CLOSED_STATUSES = ("bypassed", "retired")
 
 # An unestimated severity ranks after medium and before a known low, as `impact` did.
@@ -101,7 +135,16 @@ LIVE_GADGET_STATUSES = ("active", "candidate", "needs_recheck")
 PAYOUT_WORDS = ("rce", "ato", "token-theft", "2fa-control", "cross-account-write", "cross-account-read",
                 "privilege", "internal-read", "file-write", "file-read", "data-leak", "payment")
 PAYOUT_RANK = {word: index for index, word in enumerate(PAYOUT_WORDS)}
-# Plain words for the "You get" column; other chain words print with spaces for dashes.
+# The severity a payout implies when a row carries no estimate of its own (bypass-board.md): ranking only.
+PAYOUT_SEVERITY = {"rce": "critical", "ato": "high", "token-theft": "high", "2fa-control": "high",
+                   "cross-account-write": "high", "privilege": "high", "cross-account-read": "medium",
+                   "internal-read": "medium", "file-write": "medium", "file-read": "medium", "data-leak": "medium",
+                   "payment": "medium"}
+# Chain words and classes a victim must receive; anything else the attacker sends, so delivery does not apply.
+CLIENT_SIDE_WORDS = frozenset({"xss", "html-injection", "csp-bypass", "redirect", "csrf", "victim-session",
+                               "token-theft", "cookie-write", "prototype-pollution", "host-control"})
+CLIENT_SIDE_CLASSES = frozenset({"xss", "csrf"})
+# Plain words for the Gets column; other chain words print with spaces for dashes.
 PLAIN_WORDS = {"rce": "RCE", "ato": "ATO", "2fa-control": "2FA control", "xss": "XSS", "html-injection":
                "HTML injection", "csp-bypass": "CSP bypass", "csrf": "CSRF", "ssrf": "SSRF"}
 # A description that names one of these as the control reads as a challenge even without the flag.
@@ -198,6 +241,66 @@ def parse_control_gives(text: str) -> list[str]:
         raise ValueError(f"--gives: {exc}; or 'none' with --gives-reason, or 'unknown'") from None
 
 
+def decides_by(record: dict) -> tuple[str, str]:
+    """What decides which input gets through, and the fields it was read from.
+
+    Read from mechanism, origin and layer; the first rule that matches wins
+    (bypass-board.md, *Shape and the gem gate*). An allowlist decides before a
+    blocklist on the same card; an explicit blocklist outranks the library
+    sanitizer default, but a strip alone on a library sanitizer does not.
+    """
+    mechanisms = set(record.get("mechanisms") or [])
+    layer, origin = record.get("layer") or "", record.get("origin") or ""
+    library_sanitizer = origin == "library" and layer == "sanitizer"
+    encodes = "encode" in mechanisms or layer == "output-encoder"
+    # A hand-written encoder beside a list is partial, as the rubric treats it: the list decides.
+    if encodes and not (origin == "custom" and mechanisms & {"blocklist", "strip", "canonicalize"}):
+        return "encoder", "mechanism encode" if "encode" in mechanisms else "layer output-encoder"
+    if "exact-match" in mechanisms:
+        return "exact-match", "mechanism exact-match"
+    if "allowlist" in mechanisms:
+        return (("library-sanitizer", "origin library, layer sanitizer") if library_sanitizer
+                else ("allowlist", "mechanism allowlist"))
+    if "blocklist" in mechanisms:
+        for action, value in (("reject", "reject-on-match"), ("strip", "strip")):
+            if action in mechanisms:
+                return value, f"mechanism blocklist + {action}"
+        return "blocklist", "mechanism blocklist"
+    if library_sanitizer:
+        return "library-sanitizer", "origin library, layer sanitizer"
+    for mechanism in ("strip", "canonicalize"):
+        if mechanism in mechanisms:
+            return mechanism, f"mechanism {mechanism}"
+    return "unknown", "no deciding mechanism recorded"
+
+
+def _with_decides_by(values: dict, existing: dict, wanted: str | None) -> dict:
+    """Apply ``record --decides-by``: add its mechanisms (or origin and layer) and check it now decides."""
+    if not wanted:
+        return values
+    wanted = _choice(wanted, DECIDES_BY[:-1], "decides-by")
+    if decides_by({**existing, **values})[0] == wanted:
+        return values  # already what decides: nothing to add, so no revision either
+    values = dict(values)
+    before = list(values.get("mechanisms", existing.get("mechanisms") or []))
+    mechanisms = list(dict.fromkeys([*before, *DECIDES_BY_MECHANISMS[wanted]]))
+    if mechanisms != list(existing.get("mechanisms") or []):
+        values["mechanisms"] = mechanisms
+    if wanted == "library-sanitizer":
+        for key, want in (("origin", "library"), ("layer", "sanitizer")):
+            have = values.get(key) or existing.get(key) or ""
+            if have not in ("", "unknown", want):
+                raise ValueError(f"--decides-by library-sanitizer reads from --origin library --layer sanitizer;"
+                                 f" this card's {key} is {have}")
+            if have != want:
+                values[key] = want
+    got, source = decides_by({**existing, **values})
+    if got != wanted:
+        raise ValueError(f"--decides-by {wanted}: the card would still read {got} ({source}), which decides"
+                         " first; replace the list with --mechanism to say what decides")
+    return values
+
+
 def rubric(record: dict) -> tuple[str, str, str] | None:
     """First-glance (difficulty, approach, why) from the kind of control, or None.
 
@@ -210,6 +313,8 @@ def rubric(record: dict) -> tuple[str, str, str] | None:
         return None  # not a bypass target, so no difficulty
     if origin != "custom" and ("encode" in mechanisms or layer == "output-encoder"):
         return "not-by-payload", "go-around", "correct encoder"
+    if "exact-match" in mechanisms:
+        return "not-by-payload", "go-around", "exact match"
     if layer == "edge-waf" or origin == "vendor":
         return "easy-medium", "grind-payloads", "vendor edge rule; check the origin also defends"
     if origin == "library":
@@ -257,6 +362,47 @@ def _cell(value: object) -> str:
     return " ".join(text.splitlines())
 
 
+def read_card(directory: Path) -> dict:
+    """A control card's record from its behavior directory, in the current shape; {} when absent."""
+    path = directory / CONTROL_FILE
+    if not path.exists():
+        return {}
+    return _migrate(json.loads(path.read_text(encoding="utf-8")))
+
+
+def read_rows(directory: Path) -> list[dict]:
+    """A card's append-only rows; a torn line from a synced copy must not hide every other row."""
+    path = directory / ROWS_FILE
+    if not path.exists():
+        return []
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict) and row.get("id"):
+            rows.append(row)
+    return rows
+
+
+def current_families(rows: Iterable[dict]) -> dict[str, dict]:
+    """Current state of each family: the latest row for that family name wins.
+
+    A parser mismatch recorded on an earlier row of the family stays with it.
+    """
+    current: dict[str, dict] = {}
+    for row in rows:
+        if row.get("type") != "family" or not isinstance(row.get("family"), str) or not row.get("state"):
+            continue  # a damaged row must not hide the rest
+        key = " ".join(row["family"].lower().split())
+        previous = current.get(key)
+        if previous and previous.get("mismatch") and not row.get("mismatch"):
+            row = {**row, "mismatch": previous["mismatch"]}
+        current[key] = row
+    return current
+
+
 class ControlStore:
     """Read and write control records inside one program's MapStore."""
 
@@ -280,24 +426,10 @@ class ControlStore:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
     def _read_record(self, control_id: str) -> dict:
-        path = self._dir(control_id) / CONTROL_FILE
-        if not path.exists():
-            return {}
-        return _migrate(json.loads(path.read_text(encoding="utf-8")))
+        return read_card(self._dir(control_id))
 
     def _read_rows(self, control_id: str) -> list[dict]:
-        path = self._dir(control_id) / ROWS_FILE
-        if not path.exists():
-            return []
-        rows = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue  # a torn line from a synced copy must not hide every other row
-            if isinstance(row, dict) and row.get("id"):
-                rows.append(row)
-        return rows
+        return read_rows(self._dir(control_id))
 
     def _append_row(self, control_id: str, row: dict) -> dict:
         row = {"id": uuid.uuid4().hex[:10], "timestamp": iso_now(), **row}
@@ -327,6 +459,15 @@ class ControlStore:
         if paths and not any(index[path].get("url") for path in paths):
             raise ValueError("a control needs at least one evidencing observation with a concrete URL;"
                              " app-wide observations can be added alongside one")
+
+    def _check_sink(self, path: str) -> None:
+        """--sink names a stored gadget: the consumer behind the control, proven on its own."""
+        entry = next((item for item in self.store.query(include_archived=True) if str(item.get("path")) == path), None)
+        if entry is None:
+            raise ValueError(f"--sink: unknown MapStore observation path {path}")
+        if "gadget" not in {slugify(str(tag)) for tag in entry.get("tags", [])}:
+            raise ValueError(f"--sink {path} is not a gadget; name the stored gadget this control guards, or leave it"
+                             " unset and record --reach instead")
 
     def _behavior_entry(self, control_id: str) -> dict:
         return next((entry for entry in self.store.query_behaviors() if entry.get("id") == control_id), {})
@@ -360,6 +501,8 @@ class ControlStore:
                 raise ValueError("--impact is the old name for --severity; pass only --severity")
             fields["severity"] = impact
         gives = fields.pop("gives", None)
+        gates = fields.pop("gates", None)
+        wanted_decides = fields.pop("decides_by", None)
         unknown_fields = set(fields) - set(SCALAR_FIELDS)
         fields = {key: _one_line(value, key) if isinstance(value, str) else value for key, value in fields.items()}
         if unknown_fields:
@@ -367,9 +510,16 @@ class ControlStore:
         values = {key: value for key, value in fields.items() if value is not None}
         for key, allowed in (("layer", LAYERS), ("origin", ORIGINS), ("visibility", VISIBILITIES),
                              ("severity", SEVERITIES), ("status", STATUSES), ("difficulty", DIFFICULTIES),
-                             ("approach", APPROACHES)):
+                             ("approach", APPROACHES), ("behind", BEHIND), ("reach", REACH),
+                             ("delivery", DELIVERIES), ("feedback", FEEDBACKS)):
             if key in values:
                 values[key] = _choice(values[key], allowed, key)
+        if gates is not None:
+            values["gates"] = list(dict.fromkeys(_choice(gate, COST_GATES, "gate") for gate in gates))
+            if "none" in values["gates"] and len(values["gates"]) > 1:
+                raise ValueError("--gate none means nothing gates the test; do not combine it with other gates")
+        if values.get("sink"):  # an empty --sink clears it
+            self._check_sink(values["sink"])
         if "vuln_class" in values:
             values["vuln_class"] = class_label(values["vuln_class"])
         if "description" in values:
@@ -386,9 +536,11 @@ class ControlStore:
         if plain and not self._read_record(control_id) and not adopt:
             raise ValueError(f"{control_id} is an existing application behavior ({', '.join(plain.get('kinds', []))});"
                              " pass --adopt to turn it into a control card, or choose another name")
+        base_values = values
 
-        def prepare(existing: dict) -> list[str]:
-            """Validate before anything is written; returns the full evidence list."""
+        def prepare(existing: dict) -> tuple[list[str], dict]:
+            """Validate before anything is written; returns the full evidence list and the values to write."""
+            values = _with_decides_by(base_values, existing, wanted_decides)
             adopted = plain.get("observation_paths", []) if plain and not existing else []
             paths = list(dict.fromkeys([*existing.get("observation_paths", []), *adopted, *requested_paths]))
             if not existing:
@@ -400,6 +552,10 @@ class ControlStore:
             merged = {**existing, **values}
             if merged.get("gives") == [GIVES_NONE] and not merged.get("gives_reason"):
                 raise ValueError("--gives none needs --gives-reason: the evidence that getting past it buys nothing")
+            if (REACH_RANK.get(merged.get("reach") or "unknown", -1) >= REACH_RANK["sink-proven"]
+                    and not merged.get("reach_evidence")):
+                raise ValueError(f"--reach {merged['reach']} needs --reach-evidence: the Attempt ID or MapStore path"
+                                 " that proves it (a proof state needs its proof)")
             default, overrides = _rubric_overrides(merged)
             noted = values.get("difficulty_note") or (merged.get("difficulty_note")
                                                       and default and merged.get("overrides_rule") == default[2])
@@ -409,12 +565,12 @@ class ControlStore:
                                  " (an old version, what was already thrown), or follow the rubric with --difficulty"
                                  f" {default[0]} --approach {default[1]}")
             self._check_evidence(paths)
-            return paths
+            return paths, values
 
         prepare(self._read_record(control_id))  # fail before the lock creates anything
         with self._locked(control_id):
             existing = self._read_record(control_id)
-            all_paths = prepare(existing)
+            all_paths, values = prepare(existing)
             if plain and not existing:
                 anchors = [*(plain.get("anchors") or []), *(anchors or [])]
                 values.setdefault("adopted_tags", plain.get("tags", []))
@@ -472,8 +628,12 @@ class ControlStore:
             return row
 
     def family(self, control_id: str, *, name: str, state: str, result: str = "",
-               next_check: str = "", attempt: str = "", agent: str, run_id: str | None) -> dict:
-        """Log a bypass family as open (with its next check) or walked (with its result)."""
+               next_check: str = "", attempt: str = "", mismatch: str = "", agent: str, run_id: str | None) -> dict:
+        """Log a bypass family as open (with its next check) or walked (with its result).
+
+        ``mismatch`` names the two parsers that disagree when the family is a parser
+        mismatch between the control and its consumer; the gem gate counts it.
+        """
         key = slugify(control_id)
         self.require(key)  # before locking, so an unknown ID leaves nothing behind
         state = _choice(state, FAMILY_STATES, "family state")
@@ -481,6 +641,7 @@ class ControlStore:
         result = _one_line(result, "--result") or ""
         next_check = _one_line(next_check, "--next") or ""
         attempt = _one_line(attempt, "--attempt") or ""
+        mismatch = _one_line(mismatch, "--mismatch") or ""
         if state == "open" and not next_check:
             raise ValueError("an open family needs --next: the discriminator that would test it")
         if state != "open" and not result:
@@ -495,8 +656,9 @@ class ControlStore:
                                            "agent": agent, "run_id": run_id or ""})
                     record = {**record, "status": "open", "updated": iso_now()}
                 row = self._append_row(key, {"type": "family", "family": name, "state": state,
-                                             "result": result, "next": next_check,
-                                             "attempt": attempt, "agent": agent, "run_id": run_id or ""})
+                                             "result": result, "next": next_check, "attempt": attempt,
+                                             **({"mismatch": mismatch} if mismatch else {}),
+                                             "agent": agent, "run_id": run_id or ""})
                 self._publish(record, agent=agent, run_id=run_id)
             return row
 
@@ -504,11 +666,7 @@ class ControlStore:
 
     def families(self, control_id: str) -> dict[str, dict]:
         """Current state of each family: the latest row for that family name wins."""
-        current: dict[str, dict] = {}
-        for row in self._read_rows(slugify(control_id)):
-            if row.get("type") == "family":
-                current[row["family"].lower()] = row
-        return current
+        return current_families(self._read_rows(slugify(control_id)))
 
     def matrix(self, control_id: str) -> list[dict]:
         rows = [row for row in self._read_rows(slugify(control_id)) if row.get("type") == "observe"]
@@ -526,11 +684,18 @@ class ControlStore:
         }
 
     def detail(self, control_id: str) -> dict:
+        """The card with its rows and links, plus ``computed``: its board row (gem gate, sightings, prior, needs)."""
         key = slugify(control_id)
         record = self.require(key)
+        row = next((row for row in self.board(include_closed=True)["rows"]
+                    if row["kind"] == "control" and row["id"] == key), None)
         return {**record, "matrix": self.matrix(key), "families": list(self.families(key).values()),
                 "revisions": [row for row in self._read_rows(key) if row.get("type") == "revision"],
-                **self.links(key)}
+                **self.links(key), **({"computed": row} if row else {})}
+
+    def sightings(self) -> dict[str, dict]:
+        """Attempts that carry a ``control_id``, rolled up per control (count, input locations, verdicts, runs)."""
+        return sighting_summary(iter_lane_attempts(self.store.layout.lane_root, having="control_id"))
 
     def queue(self, *, include_closed: bool = False) -> list[dict]:
         """Controls worth a bypass campaign, best first.
@@ -561,59 +726,156 @@ class ControlStore:
             yield (entry, record, [row for row in families if row["state"] == "open"],
                    [row for row in families if row["state"] != "open"])
 
+    def _context(self) -> dict:
+        """What every board row reads beyond its own card, gathered once per board."""
+        entries = self.store.query(include_archived=True)
+        gadgets = {str(entry.get("path")): entry for entry in entries
+                   if "gadget" in {slugify(str(tag)) for tag in entry.get("tags", [])}}
+        linked: dict[str, list[dict]] = {}
+        for entry in entries:
+            for behavior in entry.get("behaviors", []):
+                linked.setdefault(behavior, []).append(entry)
+        layout = self.store.layout
+        return {"entries": {str(entry.get("path")): entry for entry in entries}, "linked": linked,
+                "gadgets_by_path": gadgets,
+                "gadgets": [entry for entry in gadgets.values()
+                            if _status(entry) in LIVE_GADGET_STATUSES and entry.get("gives")],
+                "sightings": self.sightings(), "memory": technique_memory(layout.family_root),
+                "program": layout.program, "lane": layout.lane, "read": self.store.read_obs}
+
     def board(self, *, run_ids: list[str] | None = None, vuln_class: str | None = None, host: str | None = None,
               include_closed: bool = False) -> dict:
-        """The bypass board: every open control as one ranked row, plus a suggested pick.
+        """The bypass board: every open control and every unfed proven sink as one ranked row, plus a pick.
 
-        Order: rows whose bypass buys nothing last; otherwise estimated severity,
-        then easiest bypass, then custom before library before vendor, code in
-        hand before black box, open before not-bypassed, most open families.
-        ``run_ids`` keeps controls any of those runs wrote to, logged rows on,
-        evidenced, or linked a lead or observation to; ``vuln_class`` takes a
-        class (every alias under it) or one alias; ``host`` matches the card's
-        evidence URLs (``*.d`` allowed).
+        Order (bypass-board.md, *Order and the suggested pick*): challenges and
+        rows that buy nothing last; otherwise payoff tier (an unproven reach one
+        tier lower), then gem before candidate before sink before knowledge,
+        then chance of bypass (rubric, cross-program prior, walked families),
+        then cost, then custom before library before vendor, code in hand
+        before black box, open before not-bypassed, most open families.
+        ``run_ids`` keeps controls any of those runs wrote to, logged rows or
+        sightings on, evidenced, or linked a lead or observation to, and sinks
+        those runs wrote; ``vuln_class`` takes a class (every alias under it) or
+        one alias; ``host`` matches evidence URLs (``*.d`` allowed).
         """
         wanted_runs = {run for run in run_ids or [] if run}
         wanted_class = class_label(vuln_class) if vuln_class else ""
-        class_names = set(class_labels().values())
         host = str(host or "").strip().lower()
         host = (urlsplit(host if "//" in host else f"//{host}").hostname or "") if host else ""
-        gadgets = [entry for entry in self.store.query(tags=["gadget"], statuses=list(LIVE_GADGET_STATUSES))
-                   if entry.get("gives")]
-        linked: dict[str, list[dict]] = {}
-        observations: dict[str, dict] = {}
-        if wanted_runs:
-            for entry in self.store.query(include_archived=True):
-                observations[str(entry.get("path"))] = entry
-                for behavior in entry.get("behaviors", []):
-                    linked.setdefault(behavior, []).append(entry)
-        rows, counts = [], {"open": 0, "closed": 0}
+        ctx = self._context()
+
+        def on_host(urls: Iterable[str]) -> bool:
+            names = [(urlsplit(url).hostname or "").lower() for url in urls if url]
+            return not host or any(name and hosts_compatible(host, name) for name in names)
+
+        rows, counts, fed = [], {"open": 0, "closed": 0}, []
         for entry, record, open_families, walked in self._cards(include_closed=True):
             closed = record.get("status") in CLOSED_STATUSES
             counts["closed" if closed else "open"] += 1
+            buys_nothing = gem_gate(record, families=[], chain=[])["payoff"] == "negated"
+            if not closed and not is_challenge(record) and not buys_nothing:  # what can feed a proven sink
+                fed += [term for term in record.get("gives") or [] if term not in (GIVES_NONE, GIVES_UNKNOWN)]
             if closed and not include_closed:
                 continue
-            evidence = [observations[path] for path in record.get("observation_paths", []) if path in observations]
-            if wanted_runs and not wanted_runs & self._run_ids(record, entry,
-                                                               [*linked.get(record["id"], []), *evidence]):
+            evidence = [ctx["entries"][path] for path in record.get("observation_paths", []) if path in ctx["entries"]]
+            if wanted_runs and not wanted_runs & self._run_ids(
+                    record, entry, [*ctx["linked"].get(record["id"], []), *evidence], ctx["sightings"]):
                 continue
-            label = record.get("vuln_class", "")
-            if wanted_class and not (label == wanted_class or (wanted_class in class_names
-                                                               and class_labels().get(label) == wanted_class)):
+            if not _class_matches([record.get("vuln_class", "")], wanted_class) or not on_host(entry.get("urls", [])):
                 continue
-            if host and not any(hosts_compatible(host, (urlsplit(url).hostname or "").lower())
-                                for url in entry.get("urls", [])):
-                continue
-            rows.append(_board_row(record, open_families, walked, gadgets))
+            rows.append(_board_row(record, entry, [*open_families, *walked], len(self.matrix(record["id"])), ctx))
+        sinks = [row for row in _sink_rows(ctx, fed)
+                 if (not wanted_runs or row["run_id"] in wanted_runs) and on_host([row["url"]])
+                 and _class_matches(row["labels"], wanted_class)]
+        rows += sinks
         rows.sort(key=_board_key)
-        return {"rows": rows, "suggested": _suggest(rows), "open": counts["open"], "closed": counts["closed"]}
+        return {"rows": rows, "suggested": _suggest(rows), "open": counts["open"], "closed": counts["closed"],
+                "sinks": len(sinks)}
 
-    def _run_ids(self, record: dict, entry: dict, related: list[dict]) -> set[str]:
-        """Runs that wrote the card, logged a row on it, or wrote an observation or lead it cites or that cites it."""
+    def _run_ids(self, record: dict, entry: dict, related: list[dict], sightings: dict[str, dict]) -> set[str]:
+        """Runs that wrote the card, logged a row or a sighting on it, or wrote an observation or lead it cites or
+        that cites it."""
         runs = {*record.get("run_ids", []), entry.get("run_id", ""),
                 *(row.get("run_id", "") for row in self._read_rows(record["id"])),
-                *(item.get("run_id", "") for item in related)}
+                *(item.get("run_id", "") for item in related),
+                *sightings.get(record["id"], {}).get("runs", [])}
         return runs - {""}
+
+    def match(self, *, url: str | None = None, host: str | None = None, layer: str | None = None,
+              anchors: list[str] | None = None, text: str | None = None, library: str | None = None) -> list[dict]:
+        """Existing cards that may be this control, best first, so a sighting joins a card instead of a new one.
+
+        Scores what was given: same URL 3, same host 2, each anchor 3, vendor or
+        library name 3, each shared distinctive word of the name, description,
+        stops or summary 1, same layer 1. A card needs one hit besides the layer
+        unless the layer is all that was given. Closed cards are listed too: a
+        control that came back is an update to its card, not a new one.
+        """
+        layer = _choice(layer, LAYERS, "layer") if layer else ""
+        wanted_url = normalize_url(url) if url else ""
+        wanted_hosts = {name for name in ((urlsplit(value if "//" in value else f"//{value}").hostname or "").lower()
+                                          for value in (url, host) if value) if name}
+        wanted_anchors = {slugify(value) for value in anchors or [] if value.strip()}
+        wanted_words = _words(text or "")
+        wanted_stack = stack_name({"library": library}) if library else ""
+        identifying = bool(wanted_url or wanted_hosts or wanted_anchors or wanted_words or wanted_stack)
+        if not identifying and not layer:
+            raise ValueError("match needs at least one of --url, --host, --layer, --anchor, --text, --library")
+        matches = []
+        for entry, record, _open, _walked in self._cards(include_closed=True):
+            reasons, score = [], 0
+            card_hosts = {(urlsplit(value).hostname or "").lower() for value in entry.get("urls", [])} - {""}
+            if wanted_url and wanted_url in entry.get("urls", []):
+                score, reasons = score + 3, [*reasons, "same URL"]
+            if any(hosts_compatible(want, have) for want in wanted_hosts for have in card_hosts):
+                score, reasons = score + 2, [*reasons, "same host"]
+            for anchor in sorted(wanted_anchors & {*record.get("anchors", []), record["id"]}):
+                score, reasons = score + 3, [*reasons, f"anchor {anchor}"]
+            if wanted_stack and wanted_stack == stack_name(record):
+                score, reasons = score + 3, [*reasons, f"{record.get('origin') or 'named'} {wanted_stack}"]
+            shared = sorted(wanted_words & _words(" ".join(str(record.get(key) or "") for key in (
+                "name", "description", "stops", "summary", "library"))))
+            if shared:
+                score, reasons = score + len(shared), [*reasons, "words: " + ", ".join(shared)]
+            if identifying and not score:
+                continue
+            if layer and record.get("layer") == layer:
+                score, reasons = score + 1, [*reasons, "same layer"]
+            if score:
+                matches.append({"id": record["id"], "name": record.get("name", record["id"]), "score": score,
+                                "reasons": reasons, "layer": record.get("layer", ""),
+                                "description": record.get("description", ""), "stops": record.get("stops", ""),
+                                "status": record.get("status", "open"), "decides_by": decides_by(record)[0],
+                                "hosts": sorted(card_hosts)})
+        matches.sort(key=lambda item: (-item["score"], item["status"] in CLOSED_STATUSES, item["id"]))
+        return matches
+
+    def weak_points(self) -> dict:
+        """Cards grouped by layer, host and stack.
+
+        Counts gem / candidate / knowledge / bypassed / retired, how many open
+        cards were walked out, and gives a read (soft, open, untested, hardened).
+        """
+        board = self.board(include_closed=True)
+        groups: dict[str, dict[str, Counter]] = {"layer": {}, "host": {}, "stack": {}}
+        for row in board["rows"]:
+            if row["kind"] != "control" or row["not_target"]:
+                continue
+            for dimension, names in (("layer", [row["layer"] or "unknown"]), ("host", row["hosts"] or ["(no host)"]),
+                                     ("stack", [row["stack"]])):
+                for name in names:
+                    counts = groups[dimension].setdefault(name, Counter())
+                    counts[row["state"]] += 1
+                    if row["state"] in CLOSED_STATUSES:
+                        continue
+                    if row["status"] == "not-bypassed" or (row["walked"] and not row["worked"]):
+                        counts["walked_out"] += 1
+                    counts["worked"] += bool(row["worked"])  # a family worked even if the status lags
+        return {"groups": {dimension: [{"name": name, **{state: counts[state] for state in WEAK_POINT_STATES},
+                                        "read": _weak_read(counts)}
+                                       for name, counts in sorted(found.items(), key=_weak_key)]
+                           for dimension, found in groups.items()},
+                "sinks": board["sinks"]}
 
     # -- rendering ---------------------------------------------------------------
 
@@ -676,6 +938,16 @@ class ControlStore:
             f"- research card: {record.get('research_card') or 'none'}",
             f"- status: {record.get('status', 'open')}",
             "",
+            "Shape (bypass-board.md, Shape and the gem gate; `controls.py show` adds the computed gate):",
+            "- decides by: {} ({})".format(*decides_by(record)),
+            f"- behind: {record.get('behind') or 'unknown'}",
+            f"- reach: {record.get('reach') or 'unknown'}"
+            + (f" — evidence: {record['reach_evidence']}" if record.get("reach_evidence") else ""),
+            f"- sink gadget: {record.get('sink') or 'none'}",
+            f"- delivery: {record.get('delivery') or 'unknown'}",
+            f"- cost: feedback {record.get('feedback') or 'unknown'};"
+            f" gates {', '.join(record.get('gates') or []) or 'unknown'}",
+            "",
             "Behavior matrix (exact payloads stay in Attempts; superseded rows hidden):",
         ]
         matrix = self.matrix(key)
@@ -692,9 +964,11 @@ class ControlStore:
         open_rows = [row for row in families if row["state"] == "open"]
         lines += ["", "Bypass families walked:"]
         lines += [f"- {row['family']} — {row['state'].removeprefix('walked-')}: {row['result']}"
-                  + (f" (attempt {row['attempt']})" if row.get("attempt") else "") for row in walked] or ["(none)"]
+                  + (f" (attempt {row['attempt']})" if row.get("attempt") else "") + _mismatch_note(row)
+                  for row in walked] or ["(none)"]
         lines += ["", "Bypass families open:"]
-        lines += [f"- {row['family']} — next: {row['next']}" for row in open_rows] or ["(none logged)"]
+        lines += [f"- {row['family']} — next: {row['next']}" + _mismatch_note(row)
+                  for row in open_rows] or ["(none logged)"]
         revisions = [row for row in self._read_rows(key) if row.get("type") == "revision"]
         if revisions:
             lines += ["", "Revisions:"]
@@ -707,8 +981,9 @@ class ControlStore:
 
 # -- bypass board ------------------------------------------------------------------
 
-# The board cuts a card's difficulty note to this many words; `show` and --json keep it whole.
+# The board cuts a card's difficulty note and its next test to these many words; `show` and --json keep them whole.
 BOARD_NOTE_WORDS = 12
+BOARD_NEXT_WORDS = 20
 
 APPROACH_NEXT = {
     "grind-payloads": "log the first family and grind payloads (offline first when the code is in hand)",
@@ -769,7 +1044,272 @@ def _hint_key(hint: dict) -> tuple:
             PAYOUT_RANK[term_word(hint["gives"][0])], hint["title"])
 
 
-def _board_row(record: dict, open_families: list[dict], walked: list[dict], gadgets: list[dict]) -> dict:
+# -- shape, gem gate, sightings and technique memory -------------------------------------
+
+EMPTY_SIGHTINGS = {"count": 0, "locations": 0, "verdicts": {}, "runs": []}
+# Within a payoff tier: gem, then candidate, then an unfed proven sink, then knowledge; closed and challenges after.
+STATE_RANK = {"gem": 0, "candidate": 1, "sink": 2, "knowledge": 3, "bypassed": 4, "retired": 4, "not-target": 5}
+# Weak-points counts: each card's state, plus walked_out (families tried, none worked; or marked not-bypassed).
+WEAK_POINT_STATES = ("gem", "candidate", "knowledge", "walked_out", "bypassed", "retired")
+FEEDBACK_RANK = {"instant": 0, "unknown": 1, "slow": 2, "human-queue": 3}
+# First-glance chance of a bypass per difficulty, before evidence; bypass_chance() blends the evidence in.
+DIFFICULTY_CHANCE = {"easy": 0.8, "easy-medium": 0.65, "medium": 0.5, "hard": 0.3, "very-hard": 0.15,
+                     "not-by-payload": 0.05}
+UNCLASSIFIED_CHANCE = 0.4
+VERSION_TOKEN = re.compile(r"v?\d+(?:\.[\dx*]+)*")
+LEAD_NEXT = re.compile(r"^- Next discriminator:\s*(.+)$", re.MULTILINE)
+PROOF_LABEL = {"reach-proven": "proven", "sink-proven": "sink proven, path not", "hypothetical": "hypothetical",
+               "unknown": "reach unknown"}
+DELIVERY_LABEL = {"cross-user-stored": "stored, other users see it", "link": "victim opens a link",
+                  "self-only": "self only"}
+# The work a gate that did not pass leaves, keyed by its short name (a failed decides-by is "decides by").
+# A gate that is merely unknown is listed in the State cell instead; filling it is a `record` flag.
+GATE_TODO = {
+    "reach hypothetical": "prove the sink (--reach sink-proven)",
+    "path unproven": "prove the input reaches the sink: a benign canary through it (--reach reach-proven)",
+    "behind encoded": "a later re-decode or another reader of the value (go around it)",
+    "behind sanitized": "a way past the control behind it too",
+    "decides by": "a parser mismatch between it and its consumer (family --mismatch)",
+    "self-only": "a way to deliver it to a victim",
+}
+
+
+def _status(entry: dict) -> str:
+    try:
+        return normalize_status(str(entry.get("status") or "active"))
+    except ValueError:
+        return "active"
+
+
+def _mismatch_note(row: dict) -> str:
+    return f" (parser mismatch: {row['mismatch']})" if row.get("mismatch") else ""
+
+
+def _words(text: str) -> set[str]:
+    """Distinctive words for matching: no kind words, versions or words under three letters."""
+    tokens = (token.strip(".-") for token in re.split(r"[^\w.-]+", str(text).lower()))
+    return {token for token in tokens
+            if len(token) > 2 and token not in GENERIC_WORDS and not VERSION_TOKEN.fullmatch(token)}
+
+
+def _class_matches(labels: Iterable[str], wanted: str) -> bool:
+    """A label is the wanted class or alias, or (for a class) one of its aliases."""
+    if not wanted:
+        return True
+    class_names = set(class_labels().values())
+    keys = {_class_key(label) for label in labels if label}
+    return any(key == wanted or (wanted in class_names and class_labels().get(key) == wanted) for key in keys)
+
+
+def server_side(record: dict) -> bool:
+    """What a bypass gives needs no victim to receive it (the attacker sends it): delivery does not apply."""
+    words = {term_word(term) for term in record.get("gives") or [] if term not in (GIVES_NONE, GIVES_UNKNOWN)}
+    if words:
+        return not words & CLIENT_SIDE_WORDS
+    label = record.get("vuln_class") or ""
+    return bool(label) and class_labels().get(label, label) not in CLIENT_SIDE_CLASSES
+
+
+def effective_reach(record: dict, chain: list[dict], sink: dict | None) -> tuple[str, str]:
+    """The proof state the gate uses, and why: the card's own ``reach``, or a live sink gadget.
+
+    A ``--sink`` gadget (live and active) proves the sink; when what the control
+    gives completes a host-matched chain into that same gadget, it also proves
+    the path, since the gadget was shown working through the input the control
+    guards.
+    """
+    reach = record.get("reach") or "unknown"
+    why = record.get("reach_evidence") or ""
+    if sink and _status(sink) == "active":
+        title = sink.get("headline") or sink.get("title") or sink.get("path", "")
+        if any(hint.get("gadget") == sink.get("path") and not hint["also_needs"] and hint["host_matched"]
+               for hint in chain):
+            return "reach-proven", f"the sink is the stored gadget the chain follows: {title}"
+        if REACH_RANK.get(reach, -1) < REACH_RANK["sink-proven"]:
+            return "sink-proven", f"sink gadget {title}; what the control gives does not complete a chain into it"
+    return reach, why
+
+
+def gem_gate(record: dict, *, families: Iterable[dict], chain: list[dict], sink: dict | None = None) -> dict:
+    """gem / candidate / knowledge, each gate's result and why, and what the result does to the payoff.
+
+    A gem passes every gate; a candidate failed none but has at least one
+    unknown; a knowledge row failed at least one. ``payoff`` is ``negated`` when a failed gate means
+    a bypass buys nothing as recorded (gives none, behind encoded or sanitized,
+    self-only), ``unproven`` when the sink is not proven (reach hypothetical or
+    not recorded), else ``full`` (bypass-board.md, *The gem gate*).
+    """
+    gates: list[dict] = []
+
+    def gate(name: str, result: str, short: str, why: str, effect: str = "") -> None:
+        gates.append({"gate": name, "result": result, "short": short, "why": why, "effect": effect})
+
+    gives = record.get("gives") or []
+    if gives == [GIVES_NONE]:
+        gate("gives", "fail", "gives none", f"buys nothing: {record.get('gives_reason') or 'no reason given'}",
+             "negated")
+    elif not gives or gives == [GIVES_UNKNOWN]:
+        gate("gives", "unknown", "gives", "what a bypass gives is not recorded")
+    else:
+        gate("gives", "pass", "gives", "gives " + " + ".join(gives))
+    reach, reach_why = effective_reach(record, chain, sink)
+    if reach == "reach-proven":
+        gate("reach", "pass", "reach", f"the input is proven to reach the sink ({reach_why})")
+    elif reach == "sink-proven":
+        gate("reach", "unknown", "path unproven", f"the sink is proven ({reach_why}); the input's path to it is not")
+    elif reach == "hypothetical":
+        gate("reach", "fail", "reach hypothetical", "hypothetical: the sink is not proven", "unproven")
+    else:
+        gate("reach", "unknown", "reach", "reach is not recorded", "unproven")
+    behind = record.get("behind") or "unknown"
+    if behind == "raw":
+        gate("behind", "pass", "behind", "behind raw: what gets past reaches the sink unchanged")
+    elif behind == "transformed-after":
+        gate("behind", "pass", "behind", "behind transformed-after: a later decode or rewrite can rebuild what it"
+             " removed")
+    elif behind == "encoded":
+        gate("behind", "fail", "behind encoded", "behind encoded: a bypass buys nothing unless something re-decodes",
+             "negated")
+    elif behind == "sanitized":
+        gate("behind", "fail", "behind sanitized", "behind sanitized: another control stands behind it, so getting"
+             " past this one alone buys nothing", "negated")
+    else:
+        gate("behind", "unknown", "behind", "what sits behind it is not recorded")
+    decided, source = decides_by(record)
+    mismatch = next((row for row in families if row.get("mismatch") and row["state"] in ("open", "walked-positive")),
+                    None)
+    if decided in LIST_SHAPED:
+        gate("decides-by", "pass", "decides-by", f"{decided} ({source}): list-shaped, so a payload campaign can find"
+             " what it forgot")
+    elif mismatch:
+        gate("decides-by", "pass", "decides-by", f"parser mismatch recorded: {mismatch['family']}"
+             f" ({mismatch['mismatch']})")
+    elif decided == "unknown":
+        gate("decides-by", "unknown", "decides-by", "what decides is not recorded")
+    else:
+        gate("decides-by", "fail", f"decides by {decided}", f"{decided} ({source}): nothing list-shaped to grind and"
+             " no parser mismatch recorded", "unlikely")
+    delivery = record.get("delivery") or "unknown"
+    if delivery in ("cross-user-stored", "link"):
+        gate("delivery", "pass", "delivery", f"delivery {delivery}")
+    elif delivery == "self-only":
+        gate("delivery", "fail", "self-only", "self-only: no victim unless something else delivers it", "negated")
+    elif server_side(record):
+        gate("delivery", "pass", "delivery", "server-side: the attacker sends it, no victim delivery")
+    else:
+        gate("delivery", "unknown", "delivery", "how a victim receives it is not recorded")
+    results = {item["result"] for item in gates}
+    effects = {item["effect"] for item in gates if item["result"] != "pass"}
+    return {"state": "knowledge" if "fail" in results else "candidate" if "unknown" in results else "gem",
+            "gates": gates, "reach": reach, "reach_source": reach_why,
+            "payoff": "negated" if "negated" in effects else "unproven" if "unproven" in effects else "full"}
+
+
+def sighting_summary(attempts: Iterable[dict]) -> dict[str, dict]:
+    """Attempts that name a control, per control ID: count, distinct input locations, verdict mix, runs."""
+    found: dict[str, dict] = {}
+    for event in attempts:
+        control_id = slugify(str(event.get("control_id") or ""), fallback="")
+        if not control_id:
+            continue
+        entry = found.setdefault(control_id, {"count": 0, "locations": set(), "verdicts": Counter(), "runs": set()})
+        entry["count"] += 1
+        target = str(event.get("target") or event.get("subject") or "")
+        try:
+            parts = urlsplit(target) if "//" in target else None
+        except ValueError:
+            parts = None
+        where = f"{parts.netloc}{parts.path}" if parts and parts.netloc else target
+        entry["locations"].add((where, str(event.get("input_location") or "")))
+        verdict = str(event.get("verdict") or "").strip().lower()
+        if verdict:
+            entry["verdicts"][verdict] += 1
+        if event.get("run_id"):
+            entry["runs"].add(str(event["run_id"]))
+    return {key: {"count": entry["count"], "locations": len(entry["locations"]),
+                  "verdicts": dict(entry["verdicts"].most_common()), "runs": sorted(entry["runs"])}
+            for key, entry in found.items()}
+
+
+def stack_name(record: dict) -> str:
+    """The vendor or library name, lowercased, without a version: 'DOMPurify 3.1.6' -> 'dompurify'."""
+    for token in re.split(r"[\s,;()/]+", str(record.get("library") or "").lower()):
+        token = token.strip(".:")
+        if token and not VERSION_TOKEN.fullmatch(token):
+            return token
+    return ""
+
+
+def stack_label(record: dict) -> str:
+    origin = record.get("origin") or "unknown"
+    return f"{origin} {stack_name(record) if origin in ('library', 'vendor') else ''}".strip()
+
+
+def kind_keys(record: dict) -> list[tuple[str, str]]:
+    """Technique-memory keys for a control, most specific first: layer, decides-by, origin, then the
+    vendor or library name when there is one; the second key drops the name so other vendors count."""
+    layer, origin = record.get("layer") or "unknown", record.get("origin") or "unknown"
+    decided = decides_by(record)[0]
+    name = stack_name(record) if origin in ("library", "vendor") else ""
+    base, label = f"{layer}|{decided}|{origin}", f"{layer}, {decided}, {origin}"
+    return ([(f"{base}|{name}", f"{label} {name}")] if name else []) + [(base, label + (", any name" if name else ""))]
+
+
+def technique_memory(family_root: Path) -> list[dict]:
+    """One summary per control card in every program and lane under a family root. Read-only.
+
+    Each summary carries the card's kind keys, whether anything was walked on
+    it, whether it fell (a walked-positive family or status bypassed), and the
+    current state of each walked family by normalized name.
+    """
+    cards = []
+    for path in sorted(Path(family_root).glob(f"*/*/recon/maps/{BEHAVIORS_DIR}/*/{CONTROL_FILE}")):
+        try:
+            record, rows = read_card(path.parent), read_rows(path.parent)
+            if not isinstance(record, dict) or not record or is_challenge(record):
+                continue
+            walked = {name: row["state"] for name, row in current_families(rows).items() if row["state"] != "open"}
+            bypassed = record.get("status") == "bypassed"
+            cards.append({"program": path.parts[-7], "lane": path.parts[-6],
+                          "id": record.get("id") or path.parent.name,
+                          "keys": [key for key, _label in kind_keys(record)], "walked": bool(walked) or bypassed,
+                          "fell": bypassed or "walked-positive" in walked.values(), "families": walked})
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue  # one unreadable or hand-damaged card in any program must not hide the rest
+    return cards
+
+
+def prior_for(record: dict, *, program: str, lane: str, memory: list[dict]) -> dict:
+    """How similar controls (other cards, any program) fared: at the most specific kind key with any walked card."""
+    me, keys = (program, lane, record.get("id")), kind_keys(record)
+    for key, label in keys:
+        similar = [card for card in memory if key in card["keys"] and card["walked"]
+                   and (card["program"], card["lane"], card["id"]) != me]
+        if similar:
+            break
+    else:
+        return {"label": keys[-1][1], "similar": 0, "fell": 0, "programs": 0, "families": []}
+    tally: dict[str, tuple[int, int]] = {}
+    for card in similar:
+        for name, state in card["families"].items():
+            worked, walked = tally.get(name, (0, 0))
+            tally[name] = (worked + (state == "walked-positive"), walked + 1)
+    ranked = sorted(tally.items(), key=lambda item: (-item[1][0], item[1][1] - item[1][0], item[0]))
+    return {"label": label, "similar": len(similar), "fell": sum(card["fell"] for card in similar),
+            "programs": len({card["program"] for card in similar}),
+            "families": [{"family": name, "worked": worked, "walked": walked} for name, (worked, walked) in ranked]}
+
+
+def bypass_chance(difficulty: str, prior: dict, own_negative: int) -> float:
+    """Rough chance of a bypass, for ordering only: the rubric difficulty counts as two trials, then every
+    similar control that was walked (fell or not) and every family that came back negative on this card."""
+    base = DIFFICULTY_CHANCE.get(difficulty, UNCLASSIFIED_CHANCE)
+    return round((2 * base + prior["fell"]) / (2 + prior["similar"] + own_negative), 3)
+
+
+def _board_row(record: dict, entry: dict, families: list[dict], matrix_rows: int, ctx: dict) -> dict:
+    open_families = [row for row in families if row["state"] == "open"]
+    walked = [row for row in families if row["state"] != "open"]
     default = rubric(record)
     difficulty = record.get("difficulty") or (default[0] if default else "")
     approach = record.get("approach") or (default[1] if default else "")
@@ -777,46 +1317,177 @@ def _board_row(record: dict, open_families: list[dict], walked: list[dict], gadg
     if record.get("status") == "not-bypassed" and not record.get("difficulty") and difficulty in DIFFICULTIES[:4]:
         difficulty, raised = DIFFICULTIES[DIFFICULTY_RANK[difficulty] + 1], True  # a card's own value already counts it
     gives = record.get("gives") or []
-    return {
-        "id": record["id"], "name": record.get("name", record["id"]), "class": record.get("vuln_class", ""),
-        "description": record.get("description", ""), "stops": record.get("stops", ""),
-        "gives": gives, "gives_reason": record.get("gives_reason", ""), "payoff": record.get("payoff", ""),
-        "severity": record.get("severity", ""), "victim_action": record.get("victim_action", ""),
+    chain = chain_hints(gives, ctx["gadgets"])
+    gate = gem_gate(record, families=families, chain=chain, sink=ctx["gadgets_by_path"].get(record.get("sink") or ""))
+    decided, decided_source = decides_by(record)
+    prior = prior_for(record, program=ctx["program"], lane=ctx["lane"], memory=ctx["memory"])
+    status = record.get("status", "open")
+    row = {
+        "kind": "control", "id": record["id"], "name": record.get("name", record["id"]),
+        "class": record.get("vuln_class", ""), "description": record.get("description", ""),
+        "stops": record.get("stops", ""), "gives": gives, "gives_reason": record.get("gives_reason", ""),
+        "payoff": record.get("payoff", ""), "severity": record.get("severity", ""),
+        "victim_action": record.get("victim_action", ""),
         "difficulty": difficulty, "approach": approach, "raised": raised,
         "difficulty_source": ("card" if record.get("difficulty") or record.get("approach")
                               else "rubric" if default else ""),
         "rubric": default[2] if default else "", "difficulty_note": record.get("difficulty_note", ""),
         "origin": record.get("origin", ""), "library": record.get("library", ""),
-        "visibility": record.get("visibility", ""), "status": record.get("status", "open"),
+        "visibility": record.get("visibility", ""), "status": status,
         "open_families": [row["next"] for row in open_families], "walked": len(walked),
         "worked": sum(row["state"] == "walked-positive" for row in walked),
-        "no_payoff": gives == [GIVES_NONE], "not_target": is_challenge(record), "chain": chain_hints(gives, gadgets),
+        "no_payoff": gives == [GIVES_NONE], "not_target": is_challenge(record), "chain": chain,
+        "state": status if status in CLOSED_STATUSES else "not-target" if is_challenge(record) else gate["state"],
+        "gates": gate["gates"], "payoff_proof": gate["payoff"], "reach": gate["reach"],
+        "reach_source": gate["reach_source"], "decides_by": decided, "decides_by_source": decided_source,
+        "behind": record.get("behind") or "unknown", "delivery": record.get("delivery") or "unknown",
+        "feedback": record.get("feedback") or "unknown", "cost_gates": record.get("gates") or [],
+        "sink": record.get("sink", ""), "layer": record.get("layer", ""), "stack": stack_label(record),
+        "hosts": sorted({(urlsplit(url).hostname or "").lower() for url in entry.get("urls", [])} - {""}),
+        "matrix_rows": matrix_rows, "sightings": ctx["sightings"].get(record["id"], EMPTY_SIGHTINGS),
+        "prior": prior, "chance": bypass_chance(difficulty, prior, sum(row["state"] == "walked-negative"
+                                                                      for row in walked)),
     }
+    confirmed, _possible = _payouts(row)
+    row["severity_source"] = "card" if row["severity"] else ""
+    if not row["severity"] and confirmed:
+        row["severity"], row["severity_source"] = PAYOUT_SEVERITY[confirmed[0]], "payout"
+    row["tier"] = SEVERITY_RANK.get(row["severity"], 3) + (gate["payoff"] == "unproven")
+    row["bottom"] = row["no_payoff"] or gate["payoff"] == "negated"
+    row["cost"] = (len([name for name in row["cost_gates"] if name != "none"]), FEEDBACK_RANK.get(row["feedback"], 1))
+    # An unproven sink is already a tier lower; within that tier it sorts with the candidates, so leaving reach
+    # blank (candidate) never ranks above recording it as hypothetical (knowledge).
+    unproven_only = all(item["effect"] == "unproven" for item in gate["gates"] if item["result"] == "fail")
+    row["rank_state"] = "candidate" if row["state"] == "knowledge" and unproven_only else row["state"]
+    row["next"] = _next_test(row, open_families, ctx)
+    row["needs"] = _control_needs(row)
+    best = next((hint for hint in chain if "gadget" in hint), None)
+    if best and best["also_needs"] and not (row["not_target"] or row["state"] in CLOSED_STATUSES):
+        row["needs"].append(f"the chain also needs {' + '.join(best['also_needs'])}")
+    complete = next((hint for hint in chain if "gadget" in hint and not hint["also_needs"]), None)
+    untried = UNTRIED_LINE.search(ctx["read"](complete["gadget"]) or "") if complete else None
+    row["then"] = untried.group(1).strip() if untried else ""  # the chain gadget's remaining link after the bypass
+    return row
+
+
+def _next_test(row: dict, open_families: list[dict], ctx: dict) -> str:
+    """The next test: the first open family, else an open lead's next discriminator, else the approach default."""
+    if open_families:
+        return f"{open_families[0]['family']}: {open_families[0]['next']}"
+    for lead in ctx["linked"].get(row["id"], []):
+        if "lead" in lead.get("tags", []) and _status(lead) in OPEN_LEAD_STATUSES:
+            found = LEAD_NEXT.search(ctx["read"](str(lead.get("path", ""))) or "")
+            if found:
+                return f"lead: {found.group(1).strip()}"
+    approach = row["approach"] + ("/black-box" if row["approach"] == "parser-differential"
+                                  and row["visibility"] != "code" else "")
+    return APPROACH_NEXT.get(approach, "classify it (class, gives, severity, difficulty), then log the first family")
+
+
+def _control_needs(row: dict) -> list[str]:
+    """What is still missing: the work each failed gate (or an unproven path) leaves, the cost gates and slow
+    feedback. The next test is kept apart in ``next``."""
+    if row["not_target"] or row["state"] in CLOSED_STATUSES:
+        return []
+    needs = [GATE_TODO[key] for key in (
+        "decides by" if gate["short"].startswith("decides by ") else gate["short"]
+        for gate in row["gates"] if gate["result"] != "pass") if key in GATE_TODO]
+    real_gates = [name for name in row["cost_gates"] if name != "none"]
+    if real_gates:
+        needs.append("gates: " + ", ".join(real_gates))
+    if row["feedback"] in ("slow", "human-queue"):
+        needs.append(f"feedback: {row['feedback']}")
+    return needs
+
+
+def _sink_rows(ctx: dict, fed: list[str]) -> list[dict]:
+    """Proven sinks nothing on the board feeds yet: live gadgets with a payout and a needed input no open
+    control's gives and no other live gadget's gives supplies (preconditions such as one-click aside)."""
+    rows = []
+    for gadget in ctx["gadgets"]:
+        status = _status(gadget)
+        payouts = sorted({term_word(term) for term in gadget.get("gives", []) if term_word(term) in PAYOUT_WORDS},
+                         key=PAYOUT_RANK.get)
+        if status not in ("active", "needs_recheck") or not payouts or not gadget.get("needs"):
+            continue
+        supply = [*fed, *(term for other in ctx["gadgets"] if other is not gadget for term in other.get("gives", []))]
+        options = [[want for want in group if term_word(want) not in PRECONDITIONS
+                    and not any(satisfies(have, want) for have in supply)] for group in gadget["needs"]]
+        if not options or not min(len(missing) for missing in options):
+            continue
+        missing = min(options, key=len)
+        path = str(gadget.get("path", ""))
+        untried = UNTRIED_LINE.search(ctx["read"](path) or "")
+        tags = {slugify(str(tag)) for tag in gadget.get("tags", [])}
+        severity = PAYOUT_SEVERITY[payouts[0]]
+        nxt = (untried.group(1).strip() if untried else
+               f"look for what gives {term_word(missing[0])}: map_store.py query --gives {term_word(missing[0])}")
+        rows.append({
+            "kind": "sink", "id": path, "name": gadget.get("title") or path, "title": gadget.get("title") or path,
+            "headline": gadget.get("headline", ""), "class": gadget.get("surface", ""),
+            "labels": [gadget.get("surface", ""), *tags], "state": "sink", "rank_state": "sink", "status": status,
+            "gives": gadget.get("gives", []), "payouts": payouts, "severity": severity, "severity_source": "payout",
+            "tier": SEVERITY_RANK[severity] + (status == "needs_recheck"), "bottom": False, "not_target": False,
+            "no_payoff": False, "missing": missing, "untried": untried.group(1).strip() if untried else "",
+            "close_to_bug": CLOSE_TO_BUG_TAG in tags, "run_id": gadget.get("run_id", ""),
+            "url": gadget.get("url", ""), "chance": 0.0, "cost": (0, FEEDBACK_RANK["unknown"]), "origin": "",
+            "visibility": "", "open_families": [], "next": nxt,
+            "needs": [f"an input that gives {' + '.join(missing)}; nothing on the board gives it"],
+        })
+    return rows
 
 
 def _board_key(row: dict) -> tuple:
-    return (row["not_target"], row["no_payoff"], SEVERITY_RANK.get(row["severity"], 3),
-            DIFFICULTY_RANK.get(row["difficulty"], len(DIFFICULTIES)), ORIGIN_RANK.get(row["origin"], 2),
-            VISIBILITY_RANK.get(row["visibility"], 2), STATUS_RANK.get(row["status"], 2),
-            -len(row["open_families"]), row["id"])
+    return (row["not_target"], row["bottom"], row["tier"], STATE_RANK.get(row["rank_state"], 3), -row["chance"],
+            row["cost"], ORIGIN_RANK.get(row["origin"], 2), VISIBILITY_RANK.get(row["visibility"], 2),
+            STATUS_RANK.get(row["status"], 2), -len(row["open_families"]), row["id"])
 
 
 def _suggest(rows: list[dict]) -> dict | None:
-    """The campaign pick, in board order, among open and not-bypassed rows: the first whose `gives`
-    is known, with severity medium or above, that looks medium or easier to bypass; else the first
-    with a known `gives` a payload can attack; else the first row that does not buy nothing."""
-    def payoff_known(row: dict) -> bool:
-        return not row["no_payoff"] and bool(row["gives"]) and row["gives"] != [GIVES_UNKNOWN]
+    """The campaign pick among open and not-bypassed controls that do not buy nothing, payoff first.
 
-    candidates = [row for row in rows if row["status"] not in CLOSED_STATUSES and not row["not_target"]]
-    for wanted in (lambda row: (payoff_known(row) and row["severity"] in SEVERITIES[:3]
-                                and row["difficulty"] in DIFFICULTIES[:3]),
-                   lambda row: payoff_known(row) and row["difficulty"] != "not-by-payload",
-                   lambda row: not row["no_payoff"]):
-        found = next((row for row in candidates if wanted(row)), None)
+    In the best payoff tier that has any such control: the first gem, else the
+    first candidate with a known `gives` a payload can attack. Failing both,
+    across tiers in board order: the first with a known `gives`, severity medium
+    or above, medium or easier to bypass; then the first with a known `gives` a
+    payload can attack; then the first such control.
+    """
+    def payoff_known(row: dict) -> bool:
+        return bool(row["gives"]) and row["gives"] != [GIVES_UNKNOWN]
+
+    candidates = [row for row in rows if row["kind"] == "control" and row["status"] not in CLOSED_STATUSES
+                  and not row["not_target"] and not row["bottom"]]
+    if not candidates:
+        return None
+    top = [row for row in candidates if row["tier"] == candidates[0]["tier"]]
+    for pool, wanted in ((top, lambda row: row["state"] == "gem"),
+                         (top, lambda row: (row["rank_state"] == "candidate" and payoff_known(row)
+                                            and row["difficulty"] != "not-by-payload")),
+                         (candidates, lambda row: (payoff_known(row) and row["severity"] in SEVERITIES[:3]
+                                                   and row["difficulty"] in DIFFICULTIES[:3])),
+                         (candidates, lambda row: payoff_known(row) and row["difficulty"] != "not-by-payload")):
+        found = next((row for row in pool if wanted(row)), None)
         if found:
             return found
-    return None
+    return candidates[0]
+
+
+def _weak_read(counts: Counter) -> str:
+    """soft: a gem, a bypassed control or a family that worked; open: candidates left to settle; hardened:
+    neither, and an open card was walked out (families tried, none worked); untested: only knowledge rows."""
+    if counts["gem"] or counts["bypassed"] or counts["worked"]:
+        return "soft"
+    if counts["candidate"]:
+        return "open"
+    if counts["walked_out"]:
+        return "hardened"
+    return "untested" if counts["knowledge"] else "closed"
+
+
+def _weak_key(item: tuple[str, Counter]) -> tuple:
+    name, counts = item
+    order = {"soft": 0, "open": 1, "untested": 2, "hardened": 3, "closed": 4}[_weak_read(counts)]
+    return (order, -(counts["gem"] + counts["bypassed"]), -sum(counts[state] for state in STATE_RANK), name)
 
 
 def _payouts(row: dict) -> tuple[list[str], list[str]]:
@@ -846,17 +1517,29 @@ def _short(hint: dict) -> str:
     return " ".join(words[:8]) + ("…" if len(words) > 8 else "")
 
 
+def _severity_text(row: dict) -> str:
+    if not row["severity"]:
+        return "severity unclassified"
+    return f"{row['severity'].capitalize()}, est." + (" from payout" if row.get("severity_source") == "payout" else "")
+
+
 def you_get(row: dict, *, chain: bool = True) -> str:
-    """Plain words first: the payout, its estimated severity, the victim action, then at most one chain."""
+    """Gets: the payout in plain words, its estimated severity and proof state, the victim action, then at most
+    one chain."""
+    if row["kind"] == "sink":
+        more = ", ".join(_plain(word) for word in row["payouts"][1:])
+        lead = _plain(row["payouts"][0])
+        return (f"{lead[0].upper()}{lead[1:]} ({_severity_text(row)}; sink proven, input missing)"
+                + (f"; also {more}" if more else ""))
     gives = row["gives"]
-    severity = f"{row['severity'].capitalize()}, est." if row["severity"] else "severity unclassified"
+    paren = f"{_severity_text(row)}; {PROOF_LABEL.get(row['reach'], 'reach unknown')}"
     if not gives:
         payoff = row["payoff"] if row["payoff"] not in ("", "unknown") else ""
-        return "unclassified" + (f" ({severity}; payoff: {payoff})" if payoff else f" ({severity})")
+        return "unclassified" + (f" ({paren}; payoff: {payoff})" if payoff else f" ({paren})")
     if gives == [GIVES_NONE]:
         return "Nothing: " + row["gives_reason"]
     if gives == [GIVES_UNKNOWN]:
-        return (f"Unknown ({severity})" + (f": {row['gives_reason']}" if row["gives_reason"] else "")
+        return (f"Unknown ({paren})" + (f": {row['gives_reason']}" if row["gives_reason"] else "")
                 + "; bypass to find out")
     confirmed, possible = _payouts(row)
     reached = ", ".join(_plain(term) for term in gives if term_word(term) not in PAYOUT_WORDS)
@@ -866,7 +1549,8 @@ def you_get(row: dict, *, chain: bool = True) -> str:
         lead = f"{reached}, maybe {_plain(possible[0])}"
     else:
         lead = f"{reached}, " + ("no ATO" if any(term_word(term) == "xss" for term in gives) else "no payout chain")
-    text = f"{lead[0].upper()}{lead[1:]} ({severity}): {row['victim_action'] or 'victim action unclassified'}"
+    victim = row["victim_action"] or DELIVERY_LABEL.get(row["delivery"], "") or "victim action unclassified"
+    text = f"{lead[0].upper()}{lead[1:]} ({paren}): {victim}"
     gadget_hints = [hint for hint in row["chain"] if "gadget" in hint]
     if not chain or not gadget_hints or (confirmed and any("direct" in hint for hint in row["chain"])):
         return text
@@ -875,6 +1559,86 @@ def you_get(row: dict, *, chain: bool = True) -> str:
              f"Also needs {' + '.join(best['also_needs'])}" if best["also_needs"] else "Host not recorded")
     more = f" (+{len(gadget_hints) - 1} more)" if len(gadget_hints) > 1 else ""
     return f"{text}. {label}: {_short(best)}{more}"
+
+
+def state_text(row: dict) -> str:
+    """The gem gate's answer in words: which gates failed (knowledge) or are still unknown (candidate)."""
+    state = row["state"]
+    if state == "not-target":
+        return "Not a target"
+    if state == "sink":
+        return ("Sink, missing input" + (" (close to bug)" if row["close_to_bug"] else "")
+                + (" (needs recheck)" if row["status"] == "needs_recheck" else ""))
+    if state in CLOSED_STATUSES:
+        return state.capitalize()
+    if state == "gem":
+        return "**Gem**"
+    wanted = "fail" if state == "knowledge" else "unknown"
+    shorts = [gate["short"] for gate in row["gates"] if gate["result"] == wanted]
+    label = "Knowledge" if state == "knowledge" else "Candidate, unknown:"
+    return f"{label} ({', '.join(shorts)})" if state == "knowledge" else f"{label} {', '.join(shorts)}"
+
+
+def _sightings_text(sightings: dict) -> str:
+    if not sightings["count"]:
+        return "no sightings"
+    verdicts = ", ".join(f"{name} {count}" for name, count in sightings["verdicts"].items())
+    return (f"seen {sightings['count']} time{'s' if sightings['count'] != 1 else ''} at {sightings['locations']}"
+            f" input{'s' if sightings['locations'] != 1 else ''}" + (f" ({verdicts})" if verdicts else ""))
+
+
+def _prior_text(prior: dict, *, families: int | None = 2) -> str:
+    """'3/7 similar fell (<kind>; 2 programs); best: <family> 2/3', with ``families`` best families at most."""
+    if not prior["similar"]:
+        return f"none yet ({prior['label']})"
+    text = (f"{prior['fell']}/{prior['similar']} similar fell ({prior['label']}"
+            + (f"; {prior['programs']} programs" if prior["programs"] > 1 else "") + ")")
+    worked = [item for item in prior["families"] if item["worked"]]
+    shown = worked if families is None else worked[:families]
+    if shown:
+        text += "; best: " + ", ".join(f"{item['family']} {item['worked']}/{item['walked']}" for item in shown)
+        if len(worked) > len(shown):
+            text += f" (+{len(worked) - len(shown)} more in show)"
+    return text
+
+
+def how_hard(row: dict, *, note_words: int | None = None) -> str:
+    """How hard: difficulty and approach, the control's shape, measured evidence, and the cross-program prior."""
+    if row["kind"] == "sink":
+        return "No control to bypass; the work is finding an input" + (
+            " (recheck the sink first)" if row["status"] == "needs_recheck" else "")
+    text = bypass_cell(row, note_words=note_words)
+    if row["not_target"]:
+        return text
+    shape = f"decides by {row['decides_by']}" + (f", behind {row['behind']}" if row["behind"] != "unknown" else "")
+    evidence = [part for part in (_sightings_text(row["sightings"]) if row["sightings"]["count"] else "",
+                                  f"{row['matrix_rows']} matrix row{'s' if row['matrix_rows'] != 1 else ''}"
+                                  if row["matrix_rows"] else "") if part]
+    return (f"{text}. Shape: {shape}. Evidence: {'; '.join(evidence) or 'none yet'}."
+            f" Prior: {_prior_text(row['prior'])}")
+
+
+def _cut(text: str, words: int | None) -> str:
+    """At most ``words`` words of ``text``, with an ellipsis when cut; all of it when ``words`` is None."""
+    parts = text.split()
+    return text if words is None or len(parts) <= words else " ".join(parts[:words]) + "…"
+
+
+def needs_text(row: dict, *, next_words: int | None = None) -> str:
+    """Needs: the remaining links and gates, the next test, and after the bypass the chain gadget's own untried
+    link (both cut to ``next_words`` on the board)."""
+    if row["not_target"] or row["state"] in CLOSED_STATUSES:
+        return "; ".join(row["needs"])
+    then = [f"then the chain's untried link: {_cut(row['then'], next_words)}"] if row.get("then") else []
+    return "; ".join([*row["needs"], f"Next: {_cut(row['next'], next_words)}", *then])
+
+
+def control_text(row: dict) -> str:
+    if row["kind"] == "sink":
+        return (f"Gadget: {row['headline'] or row['title']} `{row['id']}`"
+                + (" (close-to-bug)" if row["close_to_bug"] else ""))
+    return (f"{row['class'] or 'class unclassified'}: {control_cell(row)}"
+            + (f". Stops: {row['stops']}" if row["stops"] else ""))
 
 
 def difficulty_text(row: dict) -> str:
@@ -891,10 +1655,8 @@ def bypass_cell(row: dict, *, note_words: int | None = None) -> str:
     text = difficulty_text(row) if row["difficulty"] else "unclassified"
     if row["raised"]:
         text += " (raised: marked not-bypassed)"
-    note = row["difficulty_note"].split()
-    if note:
-        cut = note_words is not None and len(note) > note_words
-        text += "; " + " ".join(note[:note_words] if cut else note) + ("…" if cut else "")
+    if row["difficulty_note"].strip():
+        text += "; " + _cut(row["difficulty_note"], note_words)
     counts = ([f"walked {row['walked']}, {row['worked']} worked"] if row["walked"] else []) + (
         [f"{len(row['open_families'])} open"] if row["open_families"] else [])
     if counts:
@@ -915,15 +1677,12 @@ def control_cell(row: dict) -> str:
     return text + (f" ({', '.join(kind)})" if kind else "") + f" `{row['id']}`"
 
 
-def suggested_line(row: dict | None) -> str:
+def suggested_line(row: dict | None, *, next_words: int | None = BOARD_NEXT_WORDS, sinks_only: bool = False) -> str:
     if row is None:
-        return "Suggested pick: none; every listed control buys nothing or is not a target."
-    approach = row["approach"] + ("/black-box" if row["approach"] == "parser-differential"
-                                  and row["visibility"] != "code" else "")
-    nxt = row["open_families"][0] if row["open_families"] else APPROACH_NEXT.get(
-        approach, "classify it (class, gives, severity, difficulty), then log the first family")
-    return (f"Suggested pick: `{row['id']}` ({row['class'] or 'class unclassified'}; {you_get(row, chain=False)};"
-            f" {difficulty_text(row)}). Next: {nxt}.")
+        return ("Suggested pick: none; no control is listed, and each sink above needs an input first." if sinks_only
+                else "Suggested pick: none; every listed control buys nothing or is not a target.")
+    return (f"Suggested pick: `{row['id']}` ({row['state']}; {row['class'] or 'class unclassified'};"
+            f" {you_get(row, chain=False)}; {difficulty_text(row)}). Next: {_cut(row['next'], next_words)}.")
 
 
 def board_markdown(board: dict, *, program: str, filters: dict[str, str]) -> str:
@@ -932,25 +1691,82 @@ def board_markdown(board: dict, *, program: str, filters: dict[str, str]) -> str
     rows = board["rows"]
     if not rows:
         if not board["open"] and not board["closed"]:
-            return (f"No control cards for {program} yet. When a control stops a test, file it in the same turn:"
-                    f" bbh agents/controls.py record --program {program} --name \"<what it is>\" --observation"
-                    " <mapstore-path> --run-id <run> ... (map-store references/control-records.md).\n")
+            return (f"No control cards for {program} yet. When a control stops a test, match or file its card in the"
+                    f" same turn: bbh agents/controls.py match --program {program} ..., then record --program"
+                    f" {program} --name \"<what it is>\" --observation <mapstore-path> --run-id <run> ..."
+                    " (map-store references/control-records.md).\n")
         closed = f" and {board['closed']} closed (--include-closed lists them)" if board["closed"] else ""
         if not scope:
             return f"No open control cards for {program}: {board['open']} open{closed}.\n"
         return (f"No control cards match {scope}; the program has {board['open']} open{closed}. Drop a filter,"
                 " or file the controls this run hit (map-store references/control-records.md).\n")
-    lines = [title, "", "| Class | You get (severity) | Bypass | Control | What it stops |", "|---|---|---|---|---|"]
-    lines += [f"| {_cell(row['class'] or 'unclassified')} | {_cell(you_get(row))} | "
-              f"{_cell(bypass_cell(row, note_words=BOARD_NOTE_WORDS))} | "
-              f"{_cell(control_cell(row))} | {_cell(row['stops'] or 'unclassified')} |" for row in rows]
-    unfilled = sum(1 for row in rows if not row["not_target"] and not all(
+    lines = [title, "", "| Gets | State | How hard | Needs | Control |", "|---|---|---|---|---|"]
+    lines += [f"| {_cell(you_get(row))} | {_cell(state_text(row))} | "
+              f"{_cell(how_hard(row, note_words=BOARD_NOTE_WORDS))} | "
+              f"{_cell(needs_text(row, next_words=BOARD_NEXT_WORDS))} | "
+              f"{_cell(control_text(row))} |" for row in rows]
+    unfilled = sum(1 for row in rows if row["kind"] == "control" and not row["not_target"] and not all(
         (row["class"], row["description"], row["stops"], row["gives"], row["difficulty"],
-         row["severity"] or row["no_payoff"])))
-    lines += ["", suggested_line(board["suggested"]),
-              "Severity is an estimate for ranking work, not a rating. Bold controls are custom."
+         row["severity_source"] == "card" or row["no_payoff"])))
+    states = Counter(row["state"] for row in rows)
+    sinks_only = all(row["kind"] == "sink" for row in rows)
+    lines += ["", suggested_line(board["suggested"], sinks_only=sinks_only),
+              f"Gems {states['gem']}, candidates {states['candidate']}, knowledge {states['knowledge']}, sinks"
+              f" missing an input {states['sink']}.",
+              "Severity is an estimate for ranking work, not a rating. Payoff ranks first; a sink not yet proven"
+              " ranks one tier lower; rows that buy nothing as recorded sit last. Bold controls are custom."
+              + (" Fill a candidate's unknown axes with `controls.py record` (--reach, --behind, --decides-by,"
+                 " --delivery) as evidence arrives." if states["candidate"] else "")
               + (f" {unfilled} row(s) have unclassified cells: fill them with `controls.py record`."
                  if unfilled else "")]
+    return "\n".join(lines) + "\n"
+
+
+def show_computed(row: dict) -> str:
+    """The computed part of `show`: the gem gate with each gate's reason, gets, how hard, needs, sightings, prior."""
+    runs = row["sightings"]["runs"]
+    lines = ["", f"Gem gate (computed; bypass-board.md, The gem gate): {state_text(row)}"]
+    lines += [f"- {gate['gate']}: {gate['result']} — {gate['why']}" for gate in row["gates"]]
+    lines += [f"Gets: {you_get(row)}", f"How hard: {how_hard(row)}",
+              f"Needs: {needs_text(row) or 'nothing (closed or not a target)'}",
+              f"Sightings (Attempts naming control_id {row['id']}): {_sightings_text(row['sightings'])}"
+              + (f"; runs: {', '.join(runs)}" if runs else ""),
+              f"Prior on similar controls: {_prior_text(row['prior'], families=None)}"]
+    failed = [item for item in row["prior"]["families"] if not item["worked"]]
+    if failed:
+        lines.append("Families that failed on every similar control: "
+                     + ", ".join(f"{item['family']} 0/{item['walked']}" for item in failed))
+    return "\n".join(lines) + "\n"
+
+
+def match_text(matches: list[dict]) -> str:
+    if not matches:
+        return ("No existing control card matches. File one with `controls.py record` (map-store"
+                " references/control-records.md), then put its ID in each sighting's Attempt as control_id.\n")
+    lines = ["Existing control cards that may be this one, best first. Reuse a match: put its ID in the Attempt as"
+             " control_id with a verdict, and add to it with observe, family or record. File a new card only when"
+             " none is the same control.", ""]
+    lines += [f"- `{item['id']}` score {item['score']} ({'; '.join(item['reasons'])}) | {item['layer'] or 'layer ?'}"
+              f" | decides by {item['decides_by']} | {item['description'] or item['name']} | stops:"
+              f" {item['stops'] or 'unclassified'} | {item['status']}" for item in matches]
+    return "\n".join(lines) + "\n"
+
+
+def weak_points_markdown(result: dict, *, program: str) -> str:
+    if not any(result["groups"].values()):
+        return f"No control cards for {program} yet; weak points come from control cards.\n"
+    lines = [f"## Weak points: {program}", "",
+             "Read: soft (a gem or a bypassed control), open (candidates left to settle), untested (only knowledge"
+             " rows, nothing walked), hardened (nothing soft or open, and a card was walked out: families tried, none"
+             " worked). A card on two hosts counts under each; walked out overlaps the state counts.", ""]
+    for dimension in ("layer", "host", "stack"):
+        lines += [f"### By {dimension}", "", f"| {dimension.capitalize()} | Read | Gem | Candidate | Knowledge |"
+                  " Walked out | Bypassed | Retired |", "|---|---|---|---|---|---|---|---|"]
+        lines += [f"| {_cell(group['name'])} | {group['read']} | {group['gem']} | {group['candidate']} |"
+                  f" {group['knowledge']} | {group['walked_out']} | {group['bypassed']} | {group['retired']} |"
+                  for group in result["groups"][dimension]]
+        lines.append("")
+    lines.append(f"Proven sinks with no control in front: {result['sinks']} (listed on `controls.py board`).")
     return "\n".join(lines) + "\n"
 
 
@@ -1014,6 +1830,23 @@ def parser() -> argparse.ArgumentParser:
     record.add_argument("--difficulty-note",
                         help="Evidence behind the difficulty; required to override the rubric, e.g."
                              " 'about 2,000 candidates offline, 0 fired'")
+    record.add_argument("--decides-by", choices=DECIDES_BY[:-1],
+                        help="What decides which input gets through; adds the mechanisms it is read from"
+                             " (bypass-board.md, Shape and the gem gate)")
+    record.add_argument("--behind", choices=BEHIND, help="What sits behind it: raw, encoded, sanitized, or"
+                                                         " transformed-after (a later decode, markdown, templating)")
+    record.add_argument("--reach", choices=REACH, help="Proof state: hypothetical, sink-proven, or reach-proven (the"
+                                                       " input is proven to reach the sink)")
+    record.add_argument("--reach-evidence", help="Required with --reach sink-proven or reach-proven: the Attempt ID"
+                                                 " or MapStore path that proves it")
+    record.add_argument("--sink", help="MapStore path of the stored gadget this control guards (its sink)")
+    record.add_argument("--delivery", choices=DELIVERIES, help="How a victim receives it: cross-user-stored, link,"
+                                                               " or self-only")
+    record.add_argument("--feedback", choices=FEEDBACKS, help="How fast a test shows its result: instant (or a"
+                                                              " preview), slow, or human-queue")
+    record.add_argument("--gate", action="append", choices=COST_GATES, default=None,
+                        help="What a test costs to run: paid-plan, captcha, human-action, approval, other, or none;"
+                             " repeat; replaces the stored list")
     record.add_argument("--research-card", help="ResearchMap card ID for portable bypass knowledge")
     record.add_argument("--status", choices=STATUSES)
     record.add_argument("--summary", help="One-line card summary; generated when omitted")
@@ -1041,6 +1874,9 @@ def parser() -> argparse.ArgumentParser:
     family.add_argument("--result", default="", help="Required for walked-*: what came back")
     family.add_argument("--next", dest="next_check", default="", help="Required for open: the test to send")
     family.add_argument("--attempt", default="")
+    family.add_argument("--mismatch", default="",
+                        help="For a parser-mismatch family: the two parsers that disagree, e.g. 'validator: WHATWG"
+                             " URL; fetcher: another URL parser'")
 
     show = subs.add_parser("show", help="Print one control card with its linked observations and leads")
     common(show)
@@ -1063,6 +1899,20 @@ def parser() -> argparse.ArgumentParser:
     board.add_argument("--host", default=None, help="Only controls evidenced on this host; *.example.com allowed")
     board.add_argument("--include-closed", action="store_true", help="Also list bypassed and retired controls")
     board.add_argument("--json", action="store_true")
+
+    match = subs.add_parser("match", help="Find the existing card for a control before filing a new one")
+    common(match)
+    match.add_argument("--url", default=None, help="URL where the control acted")
+    match.add_argument("--host", default=None, help="Host where the control acted")
+    match.add_argument("--layer", choices=LAYERS, default=None)
+    match.add_argument("--anchor", action="append", default=None, help="Feature, component, or parameter; repeat")
+    match.add_argument("--text", default=None, help="Words from what it is or what it stops, e.g. 'callback charset'")
+    match.add_argument("--library", default=None, help="Vendor or library name, e.g. DOMPurify")
+    match.add_argument("--json", action="store_true")
+
+    weak = subs.add_parser("weak-points", help="Where the app is soft and where it holds: cards by layer, host, stack")
+    common(weak)
+    weak.add_argument("--json", action="store_true")
     return p
 
 
@@ -1081,7 +1931,11 @@ def main(argv: list[str] | None = None) -> int:
                       "gives_reason": _one_line(args.gives_reason, "--gives-reason"),
                       "victim_action": _one_line(args.victim_action, "--victim-action"),
                       "difficulty": args.difficulty, "approach": args.approach,
-                      "difficulty_note": _one_line(args.difficulty_note, "--difficulty-note")}
+                      "difficulty_note": _one_line(args.difficulty_note, "--difficulty-note"),
+                      "decides_by": args.decides_by, "behind": args.behind, "reach": args.reach,
+                      "reach_evidence": _one_line(args.reach_evidence, "--reach-evidence"),
+                      "sink": _one_line(args.sink, "--sink"), "delivery": args.delivery, "feedback": args.feedback,
+                      "gates": args.gate}
             path = controls.record(name=args.name, observation_paths=args.observation, anchors=args.anchor,
                                    fields=fields, mechanisms=args.mechanism,
                                    summary=_one_line(args.summary, "--summary"), reason=args.reason,
@@ -1099,7 +1953,7 @@ def main(argv: list[str] | None = None) -> int:
             print(row["id"])
         elif args.command == "family":
             row = controls.family(args.id, name=args.name, state=args.state, result=args.result,
-                                  next_check=args.next_check, attempt=args.attempt,
+                                  next_check=args.next_check, attempt=args.attempt, mismatch=args.mismatch,
                                   agent=args.agent, run_id=args.run_id)
             print(row["id"])
         elif args.command == "show":
@@ -1122,6 +1976,8 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"- {entry.get('path')} | {entry.get('status', '')} | {entry.get('title', '')}")
                 if not detail["leads"]:
                     print("(none)")
+                if detail.get("computed"):
+                    print(show_computed(detail["computed"]), end="")
         elif args.command == "board":
             board = controls.board(run_ids=args.run_id, vuln_class=args.vuln_class, host=args.host,
                                    include_closed=args.include_closed)
@@ -1133,6 +1989,19 @@ def main(argv: list[str] | None = None) -> int:
                                               "host": args.host,
                                               "including": "closed" if args.include_closed else ""}),
                       end="")
+        elif args.command == "match":
+            matches = controls.match(url=args.url, host=args.host, layer=args.layer, anchors=args.anchor,
+                                     text=args.text, library=args.library)
+            if args.json:
+                print(json.dumps(matches, indent=2, ensure_ascii=False))
+            else:
+                print(match_text(matches), end="")
+        elif args.command == "weak-points":
+            result = controls.weak_points()
+            if args.json:
+                print(json.dumps({"program": args.program, **result}, indent=2, ensure_ascii=False))
+            else:
+                print(weak_points_markdown(result, program=args.program), end="")
         else:
             if args.limit < 1:
                 raise ValueError("--limit must be positive")

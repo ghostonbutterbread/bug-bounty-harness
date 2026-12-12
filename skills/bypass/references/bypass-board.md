@@ -1,22 +1,27 @@
 # Bypass board
 
-The one answer to "what can we bypass?", "what's blocking us?" and "what
-controls do we have?": a table of every open control card on the program,
-ranked so the controls worth a campaign come first. Build it from the cards;
-do not write the table by hand.
+The one answer to "what can we bypass?", "what are our bypasses?", "what's
+blocking us?" and "what controls do we have?": every open control card on the
+program, plus every proven sink nothing feeds yet, ranked so the gems come
+first. Each row answers three questions: what getting past it **gets**, **how
+hard** it looks, and what it still **needs**. Build it from the cards; do not
+write the table by hand.
 
 ```bash
 bbh agents/controls.py board --program <program> [--run-id <run> ...] [--class <class>] [--host <host>] [--include-closed] [--json]
+bbh agents/controls.py weak-points --program <program> [--json]
 ```
 
-`--run-id` keeps the controls that run filed, updated, logged rows on, wrote
-evidence for, or linked a lead or observation to; repeat it to cover several
-runs, such as every worker in a campaign. `--class xss` takes every XSS alias;
-`--class stored-xss` takes only that one. `--host` matches the card's evidence
-URLs and accepts `*.example.com`. `--include-closed` adds bypassed and retired
-cards, never as the suggested pick. Each row is a control card (`map-store`'s
+Plain `board` is the theoretical view: every open control and unfed sink on
+the program. `--run-id` is the campaign view: the controls that run filed,
+updated, logged rows or sightings on, wrote evidence for, or linked a lead or
+observation to, and the sinks it wrote; repeat it to cover several runs, such
+as every worker in a campaign. `--class xss` takes every XSS alias;
+`--class stored-xss` takes only that one. `--host` matches evidence URLs and
+accepts `*.example.com`. `--include-closed` adds bypassed and retired cards,
+never as the suggested pick. Each row is a control card (`map-store`'s
 `references/control-records.md` owns how to record one); this file owns what
-goes in the board's fields and how to read the result.
+the fields mean, the gem gate, the ranking and how to read the result.
 
 **Boundary.** The board ranks work; it authorizes nothing. Each test still
 goes through the live-testing chain. An authorization-layer control is compared
@@ -32,18 +37,70 @@ still a WAF rule: say so in `--stops`, not as the flag. A CAPTCHA that is
 itself the in-scope security question is `captcha-policy`'s to route, not a
 board row.
 
-## Columns and the fields behind them
+## Columns
 
-| Column | Field (`controls.py record`) | What goes in it |
+| Column | What it shows | Fields behind it (`controls.py record`) |
 |---|---|---|
-| Class | `--class` | The class of what it guards, from `agents/class-skills.json`, e.g. `stored-xss`, `ssrf`; not `waf`. When none fits (an open redirect, CORS), leave it unset and say it in the description |
-| You get | `--gives`, `--severity`, `--victim-action` | The payout in plain words (`ATO`, `XSS on app.example.com, no ATO`, `Nothing`), the estimated severity, the victim action, then at most one chain |
-| Bypass | `--difficulty`, `--approach`, `--difficulty-note` | First-glance difficulty and how to attack it; defaults from the rubric below |
-| Control | `--description` | What the control actually is, in plain words |
-| What it stops | `--stops` | What it refuses, strips or rewrites, e.g. "`"` rejected, value cut at `<`" |
+| Gets | The payout in plain words (`ATO`, `XSS on app.example.com, no ATO`, `Nothing`), the estimated severity, the proof state (`proven`, `sink proven, path not`, `hypothetical`, `reach unknown`), the victim action, then at most one chain | `--gives`, `--severity`, `--reach`, `--victim-action` (or `--delivery`) |
+| State | The gem gate's answer: Gem, Candidate with its unknown axes, Knowledge with the gate that failed, or "Sink, missing input" | the shape axes below |
+| How hard | First-glance difficulty and approach, the shape (`decides by …, behind …`), measured evidence (sightings with their verdict mix, matrix rows, families walked and open), and the prior from similar controls | rubric, `--difficulty-note`, Attempts with `control_id`, `observe`, `family` |
+| Needs | The work a failed gate leaves, a link the best chain still lacks, cost gates and slow feedback, the next test, then the chain gadget's own `- untried:` link | the gate, the chain, `--gate`, `--feedback`, open families, open leads, the gadget |
+| Control | Class, what the control actually is, its id, what it stops | `--class`, `--description`, `--stops` |
 
-An empty field shows as `unclassified`. Fill it when you know it; you need not
-fill everything before filing the card.
+An empty field shows as `unclassified` or `unknown`. Fill it when you know it;
+you need not fill everything before filing the card. The board cuts a
+difficulty note to twelve words and the next test to twenty; `show` keeps both
+whole and adds each gate's reason.
+
+## Shape and the gem gate
+
+Five axes describe a control's shape. Each is optional and reads as `unknown`
+until set, so older cards need no migration.
+
+| Axis | Values | Set with |
+|---|---|---|
+| decides-by | `blocklist`, `strip`, `reject-on-match`, `canonicalize`, `allowlist`, `exact-match`, `encoder`, `library-sanitizer` | read from mechanism, origin and layer (below); `--decides-by` sets them |
+| behind | `raw`, `encoded`, `sanitized`, `transformed-after` (a later markdown, templating, re-decode or normalization step) | `--behind` |
+| reach | `hypothetical` < `sink-proven` < `reach-proven` (a benign canary through this input lands in the sink) | `--reach` with `--reach-evidence` (an Attempt ID or MapStore path), or `--sink <gadget path>` |
+| delivery | `cross-user-stored`, `link`, `self-only` | `--delivery` |
+| cost | feedback `instant` (or a preview), `slow`, `human-queue`; gates `paid-plan`, `captcha`, `human-action`, `approval`, `other`, or `none` | `--feedback`, `--gate` (repeat) |
+
+**decides-by is never stored**, so it cannot disagree with the mechanism list.
+The first rule that matches wins: `encode` or `--layer output-encoder` →
+`encoder`, except a custom encoder beside `blocklist`, `strip` or `canonicalize`,
+which the list decides (the rubric does not trust it either); `exact-match` →
+`exact-match`; `allowlist` → `allowlist` (`library-sanitizer` on `--origin
+library --layer sanitizer`); `blocklist` with `reject` → `reject-on-match`,
+with `strip` → `strip`, alone → `blocklist`; `--origin library --layer
+sanitizer` → `library-sanitizer`; `strip` → `strip`; `canonicalize` →
+`canonicalize`; otherwise `unknown`. `record --decides-by <value>` adds the
+mechanisms it is read from (or sets origin and layer for `library-sanitizer`)
+and refuses when another mechanism on the card decides first.
+
+**The gem gate** is computed, never tagged by hand:
+
+- **gives:** what a bypass gives is known (not `none`).
+- **reach:** `reach-proven`. An active `--sink` gadget proves the sink; when the
+  control's `--gives` completes a host-matched chain into that same gadget, it
+  also proves the path, because the gadget already works through the input the
+  control guards. `sink-proven` alone leaves the path unproven: the next test
+  is a benign canary through the control to the sink.
+- **behind:** `raw` or `transformed-after`.
+- **decides-by:** list-shaped (`blocklist`, `strip`, `reject-on-match`,
+  `canonicalize`), or a parser-mismatch family on the card that is open or
+  walked-positive (`family --mismatch "<parser A>; <parser B>"`).
+- **delivery:** `cross-user-stored` or `link`. A payload the attacker sends
+  (no client-side chain word in `--gives`, or a server-side class) passes
+  without one.
+
+A **gem** passes every gate. A **candidate** failed none but has an axis still
+unknown. A **knowledge** row failed one; `show` and the State column say which
+and why: `behind encoded` (a bypass buys nothing unless something re-decodes),
+`behind sanitized`, `self-only` (no victim unless something else delivers it),
+`reach hypothetical` (the sink is not proven), `decides by allowlist` (nothing
+list-shaped to grind and no parser mismatch recorded), `gives none`. Knowledge
+is not a dead end: it records why the obvious bypass does not pay, so the next
+agent starts from it.
 
 ## Name the control, not its kind
 
@@ -64,8 +121,8 @@ the control hands over directly, on its host, e.g. `xss@app.example.com` or
 `cross-account-read`, `cross-account-write`, `rce`, `internal-read`, ...).
 
 - **Confirmed:** your `--gives` and the gadget's need name the same host, so
-  the row leads with the payout: "ATO (High, est.): clicks a link. Via: 2FA off
-  without re-auth".
+  the row leads with the payout: "ATO (High, est.; proven): clicks a link. Via:
+  2FA off without re-auth".
 - **Maybe:** either side has no host, so the gadget may act on another origin:
   "XSS on widgets.example.net, maybe ATO … Host not recorded: …". Add the host to
   your `--gives` or to the gadget's needs (`map_store.py chain --needs`) to
@@ -75,8 +132,10 @@ the control hands over directly, on its host, e.g. `xss@app.example.com` or
   --needs <word>`, write the gadget that carries it (`map-store`, *Gadget
   Entries*), or lower the estimate.
 
-Each row shows one chain, the best: complete before partial, then confirmed
-before maybe, then the highest payout. It prints the gadget's headline (set it with
+A chain proves what the gadget does, not that your input reaches it: the proof
+state beside the payout says how far the input itself is proven. Each row shows
+one chain, the best: complete before partial, then confirmed before maybe, then
+the highest payout. It prints the gadget's headline (set it with
 `map_store.py chain --headline`, 70 characters at most), or the first eight
 words of its title, then "+N more". `--json` keeps every chain in chain
 words.
@@ -100,6 +159,10 @@ this coarse default:
 - ATO that needs one victim action: high;
 - XSS without a sensitive action: medium.
 
+A row with no estimate of its own takes one from its best confirmed payout,
+shown as "est. from payout": RCE critical; ATO, token theft, 2FA control,
+cross-account write and privilege high; any other payout medium.
+
 `--victim-action` says that action briefly: zero-click, clicks a link, visits a
 page, clicks Allow, anyone who views the page. For XSS, `xss`'s
 `references/xss-value.md` tiers say what script on that host is worth. The
@@ -115,38 +178,100 @@ prints which rule applied. The first row that matches wins, in this order:
 | Kind of control | Default | Approach |
 |---|---|---|
 | 1. Correct encoder: context-correct escaping, parameterized query (`--mechanism encode` or `--layer output-encoder`, origin not custom) | not-by-payload | `go-around`: a later re-decode, a context mismatch, another reader or writer |
-| 2. Vendor edge rule (`--layer edge-waf` or `--origin vendor`) | easy-medium | `grind-payloads`, but first check whether the origin also defends; if it does, getting past the edge buys nothing |
-| 3. Maintained library on a current version (`--origin library`): DOMPurify, bleach, URL parsers | very-hard by payload | `seams`: an old version, a loose config, output the app changes after it runs, allowed input another part turns dangerous (for XSS, `xss`'s `references/technique-packs/sanitizer-library.md`) |
-| 4. Blocklist: stripper, string check, keyword filter (`--mechanism blocklist` or `strip`) | easy-medium | `grind-payloads`: it lists what is bad, so a payload campaign finds what it forgot |
-| 5. Custom allowlist or validator (any other `--origin custom`) | medium | `parser-differential`: the hole is a parser differential or the order of normalization steps. With the code in hand, test thousands of candidates offline (`xss`'s `references/technique-packs/custom-enforcer.md`); without it, build the input -> outcome matrix one property at a time |
+| 2. Exact match: an exact origin, a fixed host list compared whole (`--mechanism exact-match`) | not-by-payload | `go-around` |
+| 3. Vendor edge rule (`--layer edge-waf` or `--origin vendor`) | easy-medium | `grind-payloads`, but first check whether the origin also defends; if it does, getting past the edge buys nothing |
+| 4. Maintained library on a current version (`--origin library`): DOMPurify, bleach, URL parsers | very-hard by payload | `seams`: an old version, a loose config, output the app changes after it runs, allowed input another part turns dangerous (for XSS, `xss`'s `references/technique-packs/sanitizer-library.md`) |
+| 5. Blocklist: stripper, string check, keyword filter (`--mechanism blocklist` or `strip`) | easy-medium | `grind-payloads`: it lists what is bad, so a payload campaign finds what it forgot |
+| 6. Custom allowlist or validator (any other `--origin custom`) | medium | `parser-differential`: the hole is a parser differential or the order of normalization steps. With the code in hand, test thousands of candidates offline (`xss`'s `references/technique-packs/custom-enforcer.md`); without it, build the input -> outcome matrix one property at a time |
 
 Override the default with evidence: `--difficulty`/`--approach` plus
-`--difficulty-note` ("DOMPurify 2.0.8, public mutation-XSS bypasses"). No
-mechanism marks an exact-match check (an exact origin match, a fixed host
-list compared whole), so set it yourself: `--difficulty not-by-payload
---approach go-around --difficulty-note "exact-match origin check"`. What was
-already thrown at a control raises its difficulty: put it in the note ("about
-2,000 candidates offline, 0 fired"), and keep each family on the card. A card
-marked `not-bypassed` with no difficulty of its own shows one step harder than
-the rubric. A value equal to the rubric is not stored, so the card follows the
-rubric if its kind changes. An override is refused without a note, and a note
-answers only the rubric rule it was written against: when the kind changes,
-give a new note or follow the rubric. The board cuts a note to twelve words;
-`show` keeps it whole.
+`--difficulty-note` ("DOMPurify 2.0.8, public mutation-XSS bypasses"). What
+was already thrown at a control raises its difficulty: put it in the note
+("about 2,000 candidates offline, 0 fired"), and keep each family on the card.
+A card marked `not-bypassed` with no difficulty of its own shows one step
+harder than the rubric. A value equal to the rubric is not stored, so the card
+follows the rubric if its kind changes. An override is refused without a note,
+and a note answers only the rubric rule it was written against: when the kind
+changes, give a new note or follow the rubric.
 
 Live grinding follows `waf-live-policy` and the program's rate rules. Offline
 grinding against code in hand has no such limit.
 
+## Technique memory: the prior
+
+How hard a control is also depends on how similar controls fared. The board
+reads every control card in every program of the same storage family (the root
+the program's MapStore resolves; `--root` when given), read-only. Similar means
+the same **kind key**: layer, decides-by, origin, and the vendor or library name
+(its first word, lowercased, without a version: `DOMPurify 3.1.6` →
+`dompurify`). When no walked card shares the named key, it falls back to the
+key without the name, labelled "any name", so another vendor's edge rule of the
+same shape still counts. The key is coarse on purpose: specific enough that a
+blocklist edge rule is not compared with a library sanitizer, broad enough to
+collect evidence across programs.
+
+For each kind it counts the similar cards that were walked (a walked family or
+status `bypassed`), how many fell (a walked-positive family or `bypassed`), and
+per family name how many times it worked out of how many walks. The card itself
+is never its own prior. The board shows "2/3 similar fell (…; 2 programs);
+best: dot segments 2/3"; `show` lists every family, including those that failed
+everywhere. Use the same family name across programs (the enforcer index's
+family names work well) so the counts accumulate.
+
+## Proven sinks with no control in front
+
+An active gadget (or one marked `needs_recheck`, a tier lower) that gives a
+payout but needs an input nothing on the board supplies is its own row: "Sink,
+missing input". Suppliers are the other live gadgets and every open control
+whose bypass pays as recorded; a control that buys nothing does not feed it. Gets shows its payout with "sink proven, input
+missing"; Needs names the missing input and the gadget's `- untried:` line as
+the next test. Preconditions such as `one-click` never count as missing, and a
+`candidate` gadget is not a proven sink. Once a control's `--gives` feeds it,
+the sink row goes and the control row carries the chain.
+
 ## Order and the suggested pick
 
-Rows sort by estimated severity, then easiest bypass, then custom before
-library before vendor, code in hand before black box. Rows that buy nothing go
-last; they stay listed, so a new consumer can bring them back. The suggested
-pick skips closed cards and challenges, and takes, in board order, the first row whose
-`--gives` is known, rated medium or above, and medium or easier to bypass;
-failing that, the first with a known `--gives` a payload can attack; failing
-that, the first row that does not buy nothing. It is a suggestion: choose
-another with a reason.
+Payoff ranks first: an ATO or critical row outranks an easier row with a lower
+payoff. In order:
+
+1. Rows that buy nothing as recorded (`gives none`, `behind encoded` or
+   `sanitized`, `self-only`) go after every other row, and challenges after
+   them; they stay listed, so a new consumer or re-decode can bring them back.
+2. Payoff tier: the severity estimate (critical, high, medium, unestimated,
+   low). Only a proven sink earns its full tier: a row whose reach is
+   `hypothetical` or not recorded ranks one tier lower, so an unproven critical
+   sits with proven highs.
+3. Within a tier: gem, then candidate, then an unfed sink, then knowledge. A
+   knowledge row whose only failed gate is `reach hypothetical` sorts with the
+   candidates of its (already lower) tier, so leaving reach blank only ties
+   with recording it honestly, never outranks it on state.
+4. Then chance of a bypass: the rubric difficulty counts as two trials
+   (easy 0.8, easy-medium 0.65, medium 0.5, hard 0.3, very hard 0.15, not by
+   payload 0.05, unclassified 0.4), plus each similar control walked (fell or
+   not), plus each family that came back negative on this card. It orders
+   rows; it is not a probability to quote.
+5. Then cost: fewer cost gates, then faster feedback.
+6. Then custom before library before vendor, code in hand before black box,
+   open before not-bypassed, most open families.
+
+The suggested pick skips closed cards, challenges, sinks and rows that buy
+nothing. Payoff first: in the best payoff tier that has such a row, it takes
+the first gem, else the first candidate (or row failing only on hypothetical
+reach) with a known `--gives` a payload can attack. Failing both, across tiers in board order: the first row with a known
+`--gives`, rated medium or above and medium or easier to bypass; then the first
+with a known `--gives` a payload can attack; then the first left. It is a
+suggestion: choose another with a reason.
+
+## Weak points
+
+`weak-points` groups the cards by layer, host and stack (origin plus vendor or
+library name) and counts gem, candidate, knowledge, bypassed and retired cards
+in each group, plus how many were walked out (families tried and none worked,
+or marked `not-bypassed`; open cards only). Its read says where the app is soft (a gem,
+a bypassed control or a family that worked), open (candidates left to settle),
+untested (only knowledge rows, nothing walked) or hardened (nothing soft or
+open, and an open card was walked out). It also counts the proven sinks with no control in front. Use it before
+picking a surface; use the board to pick the control.
 
 ## For this run
 
@@ -155,16 +280,17 @@ another with a reason.
    <control-id> --run-id <run>` (`leads`). The lead appears on the card and the
    control on `board --run-id <run>`.
 3. Work it from `controls.py show --id <control-id>`, logging each family on
-   the card (`control-records.md`, *Campaigns on one control*).
-4. At each checkpoint, answer "what can we bypass?" with
-   `board --run-id <run>` (one `--run-id` per worker run) and the program
+   the card (`control-records.md`, *Campaigns on one control*). Go as deep as
+   the evidence supports; the board keeps ranking gems first for follow-up.
+4. At each checkpoint, and after the campaign, answer "what can we bypass?"
+   with `board --run-id <run>` (one `--run-id` per worker run) and the program
    board. Pass `--run-id <run>` on every `controls.py` write so the run's
    board finds the card.
 
 ## When a card gets filed
 
-- A control stops a test: `blocker-first-analysis` files or updates it in the
-  same turn.
+- A control stops a test: `blocker-first-analysis` triages it, matches the
+  existing card or files one, and records the sighting in the same turn.
 - JS review finds a hand-written check: the `js` analysis lens files it when
   seen, before it blocks anything.
 - A Bunny worker names a new control in a checkpoint: that worker files it

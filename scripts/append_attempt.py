@@ -38,6 +38,8 @@ try:
         resolve_attempts_path,
         utc_timestamp,
     )
+    from agents.controls import CONTROL_FILE, VERDICTS
+    from agents.map_store import BEHAVIORS_DIR, slugify
     from agents.storage_resolver import DEFAULT_LANES, infer_family_from_lane, resolve_storage
     from bounty_core.evidence import validate_event
 except ImportError as exc:  # agents.attempts carries the actionable guidance.
@@ -59,8 +61,9 @@ NEXT_STEPS = (
     (re.compile(r"\b(blocked|blocker|denied|rejected|defended|forbidden|filtered|challenge|captcha|waf|403|429)\b", re.I),
      "blocked: load blocker-first-analysis before changing payloads; "
      "status/challenge: http-status-live-policy; WAF: waf-live-policy + waf; "
-     "filter, sanitizer, WAF rule, CSP or owned-pair authz check: file or update its control card this turn "
-     "(agents/controls.py record, map-store references/control-records.md)"),
+     "filter, sanitizer, WAF rule, CSP or owned-pair authz check: match its control card or file one this turn "
+     "(agents/controls.py match, then record) and give each attempt its control_id and verdict "
+     "(map-store references/control-records.md)"),
 )
 
 
@@ -76,7 +79,9 @@ def build_parser() -> argparse.ArgumentParser:
             "objects, all checked before any is written), through agents.attempts.append_attempt. "
             "The object must carry nonempty string timestamp, tool, target, outcome and "
             "stop_reason; add Core fields such as vuln_class, payload, payload_family, "
-            "input_location, variable_changed and comparison_to when known."
+            "input_location, variable_changed and comparison_to when known. A sighting of a control "
+            "adds control_id (its card, which must exist in the lane) and verdict "
+            f"({', '.join(VERDICTS)})."
         ),
         epilog=(
             "Destination: --program/--lane/--run-id resolve the run-owned stream "
@@ -192,6 +197,7 @@ def check_attempt(attempt: dict, args: argparse.Namespace, stream_run_id: str | 
         validate_event(attempt)  # the writer's own envelope check, so a batch fails before any write
     except ValueError as exc:
         raise UsageError(str(exc)) from None
+    check_sighting(attempt)
     if _absent(attempt.get("run_id")):
         attempt.pop("run_id", None)  # the writer fills it from the run stream
     elif stream_run_id is not None and attempt["run_id"] != stream_run_id:
@@ -199,6 +205,40 @@ def check_attempt(attempt: dict, args: argparse.Namespace, stream_run_id: str | 
             f"attempt run_id does not match the destination run {stream_run_id!r}; "
             "omit run_id from the JSON or make them equal"
         )
+
+
+def check_sighting(attempt: dict) -> None:
+    """A sighting names its control card and a 30-second triage verdict; normalize both, or refuse.
+
+    Only an attempt that names a ``control_id`` is a sighting. A ``verdict`` without one is an ordinary
+    open-world field (other workflows use the name) and is left as sent.
+    """
+    if "control_id" not in attempt or _absent(attempt["control_id"]):
+        attempt.pop("control_id", None)
+        return
+    control_id, verdict = attempt["control_id"], attempt.get("verdict")
+    if not isinstance(control_id, str) or not slugify(control_id, fallback=""):
+        raise UsageError("control_id must be a control card ID (bbh agents/controls.py match finds it)")
+    if not isinstance(verdict, str) or verdict.strip().lower() not in VERDICTS:
+        raise UsageError(f"a sighting (control_id) needs its verdict: one of {', '.join(VERDICTS)}")
+    attempt["control_id"] = slugify(control_id, fallback="")
+    attempt["verdict"] = verdict.strip().lower()
+
+
+def check_controls(attempts: list[dict], path: Path) -> None:
+    """Every control_id names a card in the stream's lane, so a typo does not file sightings nowhere.
+
+    An exact --path outside a lane's attempts/_runs/<run>/ layout has no MapStore to check against.
+    """
+    named = sorted({attempt["control_id"] for attempt in attempts if attempt.get("control_id")})
+    if not named or not (path.name == "attempts.jsonl" and path.parent.parent.name == "_runs"
+                         and path.parents[2].name == "attempts"):
+        return
+    behaviors = path.parents[3] / "recon" / "maps" / BEHAVIORS_DIR
+    missing = [control_id for control_id in named if not (behaviors / control_id / CONTROL_FILE).is_file()]
+    if missing:
+        raise UsageError(f"control_id {', '.join(missing)} names no control card in this lane; find it with "
+                         "bbh agents/controls.py match, or file it with controls.py record first")
 
 
 def resolve_destination(args: argparse.Namespace) -> Path:
@@ -242,6 +282,7 @@ def main(argv: list[str] | None = None) -> int:
                     raise
                 raise UsageError(f"attempt {number} of {len(attempts)}: {exc}; nothing was written") from None
         path = resolve_destination(args)
+        check_controls(attempts, path)
         for attempt in attempts:
             stored.append(append_attempt(path, attempt, agent_id=args.agent_id, model_id=args.model_id))
     except (UsageError, ValueError, OSError) as exc:

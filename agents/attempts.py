@@ -16,10 +16,11 @@ if __name__ == "__main__":
         "(locate it with bbh --print-command docs/attempt-recording-contract.md)."
     )
 
+import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 from uuid import uuid4
 
 
@@ -54,6 +55,7 @@ try:
         read_events,
         redact_event_value,
         utc_timestamp,
+        validate_event,
     )
     from bounty_core.provenance import AI_REVIEWED_BY_FIELD, merge_ai_reviewers
 except ImportError as exc:
@@ -184,6 +186,37 @@ def read_attempt_bucket(
     return events[:limit]
 
 
+def iter_lane_attempts(lane_root: str | Path, *, having: str | None = None) -> Iterator[dict[str, Any]]:
+    """Yield every valid Attempt in every run stream under one lane root, with no cap.
+
+    ``having`` keeps only events that carry that top-level field with a value,
+    checked as text first so lines without it are never parsed as JSON. Like
+    :func:`read_attempts`, a damaged or invalid line (including undecodable
+    bytes) is skipped, not fatal.
+    """
+    runs_root = Path(lane_root) / "attempts" / "_runs"
+    if not runs_root.is_dir():
+        return
+    needle = f'"{having}"' if having else ""
+    for run_file in sorted(runs_root.glob("*/attempts.jsonl")):
+        if not run_file.is_file():
+            continue
+        with run_file.open(encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if needle and needle not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                    if not isinstance(event, dict):
+                        continue
+                    event = validate_event(event)
+                except ValueError:  # JSONDecodeError is a ValueError
+                    continue
+                if having and event.get(having) in (None, "", [], {}):
+                    continue
+                yield event
+
+
 def redact_attempt_value(value: Any, *, key: str = "") -> Any:
     """Preserve the historic BBH redaction helper name."""
     return redact_event_value(value, key=key)
@@ -193,6 +226,7 @@ __all__ = [
     "REQUIRED_ATTEMPT_FIELDS",
     "REQUIRED_EVENT_FIELDS",
     "append_attempt",
+    "iter_lane_attempts",
     "new_attempt_run_id",
     "read_attempts",
     "read_attempt_bucket",

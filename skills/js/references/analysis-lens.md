@@ -53,6 +53,15 @@ Identify a plausible benign alternative (constant data, safe text rendering,
 server enforcement, inactive route or CSP) and the next discriminator. A
 client-side check does not establish absence of server enforcement.
 
+A hand-written check in the code (a sanitizer, a URL or redirect check, a
+postMessage origin check) gets a control card when you see it, before it blocks
+any test: write the MapStore observation for its page or JS URL, then
+`controls.py record --origin custom --visibility code --code-ref "<file and
+function>" --run-id <run>` with what it is and what it stops (`map-store`'s
+`references/control-records.md`; fields: `bypass`'s
+`references/bypass-board.md`). With the code in hand, a campaign can test it
+offline. Without a URL to evidence it, name it in the handoff instead.
+
 ## Evidence and handoff
 
 Cite actual evidence: local path/function or offsets, JS URL, hash, packet or

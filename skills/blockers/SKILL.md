@@ -14,7 +14,9 @@ blocker is only for the remainder: human-only verification, unavailable owned
 account/role, resource fixture the agent cannot create, environment outage, or a
 required scope/policy decision. It is not limited to BOLA and is not a general
 failure log, retry queue, or mandatory preflight. A control the agent can keep
-testing (`map-store`, *Control Records*) goes on its card, not here.
+testing goes on its card (`map-store`, *Control Records*), not here. **"What's
+blocking us?"** has two halves: those controls, on the bypass board (`bbh agents/controls.py board`,
+`bypass`), and the external prerequisites here (`brief` for one run, `query --intent active` program-wide). Answer with both.
 
 ## Known blocker check
 
@@ -60,10 +62,8 @@ Only for runs that recorded blockers, produce the compact handoff receipt:
 bbh agents/blockers.py brief --program {program} --run-id <run-id>
 ```
 
-The result contains:
-- what remained open from that run;
-- why it was blocked;
-- the exact action that would unblock it (`next_to_push`).
+The result lists what remained open from that run, why it was blocked, and
+the exact action that would unblock it (`next_to_push`).
 
 Agents should include that output in their completion update, not automatically
 retry it. A future agent can use `check` to avoid spending time rediscovering a

@@ -59,8 +59,8 @@ NEXT_STEPS = (
     (re.compile(r"\b(blocked|blocker|denied|rejected|defended|forbidden|filtered|challenge|captcha|waf|403|429)\b", re.I),
      "blocked: load blocker-first-analysis before changing payloads; "
      "status/challenge: http-status-live-policy; WAF: waf-live-policy + waf; "
-     "filter, sanitizer, WAF rule, CSP or owned-pair authz check: record it on its control card "
-     "(agents/controls.py, map-store references/control-records.md)"),
+     "filter, sanitizer, WAF rule, CSP or owned-pair authz check: file or update its control card this turn "
+     "(agents/controls.py record, map-store references/control-records.md)"),
 )
 
 

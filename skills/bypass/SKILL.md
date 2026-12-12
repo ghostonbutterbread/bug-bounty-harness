@@ -1,9 +1,11 @@
 ---
 name: bypass
-description: "Use when testing bypass techniques: parser, encoding, WAF, redirect, path, CORS, or filter tricks."
+description: 'Use for "what can we bypass?" and bypass techniques: parser, WAF, redirect, path, CORS, filters.'
 ---
 
 # Bypass
+
+**Board first.** Asked "what can we bypass?", "what's blocking us?" or "what controls do we have?", run `bbh agents/controls.py board --program <program>` (add `--run-id <run>` for one run) and answer from it; add any open external prerequisite (paid plan, human CAPTCHA) from `blockers`. [`references/bypass-board.md`](references/bypass-board.md) owns its fields, the difficulty rubric, and the flow for picking a control to bypass this run.
 
 Use the unified bypass workflow when a target URL, endpoint, or parameter looks protected by access control, parser validation, filtering, WAF rules, allowlists, or brittle normalization. Attribute the layer that actually refused and route by it using `references/enforcer-index.md` — route matcher, output encoder, input validator, authorization/query scope, cache key, path resolver, or deserializer — rather than by vulnerability class; the `<type>` below selects a harness family, not the technique set.
 
@@ -67,13 +69,9 @@ live WAF comparison; use `waf`'s controlled path and `waf-live-policy`.
 
 ## Expanding
 
-New bypass types should:
-
-1. Implement a technique list in `agents/bypass_harness.py`.
-2. Add `apply_TYPE()` or the local equivalent.
-3. Add the type to dispatch.
-4. Add focused tests before broad live use.
-5. Document the type here and in the playbook.
+A new bypass type needs a technique list and `apply_TYPE()` (or the local
+equivalent) in `agents/bypass_harness.py`, a dispatch entry, focused tests
+before broad live use, and documentation here and in the playbook.
 
 ## CSP reference
 

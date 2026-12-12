@@ -84,7 +84,7 @@ def test_control_is_a_queryable_mapstore_behavior(controls: ControlStore, store:
     found = store.query_behaviors(kind="control")
     assert [entry["id"] for entry in found] == ["widgets-callback-validator"]
     assert found[0]["kinds"] == ["control", "input-validator"]
-    assert "impact-high" in found[0]["tags"]
+    assert "severity-high" in found[0]["tags"]  # `impact` became `severity`
     card = path.read_text(encoding="utf-8")
     assert "Record Type: application-behavior" in card
     assert "- layer: input-validator" in card
@@ -237,7 +237,7 @@ def test_cli_round_trip(store: MapStore, root: Path, capsys: pytest.CaptureFixtu
     shown = capsys.readouterr().out
     assert "- origin: library (markdown-to-jsx)" in shown and "unanchored match — next:" in shown
     assert controls_cli.main(["queue", *base]) == 0
-    assert "markdown-url-sanitizer | sanitizer | impact medium | code | library | walked 0 open 1" in capsys.readouterr().out
+    assert "markdown-url-sanitizer | sanitizer | severity medium | code | library | walked 0 open 1" in capsys.readouterr().out
     assert controls_cli.main(["record", *base, "--name", "Markdown URL sanitizer", "--layer", "model"]) == 2
     assert "needs --reason" in capsys.readouterr().err
 
@@ -390,3 +390,392 @@ def test_queue_puts_open_before_not_bypassed(controls: ControlStore, store: MapS
     assert detail["status"] == "open"
     assert [(row["old"], row["new"]) for row in detail["revisions"]] == [("not-bypassed", "open")]
     assert controls.queue()[0]["id"] == "walked-out"  # more open families than "fresh" at equal rank
+
+
+# --- bypass board -------------------------------------------------------------------
+
+
+def _card(controls: ControlStore, obs: str, name: str, run_id: str | None = None, **fields) -> None:
+    base = {"layer": "sanitizer", "consumer": "c", "payoff": "p"}
+    mechanisms = fields.pop("mechanisms", None)
+    controls.record(name=name, observation_paths=[obs], anchors=None, fields={**base, **fields},
+                    mechanisms=mechanisms, summary=None, reason=None, agent="t", run_id=run_id)
+
+
+def test_board_fields_validate(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    with pytest.raises(ValueError, match="unknown class"):
+        _card(controls, obs, "A", vuln_class="clickjacking")
+    with pytest.raises(ValueError, match="names a kind of control"):
+        _card(controls, obs, "A", description="Custom URL allowlist")
+    with pytest.raises(ValueError, match="--gives: unknown word"):
+        _card(controls, obs, "A", gives="xss + admin")
+    with pytest.raises(ValueError, match="--gives none needs --gives-reason"):
+        _card(controls, obs, "A", gives="none")
+    with pytest.raises(ValueError, match="invalid severity"):
+        _card(controls, obs, "A", severity="p1")
+    with pytest.raises(ValueError, match="old name for --severity"):
+        _card(controls, obs, "A", severity="high", impact="low")
+    with pytest.raises(ValueError, match="pass --difficulty-note with the evidence"):
+        _card(controls, obs, "A", origin="library", library="DOMPurify 2.0.8", difficulty="medium")
+    assert not (store.maps_root / "_behaviors" / "a").exists()
+    _card(controls, obs, "A", vuln_class="Stored_XSS", description="DOMPurify 2.0.8 on comment bodies",
+          stops="scripts, event handlers", gives="XSS@app.example.com", severity="critical",
+          victim_action="anyone who views the page", origin="library", library="DOMPurify 2.0.8",
+          difficulty="medium", difficulty_note="old version with public mutation-XSS bypasses")
+    record = controls.detail("a")
+    assert (record["vuln_class"], record["gives"], record["severity"]) == ("stored-xss", ["xss@app.example.com"],
+                                                                         "critical")
+    card = (store.maps_root / "_behaviors" / "a" / "index.md").read_text(encoding="utf-8")
+    assert "- control is: DOMPurify 2.0.8 on comment bodies" in card
+    assert "- bypass difficulty: medium by seams (card); old version with public mutation-XSS bypasses" in card
+    _card(controls, obs, "B", gives="none", gives_reason="every reader escapes after it")
+    assert controls.detail("b")["gives"] == ["none"]
+
+
+def test_old_cards_read_impact_as_severity_and_migrate_on_write(controls: ControlStore, store: MapStore,
+                                                                 root: Path):
+    _callback_control(controls, store)
+    path = store.maps_root / "_behaviors" / "widgets-callback-validator" / "control.json"
+    old = json.loads(path.read_text(encoding="utf-8"))
+    old["impact"] = old.pop("severity")  # the card as an older controls.py wrote it
+    path.write_text(json.dumps(old), encoding="utf-8")
+    assert controls.detail("widgets-callback-validator")["severity"] == "high"
+    assert controls.queue()[0]["severity"] == "high"
+    row = controls.board()["rows"][0]
+    assert (row["severity"], row["class"], row["gives"]) == ("high", "", [])
+    assert controls_cli.you_get(row) == "unclassified (High, est.; payoff: arbitrary JS)"
+    # its rubric still applies: a custom validator reads medium by parser differentials
+    assert (row["difficulty"], row["approach"], row["difficulty_source"]) == ("medium", "parser-differential", "rubric")
+    controls.observe("widgets-callback-validator", input_text="x", outcome="accepted", agent="t", run_id=None)
+    rewritten = json.loads(path.read_text(encoding="utf-8"))
+    assert "impact" not in rewritten and rewritten["severity"] == "high"
+    assert "severity-high" in store.query_behaviors(kind="control")[0]["tags"]
+    assert controls_cli.main(["record", "--program", "testprog", "--root", str(root),
+                              "--name", "Widgets callback validator", "--impact", "high"]) == 0  # alias, unchanged
+
+
+def test_board_sorts_by_severity_then_easiest_with_no_payoff_last(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    _card(controls, obs, "Dead end", origin="custom", mechanisms=["strip"], gives="none",
+          gives_reason="every reader escapes after it", severity="critical")
+    _card(controls, obs, "Library high", origin="library", library="bleach 6", gives="xss", severity="high")
+    _card(controls, obs, "Blocklist high", origin="custom", mechanisms=["blocklist"], gives="xss", severity="high")
+    _card(controls, obs, "Unrated", origin="custom", gives="xss")
+    _card(controls, obs, "Low custom", origin="custom", gives="xss", severity="low")
+    _card(controls, obs, "Critical vendor", layer="edge-waf", origin="vendor", gives="xss", severity="critical")
+    _card(controls, obs, "Medium encoder", origin="library", mechanisms=["encode"], gives="xss", severity="medium")
+    board = controls.board()
+    assert [row["id"] for row in board["rows"]] == [
+        "critical-vendor", "blocklist-high", "library-high", "medium-encoder", "unrated", "low-custom", "dead-end"]
+    assert [row["difficulty"] for row in board["rows"]] == [
+        "easy-medium", "easy-medium", "very-hard", "not-by-payload", "medium", "medium", "easy-medium"]
+    assert board["suggested"]["id"] == "critical-vendor"
+    text = controls_cli.board_markdown(board, program="testprog", filters={})
+    assert text.splitlines()[-1].startswith("Severity is an estimate for ranking work, not a rating.")
+    assert "| Easy-medium: grind payloads, but buys nothing |" in text
+    assert "**unclassified (Blocklist high)** (custom) `blocklist-high`" in text
+
+
+def test_board_raises_difficulty_when_every_family_came_back_negative(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    _card(controls, obs, "Walked", origin="custom", gives="xss", severity="high", status="not-bypassed")
+    controls.family("walked", name="newline anchoring", state="walked-negative", result="rejected",
+                    agent="t", run_id=None)
+    row = controls.board()["rows"][0]
+    assert (row["difficulty"], row["raised"], row["walked"]) == ("hard", True, 1)
+    assert "(raised: marked not-bypassed); walked 1, 0 worked" in (
+        controls_cli.bypass_cell(row))
+
+
+def test_board_filters_to_one_run_class_and_host(controls: ControlStore, store: MapStore, root: Path):
+    obs = _observation(store)
+    other = _observation(store, title="webhook", url="https://hooks.example.com/v1/test")
+    _card(controls, obs, "Made in run A", run_id="run-a", vuln_class="stored-xss")
+    _card(controls, obs, "Old card", vuln_class="reflected-xss")
+    _card(controls, other, "Hook allowlist", vuln_class="ssrf")
+    controls.family("old-card", name="f", state="open", next_check="n", agent="t", run_id="run-b")
+    assert leads_cli.main([
+        "create", "--program", "testprog", "--root", str(root), "--class", "ssrf", "--surface", "ssrf",
+        "--title", "Get past the hook allowlist", "--observed-basis", "x", "--candidate-chain", "x",
+        "--exact-unknown", "x", "--next-discriminator", "x", "--evidence-ref", "x", "--run-id", "run-c",
+        "--control", "hook-allowlist"]) == 0
+
+    def ids(**filters) -> list[str]:
+        return sorted(row["id"] for row in controls.board(**filters)["rows"])
+
+    assert ids(run_ids=["run-a"]) == ["made-in-run-a"]
+    assert ids(run_ids=["run-b"]) == ["old-card"]
+    assert ids(run_ids=["run-c"]) == ["hook-allowlist"]
+    assert ids(run_ids=["run-a", "run-c"]) == ["hook-allowlist", "made-in-run-a"]
+    assert ids(vuln_class="xss") == ["made-in-run-a", "old-card"]
+    assert ids(vuln_class="stored-xss") == ["made-in-run-a"]
+    assert ids(host="hooks.example.com") == ["hook-allowlist"]
+    assert ids(host="*.example.com") == ["hook-allowlist", "made-in-run-a", "old-card"]
+    empty = controls.board(run_ids=["run-z"])
+    assert empty["rows"] == [] and (empty["open"], empty["closed"]) == (3, 0)
+    assert controls_cli.board_markdown(empty, program="testprog", filters={"run": "run-z"}).startswith(
+        "No control cards match run run-z; the program has 3 open.")
+
+
+def test_board_chain_hint_follows_stored_gadgets_to_a_payout(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    store.write(url="https://app.example.com/settings/email", surface="xss", title="Email change without re-auth",
+                body="Capability: script in the app origin changes the account email.\n", tags=["gadget"],
+                needs="xss@app.example.com", gives="ato")
+    store.write(url="https://app.example.com/api/export", surface="idor", title="Export by object ID",
+                body="Capability: the export reads any object whose ID is known.\n", tags=["gadget"],
+                needs="victim-session@app.example.com + known-id", gives="cross-account-read")
+    store.write(url="https://other.example.net/x", surface="xss", title="Other host only",
+                body="Capability: unrelated host.\n", tags=["gadget"], needs="xss@other.example.net", gives="ato")
+    _card(controls, obs, "Comment sanitizer", origin="custom", gives="xss@app.example.com", severity="critical",
+          victim_action="anyone who views the page")
+    _card(controls, obs, "Widget sanitizer", origin="custom", gives="xss@widgets.example.net", severity="medium",
+          victim_action="visits a page")
+    _card(controls, obs, "Webhook allowlist", origin="custom", gives="internal-read", severity="high",
+          victim_action="zero-click")
+    rows = {row["id"]: row for row in controls.board()["rows"]}
+    comment = rows["comment-sanitizer"]
+    assert [hint["title"] for hint in comment["chain"]] == ["Email change without re-auth", "Export by object ID"]
+    assert comment["chain"][1]["also_needs"] == ["known-id"]
+    assert controls_cli.you_get(comment) == (
+        "ATO (Critical, est.): anyone who views the page. Via: Email change without re-auth (+1 more)")
+    assert controls_cli.you_get(rows["widget-sanitizer"]) == (
+        "XSS on widgets.example.net, no ATO (Medium, est.): visits a page")
+    assert controls_cli.you_get(rows["webhook-allowlist"]) == "Internal read (High, est.): zero-click"
+
+
+def test_board_empty_store_and_cli(store: MapStore, root: Path, capsys: pytest.CaptureFixture[str]):
+    base = ["--program", "testprog", "--root", str(root)]
+    assert controls_cli.main(["board", *base]) == 0
+    assert capsys.readouterr().out.startswith("No control cards for testprog yet. When a control stops a test")
+    assert controls_cli.main(["board", "--program", "typoprog", "--root", str(root)]) == 2
+    assert "no MapStore behaviors" in capsys.readouterr().err
+    obs = _observation(store)
+    assert controls_cli.main(["record", *base, "--name", "Comment sanitizer", "--observation", obs, "--layer",
+                              "sanitizer", "--origin", "custom", "--visibility", "code", "--consumer", "comment view",
+                              "--payoff", "script for every viewer", "--class", "stored-xss", "--description",
+                              "Hand-written sanitizer for comment bodies", "--stops", "script tags, on* handlers",
+                              "--gives", "xss@app.example.com", "--severity", "high", "--victim-action",
+                              "visits a page", "--run-id", "run-1"]) == 0
+    capsys.readouterr()
+    assert controls_cli.main(["board", *base, "--run-id", "run-1"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("## What can we bypass? testprog (run run-1)\n")
+    assert ("| stored-xss | XSS on app.example.com, no ATO (High, est.): visits a page |"
+            " Medium: parser differentials | **Hand-written sanitizer for comment bodies** (custom, code in hand)"
+            " `comment-sanitizer` | script tags, on* handlers |") in out
+    assert ("Suggested pick: `comment-sanitizer` (stored-xss; XSS on app.example.com, no ATO (High, est.): visits a page;"
+            " Medium: parser differentials). Next: lift the code into an offline harness") in out
+    assert controls_cli.main(["board", *base, "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["suggested"]["id"] == "comment-sanitizer" and payload["open"] == 1
+    assert controls_cli.main(["board", *base, "--class", "bogus"]) == 2
+    assert "unknown class" in capsys.readouterr().err
+
+
+def test_suggested_pick_prefers_a_reachable_bypass_over_a_hard_one(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    _card(controls, obs, "Library critical", origin="library", gives="xss", severity="critical")
+    _card(controls, obs, "Custom high", origin="custom", visibility="code", gives="internal-read", severity="high")
+    _card(controls, obs, "Unknown payoff", origin="custom", mechanisms=["blocklist"], gives="unknown",
+          severity="critical")
+    board = controls.board()
+    assert [row["id"] for row in board["rows"]] == ["unknown-payoff", "library-critical", "custom-high"]
+    assert board["suggested"]["id"] == "custom-high"
+    controls.record(name="Custom high", observation_paths=[], anchors=None, fields={"status": "retired"},
+                    mechanisms=None, summary=None, reason="removed in a redesign", agent="t", run_id=None)
+    assert controls.board()["suggested"]["id"] == "library-critical"
+
+
+# --- review regressions: bypass board -------------------------------------------------
+
+
+def test_naming_rule_refuses_kinds_synonyms_and_placeholders(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    for vague in ("whitelist", "allow-list", "custom-allowlist", "XSS filter", "HTML sanitizer", "length limit",
+                  "input sanitization", "n/a", "tbd", "?"):
+        with pytest.raises(ValueError, match="names a kind of control"):
+            _card(controls, obs, "Vague", description=vague)
+    with pytest.raises(ValueError, match="names the control"):
+        _card(controls, obs, "Vague", vuln_class="filter-bypass")
+    _card(controls, obs, "Named", description="Cloudflare custom WAF rule on /api/*")
+
+
+def test_a_kind_change_cannot_leave_a_stale_rubric_override(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    _card(controls, obs, "Followed", origin="custom", difficulty="medium", approach="parser-differential")
+    assert "difficulty" not in controls.detail("followed")  # equal to the rubric, so it follows the rubric
+    controls.record(name="Followed", observation_paths=[], anchors=None, fields={"origin": "library"},
+                    mechanisms=None, summary=None, reason="it is a library", agent="t", run_id=None)
+    row = controls.board()["rows"][0]
+    assert (row["difficulty"], row["approach"], row["difficulty_source"]) == ("very-hard", "seams", "rubric")
+    _card(controls, obs, "Unmatched", difficulty="easy", approach="grind-payloads")  # no rubric match: kept
+    with pytest.raises(ValueError, match="pass --difficulty-note"):
+        controls.record(name="Unmatched", observation_paths=[], anchors=None, fields={"origin": "library"},
+                        mechanisms=None, summary=None, reason="it is a library", agent="t", run_id=None)
+    controls.record(name="Unmatched", observation_paths=[], anchors=None,
+                    fields={"origin": "library", "difficulty_note": "an old release with known bypasses"},
+                    mechanisms=None, summary=None, reason="it is a library", agent="t", run_id=None)
+    assert controls.detail("unmatched")["difficulty"] == "easy"
+
+
+def test_chain_hint_skips_dead_gadgets_and_uses_the_best_needs_group(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    store.write(url="https://app.example.com/a", surface="xss", title="Disproved gadget", status="failed",
+                body="Capability: no longer works.\n", tags=["gadget"], needs="xss@app.example.com",
+                gives="cross-account-read")
+    store.write(url="https://app.example.com/b", surface="xss", title="Two ways in", body="Capability: x.\n",
+                tags=["gadget"], needs="xss@app.example.com + known-id | xss@app.example.com", gives="ato")
+    _card(controls, obs, "Sanitizer", origin="custom", gives="xss@app.example.com", severity="critical")
+    row = controls.board()["rows"][0]
+    assert [(hint["title"], hint["also_needs"]) for hint in row["chain"]] == [("Two ways in", [])]
+    assert controls_cli.you_get(row) == "ATO (Critical, est.): victim action unclassified. Via: Two ways in"
+
+
+def test_run_filter_counts_the_run_that_wrote_the_evidence(controls: ControlStore, store: MapStore):
+    path = store.write(url=URL, surface="xss", body="blocked\n", title="worker saw it", run_id="run-w1")
+    controls.record(name="Worker filed", observation_paths=[path.relative_to(store.maps_root).as_posix()],
+                    anchors=None, fields={"layer": "sanitizer", "consumer": "c", "payoff": "p"}, mechanisms=None,
+                    summary=None, reason=None, agent="t", run_id=None)
+    assert [row["id"] for row in controls.board(run_ids=["run-w1"])["rows"]] == ["worker-filed"]
+    assert [row["id"] for row in controls.board(host="https://widgets.example.com/v1/")["rows"]] == ["worker-filed"]
+
+
+def test_mapped_program_without_behaviors_gets_the_empty_board(root: Path, capsys: pytest.CaptureFixture[str]):
+    store = MapStore("testprog", root=str(root), create=True)
+    store.write(url=URL, surface="xss", body="seen\n", title="first observation")
+    assert not store.behavior_index_path.exists()
+    assert controls_cli.main(["board", "--program", "testprog", "--root", str(root)]) == 0
+    assert capsys.readouterr().out.startswith("No control cards for testprog yet.")
+
+
+def test_closed_cards_are_listed_on_request_but_never_suggested(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    _card(controls, obs, "Retired one", origin="custom", gives="xss", severity="critical", status="retired")
+    assert controls_cli.board_markdown(controls.board(), program="testprog", filters={}) == (
+        "No open control cards for testprog: 0 open and 1 closed (--include-closed lists them).\n")
+    _card(controls, obs, "Black box check", origin="custom", visibility="black-box", gives="xss", severity="low")
+    board = controls.board(include_closed=True)
+    assert [row["id"] for row in board["rows"]] == ["retired-one", "black-box-check"]
+    assert board["suggested"]["id"] == "black-box-check"
+    assert "(custom, retired) `retired-one`" in controls_cli.control_cell(board["rows"][0])
+    assert "Next: build its input -> outcome matrix one property at a time" in controls_cli.suggested_line(
+        board["suggested"])
+    text = controls_cli.board_markdown(board, program="testprog", filters={"including": "closed"})
+    assert text.startswith("## What can we bypass? testprog (including closed)")
+
+
+# --- polish regressions: real-data board output ------------------------------------------
+
+
+def test_a_hostless_need_is_a_possible_chain_not_a_confirmed_one(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    store.write(url="https://app.example.com/a", surface="xss", title="Session action on the main site",
+                body="Capability: x.\n", tags=["gadget"], needs="victim-session", gives="ato")
+    _card(controls, obs, "Widget sanitizer", origin="custom", gives="xss@widgets.example.net", severity="medium",
+          victim_action="visits a page")
+    row = controls.board()["rows"][0]
+    assert row["chain"][0]["host_matched"] is False
+    assert controls_cli.you_get(row) == ("XSS on widgets.example.net, maybe ATO (Medium, est.): visits a page."
+                                         " Host not recorded: Session action on the main site")
+    store.write(url="https://widgets.example.net/b", surface="xss", title="Widget token read",
+                body="Capability: y.\n", tags=["gadget"], needs="xss@widgets.example.net", gives="token-theft")
+    row = controls.board()["rows"][0]
+    assert [hint["host_matched"] for hint in row["chain"]] == [True, False]  # the host-matched chain ranks first
+    assert controls_cli.you_get(row).startswith("Token theft (Medium, est.): visits a page. Via: Widget token read")
+
+
+def test_the_chain_shows_once_and_short(controls: ControlStore, store: MapStore, root: Path):
+    obs = _observation(store)
+    long_title = "Disabling the second factor needs no re-authentication on the settings page at all"
+    path = store.write(url="https://app.example.com/settings", surface="xss", title=long_title,
+                       body="Capability: x.\n", tags=["gadget"], needs="xss@app.example.com", gives="ato")
+    _card(controls, obs, "Comment sanitizer", origin="custom", gives="xss@app.example.com", severity="high",
+          victim_action="views the page")
+    text = controls_cli.you_get(controls.board()["rows"][0])
+    assert text == "ATO (High, est.): views the page. Via: Disabling the second factor needs no re-authentication on…"
+    from agents import map_store as map_store_cli
+    assert map_store_cli.main(["chain", "--program", "testprog", "--root", str(root), "--path",
+                               path.relative_to(store.maps_root).as_posix(), "--headline",
+                               "2FA off without re-auth", "--reason", "short board name"]) == 0
+    assert controls_cli.you_get(controls.board()["rows"][0]).endswith("Via: 2FA off without re-auth")
+
+
+def test_a_challenge_is_never_a_target_or_a_pick(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    _card(controls, obs, "Edge check", layer="edge-waf", origin="vendor", library="Example CDN",
+          description="Example CDN managed challenge on app pages", gives="none", gives_reason="ours to clear",
+          mechanisms=["challenge"])
+    _card(controls, obs, "Strip filter", origin="custom", mechanisms=["strip"], gives="xss", severity="low")
+    # an older card that only describes a CAPTCHA is treated the same way
+    _card(controls, obs, "Old card", origin="vendor", gives="xss", severity="critical")
+    path = store.maps_root / "_behaviors" / "old-card" / "control.json"
+    old = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**old, "description": "hCaptcha on the signup form"}), encoding="utf-8")
+    board = controls.board()
+    assert [row["id"] for row in board["rows"]] == ["strip-filter", "old-card", "edge-check"]
+    assert [controls_cli.bypass_cell(row) for row in board["rows"][1:]] == ["Not a target (captcha-policy)"] * 2
+    assert board["suggested"]["id"] == "strip-filter"
+    assert "not a target (captcha-policy)" in controls_cli.ControlStore(store).render(
+        controls.detail("edge-check"))
+    assert [row["id"] for row in controls.queue()] == ["strip-filter"]  # queue leaves challenges out too
+    assert controls_cli.suggested_line(None).endswith("buys nothing or is not a target.")
+
+
+def test_challenge_text_reads_the_description_only_and_never_refuses(controls: ControlStore, store: MapStore,
+                                                                     root: Path, capsys: pytest.CaptureFixture[str]):
+    obs = _observation(store)
+    for name, fields in (
+        ("Robot check on avatar URL", {"description": "hand-written avatar URL validator"}),
+        ("Contact sanitizer", {"description": "hand-written sanitizer on the CAPTCHA-protected contact form"}),
+        ("Payload rule", {"layer": "edge-waf", "origin": "vendor", "description": "Example CDN rule on script tags",
+                          "stops": "<script in q; its action is a managed challenge"}),
+    ):
+        _card(controls, obs, name, **fields)
+    assert not any(row["not_target"] for row in controls.board()["rows"])
+    assert controls_cli.main(["record", "--program", "testprog", "--root", str(root), "--name", "Signup gate",
+                              "--observation", obs, "--layer", "edge-waf", "--consumer", "signup", "--payoff", "none",
+                              "--description", "hCaptcha on the signup form"]) == 0
+    assert "reads like a CAPTCHA or bot challenge" in capsys.readouterr().err
+    assert next(row for row in controls.board()["rows"] if row["id"] == "signup-gate")["not_target"]
+
+
+def test_the_board_cuts_long_notes_but_show_keeps_them(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    note = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen"
+    _card(controls, obs, "Noted", origin="custom", difficulty="hard", difficulty_note=note)
+    row = controls.board()["rows"][0]
+    assert controls_cli.bypass_cell(row, note_words=12).endswith("; one two three four five six seven eight nine ten"
+                                                                 " eleven twelve…")
+    assert note in controls_cli.bypass_cell(row)
+
+
+def test_naming_rule_accepts_features_and_other_scripts(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    for index, fine in enumerate(("coupon validator on checkout", "role check on the admin API", "MFA check",
+                                  "Prüfung der Rückruf-URL")):
+        _card(controls, obs, f"Fine {index}", description=fine)
+    for vague in ("e.g. filter", "regex v2", "Stored XSS filter", "IDOR check", "path traversal filter",
+                  "filter_v2", "3.x"):
+        with pytest.raises(ValueError, match="names a kind of control"):
+            _card(controls, obs, "Vague", description=vague)
+
+
+def test_a_note_answers_only_the_rule_it_overrode(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    _card(controls, obs, "Noted", origin="custom", difficulty="hard", approach="seams",
+          difficulty_note="three normalizers in a row")
+    with pytest.raises(ValueError, match="pass --difficulty-note"):
+        controls.record(name="Noted", observation_paths=[], anchors=None, fields={"origin": "library"},
+                        mechanisms=None, summary=None, reason="it is a library", agent="t", run_id=None)
+    controls.record(name="Noted", observation_paths=[], anchors=None,
+                    fields={"origin": "library", "difficulty_note": "pinned to an old release"},
+                    mechanisms=None, summary=None, reason="it is a library", agent="t", run_id=None)
+    assert controls.detail("noted")["overrides_rule"] == "maintained library"
+
+
+def test_host_filter_ignores_port_and_query(controls: ControlStore, store: MapStore):
+    _card(controls, _observation(store), "Hosted")
+    for host in ("widgets.example.com:443", "widgets.example.com?x=1", "https://widgets.example.com/v1/"):
+        assert [row["id"] for row in controls.board(host=host)["rows"]] == ["hosted"]

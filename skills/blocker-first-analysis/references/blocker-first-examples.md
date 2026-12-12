@@ -18,6 +18,8 @@ A missing fixture is a testing precondition, not evidence of a product defense.
 ```text
 BLOCKER — normalization/encoding: the controlled value reached the tested HTML attribute but was escaped for that attribute context.
 WHY — This rules out the tested breakout on this response, not other render contexts or consumers.
+MATTERS — yes: script in the page for anyone who opens the link.
+CARD — profile-name-attribute-encoder (filed this turn: framework attribute escaping, stops quote breakout, gives xss@app.example.com).
 NEXT — Compare only evidenced alternate consumers or contexts before deciding whether the route is closed.
 ```
 

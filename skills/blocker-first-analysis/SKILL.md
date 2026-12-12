@@ -14,10 +14,9 @@ metadata:
 
 ## When to use
 
-Use during authorized live security testing when a mutation, payload family, or
-workflow does not produce the intended effect, and when writing a test update,
-handoff, pause decision, or no-finding summary. Apply scope, account, rate, and
-live-testing policies first.
+Use during authorized live security testing when a mutation, payload family, or workflow does not
+produce the intended effect, and when writing a test update, handoff, pause decision, or no-finding
+summary. Apply scope, account, rate, and live-testing policies first.
 
 ## Operator-facing default
 
@@ -27,16 +26,18 @@ Lead with the issue—not a list of payloads:
 BLOCKER — <narrowest evidenced condition stopping the conclusion>.
 WHY — <one short causal sentence, including what this does not prove>.
 MATTERS — <filter/WAF/sanitizer/CSP blockers only: what getting past it would get us>.
+CARD — <a control only: the control card ID you filed or updated this turn>.
 NEXT — <smallest authorized check, fixture, or decision that resolves it>.
 ```
 
 `MATTERS` is `yes: <what it gets>`, `unknown: <why>, bypassing to find out`, or
 `no: <evidence you already have>`, never `no` because you cannot see past the
 control (`waf-live-policy`). `unknown` is fine; leaving the line out is not.
-Keep the default update to these short lines. Add test inventory, variant
-coverage, controls, and residual paths only when they materially change the
-operator's next decision. Never make the operator infer the blocker from a long
-payload inventory.
+`CARD` is required when a control stopped the test (`map-store`'s record requirement): file or update its card in
+the same turn, since a card left for later is rarely filed, with what the control actually is, what it stops, the
+MATTERS answer as `--gives`, and `--run-id` (`bypass`'s `references/bypass-board.md`).
+Keep the default update to these short lines; add test inventory, variants, or residual paths only when they
+change the operator's next decision, never in place of naming the blocker.
 
 ## Analysis discipline
 
@@ -94,7 +95,7 @@ signal, not a guarantee of a non-duplicate report.
 
 `blockers` owns the optional external-prerequisite store, exact check/record/brief
 commands, and remediation-first admission. This skill owns causal analysis and
-the three-line decision/handoff, not a second blocker record or coverage gate.
+the short decision/handoff, not a second blocker record or coverage gate.
 
 A blocker is a first-class **optional** prerequisite record, not an Error,
 Attempt, target fact, or hypothesis. It is general-purpose, not BOLA-specific.
@@ -138,7 +139,7 @@ spending effort on a known external limitation.
 
 Keep the factual mechanism and reusable tested behavior in MapStore, exact
 mutations in Attempts, private untested branches in the Hypothesis Ledger, and
-the three-line decision/handoff in Bounty Notes. Do not copy raw credentials,
+the short decision/handoff in Bounty Notes. Do not copy raw credentials,
 tokens, or sensitive target data into any record.
 
 ## Examples and implementation reference
@@ -150,8 +151,7 @@ and Core-first adapter-integration requirements.
 
 ## Pitfalls
 
-- Reporting every attempted payload before stating the condition that prevents a
-  conclusion.
+- Reporting every attempted payload before stating the condition that prevents a conclusion.
 - Calling a class closed because a single payload, format, or endpoint was
   neutralized.
 - Treating a missing account or workflow state as a product defense.

@@ -1063,3 +1063,17 @@ Each skill's text moved, and its test still pins the old wording.
 **Impact:** permanently red tests hide real regressions in these routes. Fix each by checking
 whether the route itself was lost (restore it) or only reworded (update the test). Do not
 bundle into an unrelated skill change.
+
+## Four more SKILL.md files are over their size budget on beta `ae2941e8`
+
+**Location:** `tests/skill_size_budget.json`; `skills/artifact-decomposition-preflight/`,
+`skills/bug-goals/`, `skills/js-hunt/`, `skills/js-pull/` (`xss` is logged above).
+
+**Evidence:** on clean beta `ae2941e8`, `tests/test_skill_hygiene.py::test_skill_size_does_not_regress`
+fails with `artifact-decomposition-preflight: 214 lines, budget 194`, `bug-goals: 364, budget 362`,
+`js-hunt: 222, budget 200`, `js-pull: 207, budget 195` (and `xss: 337, budget 311`). Seen while
+building `feat/bypass-board`, which does not touch those five files.
+
+**Impact:** the ratchet is permanently red, so a new regression reads as noise. Move depth into
+`references/` (preferred, per the xss entry above) or re-ratchet deliberately. Do not bundle
+into an unrelated change.

@@ -5,7 +5,9 @@ rule, a validator or allowlist, a sanitizer or encoder, a length cap, a CSP, a
 browser or framework rule, a model guard, or a third-party endpoint's escaper.
 It is a MapStore Application Behavior of kind `control`, so `behavior query
 --kind control` and `behavior show` see it too. The [MapStore owner](../SKILL.md)
-holds the record requirement; this file holds the method.
+holds the record requirement; this file holds the method. The cards together
+are the bypass board (`controls.py board`), whose fields and ranking `bypass`'s
+`references/bypass-board.md` owns.
 
 ## Classify it when it first stops you
 
@@ -23,12 +25,23 @@ layer, a consumer and a payoff; `unknown` is a valid consumer or payoff.
   `record` refuses; pass `--adopt` to turn that behavior into this card. Its
   evidence and anchors carry over and its old body is kept under *Background*.
 - **mechanism** — `allowlist`, `blocklist`, `strip`, `encode`, `canonicalize`,
-  `truncate`, `length-cap`, `reject`, `rewrite` (repeat for several).
+  `truncate`, `length-cap`, `reject`, `rewrite`, or `challenge` for a CAPTCHA
+  or bot challenge, which is never a board target (repeat for several).
 - **origin and visibility** — `custom`, `library` or `vendor` (name it with
   `--library`), and whether the code is in hand (`code` plus `--code-ref`) or
   only observable (`black-box`).
-- **consumer, payoff, impact** — what sits behind the control and what getting
-  past it would buy, so the queue can rank it.
+- **consumer and payoff** — what sits behind the control and, in prose, what
+  getting past it would buy.
+- **board fields** — `--class`, `--description` (what the control actually
+  is), `--stops`, `--gives` (the payoff in chain words, or `none` with
+  `--gives-reason`, or `unknown`), `--severity` with `--victim-action`, and
+  `--difficulty` with `--approach` and `--difficulty-note` when overriding
+  the rubric. Fill what you know when you file the card; empty ones show as
+  `unclassified`. Pass `--run-id` on every write so the run's board finds the
+  card. How to fill each: `bypass`'s `references/bypass-board.md`.
+- **older cards** — a card with the old `impact` field reads it as
+  `severity` and stores it that way on its next write; `--impact` still
+  works as an alias for `--severity`.
 
 ## Add to it; do not rewrite it
 
@@ -79,9 +92,11 @@ lead's next discriminator names the family instead of restating it.
 
 ## Campaigns on one control
 
-`queue` lists open controls ranked by impact, then whether the code is in hand,
-then how custom the control is (hand-rolled before library before vendor), then
-the number of open families. A campaign on one control starts from `show`. When
+`board` answers "what can we bypass?" across the program or one run
+(`--run-id`). `queue` lists open controls with each one's next family check,
+ranked by estimated severity, then whether the code is in hand, then how custom
+the control is (hand-rolled before library before vendor), then the number of
+open families. A campaign on one control starts from `show`. When
 the code is in hand, lift it into a local harness and test candidates against
 it offline before sending them live; only survivors need target traffic. When
 it is a black box, build the matrix one property at a time (character class,
@@ -89,9 +104,11 @@ encoding depth, decode order, position) under the live and WAF policies' rate
 rules.
 
 ```bash
-bbh agents/controls.py record --program <program> --name "<stable control name>" --observation <mapstore-path> --layer sanitizer --mechanism strip --origin custom --visibility code --code-ref "<file and function>" --consumer "<what sits behind it>" --payoff "<what getting past it buys>" --impact high --anchor <param>
-bbh agents/controls.py observe --program <program> --id <control-id> --input "<input class>" --outcome stripped --output "<what came back>" --attempt <attempt-id>
-bbh agents/controls.py family --program <program> --id <control-id> --name "<family>" --state open --next "<test to send>"
+bbh agents/controls.py record --program <program> --name "<stable control name>" --observation <mapstore-path> --layer sanitizer --mechanism strip --origin custom --visibility code --code-ref "<file and function>" --consumer "<what sits behind it>" --payoff "<what getting past it buys>" --anchor <param> --run-id <run>
+bbh agents/controls.py record --program <program> --name "<stable control name>" --class stored-xss --description "<what it actually is, and where>" --stops "<what it stops>" --gives "xss@<host>" --severity high --victim-action "visits a page" --run-id <run>
+bbh agents/controls.py observe --program <program> --id <control-id> --input "<input class>" --outcome stripped --output "<what came back>" --attempt <attempt-id> --run-id <run>
+bbh agents/controls.py family --program <program> --id <control-id> --name "<family>" --state open --next "<test to send>" --run-id <run>
 bbh agents/controls.py show --program <program> --id <control-id>
 bbh agents/controls.py queue --program <program>
+bbh agents/controls.py board --program <program> [--run-id <run> ...] [--class <class>] [--host <host>]
 ```

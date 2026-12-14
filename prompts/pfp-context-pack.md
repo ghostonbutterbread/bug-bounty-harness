@@ -1,5 +1,7 @@
 # Profile Picture Context Pack
 
+> Folded into `skills/pfp/references/coordinator.md` and `skills/pfp/references/child-lanes.md`; those are the maintained copy.
+
 Use this file as the compact context layer for profile-picture testing. It turns the PFP skill into a sequential scheduler that gives focused child lanes a bounded chance to test only after the scout phase finds a reachable precondition.
 
 Source inspiration:

@@ -1,5 +1,7 @@
 # Profile Picture Testing Playbook
 
+> Folded into `skills/pfp/SKILL.md` and `skills/pfp/references/` (coordinator, child lanes); those are the maintained copy.
+
 Use this when testing avatar, profile-picture, profile-image, account-photo, image URL import, crop, resize, and profile render workflows.
 
 ## Posture

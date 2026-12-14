@@ -1,5 +1,7 @@
 # Profile Picture Research Terms
 
+> Folded into `skills/pfp/references/research-terms.md`; that is the maintained copy.
+
 Use this file only when the profile-picture flow shows behavior that needs expansion. These are technique families and search terms, not a fixed payload list.
 
 ## URL Import / SSRF

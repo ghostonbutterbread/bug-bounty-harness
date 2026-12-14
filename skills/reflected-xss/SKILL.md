@@ -1,61 +1,67 @@
 ---
 name: reflected-xss
-description: "Use when input appears in the immediate response or rendered page: reflected XSS context and proof."
+description: "Use when input shows up in the immediate response or rendered page: reflected XSS context and proof."
 ---
 
 # Reflected XSS
 
-Use this lane when a marker reflects immediately in the response or rendered
-page.
+Use this lane when a marker comes back right away, in the response or rendered
+page. Pin down the exact output context, break out of it with a payload built
+for that context, and mutate until execution is proven or you hit a real
+boundary.
 
-The goal is to identify the exact output context, break that context with a
-context-breaking payload, then mutate as needed until execution is proven or a
-real boundary appears.
+**Load with:** `xss`. Load it now, before your first payload; it's the shared
+core (control questions, value tiers, dry run, blocker routing, pressure states,
+status rules, scripts). Also load `live-testing-policy`, and `waf-live-policy`
+if filters, bot defenses, a WAF, sanitizers or parser quirks shape the test.
 
-## Load First
+## Reflected XSS here
 
-- `xss`
-- `live-testing-policy`
-- `waf-live-policy` if filters, bot defenses, WAF, sanitizers, or parser quirks
-  shape the test
-- `skills/xss/references/payload-selection.md`
-- `skills/xss/references/technique-packs/sanitizer-library.md` when a sanitizer
-  or HTML/markdown renderer library is named in JS, a bundle, a manifest, or a
-  response -- pin its version before testing it (resolve with `bbh --print-command`)
+**Where to look.** More than query parameters, when the evidence supports it:
+query values and parameter names, path segments and slugs, form body fields,
+JSON keys and values, headers (`Referer`, `User-Agent`, `X-Forwarded-*`, custom
+app headers), cookies reflected into templates or bootstrap data, and redirect
+targets and other URL-bearing parameters.
 
-## Inputs To Test
+**Control questions** (`xss` *Control first*, applied here):
 
-Check more than query parameters when evidence supports it:
+- What touches the reflection before the browser sees it: a server encoder,
+  template auto-escaping, a WAF or edge rule, client code? What does it read:
+  `<`, quotes, the scheme, tag or handler names?
+- Does the same value reflect elsewhere, in another context or encoding: another
+  route, an error page, a JSON or API response, a second spot on the page?
+- Can another input reach the same spot without the filter: a body field instead
+  of the query, a path segment, a header, another content type?
 
-- query values and parameter names
-- path segments and slugs
-- form body fields
-- JSON keys and values
-- headers: `Referer`, `User-Agent`, `X-Forwarded-*`, custom app headers
-- cookies reflected into templates/bootstrap data
-- redirect targets and URL-bearing params
+## You see → read
 
-## Context Checklist
+| You see | Read |
+| --- | --- |
+| Many parameters or URLs to screen for reflections | [`tool-assisted-discovery.md`](../xss/references/tool-assisted-discovery.md) (Dalfox, BBH harnesses); the canary mapper in [`scripts/README.md`](../xss/scripts/README.md) |
+| The marker reflects, you know the context, and you want shapes for it | [`payload-selection.md`](../xss/references/payload-selection.md) and the table in *Context decides the payload* below |
+| A context-matched payload comes back encoded, stripped, or rewritten | [`payload-engineering.md`](../xss/references/payload-engineering.md) |
+| An encoded, entity, Unicode, or charset form behaves differently at another layer | [`payload-engineering/parser-stage-character-variants.md`](../xss/references/payload-engineering/parser-stage-character-variants.md) |
+| The payload draws a 403 or challenge that a plain marker doesn't | `waf-live-policy` to classify it; with a reproducible differential, `waf` plus [`waf-evasion.md`](../xss/references/waf-evasion.md); on Cloudflare, `cloudflare-xss` |
+| A sanitizer or HTML/markdown renderer library (DOMPurify and the like) is named in JS, a bundle, a manifest or the response | [`technique-packs/sanitizer-library.md`](../xss/references/technique-packs/sanitizer-library.md); pin its version before testing it |
+| The payload lands in an executable context, but an enforced CSP stops it | `csp-bypass` |
+| The sanitizer or CSP keeps `<style>` or a `style` attribute while blocking script | `css-injection` |
+| The bytes reflect, but the response is JSON, plain text, an image, or a download | [`content-type-coercion.md`](../xss/references/content-type-coercion.md) |
+| Before bypass or takeover effort: does the link work for a victim without your cookie, storage, or header? | the dry run in [`xss-value.md`](../xss/references/xss-value.md) |
 
-Record where the marker lands:
+## Next
 
-- HTML text/body
-- quoted attribute
-- unquoted attribute
-- URL-bearing attribute
-- inline JavaScript string
-- JSON/bootstrap blob
-- template literal
-- CSS/style
-- escaped server response that client-side JS later decodes
+**Lane changed?** The value comes back on a later page or to another user →
+`stored-xss`; it only reaches the page through client-side JS, or rides in the
+hash, storage, or `postMessage` → `dom-xss`; it lands in a view you can't see,
+like a support queue or log viewer → `blind-xss`. The shared core stays in
+`xss`. Once a finding is captured → `impact-escalation`.
 
-Do not choose payloads before context classification.
+## Context decides the payload
 
-## Why context selects the payload
-
-The browser is already parsing; the only question is **what you must escape to
-reach a position where script can run.** Context answers that, so the payload
-follows from it rather than from a list.
+Record where the marker lands, and don't choose payloads before you've
+classified the context. The browser is already parsing; the only question is
+**what you must escape to reach a position where script can run**, so the
+payload follows from the context, not from a list.
 
 | Context | What must be escaped first | Minimal shape |
 |---|---|---|
@@ -69,92 +75,85 @@ follows from it rather than from a list.
 | CSS/style | the property, then a URL-accepting sink | `;background-image:url(//collector/?X)` |
 | escaped response the client later decodes | nothing in the HTTP response; the client's decode restores it | encode so the server escaper passes it and the client decode undoes it |
 
-Two derivation rules do most of the work:
+Two rules do most of the work:
 
 - **Handler choice is about interaction.** `onerror` on a broken `src` and
   `autofocus onfocus` both fire without a victim action; `onclick` and
   `onmouseover` need one, which may be fine for a stored admin view and useless
   for a one-shot link. Pick by what the delivery path can assume.
-- **An element you do not need is cheaper than one you do.** `svg`/`img` with an
+- **An element you don't need is cheaper than one you do.** `svg`/`img` with an
   event attribute survives many sanitizers that strip `script`, because the
   sanitizer models tags while the browser models the parse.
 
-If a shape is blocked, the next question is **where the filter sits relative to
-the browser's parse** — before it, and encoding may pass; after it, change the
-element or handler rather than the encoding. That is the same defense-thesis
-step `injection-testing-policy` requires, applied here.
+If a shape is blocked, ask **where the filter sits relative to the browser's
+parse**: before it, and encoding may pass; after it, change the element or
+handler rather than the encoding. That's the defense-thesis step
+`injection-testing-policy` requires, applied here.
 
-## Testing Loop
+Reason like this, taking shapes from Ryushe's payload examples (via
+`payload-selection.md`) and adapting them to the context:
 
-1. Send a marker with a unique token.
-2. Compare raw HTTP and browser-rendered behavior for every selected source; if the rendered view is unavailable, mark `Likely` or `Potential` and record the blocked proof step — raw-response encoding is not a stop.
-3. Select a payload family matching the exact context.
-4. If blocked or encoded, mutate within the same family first.
-5. Move across families only when the response shows a parser or sanitizer
-   difference worth exploring.
-6. Use browser verification or target-owned checker for confirmation.
-
-## Deep-Run Requirements
-
-For `/hybrid`, `/hunter-loop`, URL-batch, or route-cluster handoffs, reflected XSS
-testing must include source/sink accounting, not just payload attempts.
-
-Required behavior:
-
-- record the exact source: parameter, path, header, body field, router state,
-  or browser-only source
-- record the exact sink/context: text, quoted attribute, unquoted attribute,
-  URL attribute, JSON/bootstrap blob, script/data island, XML/iframe string, or
-  framework render path
-- note framework and defense clues before choosing payloads: React/Vue/Angular,
-  router/state hints, CSP, sanitizer behavior, WAF/challenge, and raw HTTP vs
-  browser-rendered differences
-- choose a representative context-matched payload family and record it through
-  `append_attempt(...)` in the resolved canonical stream:
-  `<lane>/attempts/_runs/<run-id>/attempts.jsonl`
-- stop or hand off when a browser-rendered observation in the tested context
-  proves the value inert; do not inflate coverage with unrelated polyglots
-
-Use `resolve_attempts_path(...)` rather than deriving folders from class,
-payload family, target, parameter, or input location; those are redacted event
-metadata. Use `read_attempt_bucket(program, where=..., limit=...)` for bounded
-cross-run discovery, then `read_attempts(exact_path, ...)` for exact-run
-forensic review.
-
-## Good Payload Thinking
-
-Prefer reasoning like:
-
-- "I am inside a quoted attribute, so I need quote breakout plus a trigger."
+- "I'm inside a quoted attribute, so I need a quote breakout plus a trigger."
 - "The server encodes `<` but leaves quotes, so attribute injection may still
   work."
 - "The raw response is escaped, but the frontend assigns it into `innerHTML`."
-- "The WAF sees one decoding layer; the browser/backend may see another."
-- "The query is encoded but the fragment remains raw in `location.toString()`."
+- "The WAF sees one decoding layer; the browser or backend may see another."
+- "The query is encoded but the fragment stays raw in `location.toString()`."
 
-Use Ryushe's payload examples for shapes, but adapt them to the context.
+## Testing loop
 
-## Browser Proof
+1. Send a marker with a unique token.
+2. Compare raw HTTP and browser-rendered behavior for every selected source. If
+   you can't get the rendered view, mark `Likely` or `Potential` and record the
+   blocked proof step; encoding in the raw response is not a stop.
+3. Pick a payload family that matches the exact context.
+4. If it's blocked or encoded, mutate within the same family first.
+5. Change family only when the response shows a parser or sanitizer difference
+   worth exploring.
+6. Confirm with browser verification or a target-owned checker.
 
-Confirmed reflected XSS needs execution proof:
+**Deep runs.** `/hybrid`, `/hunter-loop`, URL-batch and route-cluster handoffs
+need source/sink accounting, not just payload attempts:
 
-- alert or equivalent target checker signal
-- console side effect under controlled browser
-- DOM mutation proving script execution
-- target-owned lab checker success
+- the exact source: parameter, path, header, body field, router state, or
+  browser-only source
+- the exact sink/context: text, quoted attribute, unquoted attribute, URL
+  attribute, JSON/bootstrap blob, script/data island, XML/iframe string, or
+  framework render path
+- framework and defense clues, noted before choosing payloads:
+  React/Vue/Angular, router/state hints, CSP, sanitizer behavior, WAF/challenge,
+  and raw HTTP vs browser-rendered differences
+- a representative context-matched family, recorded with `append_attempt(...)`
+  in the resolved canonical stream
+  `<lane>/attempts/_runs/<run-id>/attempts.jsonl`
+- a stop or handoff once a browser-rendered observation in the tested context
+  proves the value inert; don't pad coverage with unrelated polyglots
 
-If browser tooling is unavailable, mark as `Likely` or `Potential` and record
-the blocked proof step.
+Get that stream from `resolve_attempts_path(...)`; don't derive folders from
+class, payload family, target, parameter or input location, which are redacted
+event metadata. Use `read_attempt_bucket(program, where=..., limit=...)` for
+bounded cross-run discovery and `read_attempts(exact_path, ...)` for forensic
+review of one known run.
 
-## Stop Conditions
+## Proof, stop, report
 
-- input is fully encoded in the tested browser context
-- no signal after representative context-specific mutations
-- WAF/rate pressure requires cooldown
-- next step would involve non-owned data, real users, a repeat staff-facing
-  submission (`live-testing-policy`), or out-of-scope redirects
+Confirmed reflected XSS needs execution proof: an `alert` or equivalent target
+checker signal, a console side effect in a controlled browser, a DOM mutation
+that proves script ran, or a target-owned lab checker success. Without browser
+tooling, mark it `Likely` or `Potential` and record the blocked proof step.
 
-## Report
+Stop when the input is fully encoded in the tested browser context,
+representative context-specific mutations give no signal, WAF or rate pressure
+calls for a cooldown, or the next step would involve non-owned data, real users,
+a repeat staff-facing submission (`live-testing-policy`), or out-of-scope
+redirects.
 
-Include full URL, parameter/header/body field, reflected context, payload,
-mutation family, browser proof status, and stop reason.
+Report the full URL, the parameter, header or body field, the reflected context,
+payload, mutation family, browser proof status and stop reason.
+
+## Scripts
+
+`bbh skills/xss/scripts/xss_canary_mapper.py` maps canaries to reflections
+across many inputs ([`scripts/README.md`](../xss/scripts/README.md)). It scans
+responses, so fragment-borne flows are invisible to it; those belong to
+`dom-xss`.

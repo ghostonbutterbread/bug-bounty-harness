@@ -1,337 +1,345 @@
 ---
 name: xss
-description: "Use first for any XSS testing; routes to the reflected, stored, DOM, or blind XSS lane."
+description: "Use for any XSS hunt, with every lane: the shared core (controls, value, defenses, status, scripts)."
 ---
 
-# XSS Router
+# XSS shared core
 
-Classify the observed source or sink and its render consumer, then load the
-matching lane as the path becomes clear. Explore context-matched parser and
-sanitizer differentials while keeping impact, ownership, rate, cleanup, and
-human-visible effects within the inherited live-testing boundary. A blocked
-payload is evidence about a boundary, not a verdict on a plausible XSS path.
+The lanes are the entry points, and each loads this core alongside it:
+`reflected-xss` when the marker comes back in the immediate response or rendered
+page; `stored-xss` when saved input shows up in a later view, message, email,
+export or feed; `dom-xss` when a client-side source (URL, hash, storage,
+`postMessage`, router state) reaches a DOM sink or renderer; `blind-xss` when
+the likely consumer is a view you can't observe.
 
-**Pair:** load `injection-testing-policy` now, before the first payload; it
-owns the mutation method and when a vector counts as closed.
+Chase context-matched parser and sanitizer differentials inside the inherited
+live-testing boundary for impact, ownership, rate, cleanup and human-visible
+effects. A blocked payload is evidence about a boundary, not a verdict.
+
+**Pair:** load `injection-testing-policy` now, before the first payload; it owns
+the mutation method and decides when a vector counts as closed.
+
+## Control first
+
+XSS that survives review usually sits where a control covers one path and not
+another. Before spending more payloads on an input, ask:
+
+1. **Use it as intended, from every side.** Set up what the feature needs on
+   owned accounts (`account-testing-policy`). Have you looked as author and
+   reader, sender and recipient, owner and member? Shared content can render
+   differently for the recipient; open it from a second owned account.
+2. **Name each control.** What allows, strips or rewrites the value: sanitizer,
+   encoder, validator, CSP, WAF or edge rule, framework escaping? What does it
+   read: tags, attributes, schemes, characters, the context it assumes? Where
+   does it run: client JS, edge, server, a later renderer? Visible code? Read
+   the check.
+3. **What does it prevent?** Without it, would you get script? If not, note it
+   and move on; don't grind a control that guards nothing.
+4. **What did the developers assume, and what have you?** Only the UI writes
+   this field? It only renders as text? Only the author sees it?
+5. **Where else does the value go?** In: API vs UI, import or bulk, edit vs
+   create, mobile. Out: the recipient's view, email, notifications, staff or
+   admin views, export, preview. Same control on each path? (Staff queues,
+   notifications and broadcasts follow `public-forums` and the `blind-xss` limits.)
+6. **Next test:** something the control doesn't read, or a path where it doesn't
+   run. Known techniques are the floor; when none fit, try something new and
+   record what works.
+
+Once the boundary on one input is understood, a sanitizer that holds there
+sends you to other ways in and other renders, not back to the same input.
+Naming the WAF starts the work.
+
+## You see → read
+
+| You see | Read |
+| --- | --- |
+| **Where to dig, and how deep** | |
+| Picking which domain or path deserves depth, or about to spend bypass, takeover or reliability effort | [`references/xss-value.md`](references/xss-value.md): tiers, ranking, and the dry run (delivery first, then impact) |
+| A tier-A or tier-B domain passed its dry run | [`references/grind.md`](references/grind.md): find every path on the domain and work each to a result |
+| About to call a vector `exhausted`, or a defense hit is about to end work on a vector that still has a plausible executable consumer | [`references/continuation-dimensions.md`](references/continuation-dimensions.md): non-payload axes still open, and an exhaustion claim a reader can check |
+| **Sources, sinks and consumers** | |
+| Need the named inputs and render sites on a live route or the observed stack | [`references/source-acquisition.md`](references/source-acquisition.md); if JS evidence is the chosen lens, `js` for paired source/sink review; `browser-session-policy` for browser-mediated flows. A known strong path doesn't wait for a census. |
+| About to run, or just ran, the JS source/sink census | [`references/deterministic-surface-pass.md`](references/deterministic-surface-pass.md): its ten steps run **alongside** the script; the census lists call sites, the pass maps the surface and gates any zero |
+| Broad parameter or reflection screening, or an SPA, route-cluster or authenticated mapping question | [`references/tool-assisted-discovery.md`](references/tool-assisted-discovery.md): Dalfox, Dursgo, and the BBH `xss_framework.py`/`xss_hunter.py` harnesses |
+| A controlled value persists, transforms, or reaches a later consumer | [`references/lifecycle.md`](references/lifecycle.md) |
+| A plausible sink is known but its claimed consumer does not mount, or a vector is about to be parked as gated | [`references/consumer-reach.md`](references/consumer-reach.md): reachability vs defense vs policy stop; `assumption-testing` for a UI or client prerequisite claim |
+| Controlled bytes reach a consumer but arrive inert as JSON, text, an image or a download, or a stored object is served with a non-executable type | [`references/content-type-coercion.md`](references/content-type-coercion.md): which component decides the type, and can it be made to decide differently |
+| **Payloads and mechanisms** | |
+| Need payload seeds for the observed context (reflected, stored, DOM, attribute, JavaScript, URL, parser or filter) | [`references/payload-selection.md`](references/payload-selection.md): retrieval seeds, not a complete payload ceiling |
+| Need a raw payload corpus to draw candidates from (a corpus, not a plan) | [`prompts/xss-payloads.md`](../../prompts/xss-payloads.md) |
+| A warm or hot vector needs payload selection, mutation or reduction | [`references/payload-engineering.md`](references/payload-engineering.md) |
+| A mapped source, sink, surprising transform or research clue suggests another mechanism | [`references/payload-engineering/idea-tree.md`](references/payload-engineering/idea-tree.md): a recall aid, not a ceiling on ideas or a quota; start with the relevant leaves and keep other ideas open, including ones the tree doesn't list |
+| Sanitized or escaped output, inert payload matrices, or a second parser leave you short of ideas | [`references/payload-engineering/mechanism-ideation.md`](references/payload-engineering/mechanism-ideation.md): pick a causal branch, not a bigger payload list |
+| An encoding, case, Unicode, entity, charset or double-decode difference between layers | [`references/payload-engineering/parser-stage-character-variants.md`](references/payload-engineering/parser-stage-character-variants.md): which real decoder or normalizer runs before the final grammar |
+| A client template compiler, custom element, SVG/XML, CSS-to-script, import map, worker, WASM, MIME-sniffed document or developer-only view handles the value | [`references/payload-engineering/client-interpreters.md`](references/payload-engineering/client-interpreters.md): which component actually evaluates it, and how a victim gets there |
+| The value arrives through `postMessage`, an event stream, a GraphQL error, AI/Markdown output, a prototype-sensitive object, or a later export | [`references/payload-engineering/derived-consumers.md`](references/payload-engineering/derived-consumers.md): trace field → handler → render sink |
+| **Defenses** | |
+| A filter, sanitizer, CSP or later transform seems to stop a plausible executable path | [`references/defense-chain.md`](references/defense-chain.md) and *When to investigate a blocker or bypass* below; an enforced CSP → `csp-bypass` |
+| CSP nonce or cache, Trusted Types, sanitizer configuration, a WAF-changed representation, or a polymorphic candidate is the acting control | [`references/payload-engineering/defense-edges.md`](references/payload-engineering/defense-edges.md) |
+| A sanitizer or HTML/markdown renderer library is named in JS, a bundle, a manifest or a response | [`references/technique-packs/sanitizer-library.md`](references/technique-packs/sanitizer-library.md); pin its version before testing it |
+| A custom sanitizer, escaper, URL validator or origin check with readable source blocks a path | [`references/technique-packs/custom-enforcer.md`](references/technique-packs/custom-enforcer.md): offline harness in the approved runner |
+| Filtering, normalization, a challenge, or an edge/origin difference | `waf-live-policy` to characterize it; with a plausible consumer and a reproducible differential, `waf` plus [`references/waf-evasion.md`](references/waf-evasion.md) |
+| A filtered representation passes; which later parser gives it executable meaning? | [`references/waf-evasion/technique-questions.md`](references/waf-evasion/technique-questions.md) |
+| A browser-grammar, WAF XSS rule or sanitizer question needs a primary source | [`references/waf-evasion/vendor-and-mechanism-sources.md`](references/waf-evasion/vendor-and-mechanism-sources.md) |
+| Cloudflare shows up while you investigate XSS, with or without a WAF block | `cloudflare-xss` for Cloudflare-specific knowledge and ideas |
+| The sanitizer or CSP keeps `<style>` or a `style` attribute while blocking script, or input reaches a `<style>` block | `css-injection`: CSS is its own exfiltration, click-hijack and keylogging class, not a failed XSS |
+| **Research, fixtures, and after capture** | |
+| The observed renderer, parser, sanitizer, framework or defense may change your next hypothesis | [`references/technology-research.md`](references/technology-research.md) |
+| A fingerprint should become a MapStore fact or a ResearchMap query, a card looks worth promoting, or XSS work is splitting across parallel workers | [`references/research-card-integration.md`](references/research-card-integration.md) |
+| A controlled source can pick a GTM container ID or load a GTM script | `xss-gtm` for the preconfigured fixture; the selected lane still owns proof |
+| A validated XSS finding is captured | `impact-escalation`, which routes to `xss-escalation` |
 
 ## Entry and lane selection
+
+Load every lane that fits when paths overlap: a stored value can become DOM XSS,
+and a reflected value can turn dangerous only after client-side parsing.
 
 **Start from value.** For a program-level hunt, load `trust-map`, then rank
 domains with `references/xss-value.md`: what would script there buy, and can
 another user reach it? Tiers size depth; they never gate a probe. Explore a
-strong source or sink immediately; `live-map` connects browser, proxy, and JS
-evidence. XSS lanes own the vulnerability investigation and proof.
+strong source or sink right away; `live-map` connects browser, proxy and JS
+evidence. The XSS lanes own the investigation and the proof.
 
 Read `general-security-testing-policy` and `live-testing-policy` before live
-action. For a new hunt, use
-`general-security-testing-policy/references/opening-and-knowledge.md` for scope and cold-start guidance rather
-than repeating that procedure here. Observe the current input and render context
-with an inert marker, or trace a plausible consumer from its sink before querying
-prior work; then retrieve only memory relevant to that observed surface. A
-narrow or already warm vector need not produce a quota of unrelated findings.
+action; a new hunt takes scope and cold start from
+`general-security-testing-policy/references/opening-and-knowledge.md`. Observe
+the current input and render context with an inert marker, or trace a plausible
+consumer from its sink, before querying prior work; then pull only memory about
+that surface. A narrow or warm vector doesn't owe a quota of unrelated findings.
 
-**Breadth runs need a consumer.** Surface-first observation keeps a stale lead
-from picking the target; it is not a reason to ignore the program's warm
-backlog. When warm, unresolved XSS leads exist, decide whether this run adds
-coverage or drains the backlog, and say which. `leads` owns cross-run
-reconciliation and `lead-followup`; `hypothesis-ledger` owns stale owner work.
+**Breadth runs need a consumer.** Looking at the surface first keeps a stale
+lead from picking the target, but don't ignore a warm backlog: when unresolved
+XSS leads exist, say whether this run adds coverage or drains the backlog.
+`leads` owns cross-run reconciliation and `lead-followup`, `hypothesis-ledger`
+stale owner work.
 
-When a path needs another source, writer, or consumer, load `surface-expansion`
-for ways to find new surface across JS, parameters, routes, flows, and hosts;
-it is an idea lens, not a preflight or a reason to leave a warm/hot path.
+When a path needs another source, writer or consumer, load `surface-expansion`
+for new surface across JS, parameters, routes, flows and hosts; it's an idea
+lens, not a preflight or a reason to leave a warm or hot path.
 
-Load `injection-testing-policy` when an input, parser, sanitizer, or render sink
-is plausible. Load `waf-live-policy` when filtering, normalization, challenge,
-or an edge/origin difference becomes the next question.
-
-**Depth.** Once any probe produces signal on an owned surface, load
+**Depth.** Once a probe gives signal on an owned surface, load
 `hypothesis-live-testing` and stay in its mutate-compare-continue loop while
 responses still teach. Build each family from a defense thesis and a class
-thesis (`injection-testing-policy`). The surface is gated once, not per
-payload; do not leave a warm vector to record a blocker.
+thesis (`injection-testing-policy`). The surface is gated once, not per payload;
+don't leave a warm vector just to record a blocker.
 
-| Observed path | Lane |
-| --- | --- |
-| Input lands in the immediate response | `reflected-xss` |
-| Stored input reaches a later view, message, email, export, or feed | `stored-xss` |
-| Client-side source reaches a DOM sink or renderer | `dom-xss` |
-| The likely consumer is an unobservable human/system view | `blind-xss` |
-
-Load all relevant lanes when paths overlap: a stored value may become DOM XSS,
-and a reflected value may become dangerous only after client-side parsing.
-
-## Next-question overlays
-
-| Evidence or decision | Load |
-| --- | --- |
-| Choosing which domain or path deserves depth, or about to spend bypass, takeover, or reliability effort on a path | `references/xss-value.md`: tiers, ranking, and the dry run (delivery first, then impact) |
-| A tier-A or tier-B domain passed its dry run | `references/grind.md`: find every path on the domain and work each to a result |
-| A custom sanitizer, escaper, URL validator, or origin check with readable source blocks a path | `references/technique-packs/custom-enforcer.md`: offline harness in the approved runner |
-| Cloudflare is observed while investigating XSS, with or without a WAF block | `cloudflare-xss` for Cloudflare-specific knowledge and ideas |
-| Controlled value persists, transforms, or reaches a later consumer | `references/lifecycle.md` |
-| Need to discover named inputs and render sites on a live route or the observed stack | `references/source-acquisition.md`; if JS evidence is the chosen lens, use `js` for paired source/sink review. Use `browser-session-policy` for browser-mediated flows. A known strong path need not wait for a census. |
-| A plausible sink/renderer is known but its claimed consumer does not mount, or a vector is about to be parked as gated | `references/consumer-reach.md` to distinguish reachability from defense and policy stops; load `assumption-testing` for a UI/client prerequisite claim |
-| Plausible warm/hot vector needs payload selection, mutation, or reduction | `references/payload-engineering.md` |
-| Controlled bytes reach a consumer but arrive inert as JSON, text, an image, or a download, or a stored object is served with a non-executable type | `references/content-type-coercion.md`: which component decides the type, and can it be made to decide differently |
-| Sanitized/escaped output, inert payload matrices, or a second parser leave an idea-generation question | `references/payload-engineering/mechanism-ideation.md`; select a causal branch rather than a larger payload list |
-| A mapped source, sink, surprising transform, or research clue suggests another mechanism | `references/payload-engineering/idea-tree.md`; start with relevant leaves and keep other distinct ideas open, including mechanisms not listed in the tree |
-| About to run, or just ran, the JS source/sink census | `references/deterministic-surface-pass.md` — **its ten deterministic steps run alongside the script**; the census lists call sites, that pass maps the surface and gates any zero |
-| A sanitizer or HTML/markdown renderer library is named in JS, a bundle, a manifest, or a response | `references/technique-packs/sanitizer-library.md` |
-| Observed renderer, parser, sanitizer, framework, or defense may change the next hypothesis | `references/technology-research.md` |
-| Filtering, challenge, or edge/origin difference needs characterization | `waf-live-policy` |
-| The sanitizer or CSP keeps `<style>` or a `style` attribute while blocking script, or input reaches a `<style>` block | `css-injection`: CSS is its own exfiltration, click-hijack and keylogging class, not a failed XSS |
-| A controlled source can select a GTM container ID or load a GTM script | `xss-gtm` for the preconfigured XSS fixture; selected lane still owns proof |
-
-The idea tree is a recall aid, not a ceiling on ideas or a quota. A negative
-for one tested edge does not close sibling feeders, consumers, or representations.
-
-### When to investigate a blocker or bypass
+## When to investigate a blocker or bypass
 
 A sanitizer hit, CSP violation, or WAF/filter block on an XSS vector is signal,
-not an independent failed XSS attempt. When a controllable value has a
+not an independent failed XSS attempt. When the value has a
 plausible executable consumer, locate the first observed blocker on the actual
-source-to-consumer path and keep pressure on that same vector. Load
-`references/defense-chain.md` for the layer-specific route and chain reasoning;
-the selected XSS lane still owns browser proof. An easy unprotected sink is not
-the ceiling of XSS coverage, and a blocked string without a plausible consumer
-is not automatically a bypass lead. Before an extended bypass campaign, run the
-dry run in `references/xss-value.md`: a bypass on a path with no delivery or no
-payoff is a gadget, not a campaign.
+source-to-consumer path and keep pressure on that same vector, which includes
+other ways in to that consumer and other renders of that value (*Control
+first*). Load `references/defense-chain.md` for the layer-by-layer route; the
+selected XSS lane still owns browser proof. An easy unprotected sink isn't the
+ceiling of coverage, and a blocked string with no plausible consumer isn't
+automatically a bypass lead. Before a long bypass campaign, run the dry run
+(`references/xss-value.md`): a bypass with no delivery or no payoff is a gadget,
+not a campaign.
 
-- Sanitizer behavior: load `references/technology-research.md` and `references/payload-engineering.md` to map the observed transform and choose sanitizer-/parser-matched candidates. When the sanitizer is a named library, load `references/technique-packs/sanitizer-library.md` first for its version, config, and sink-contract checks.
-- CSP behavior: when a delivered enforcing policy appears to block a plausible controlled execution path, load `csp-bypass` to resolve the effective policy/browser trust mechanism and derive a mechanism-matched candidate. Then return to the selected XSS lane for end-to-end source-to-consumer tracing and browser proof; use `references/technology-research.md` or `references/payload-engineering.md` for separate stack- or payload-specific questions.
-- WAF/filter behavior: load `waf-live-policy` to classify the control, then return its evidence to the XSS candidate queue. Once a plausible consumer and reproducible filter differential exist, load `waf` plus `references/waf-evasion.md` for the adaptive card → research → candidate → proof loop; a vendor label alone is not a bypass plan.
-- Changed or later consumer: load `references/lifecycle.md` and branch the original producer into the new render path rather than calling the first inert view a negative for all views.
+- Sanitizer behavior: load `references/technology-research.md` and `references/payload-engineering.md`
+  to map the transform and pick sanitizer- and parser-matched candidates; a
+  named library gets `references/technique-packs/sanitizer-library.md` first for
+  its version, config and sink-contract checks.
+- CSP behavior: when a delivered enforcing policy blocks a plausible controlled
+  execution path, load `csp-bypass` for the effective policy, trust mechanism
+  and a matching candidate, then return to the selected XSS lane for end-to-end
+  tracing and browser proof.
+- WAF/filter behavior: load `waf-live-policy` to classify the control and bring
+  its evidence back to the XSS candidate queue. With a plausible consumer and a
+  reproducible differential, load `waf` plus `references/waf-evasion.md` for the
+  card → research → candidate → proof loop. A vendor label alone is not a bypass
+  plan: what does the rule read, and which paths skip it?
+- Changed or later consumer: load `references/lifecycle.md` and branch the
+  producer into the new render path. The first inert view isn't a negative for
+  every view, and a negative on one tested edge doesn't close sibling feeders,
+  consumers or representations.
 
-When distinct probes meet similar resistance, ask whether the observed stack,
-response differences, or prior notes explain the control; if so, take that
-question to `references/technology-research.md`, otherwise keep probing
-non-equivalent, context-matched families. No vendor fingerprint is needed
-first, and passing a filter is not execution. Continue until the defense or
-parser boundary is understood or an inherited safety or stop boundary applies;
+When different probes meet similar resistance, ask whether the stack, response
+differences or prior notes explain the control; if so, take it to
+`references/technology-research.md`, otherwise keep probing
+non-equivalent, context-matched families. No vendor fingerprint is needed first,
+and passing a filter isn't execution. Continue until the defense or parser
+boundary is understood or an inherited safety or stop boundary applies;
 no fixed bypass count or difficulty order decides when to pivot.
 
 The parent XSS agent owns synthesis, execution choices, and hypothesis closure.
 
 ## Investigate the path
 
-Start from a controlled input **or** a plausible sink; trace toward the missing
-end and switch direction when evidence suggests a better route. Ask how another
-user could encounter the value (the dry run in `references/xss-value.md`): a
-missing delivery path sizes depth but never gates exploring a promising sink.
-Keep self-only execution and source-starved sinks as chain leads with their
-missing link and reopening condition.
+Start from a controlled input **or** a plausible sink, trace toward the missing
+end, and switch direction when evidence points elsewhere. Ask how another user
+could meet the value (the dry run): a missing delivery path sizes depth but
+never gates exploring a promising sink. Keep self-only execution and
+source-starved sinks as chain leads, with the missing link and what reopens
+them.
 
-1. Identify the observed source or sink, its possible feeders and consumers, and
-   the render context. Compare raw response and browser behavior when client-side
-   processing could change it.
-2. Use an inert marker or source/sink trace to distinguish reflection, persistence,
-   DOM flow, a later consumer, and a defense transform. Query prior state for
-   that concrete path; do not let an old lead choose the target by default.
-3. Choose the next distinct context-matched discriminator. Use
-   `references/payload-engineering.md` for the payload family and
-   `references/technology-research.md` when a fingerprint could change that choice.
-   Before interpreting a non-firing family, distinguish input rejected, value
-   stored, consumer mounted, inert control rendered, candidate rendered, and
-   execution blocked. If the consumer never mounted, use
-   `references/consumer-reach.md` before recording a gated or exhausted path;
-   a hidden UI or client flag is a reachability question; do not infer that a sanitizer held.
-   For a mounted consumer, identify the first changed representation and use
-   `skills/xss/references/payload-engineering/mechanism-ideation.md` to derive a
-   different mechanism or a falsifying control.
-4. Load `attempt-recording-policy` for each deliberate target-directed probe,
-   comparison, and retest. It owns the exact canonical writer, fields, redaction,
-   and MapStore promotion; do not create an XSS-specific event shape.
-5. Use the selected lane for browser proof, later-consumer checks, cleanup, and
-   report shape. Preserve the residual question and exact stop boundary.
+1. Identify the source or sink, its feeders and consumers, and the render
+   context; compare raw response and browser when client code could change it.
+2. Use an inert marker or a source/sink trace to separate reflection,
+   persistence, DOM flow, a later consumer and a defense transform. Query prior
+   state for that path; don't let an old lead pick the target.
+3. Choose the next distinct, context-matched discriminator
+   (`references/payload-engineering.md`; `references/technology-research.md`
+   when a fingerprint could change it). Before reading a family that didn't
+   fire, separate input rejected, value stored, consumer mounted, inert control
+   rendered, candidate rendered and execution blocked. If the consumer never
+   mounted, use `references/consumer-reach.md` before recording a gated or
+   exhausted path: a hidden UI or client flag is a reachability question, so do
+   not infer that a sanitizer held. For a mounted consumer, find the first
+   changed representation and derive a different mechanism or a falsifying
+   control (`references/payload-engineering/mechanism-ideation.md`).
+4. Load `attempt-recording-policy` for each deliberate probe, comparison and
+   retest; it owns the writer, fields, redaction and MapStore promotion (no
+   XSS-specific event shape).
+5. The selected lane owns browser proof, later-consumer checks, cleanup and
+   report shape. Keep the residual question and the exact stop boundary.
 
-For a route cluster or `/hybrid`/`/hunter-loop` run, investigate source-to-sink
-paths from either end before broad payload sweeps; tracing first does not defer
-a ladder against an identified control. An inventory or static sink label is a
-lead, not a taint trace or browser proof. Do not mark a route complete from raw
-HTTP when browser routing, challenge behavior, or framework rendering matters.
+For route clusters and `/hybrid` or `/hunter-loop` runs, trace source-to-sink
+from either end before broad payload sweeps; that doesn't postpone a ladder
+against an identified control. An inventory or static sink label is a lead, not
+a taint trace or browser proof, and raw HTTP doesn't complete a route when
+browser routing, challenge behavior or framework rendering matters.
 
-When a JS corpus is the chosen XSS discovery lens, review **both** named input
-locations/fields and render sites in that corpus (`source_sites` and
-`sink_sites`); reconcile relevant parameter artifacts with the selected route
-or writer. Start with the stronger observed end; do not delay an existing
-controlled path for a full census. Probe actual named fields on name-keyed
-renderers rather than declaring coverage from random canary parameter names. A
-source/sink match by name, file, or proximity is a review lead; trace the value
-through its caller, request, response, and transforms before claiming an edge.
-Load `parameter-mining` when source-attributed candidates would resolve a
-missing route/field; load `references/source-acquisition.md` for the paired
-inventory's limits and scoped exhaustion judgment. No inventory is a
-prerequisite to begin XSS.
+**JS evidence.** When a JS corpus is the chosen XSS discovery lens, review
+**both** named input fields and render sites (`source_sites` and `sink_sites`)
+and reconcile parameter artifacts with the selected route or writer. Start from
+the stronger end; don't hold up an existing controlled path for a full census,
+and probe the real named fields on name-keyed renderers, not random canary
+names. A match by name, file or proximity is a review lead until you trace the
+value through caller, request, response and transforms. Load `parameter-mining`
+when source-attributed candidates would fill a missing route or field. No
+inventory is a prerequisite to begin XSS.
 
-When a browser-mediated or stateful question calls for JS evidence, ground the
-selected corpus in the **running application**, not just a static URL list:
-load `browser-session-policy` and `chromium-test` for an authorized task
-browser, exercise relevant UI routes and interactions, and inspect
-Network/Sources/DOM (or equivalent observations) for lazy-loaded JS, actual
-request fields, forms, hidden inputs, bootstrap state, and render consumers.
-Keep each script and input tied to the page/flow that exposed it. If new JS is
-needed, load `js` → `js-pull` to reuse or inventory scoped browser-observed
-scripts and source maps; for function-level tracing, use the `/js` analysis lens
-at `skills/js/references/analysis-lens.md` (BBH repository root) and return to
-the XSS question. The static `--page` fetch alone does not execute client navigation
-or capture lazy chunks. Match observed stack-specific request builders and
-rendering APIs through `dom-xss` or `references/source-acquisition.md` as needed.
+The inventory, `bbh agents/js_analyzer.py inventory`, runs through
+`js` → `js-pull`; `agents/xss_source_sites.py` and `agents/xss_sink_sites.py`
+run inside it and are not separate live scanners, and `source_sites` are named
+reads, not a taint trace. Inventory analysis is static, but collection may
+download uncached scoped JS URLs and source maps, so apply scope and rate
+controls (limits: `docs/xss-sink-inventory.md`). For a browser-mediated or
+stateful question, load
+`browser-session-policy` and `chromium-test` and check Network, Sources and the
+DOM for lazy-loaded JS, real request fields, forms and hidden inputs. If new JS
+is needed, load `js` → `js-pull`; for function-level tracing use
+`skills/js/references/analysis-lens.md`. The command, outputs and limits are in
+`references/source-acquisition.md`, *JS evidence: the inventory and the running
+app*.
 
-**Pressure state:** `cold` means a context-appropriate discovery pass has not
-established a plausible XSS path; `warm` means controlled input reflects,
-persists, reaches a relevant DOM/renderer, or meets a transform with a plausible
-executable consumer; `hot` means controlled bytes influence a dangerous
-context or executable consumer; `pending` means a correlated blind probe awaits
-its external consumer; `exhausted` means representative families and the
-relevant parser/consumer boundary are understood. A filter hit alone, without a
-plausible path, is not automatically `warm`. Pressure says whether a path is
-exploitable; the tier in `references/xss-value.md` says what it is worth and how
-much depth it earns.
+**Pressure states** say whether a path is exploitable; the tier in
+`references/xss-value.md` says what it's worth and how much depth it earns.
 
-Pivot from `cold` only after a context-appropriate discovery pass fails to
-establish a plausible path—not after one inert probe. A `pending` lane remains
-open while the callback is unresolved; pursue other hypotheses without retiring
-it. Keep pressure on `warm`/`hot` vectors with non-equivalent families until the
-boundary is understood, another consumer branches, or inherited safety/stop
-rules apply. `exhausted` requires evidence for the path examined; do not call a
-missing owned fixture or unexplored consumer exhausted. For the non-payload axes
-a vector can still be varied along, and for recording an exhaustion claim a
-reader can falsify, load `references/continuation-dimensions.md`.
+- `cold`: no context-appropriate discovery pass has found a plausible path yet.
+- `warm`: controlled input reflects, persists, reaches a relevant DOM sink or
+  renderer, or meets a transform with a plausible executable consumer. A filter
+  hit with no plausible path isn't `warm`.
+- `hot`: controlled bytes influence a dangerous context or executable consumer.
+- `pending`: a correlated blind probe is waiting on its external consumer.
+- `exhausted`: representative families and the parser/consumer boundary are
+  understood.
+
+Pivot from `cold` only after a context-appropriate discovery pass fails, not
+after one inert probe. `pending` stays open while the callback is unresolved;
+work other hypotheses without retiring it. Keep pressure on `warm` and `hot`
+vectors with non-equivalent families until the boundary is understood, another
+consumer branches off, or inherited safety or stop rules apply. `exhausted`
+needs evidence for the examined path; a missing owned fixture or an unexplored
+consumer isn't exhausted. For the axes still open and how to write an exhaustion
+claim a reader can falsify, load `references/continuation-dimensions.md`.
 
 ## Missing source and sink census
 
-A confirmed sink without a reachable attacker-controlled source is a routing
-question, not an automatic negative. Classify the blocker:
+A confirmed sink with no reachable attacker-controlled source is a routing
+question, not an automatic negative:
 
 | Evidence | Next action |
 | --- | --- |
-| An authorized source exists but needs an owned account, field, object, or session | `account-testing-policy`; name the missing artifact and reopening condition. |
-| A source exists but the server constrains its value space | `injection-testing-policy` or `waf-live-policy`; characterize the actual server boundary. |
-| No attacker-controlled source reaches this consumer | Before recording the negative, check the writer inventory in `references/source-acquisition.md`; state which link cannot exist. Reconsider if source or consumer evidence changes. |
+| An authorized source exists but needs an owned account, field, object or session | `account-testing-policy`; name the missing artifact and the reopening condition |
+| A source exists but the server constrains its value space | `injection-testing-policy` or `waf-live-policy`; characterize the actual server boundary |
+| No attacker-controlled source reaches this consumer | Check the writer inventory in `references/source-acquisition.md` first, then state which link can't exist; reconsider if source or consumer evidence changes |
 
-The first two are open work, not `exhausted`. Do not call a client-only regex a
-server constraint. For sink-group and distinct ingress-path coverage, finding
-writers, stack-matched parameter discovery, prioritization, sanitizer posture,
-impact amplifiers, or census refresh decisions, load
-`references/source-acquisition.md` when those questions arise.
+The first two are open work, not `exhausted`, and a client-only regex isn't a
+server constraint. Ingress-path coverage, finding writers, stack-matched
+parameter discovery, prioritization, sanitizer posture, impact amplifiers and
+census refresh are in `references/source-acquisition.md`.
 
-Load `/bb-script-rules` when running a sink census, and
-`references/deterministic-surface-pass.md` with it; same for a source census.
-XSS-specific render
-consumers to inspect in the observed stack include raw-HTML helpers, URL
-navigation, legacy bundles, microfrontends, and bootstrap data. Group common
-downstream consumers for review, but keep distinct input routes and their
-defenses separate. Track unexamined paths instead of treating the ranked sink
-list as coverage.
-
-## Discovery tools, when they answer the next question
-
-For broad parameter/reflection screening, consider Dalfox. For an SPA, route
-cluster, or authenticated mapping question, consider Dursgo. Both yield triage
-leads, not confirmed XSS. Do not delay investigation of an existing source-to-sink path
-for a broad scan. See `references/tool-assisted-discovery.md` and load
-`bounty-tools` when running either tool; the former also has the BBH
-`agents/xss_framework.py` and `agents/xss_hunter.py` command examples.
-
-**Before reaching for an external tool, read
-[`scripts/README.md`](scripts/README.md)** — its Index table lists every maintained script,
-the one question each answers, and whether it sends live traffic.
-
-For deterministic canary mapping use `skills/xss/scripts/xss_canary_mapper.py`;
-use `--offline`/`plan`/`scan` for artifact-only work. That is the **reflected** side: it
-scans responses, so it **cannot observe a `location.hash` flow at all**, because a fragment
-is never sent to the server. For the **DOM** side use
-`skills/xss/scripts/domtaint.py`, which hooks sinks in a real browser before any page
-script runs and reports each sink call carrying the canary, with a stack trace. Run
-`domtaint.py selftest` before recording any zero. Both are string-canary matchers: a hit is
-evidence of a flow, a miss is not evidence of no flow. For paired named-read
-and sink-site seeds, load `js` → `js-pull` and run
-`bbh agents/js_analyzer.py inventory <program> --input <scoped-js-url-list> --target-host <in-scope-host>`.
-Its `agents/xss_source_sites.py` and `agents/xss_sink_sites.py` modules run
-inside that inventory; they are not separate live scanners. Inventory analysis
-is static, but collection may download uncached scoped JS URLs and source maps;
-apply scope and rate controls. Inspect `source_sites` alongside `sink_sites` in
-`metadata.jsonl`, `source_map_modules.jsonl`, and review packets; both are
-**uncapped since 2026-12-09**, still non-exhaustive seeds, not a taint trace. Read
-`source_sink_join` and `manifest.json`'s `top_source_sink_artifacts` to pick what to
-open first; it ranks only what the source vocabulary sees, so sinks with
-`source_sites: 0` are unmeasured. `source_sites` are named reads,
-not all accepted request fields; keep outbound field vocabulary and browser
-requests separate. See `docs/xss-sink-inventory.md` for sink categories and
-limits. Select tool detail only when its question arises rather than preloading
-every scanner.
-
-For context-specific payload seeds, use
-`skills/xss/references/payload-selection.md`; it is not a complete payload
-ceiling.
+Load `/bb-script-rules` when running a sink census, with
+`references/deterministic-surface-pass.md` alongside; same for a source census.
+XSS-specific render consumers to check in the observed stack include raw-HTML
+helpers, URL navigation, legacy bundles, microfrontends and bootstrap data.
+Group common downstream consumers for review but keep distinct input routes and
+their defenses separate. Track unexamined paths; a ranked sink list isn't
+coverage.
 
 ## Evidence and status
 
-Keep the source, sink/render context, auth/ownership state, meaningful
+Keep the source, sink/render context, auth and ownership state, meaningful
 transforms, browser result, later-consumer question, cleanup state, and
 sanitized Attempts/MapStore pointers. `attempt-recording-policy` owns the
-per-probe record; the selected XSS lane owns its proof and report shape.
-After mapping a selected route/action/input/consumer, load `/coverage` and
-register that path as `no_assessment` via `agents/coverage.py discover`. For an XSS
-canary mapper `plan`, use `--xss-canary-sources <plan-dir>/sources.jsonl` with
-`--source-ref recon/xss/<mapper-run>/sources.jsonl`: a sanitized, lane-relative
-artifact reference, **not** the local absolute scratch path. Inspect path
-components and scope before import. Planned inventory is not a reflection or a
-verified consumer. At selection read a bounded `brief --class-name xss`; at
-pivot/handoff assess only the exact reviewed path/class with its reviewed
-fingerprint, typed `attempt:<run>:<id>` and `map:<maps-relative-path>` pointers,
-then `verify`. An inert response remains in progress for browser/consumer
-review. `blocked` needs a real prerequisite and reopen condition; no one
-payload closes sibling inputs. `ledgers/coverage.json` is static file/snapshot
-review, never live URL status.
+per-probe record; the selected lane owns proof and report shape.
+
+**Coverage.** After mapping a selected route, action, input or consumer, load
+`/coverage` (it owns the commands) and register it as `no_assessment`;
+canary-mapper `plan` output goes through `--xss-canary-sources` with a
+sanitized, lane-relative `--source-ref`, not the local scratch path, after you
+check path components and scope. Planned inventory isn't a reflection or a
+verified consumer. Read a bounded `brief --class-name xss` at selection; at
+pivot or handoff assess only the exact reviewed path and class with its reviewed
+fingerprint and typed `attempt:` and `map:` pointers, then `verify`. An inert
+response stays in progress until browser/consumer review; `blocked` needs a real
+prerequisite and reopen condition; no single payload closes sibling inputs.
+`ledgers/coverage.json` is static file review, not live URL status.
+
 After a validated XSS finding is captured, load `impact-escalation`, which
-explicitly routes to `xss-escalation` for victim-action and durable-access ideas
-before final report preparation. This does not delay the initial finding or
-replace the XSS lane's execution and delivery proof.
+routes to `xss-escalation` for victim-action and durable-access ideas before the
+final report. It doesn't delay the initial finding or replace the lane's
+execution and delivery proof.
 
 - `Confirmed`: browser or equivalent execution evidence for the controlled
   payload in the claimed consumer.
-- `Likely`: strong source-to-executable-context evidence but execution proof is
-  unavailable; name the blocker.
-- `Potential`: controllable input and a plausible path, but exploitability is
-  unproven.
+- `Likely`: strong source-to-executable-context evidence, no execution proof;
+  name the blocker.
+- `Potential`: controllable input and a plausible path; exploitability unproven.
 - `Pending-OOB`: correlated blind probe planted, callback unresolved. A
-  correlated fire from the planted executable payload with executing origin
-  and page evidence is `Confirmed`; a bare collector hit without that proof
-  is not.
+  correlated fire from the planted executable payload, with executing origin and
+  page evidence, is `Confirmed`; a bare collector hit without that proof is not.
 - `False positive`: the claimed path is evidenced inert or unreachable in the
-  tested context. Do not extend that negative to untested consumers.
+  tested context. Don't stretch that negative to untested consumers.
 
-For a stored value, even when representative probes and the parser/consumer
-boundary justify closing a tested path as inert, that negative applies only to
-that source-to-consumer path in its tested context—not the writable field or
-its unexamined consumers. Record the tested paths, remaining consumer frontier,
-and a concrete retest trigger (such as a newly observed render view).
-Absence of CSP or Trusted Types alone does not establish XSS; do not leave an
-executing payload planted merely to monitor for a future consumer. Follow the
-selected stored or blind lane's ownership, status, and cleanup rules.
+A stored-value negative, even a well-justified one, covers only that
+source-to-consumer path in its tested context, not the writable field or its
+unexamined consumers. Record the tested paths, the remaining consumer frontier
+and a concrete retest trigger (such as a newly seen render view). Missing CSP or
+Trusted Types alone doesn't make XSS, and don't leave an executing payload
+planted to wait for a future consumer. Ownership, status and cleanup belong to
+the stored and blind lanes.
 
-## Scripts map
+## Scripts
 
-- [`scripts/README.md`](scripts/README.md) — **the index: start here.** Lists every
-  maintained script, the question each answers, and which send live traffic. Also records
-  the two static prerequisites that live outside the skill
-  (`~/Shared/tools/jsbundle.py`, `~/Shared/tools/webcrack_batch.sh`) and why skipping them
-  hides writers: seven assignment-form needles are invisible in minified code
-  (`.src =` 0->366, `.innerHTML =` 0->24, `= Function(` 0->6 on one measured corpus).
-- `bbh skills/xss/scripts/xss_canary_mapper.py` — map inert canaries from selected input
-  artifacts to observed reflections; its sink classifications are non-exhaustive leads, not
-  browser proof. Reflected side only; blind to fragment-borne flows.
-- `python3 -P skills/xss/scripts/domtaint.py` — DOM side. Hooks sinks via CDP before page
-  scripts, seeds hash/query/`window.name`/storage/`postMessage`, reports canary->sink with
-  a stack. `selftest` first; it requires 7 flows, requires a decoy not be attributed, and
-  includes a deliberately hashed canary to demonstrate the blind spot.
-- `bbh skills/xss/scripts/enforcer_harness.py` — offline: fuzz an extracted custom check in
-  network-off Chromium; `selftest` first (`references/technique-packs/custom-enforcer.md`).
-- [`references/deterministic-surface-pass.md`](references/deterministic-surface-pass.md) —
-  ten deterministic steps run **alongside** the census; its definition-of-done gates a zero.
-- `bbh agents/js_analyzer.py inventory` — use through `/js` for a static JS and
-  source-map named-source and sink census (`agents/xss_source_sites.py` and
-  `agents/xss_sink_sites.py`). The inventory supplies review leads, not verified
-  source-to-sink paths; see `docs/xss-sink-inventory.md` for coverage limits.
+**Read [`scripts/README.md`](scripts/README.md) before reaching for an external
+tool.** It lists every maintained script, the question each answers and whether
+it sends live traffic, plus two static prerequisites outside the skill
+(`~/Shared/tools/jsbundle.py`, `~/Shared/tools/webcrack_batch.sh`) without which
+minified code hides writers. Repo-root paths here resolve with
+`bbh --print-command <path>`. Pick up tool detail when its question comes up
+rather than preloading every scanner.
+
+- `bbh skills/xss/scripts/xss_canary_mapper.py`: maps inert canaries from
+  selected input artifacts to observed reflections (`--offline`/`plan`/`scan`
+  for artifact-only work); its sink labels are leads, not browser proof.
+  Reflected side only: it **cannot see a `location.hash` flow**, because the
+  fragment never reaches the server.
+- `python3 -P skills/xss/scripts/domtaint.py`: the DOM side. Hooks sinks over
+  CDP before page scripts run, seeds hash, query, `window.name`, storage and
+  `postMessage`, and reports canary → sink with a stack. Run
+  `domtaint.py selftest` before recording any zero.
+- Both match string canaries: a hit is evidence of a flow; a miss isn't evidence
+  of none.
+- `bbh skills/xss/scripts/enforcer_harness.py`: offline fuzzing of an extracted
+  custom check in network-off Chromium; `selftest` first
+  (`references/technique-packs/custom-enforcer.md`).
+- Dalfox (broad parameter or reflection screening) and Dursgo (SPA,
+  route-cluster or authenticated mapping) give triage leads, not confirmed XSS.
+  Do not delay investigation of an existing source-to-sink path for a broad
+  scan. Load `bounty-tools` when running either;
+  `references/tool-assisted-discovery.md` has both plus the BBH
+  `agents/xss_framework.py` and `agents/xss_hunter.py` examples.

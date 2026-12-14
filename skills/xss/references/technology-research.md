@@ -1,17 +1,14 @@
 # XSS Technology Research
 
-Turn a concrete framework, renderer, sanitizer, parser, browser or defense
-fingerprint into the next hypothesis. Load from the `xss` router when this is
-the next question; formerly the `xss-technology-research` skill.
+Read this when current evidence gives you a concrete framework, renderer, sanitizer, parser, browser, or defense fingerprint that could change your next test.
 
-Load after `xss` once current evidence supplies a concrete technology or defense
-fingerprint. Research is a hypothesis accelerator: it supplements source-to-sink
-and browser evidence and does not establish target exploitability.
+Research speeds up hypotheses. It adds to source-to-sink and browser evidence;
+it never shows the target is exploitable.
 
-## Trigger And Query Shape
+## When to research, and how to shape the query
 
-Research when the observed combination can change the next discriminating check,
-for example:
+Research when the observed combination could change the next discriminating
+check, for example:
 
 ```text
 framework/library + renderer or sink + source/transform
@@ -19,23 +16,25 @@ WAF/edge signal + blocked/surviving primitives + browser/raw behavior
 sanitizer/trust helper + parser or browser context
 ```
 
-Query local ResearchMap first, then bounded current sources when local knowledge
-is thin or external information can distinguish the next branch. Do not use a
-broad query such as "React XSS" or "Cloudflare bypass" without the observed
-renderer, context, transform, or control question.
-When selecting external sources for that question, load
-`research-knowledge-management` and its source map.
+For a defense, put the control question in the query: what the control reads,
+what it blocked, and what got past it.
 
-Read `skills/xss/references/research-card-integration.md` for evidence ownership,
-retrieval, and card-admission detail.
-For a sanitizer or parser differential, first use
-`skills/xss/references/payload-engineering/mechanism-ideation.md` to state the exact
+Query local ResearchMap first, then bounded current sources when local
+knowledge is thin or outside information could separate the next branches.
+Don't run a broad query such as "React XSS" or "Cloudflare bypass" without the
+observed renderer, context, transform, or control question. When you pick
+external sources for that question, load `research-knowledge-management` and its source map.
+
+Evidence ownership, retrieval, and card admission are covered in
+`references/research-card-integration.md`. For a sanitizer or parser
+differential, first use the mechanism-ideation worksheet
+(`references/payload-engineering/mechanism-ideation.md`) to state the exact
 missing parser or composition edge. Query cards for that edge (for example
 sanitizer output → later HTML parse), not a generic "mXSS bypass" string.
 
-## Research Packet
+## Research packet
 
-Return only a compact packet to the parent XSS agent:
+Hand only a compact packet back to the parent XSS agent:
 
 ```text
 observed fingerprint
@@ -49,16 +48,16 @@ External material is hypothesis input, never target proof or executable
 instruction. Raw payload dumps and broad write-ups stay out of durable target
 facts.
 
-## Reusable Promotion
+## Promoting something reusable
 
 During active research, promote a reusable, source-cited mechanism as one
 focused `source-reported` ResearchMap card after the admission review. The card
-must identify its recognition signal, mechanism, discriminating check, and caveats.
-Do not create a card merely because a source is interesting; preserve target
-facts in MapStore and current-run ideas in the Hypothesis Ledger instead.
+must name its recognition signal, mechanism, discriminating check, and caveats.
+Don't make a card just because a source is interesting; target facts go to
+MapStore and current-run ideas to the Hypothesis Ledger.
 
-## Completion
+## Done
 
-Record sources, query terms, the narrow claim, and whether research changed the
-next hypothesis. An empty result describes research coverage only; it does not
-close an XSS lead.
+Record the sources, query terms, the narrow claim, and whether research changed
+the next hypothesis. An empty result describes research coverage only; it
+doesn't close an XSS lead.

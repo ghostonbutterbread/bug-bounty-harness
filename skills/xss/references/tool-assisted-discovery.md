@@ -1,19 +1,29 @@
 # Tool-Assisted XSS Discovery
 
+Read this when you want broad parameter or reflection screening, or an SPA, route-cluster, or authenticated mapping pass: Dalfox, Dursgo, and the BBH `xss_framework.py`/`xss_hunter.py` harnesses.
+
+**Contents:**
+- Before the first run
+- When to use Dalfox
+- When to use Dursgo
+- Hybrid agent workflow
+- BBH XSS harnesses
+- Agent rules
+
 Canonical sources:
 
 - Dalfox: `https://github.com/hahwul/dalfox`
 - Dursgo: `https://github.com/roomkangali/dursgo`
 
 Use Dalfox for broad parameter/reflection discovery and Dursgo for route or
-browser-rendered mapping when those are the current questions. Do not defer a
+browser-rendered mapping, when those are the current questions. Don't put off a
 known source-to-sink path for a broad scan. Tool output is triage evidence, not
 confirmation; each lead still needs source, sink/context, and browser proof
 through the matching XSS lane.
 
-Before running either tool, load `/bounty-tools` for the shared output directory,
-manifest, raw/parsed/normalized artifact, rate-limit, stop-condition, and ingest
-contract.
+Before running either tool, load `/bounty-tools` for the shared output
+directory, manifest, raw/parsed/normalized artifact, rate-limit,
+stop-condition, and ingest contract.
 
 ## Before the first run
 
@@ -22,21 +32,21 @@ command -v dalfox || echo "dalfox missing"
 command -v dursgo || echo "dursgo missing"
 ```
 
-Either missing is an install step, not a blocker:
-`bounty-tools/references/tool-install.md` has the packaged installs, the Go build, the
-Chrome/Chromium prerequisite for DOM mode, and the verify commands. Record the
-tool version and install method in the lane notes; do not let install work
-consume the hunt.
+Either one missing is an install step, not a blocker:
+`bounty-tools/references/tool-install.md` has the packaged installs, the Go
+build, the Chrome/Chromium prerequisite for DOM mode, and the verify commands.
+Record the tool version and install method in the lane notes, and don't let
+install work eat the hunt.
 
-## When To Use Dalfox
+## When to use Dalfox
 
-Use Dalfox for parameter-centered discovery:
+Dalfox is for parameter-centered discovery:
 
 - Large URL lists from recon, archives, crawlers, or proxy history.
-- Hidden parameter mining against routes that have few or no visible params.
+- Hidden parameter mining on routes with few or no visible params.
 - Reflection screening before expensive browser or deep payload work.
-- Injectable character, filter, and WAF clue collection.
-- Structured JSONL/JSON/TOML/Markdown/SARIF output for later lane handoff.
+- Collecting clues about injectable characters, filters, and WAFs.
+- Structured JSONL/JSON/TOML/Markdown/SARIF output for a later lane handoff.
 
 Typical command shapes:
 
@@ -57,9 +67,9 @@ Store output using the `/bounty-tools` run contract:
 ~/Shared/web_bounty/<program>/web/recon/tools/dalfox/runs/YYYY-MM-DD/<run-id>/
 ```
 
-## When To Use Dursgo
+## When to use Dursgo
 
-Use Dursgo for application-centered mapping:
+Dursgo is for application-centered mapping:
 
 - Route clusters where forms, links, and endpoints need crawling first.
 - SPAs and DOM-heavy surfaces where browser-rendered routes matter.
@@ -67,7 +77,7 @@ Use Dursgo for application-centered mapping:
   scope.
 - Broad XSS lead discovery with `xss`, `xss-reflected`, `xss-stored`, or
   `domxss`.
-- Crawling-only maps with `-s none` to collect endpoints before assigning
+- Crawl-only maps with `-s none` to collect endpoints before assigning
   specialist agents.
 
 Typical command shapes:
@@ -84,7 +94,7 @@ dursgo -u https://spa.target.example -s domxss -render-js -c 3 -d 2 -output-json
 ```
 
 For authenticated runs, use a target-local `config.yaml` with sanitized notes.
-Never write real credentials or long-lived tokens into shared docs. Save only
+Never write real credentials or long-lived tokens into shared docs; save only
 artifact paths and credential references.
 
 Store output using the `/bounty-tools` run contract:
@@ -93,24 +103,25 @@ Store output using the `/bounty-tools` run contract:
 ~/Shared/web_bounty/<program>/web/recon/tools/dursgo/runs/YYYY-MM-DD/<run-id>/
 ```
 
-## Hybrid Agent Workflow
+## Hybrid agent workflow
 
-The hybrid approach is: tools map broadly, agents reason deeply.
+Tools map broadly; agents reason deeply.
 
 1. Start from existing recon, URL ingest, proxy history, or live-map artifacts.
 2. Use Dalfox when the unknown is "which params reflect or accept dangerous
    characters?"
 3. Use Dursgo when the unknown is "what routes, forms, browser-rendered pages,
    or authenticated surfaces exist?"
-4. Preserve the raw run, write `manifest.json`, and normalize URL-like output
-   according to `/bounty-tools`.
-5. Normalize tool output into route packets: full URL, method if known, params,
-   source clue, sink/context clue, auth state, WAF/filter clue, tool output path.
+4. Keep the raw run, write `manifest.json`, and normalize URL-like output the
+   way `/bounty-tools` says.
+5. Turn tool output into route packets: full URL, method if known, params,
+   source clue, sink/context clue, auth state, WAF/filter clue, tool output
+   path.
 6. Hand packets to `reflected-xss`, `stored-xss`, or `dom-xss` agents.
-7. Agents dynamically map from each lead instead of trusting the tool finding:
-   resend inert markers, classify source/sink, inspect browser-rendered DOM
+7. Agents map from each lead themselves instead of trusting the tool finding:
+   resend inert markers, classify source/sink, inspect the browser-rendered DOM
    where needed, choose payload families, and stop when the boundary is clear.
-8. Mark tool-only results as `Potential`; mark `Confirmed` only after browser or
+8. Mark tool-only results `Potential`; mark `Confirmed` only after browser or
    equivalent execution proof.
 
 For a long-running XSS mapper, `/bounty-tools` owns its bounded startup check.
@@ -118,7 +129,7 @@ The first useful result should identify an input/source, observed
 representation, plausible render/sink context, and transform or defense state;
 otherwise classify it as discovery-only. A source and sink mentioned in the
 same static bundle are not a proven data-flow edge. A reflected marker alone
-is not browser execution proof, and the selected XSS lane still owns the
+isn't browser execution proof, and the selected XSS lane still owns the
 source-to-consumer and browser verification decision.
 
 Good packet shape:
@@ -143,9 +154,9 @@ Good packet shape:
 ## BBH XSS harnesses
 
 Use `agents/xss_framework.py` for a broad reflected/stored/DOM pass, or
-`agents/xss_hunter.py` for a narrower parameter-focused pass. Verify their
-current CLI flags in the selected checkout; keep scope bounded. Neither
-harness caps how many parameters, scripts or payloads it covers — pace is the
+`agents/xss_hunter.py` for a narrower parameter-focused pass. Check their
+current CLI flags in the selected checkout and keep scope bounded. Neither
+harness caps how many parameters, scripts, or payloads it covers; pace is the
 bound, and both default to the right one: `xss_framework` reads at 15 rps
 (`--rate-limit`) and sends payloads at 3 (`--payload-rate`), and `xss_hunter`,
 which injects on every request, defaults to 3. Lower a rate for a program that
@@ -160,26 +171,26 @@ bbh agents/xss_framework.py --target 'https://target.example/search?q=test' --pr
 ```
 
 A harness result from an HTTP response is a reflection/candidate signal, not
-browser execution; `confirmed` is set only after `--browser-verify` observes a
-dialog. Entity-escaped payloads are not intact markup reflections. Discovered
-parameters retain their route, so review each candidate URL and scope before
-any follow-up. Run `xss_framework.py --browser-verify` (or the lane's browser
-check for `xss_hunter.py` output) on every in-scope candidate the harness emits
-before the run pivots; when the browser slot is unavailable, record each
-as `Likely` with the rendered check owed. A harness lead still needs the
-selected lane's source-to-consumer and browser proof. Do not run a broad
-harness merely to delay an already warm vector.
+browser execution; `confirmed` is set only after `--browser-verify` sees a
+dialog. Entity-escaped payloads aren't intact markup reflections. Discovered
+parameters keep their route, so review each candidate URL and scope before any
+follow-up. Run `xss_framework.py --browser-verify` (or the lane's browser check
+for `xss_hunter.py` output) on every in-scope candidate the harness emits before
+the run pivots; when the browser slot is unavailable, record each one as
+`Likely` with the rendered check owed. A harness lead still needs the selected
+lane's source-to-consumer and browser proof. Don't run a broad harness just to
+put off a vector that's already warm.
 
-## Agent Rules
+## Agent rules
 
-- Do not treat Dalfox or Dursgo findings as final reports by themselves.
-- Do not run broad `-s all` Dursgo scans on large live targets by default; scope
+- Don't treat Dalfox or Dursgo findings as final reports by themselves.
+- Don't run broad `-s all` Dursgo scans on large live targets by default; scope
   by route cluster and scanner.
 - Keep concurrency and depth conservative unless Ryushe explicitly asks for a
   broad run.
 - Use full URLs in notes and reports.
-- Preserve auth-state separation: anonymous, owned user A, owned user B, admin,
-  or unknown.
+- Keep auth states separate: anonymous, owned user A, owned user B, admin, or
+  unknown.
 - Record install/version, command/config, output file, rate/depth/concurrency,
   and stop reason in the resolved canonical Attempts stream
   (`<lane>/attempts/_runs/<run-id>/attempts.jsonl`) or `summary.md`.

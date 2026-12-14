@@ -1,6 +1,14 @@
 # XSS Idea Seeds
 
-Use these as retrieval seeds, not rules and not a complete list. Pick ideas that
+Read this when you need payload ideas for the context you observed: reflection, stored, DOM, attribute, JavaScript, URL, or parser and filter.
+
+**Contents:**
+- Reflection; Stored; DOM
+- Attribute; JavaScript; URL And Navigation
+- Parser And Filter Bypass
+- Useful Local Sources
+
+These are retrieval seeds, not rules and not a complete list. Pick ideas that
 match the observed context, mutate freely, and follow signal.
 
 ## Reflection
@@ -62,9 +70,10 @@ match the observed context, mutate freely, and follow signal.
 - JSON from API inserted with template string
 - markdown parser fed from URL/storage/API
 - sanitizer output passed to `innerHTML`
-- DOMPurify/trusted helper used with wrong config -- for a named sanitizer or
-  renderer library, load `references/technique-packs/sanitizer-library.md` first:
-  pin the version, then follow the sanitized value to its sink
+- DOMPurify/trusted helper used with wrong config; for a named sanitizer or
+  renderer library, start with `references/technique-packs/sanitizer-library.md`
+  (also linked from the `xss` skill): pin the version, then follow the sanitized
+  value to its sink
 - `document.write` fed by location or referrer
 - `insertAdjacentHTML` fed by API data
 - `outerHTML` replacement with partial markup
@@ -146,6 +155,10 @@ match the observed context, mutate freely, and follow signal.
 
 ## Useful Local Sources
 
-- `prompts/xss-payloads.md`
+Corpora to pull candidates from once you know the context; they aren't a
+ceiling either.
+
+- `prompts/xss-payloads.md` (payloads grouped by context, plus WAF and
+  framework-sink notes)
 - `~/Shared/word_lists/xss/payloads.txt`
 - `~/.axss/knowledge.db`

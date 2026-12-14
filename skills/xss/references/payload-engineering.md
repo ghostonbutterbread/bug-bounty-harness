@@ -1,17 +1,21 @@
 # XSS Payload Engineering
 
-Compose payload families from the observed context, primitives, transforms,
-browser, framework and defenses. Load from the `xss` router when this is the
-next question; formerly the `xss-payload-engineering` skill.
+Read this when a plausible warm or hot vector needs payload selection, mutation, or reduction, after `xss` and the selected reflected/stored/DOM lane.
 
-Load after `xss` and the selected reflected/stored/DOM lane when the next task
-is payload selection, mutation, or reduction. This overlay turns observations
-into candidate families; it does not treat a payload corpus as an exhaustive
-ceiling or make a vulnerability claim without browser proof.
+**Contents:**
+- Capability profile, and which leaf note to read next
+- Candidate queues: context-directed, exploratory
+- Defense and research routing
+- Completion
 
-## Capability Profile
+This turns observations (context, primitives, transforms, browser, framework,
+defenses) into candidate payload families. A payload corpus is never an
+exhaustive ceiling, and nothing here makes a vulnerability claim without
+browser proof.
 
-Build and update this compact profile while testing:
+## Capability profile
+
+Build this compact profile and keep it current while you test:
 
 ```text
 source and render/sink context
@@ -24,85 +28,90 @@ delivered content type/disposition and the representation it selects
 current consumer and any later-consumer branch
 ```
 
-Use the profile to answer: **what language can this input still speak, and
-which executable consumer could interpret it?**
+Use it to answer: **what language can this input still speak, and which
+executable consumer could interpret it?**
 
 If the honest answer is that no consumer parses this representation as a
-document—the response is JSON, plain text, an image, or a download—stop
+document (the response is JSON, plain text, an image, or a download), stop
 composing families. None of them fire against a parser that never ran, and the
-inert result is not sanitizer evidence. Read
-`references/content-type-coercion.md` for which component chose the type and
-whether it can choose another, then re-derive this profile against the new
-representation: a view that switches to HTML usually brings its own escaping.
+inert result isn't sanitizer evidence. Work out which component chose the type
+and whether it can choose another (`references/content-type-coercion.md`), then
+rebuild this profile against the new representation: a view that switches to
+HTML usually brings its own escaping.
 
-When a sanitizer, URL check, browser reparse, assembled field, or large inert
-matrix leaves the next idea unclear, read `references/payload-engineering/mechanism-ideation.md`.
-It supplies a causal branching worksheet and small discriminators; do not load
-it as a mandatory startup checklist or treat a local fixture as target proof.
+Leaf notes for specific questions (all linked from the `xss` skill):
 
-For an observed nontraditional interpreter, derived event/AI input, or
-defense-chain question—or a surprising mechanism not in the usual queue—read
-`references/payload-engineering/idea-tree.md`. The tree routes to existing XSS owners and
-conditional idea references. Start with the leaf closest to the current
-question; open other relevant leaves whenever another feeder, transform,
-consumer, defense, or new clue suggests a distinct explanation. Keep multiple
-hypotheses alive, including ones outside the tree; no leaf order or count limits
-ideation. This is not a second payload corpus or a required per-run checklist.
+- A sanitizer, URL check, browser reparse, assembled field, or large inert
+  matrix leaves the next idea unclear → `mechanism-ideation.md`
+  (`references/payload-engineering/mechanism-ideation.md`). It gives a causal
+  branching worksheet and small discriminators. It isn't a startup checklist,
+  and a local fixture isn't target proof.
+- An unusual interpreter, derived event or AI input, a defense-chain question,
+  or a surprising mechanism not in the usual queue → the idea tree
+  (`references/payload-engineering/idea-tree.md`). It points to existing XSS
+  owners and the conditional idea notes. Start with the leaf closest to the
+  current question; open others whenever another feeder, transform, consumer,
+  defense, or new clue suggests a different explanation. Keep multiple
+  hypotheses alive, including ones outside the tree; no leaf order or count
+  limits ideation. This is not a second payload corpus or a required per-run
+  checklist.
+- Character encodings, Unicode variants, entity/escape representations, and
+  parser-stage differentials →
+  `references/payload-engineering/parser-stage-character-variants.md`. Treat it
+  as a transformation map: test the decoder, normalizer, or reparse boundary you
+  actually observed, not a generic list of lookalike characters.
 
-For character encodings, Unicode variants, entity/escape representations, and
-parser-stage differentials, read
-`references/payload-engineering/parser-stage-character-variants.md`. Treat it as a transformation
-map: test the observed decoder/normalizer/reparse boundary, not a generic list
-of lookalike characters.
+## Candidate queues
 
-## Candidate Queues
+Keep both queues open for a plausible warm or hot vector.
 
-Keep both queues available for a plausible warm/hot vector.
+### Context-directed queue
 
-### Context-Directed Queue
-
-Select families that answer the observed parser question: text/attribute/tag
+Pick families that answer the observed parser question: text/attribute/tag
 breakout, URL scheme, script/JSON/template literal, markdown/XML/iframe,
 DOM-source, storage/message, sanitizer, or framework trust-wrapper behavior.
 
-### Exploratory Queue
+### Exploratory queue
 
-Use when the vector remains plausible or a research/JS/browser clue warrants
-broader creativity: unusual parser/browser grammar, polyglots, mutation XSS,
-DOM clobbering or structural influence, alternate namespace/event forms,
+Use it when the vector stays plausible or a research, JS, or browser clue calls
+for broader creativity: unusual parser/browser grammar, polyglots, mutation
+XSS, DOM clobbering or structural influence, alternate namespace/event forms,
 framework-specific primitives, and research-derived candidates.
 
-An exploratory candidate may be surprising or model-generated. Record its
-source/parent, mutation operations or generator seed when applicable, placement,
-and browser/origin result. If it signals, reduce it through follow-up comparisons
-until the responsible parser, transform, or consumer boundary is understood.
+An exploratory candidate can be surprising or model-generated. Record its
+source/parent, mutation operations or generator seed when applicable,
+placement, and browser/origin result. If it signals, reduce it with follow-up
+comparisons until you understand which parser, transform, or consumer boundary
+is responsible.
 
 Build candidates **backward from the final interpreter** when that helps:
 identify the needed DOM node, URL, or JavaScript grammar, its feeders and
-transformations, and source-controlled primitives. Follow surprising results
-forward into new consumers too. Generate and retain any materially distinct,
-plausible ideas; comparisons or inert reachability checks help interpret a
-specific probe, not grant permission to think of or pursue an idea. Before
-calling a result a bypass, establish the claimed transform and browser consumer;
-before reading an inert result as a negative, establish that this consumer ran.
+transformations, and the primitives the source controls. Follow surprising
+results forward into new consumers too. Generate and keep any materially
+distinct, plausible ideas; comparisons or inert reachability checks help you
+read a specific probe, they aren't permission you need before thinking of or
+pursuing an idea. Before calling a result a bypass, establish the claimed
+transform and browser consumer; before reading an inert result as a negative,
+establish that this consumer ran.
 
-## Defense And Research Routing
+## Defense and research routing
 
-- Load `waf-live-policy` when filtering, normalization, challenge, or an edge
-  differential becomes the interesting boundary. Classify the boundary before
-  choosing a materially distinct representation. If a plausible XSS consumer
-  remains and bypass construction is now the question, load `waf` for its
-  baseline → control → cards/research loop and `references/waf-evasion.md` for the
+- When filtering, normalization, a challenge, or an edge differential becomes
+  the interesting boundary, load `waf-live-policy`. Classify the boundary (what
+  it reads, what it blocks, what it lets through) before choosing a materially
+  different representation. If a plausible XSS consumer remains and building a
+  bypass is now the question, load `waf` for its baseline → control →
+  cards/research loop and see `references/waf-evasion.md` for the
   filter-to-executable-consumer reasoning. Neither the interceptor nor a vendor
-  card substitutes for browser proof.
-- Load `references/technology-research.md` when an observed stack or defense fingerprint
-  could change the candidate queue.
-- Return to `references/lifecycle.md` when a controlled value gains a later consumer or a
-  changed representation.
+  card stands in for browser proof.
+- When an observed stack or defense fingerprint could change the candidate
+  queue, see `references/technology-research.md`.
+- When a controlled value gains a later consumer or a changed representation,
+  go back to `references/lifecycle.md`.
 
 ## Completion
 
-A payload family is covered only when its relevant context/transform boundary is
+A payload family counts as covered only when its context/transform boundary is
 understood, it branches to another consumer, or policy stops the next probe.
-Do not summarize a lane as "blocked" without its family coverage, observed
-transform, browser result, residual hypothesis, and exact stop reason.
+Don't summarize a lane as "blocked" without its family coverage, observed
+transform, browser result, remaining hypothesis, and exact stop reason.

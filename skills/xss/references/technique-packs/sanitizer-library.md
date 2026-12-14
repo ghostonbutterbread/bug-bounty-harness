@@ -1,15 +1,16 @@
 # Sanitizer Library
 
+Read this when a sanitizer or HTML/markdown renderer library is named in the target's JS, a bundle, a package manifest, or a response.
+
 **Policy:** `injection-testing-policy` owns sanitizer, filter, and parser-split
 testing; load it before the first deliberate probe. The selected XSS lane still
 owns proof.
 
-Use when a sanitizer or HTML/markdown renderer library is named in the target's
-JS, a bundle, a package manifest, or a response. The findable bug is almost
-never the library: it is the configuration, the sink the output reaches, or an
-edit made after sanitizing.
+The findable bug is almost never the library itself. It's the configuration
+(what the sanitizer is told to allow), the sink the output reaches (which it
+never sees), or an edit made after sanitizing.
 
-## Related Terms
+## Related terms
 
 - DOMPurify bypass
 - mXSS / mutation XSS
@@ -17,7 +18,7 @@ edit made after sanitizing.
 - sink-contract change
 - HTML renderer / markdown renderer XSS
 
-## Detection Keywords
+## Detection keywords
 
 ```text
 DOMPurify, purify.min.js, sanitize(, sanitize-html, xss(, filterXSS,
@@ -30,31 +31,33 @@ ALLOW_UNKNOWN_PROTOCOLS, CUSTOM_ELEMENT_HANDLING, IN_PLACE, WHOLE_DOCUMENT
 ## Try
 
 1. **Pin the version before anything else.** Read it out of the bundle
-   (`version="…"`, package manifest, or the file's own banner). A CVE fixed at or
-   below the deployed version is not a lead. Current releases close every class
-   the upstream catalogue documents, so a library bypass is the *least* likely
-   finding; do not spend the run there.
-2. **Read the call site, not just the import.** Find every `sanitize(` and record
-   the options object. Each non-default flag needs a reason: does it widen tags
-   or attributes, change URI validation, change the output type, change the
-   parsing namespace or media type, disable DOM-clobbering protection, or let
-   output reach another interpreter?
-3. **Follow the return value to its sink.** This is where the findable bug lives.
-   Sanitized output is safe only for the context it was tested for. Flag any of:
-   `script.text = clean`, `clean` concatenated into an inline handler or a JS
-   string, `setAttribute(…, clean)`, `svgEl.innerHTML = clean`, `clean` passed to a
-   template engine, or `clean` re-wrapped in a rawtext/RCDATA element
-   (`style`, `textarea`, `title`, `xmp`, `noembed`, `noscript`).
-4. **Check for post-sanitize modification.** If the application edits, wraps, or
-   re-serializes the string after `sanitize()` returns, that is an application
-   composition bug, not a library bypass — and it is reportable.
-5. **Test the live DOM, not the string.** Insert through the application's own
-   sink and query the result (`querySelector('[onerror]')`, script nodes,
-   `javascript:` in navigable attributes). A substring check on the returned
-   string proves nothing.
+   (`version="…"`, the package manifest, or the file's own banner). A CVE fixed
+   at or below the deployed version isn't a lead. Current releases close every
+   class the upstream catalogue documents, so a library bypass is the *least*
+   likely finding; don't spend the run there.
+2. **Read the call site, not just the import.** Find every `sanitize(` and
+   record the options object. Each non-default flag needs a reason: does it
+   widen tags or attributes, change URI validation, change the output type,
+   change the parsing namespace or media type, disable DOM-clobbering
+   protection, or let output reach another interpreter?
+3. **Follow the return value to its sink.** This is where the findable bug
+   lives. Sanitized output is safe only for the context it was tested for. Flag
+   any of: `script.text = clean`, `clean` concatenated into an inline handler or
+   a JS string, `setAttribute(…, clean)`, `svgEl.innerHTML = clean`, `clean`
+   passed to a template engine, or `clean` re-wrapped in a rawtext/RCDATA
+   element (`style`, `textarea`, `title`, `xmp`, `noembed`, `noscript`). Also
+   check where else the same raw value goes: a view or field that skips the
+   sanitizer entirely.
+4. **Check for post-sanitize modification.** If the app edits, wraps, or
+   re-serializes the string after `sanitize()` returns, that's an application
+   composition bug, not a library bypass, and it's reportable.
+5. **Test the live DOM, not the string.** Insert through the app's own sink and
+   query the result (`querySelector('[onerror]')`, script nodes, `javascript:`
+   in navigable attributes). A substring check on the returned string proves
+   nothing.
 
 Upstream catalogue of attack classes, defensive invariants, and per-class fix
-versions — fetch the **raw markdown**, not the HTML page, and read it in ranges:
+versions: fetch the **raw markdown**, not the HTML page, and read it in ranges:
 `https://raw.githubusercontent.com/wiki/cure53/DOMPurify/Attack-Classes-%26-Bypass-History.md`
 
 ## Proof
@@ -69,5 +72,5 @@ modification, or library.
 No reachable consumer for the sanitized output. Historical payload shapes are
 stale on their own: browsers now escape `<` and `>` inside attribute values, so
 attribute-smuggled closing tags (`<p title="</textarea>…">`) no longer break out
-on current engines — verify any catalogue payload in the target's browser before
+on current engines. Verify any catalogue payload in the target's browser before
 treating it as a candidate.

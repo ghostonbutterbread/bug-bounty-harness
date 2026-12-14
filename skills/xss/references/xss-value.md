@@ -1,13 +1,13 @@
 # XSS value: tiers, ranking, and the dry run
 
-Load from `xss` when choosing which domain or path deserves depth, and before
-investing in bypass, takeover, or reliability work on a path. `impact-fit-policy`
-owns effort allocation; this reference supplies the XSS-specific answer it asks
-for. Value sizes depth. It never closes a path or blocks a discriminating probe.
+Read this when choosing which domain or path deserves depth, and before you put bypass, takeover, or reliability work into a path.
+
+`impact-fit-policy` owns how effort gets allocated; this file gives it the
+XSS-specific answer. Value sizes depth. It never closes a path or blocks a discriminating probe.
 
 ## Ask the inverse question first
 
-For each domain: **if attacker script ran here, what is the best outcome?**
+For each domain: **if attacker script ran here, what's the best outcome?**
 Answer it from the `trust-map` gadgets. `map_store.py query --needs xss` lists
 what script unlocks; `--gives xss` lists what gets you script.
 
@@ -24,8 +24,8 @@ gadget such as your own GTM container, a host where anyone can publish, JSONP,
 or a gadget library; see `csp-bypass`), or **strict** (nonce or hash with
 `strict-dynamic` and no known gadget).
 
-The program rules apply here: payout floor, excluded classes such as self-XSS,
-and scope. A chain that cannot clear the floor stays a gadget.
+Program rules apply here too: payout floor, excluded classes such as self-XSS,
+and scope. A chain that can't clear the floor stays a gadget.
 
 ## Rank
 
@@ -39,7 +39,7 @@ The tier sits next to the router's pressure state:
 
 | Tier + pressure | Next |
 | --- | --- |
-| A or B, warm or hot | dry run, then `references/grind.md` |
+| A or B, warm or hot | dry run, then grind (`references/grind.md`) |
 | A or B, cold | grind's discovery step: the tier pays for finding paths |
 | C | confirm the trust edge first (cheap), then treat as A or B |
 | D, hot | prove execution and log the gadget; research passes, the harness, and takeover work wait for a chain |
@@ -50,21 +50,22 @@ warm vector until its boundary is understood.
 
 ## Dry run, before depth on any path
 
-It takes minutes. Skipping it has cost hours of takeover work on paths that
-turned out to be self-only.
+It takes minutes and saves hours of takeover work on paths that turn out to be
+self-only.
 
 **a. Delivery: can someone other than the attacker reach this content?**
 
 - **Now:** view it as a second owned account, logged out, and from another role
-  or tenant.
+  or tenant. Content you send to someone can render differently on their side,
+  so look at it as the recipient.
 - **Widen:** can you change who sees it? Try each way to widen reach with owned
   accounts: a visibility toggle, publishing, or a search listing; a share link,
   an invite, or an ownership transfer; team, org, workspace, or business-account
   membership; a comment, mention, DM, or chat share on someone else's object;
   duplicating, templating, exporting, or emailing it; a "report this" flow into
   a staff view (under `blind-xss` rules); link previews, embeds, and
-  notification text. The full list is in the "Wider reach" section of
-  `xss-escalation`'s `references/idea-catalog.md`.
+  notification text. The full list is in the "Widen reach (delivery)" section
+  of `xss-escalation`'s `references/idea-catalog.md`.
 - **Reflected or DOM:** is it a link or page a victim reaches without the
   attacker's own state (cookie, storage, header)?
 - Still self-only after every lever: not a grind target. Write the gadget
@@ -78,12 +79,12 @@ the would-be payload in DevTools: the request it would send, the token it would
 read. Does it reach the payoff gadget (email change, key creation, the
 cross-origin read)? If not, which link breaks: a re-auth prompt, `HttpOnly`, a
 CSRF token, CORS, or the wrong origin? A UI prompt is a claim about enforcement,
-so route it to `assumption-testing`. Draw ideas from the catalog, not only the
-obvious action. Use owned accounts only, send nothing outside, and clean up.
+so take it to `assumption-testing`. Draw ideas from the catalog, not only the
+obvious action. Owned accounts only, send nothing outside, and clean up.
 
-**c. Known blockers:** look up this path's recorded blockers in memory, MapStore,
-and Attempts (a writer returning 403, a provisioning gate, an escaped context)
-and re-test them live first. A recorded blocker is a hypothesis, not a closure.
+**c. Known blockers:** look up this path's recorded blockers in memory,
+MapStore, and Attempts (a writer returning 403, a provisioning gate, an escaped
+context) and re-test them live first. A recorded blocker is a hypothesis, not a closure.
 
 **Outcomes**
 

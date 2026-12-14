@@ -1,34 +1,36 @@
 # Custom Enforcer
 
+Read this when custom code with readable source blocks a path: a home-grown sanitizer, escaper, URL validator, or postMessage origin check.
+
 **Policy:** `injection-testing-policy` owns sanitizer, filter, and parser-split
 testing; load it before the first deliberate live probe. The selected XSS lane
 still owns proof.
 
-Use when custom code with readable source blocks a path: a home-grown
-sanitizer, escaper, URL validator, or postMessage origin check. For a named
-library such as DOMPurify, start with `references/technique-packs/sanitizer-library.md`.
-Fuzzing the code offline means no WAF, no rate limit, no edge challenge, and
-thousands of inputs a minute; reading it tells you where to aim.
+For a named library such as DOMPurify, start with
+`references/technique-packs/sanitizer-library.md` instead. Fuzzing the code
+offline means no WAF, no rate limit, no edge challenge, and thousands of inputs
+a minute; reading it tells you where to aim: what the check looks at, what it
+never mentions, and whether it runs before or after decoding.
 
 ## Running extracted target code: the approved runner
 
-**This is a designated boundary.** Running JavaScript extracted from an in-scope
-target's own bundle is approved in `scripts/enforcer_harness.py`. That harness
-copies the code into an empty temporary directory, runs it in a fresh headless
-Chromium context with networking off (every request is blocked and recorded),
-and never evaluates it in Python or from your working tree. Read the extract
-before running it: it should be the application's own check, not something you
-have not looked at. Chromium's own sandbox stays on. If launch fails with
-"Chromium sandboxing failed", the host's AppArmor profile does not cover
-Playwright's headless-shell binary (`scripts/README.md` names the path); ask
-Ryushe to update the profile. Use `--no-sandbox` only while that waits: it
-keeps networking off and records the sandbox state in the summary. Do not run
+**This is a designated boundary.** Running JavaScript extracted from an
+in-scope target's own bundle is approved in `scripts/enforcer_harness.py`. That
+harness copies the code into an empty temporary directory, runs it in a fresh
+headless Chromium context with networking off (every request is blocked and
+recorded), and never evaluates it in Python or from your working tree. Read the
+extract before running it: it should be the application's own check, not
+something you haven't looked at. Chromium's own sandbox stays on. If launch
+fails with "Chromium sandboxing failed", the host's AppArmor profile doesn't
+cover Playwright's headless-shell binary (`scripts/README.md` names the path);
+ask Ryushe to update the profile. Use `--no-sandbox` only while that waits: it
+keeps networking off and records the sandbox state in the summary. Don't run
 target code any other way (Node, a Python eval, your own browser profile).
 
 ## Steps
 
 1. **Extract** the check and what it calls (helpers, regex constants) from the
-   deobfuscated bundle (see `scripts/README.md` for the bundle tools). Include
+   deobfuscated bundle (`scripts/README.md` lists the bundle tools). Include
    everything between the input and the sink: renderer → sanitizer →
    post-processing such as mention, emoji, or link rewriting. Edits made after
    sanitizing are where many of these bugs live. Expose it as a global, for
@@ -60,19 +62,20 @@ target code any other way (Node, a Python eval, your own browser profile).
    browser as an owned account, to the selected lane's proof standard. A
    candidate that fires offline but not live means the live path differs
    (another sanitizer on the server, a different sink, CSP); trace that
-   difference with `references/defense-chain.md`.
+   difference with the defense-chain steps (`references/defense-chain.md`).
 
 ## Limits
 
 - The harness tests the client copy only. The server or another view may
-  sanitize differently.
+  sanitize differently, so the same value can still land somewhere this check
+  never runs.
 - Events that need user interaction are reported structurally, never as fired;
   what fires can vary by browser version, so confirm live.
 - The extract must run on its own: include any helpers or globals it uses.
-- There is no per-call timeout; an extract that loops forever on some input
+- There's no per-call timeout; an extract that loops forever on some input
   hangs the run.
 - For an origin check, use `--sink none` with candidates aimed at the target's
-  host (for example `https://target.example.evil.test`); the generator does not
+  host (for example `https://target.example.evil.test`); the generator doesn't
   make those.
 - It uses a string and DOM oracle: a miss is not proof of safety.
 

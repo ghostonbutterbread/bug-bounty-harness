@@ -26,7 +26,7 @@ count, so carry them into the map. **The scope list decides scope.** A domain
 run by a third party (a hosted shop, help desk, or white-label checkout) is in
 scope when the program lists it; record the operator only because it changes
 impact and report wording. Test what the application exposes there, not the
-provider's own infrastructure or other customers.
+provider's own infrastructure or other customers. An allowlisted or otherwise trusted third-party origin is a gadget source under `live-testing-policy`, not a hunting target: inspect it for a gadget and bring the chain back to the in-scope domain.
 
 ## Measured, not remembered
 

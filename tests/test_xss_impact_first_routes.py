@@ -19,6 +19,10 @@ def test_router_starts_from_value_and_routes_each_new_reference() -> None:
     assert "Tiers size depth; they never gate a probe." in router
     assert "a missing delivery path sizes depth but never gates exploring a promising sink" in router
     assert "is a gadget, not a campaign" in router
+    assert "extra functionality from a trusted third-party origin" in router
+    assert "use it as a gadget source under `live-testing-policy`" in router
+    assert "don't hunt the provider" in router
+    assert "bring the gadget back to the in-scope domain" in router
     assert "enforcer_harness.py" in router
 
 
@@ -67,6 +71,8 @@ def test_trust_map_lets_scope_decide_and_measures_live() -> None:
     assert "in scope when the program lists it" in skill
     assert "is a hypothesis until it is re-measured in this run" in skill
     assert "Load `live-testing-policy`".lower() in skill.lower()
+    assert "An allowlisted or otherwise trusted third-party origin is a gadget source under `live-testing-policy`" in skill
+    assert "bring the chain back to the in-scope domain" in skill
     assert "it never writes MapStore" in skill
 
 

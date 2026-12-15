@@ -40,13 +40,11 @@ Rank by tier, then execution difficulty (none / bypassable / strict CSP), then
 whether the chain clears the program's bar. A weak CSP never ranks a domain by
 itself. **Tiers size depth; they never gate a probe.**
 
-**Think in chains, not lone gadgets.** A self-only input or filtered sink is
-often a gadget until a carrier exists. Self-XSS becomes real with a CSRF or
-another user's read; an SSRF, open redirect or other primitive may be what turns
-a self-XSS into escalation. Record what the gadget needs and gives, the missing
-link, and what reopens it. A parameter that only echoes to you is not a campaign,
-and a bypass with no delivery or no payoff is a gadget, not a campaign. Still,
-don't call a warm path closed while its chain has an untried link.
+**Think in chains, not lone gadgets.** A self-only input or filtered sink is often a gadget until a carrier exists. Self-XSS becomes real with a CSRF or another user's read;
+SSRF, open redirect or another primitive may turn a self-XSS into escalation. When the chain needs extra functionality from a trusted third-party origin, use it as a gadget
+source under `live-testing-policy`: inspect it, don't hunt the provider, bring the gadget back to the in-scope domain. Record what the gadget needs and gives, the missing link,
+and what reopens it. A parameter that only echoes to you is not a campaign, and a bypass with no delivery or no payoff is a gadget, not a campaign. Still, don't call
+a warm path closed while its chain has an untried link.
 
 **Dry run before depth:**
 

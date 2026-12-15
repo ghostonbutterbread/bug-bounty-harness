@@ -7,8 +7,8 @@
 - **Intended integration target:** beta
 - **Last updated:** 2026-12-15
 - **Owning feature branch/ref:** feat/xss-main-value
-- **Latest immutable recovery checkpoint:** implementation commit on this branch (see `git log feat/xss-main-value`)
-- **Feature implementation commit(s):** implementation commit on this branch
+- **Latest immutable recovery checkpoint:** c5253bc089ded16e46590eef84789e2d870d7204
+- **Feature implementation commit(s):** c5253bc089ded16e46590eef84789e2d870d7204
 - **Inspiration / canonical references:** Dec 2026 XSS run audit (labs and production sessions: depth references and scripts are rarely read in solo runs); `skills/xss/references/xss-value.md`; Dec 10 situation-delivery experiment.
 
 ## Intent
@@ -63,8 +63,8 @@ but rarely open `skills/xss/references/*`.
 ## Interruption / resume handoff
 
 - **Owning feature branch/ref:** feat/xss-main-value
-- **Latest immutable recovery checkpoint:** implementation commit on this branch
-- **Feature implementation commit(s):** implementation commit on this branch
+- **Latest immutable recovery checkpoint:** c5253bc089ded16e46590eef84789e2d870d7204
+- **Feature implementation commit(s):** c5253bc089ded16e46590eef84789e2d870d7204
 - **Exact resume point:** merge to beta after checks.
 - **Working-tree state at handoff:** clean after commit.
 

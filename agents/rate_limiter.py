@@ -465,10 +465,10 @@ class RateLimiter:
 
 # Canonical per-target request pace for BBH scripts.
 #
-# `bounty-tools` sets the live ceiling at `min(program_rate_limit, 15 rps)` per
-# host or app area, so 15 rps is the default when a program publishes no limit.
-# Pace is how BBH bounds volume; it never bounds how many items a run may find.
-# A program that publishes a lower limit always wins — pass that rate in.
+# `bounty-tools` uses the published program rate limit (lower or higher than
+# 15 rps), with 15 rps per host or app area as the default when a program
+# publishes no limit. Pace bounds volume; it never bounds items found.
+# A program that publishes a limit always wins — pass that rate in.
 DEFAULT_TARGET_RPS = 15.0
 DEFAULT_TARGET_BURST = 30
 

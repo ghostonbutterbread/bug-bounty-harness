@@ -1,6 +1,6 @@
 ---
 name: xss
-description: "Use for any XSS hunt, with every lane: the shared core (controls, value, defenses, status, scripts)."
+description: "Use for any XSS hunt: shared core for value, locations, controls, lanes, proof, status."
 ---
 
 # XSS shared core
@@ -18,6 +18,81 @@ effects. A blocked payload is evidence about a boundary, not a verdict.
 
 **Pair:** load `injection-testing-policy` now, before the first payload; it owns
 the mutation method and decides when a vector counts as closed.
+
+## How to look for XSS
+
+The unit is a chain: a source or write you control, the render or consumer that
+shows it, the context that interprets it, and what script there buys. A payload
+is the last decision, not the first.
+
+**Value first.** Ask the inverse question: if script ran on this origin, what is
+the best outcome? The full ranking and widen-reach levers are in
+`references/xss-value.md`; the short version is:
+
+| Tier | Script here can… |
+| --- | --- |
+| **A** | take over an account or mint lasting access, directly or through a trust edge |
+| **B** | act as the victim or read their protected data |
+| **C** | nothing directly, but something trusts the origin (CORS, `postMessage`, OAuth redirect, cookie scope, another origin's CSP) — confirm the edge and it moves up |
+| **D** | nothing found: sandboxed user content or a static site with no trust edge |
+
+Rank by tier, then execution difficulty (none / bypassable / strict CSP), then
+whether the chain clears the program's bar. A weak CSP never ranks a domain by
+itself. **Tiers size depth; they never gate a probe.**
+
+**Think in chains, not lone gadgets.** A self-only input or filtered sink is
+often a gadget until a carrier exists. Self-XSS becomes real with a CSRF or
+another user's read; an SSRF, open redirect or other primitive may be what turns
+a self-XSS into escalation. Record what the gadget needs and gives, the missing
+link, and what reopens it. A parameter that only echoes to you is not a campaign,
+and a bypass with no delivery or no payoff is a gadget, not a campaign. Still,
+don't call a warm path closed while its chain has an untried link.
+
+**Dry run before depth:**
+
+- **Delivery:** can someone other than the attacker reach this? View it as a
+  second owned account, logged out, and from a plain link that carries none of
+  your state. Widen reach where the feature allows: visibility, share links,
+  invites, membership, notifications, previews, exports. The full lever list is
+  in `references/xss-value.md` and `xss-escalation`.
+- **Impact:** would script here reach the payoff? Run the would-be body on the
+  same origin as an owned user and name the first link that breaks (re-auth,
+  HttpOnly, CSRF token, CORS, wrong origin).
+- **Blockers:** check memory, MapStore and Attempts, then re-test live. A
+  recorded blocker is a hypothesis, not a closure.
+
+Pass both → `references/grind.md`. Break at a link → hunt that link if your own
+access can reach it; otherwise record the gadget with its tried, untried and
+blocked links and move to the next ranked path.
+
+## Where XSS shows up
+
+Start from these patterns; the lanes own the full checklists and tests.
+
+- **Reflected:** search and query boxes, error/404 text, redirect and prefill
+  URLs, path segments and slugs, headers (`Referer`, `User-Agent`,
+  `X-Forwarded-*`), OAuth/SSO parameters, JSONP callbacks, bootstrap JSON
+  echoed into a script.
+- **Stored:** display names and usernames, bios, titles, descriptions, comments,
+  messages, filenames and upload metadata, notifications, emails, exports,
+  support/moderation/admin/CRM views, shared links, Markdown and rich text.
+- **DOM:** `location` (query, hash, path, referrer), storage and cookies,
+  `postMessage`/`BroadcastChannel`, router/SPA state, API responses rendered by
+  the client, bootstrap data. Sinks: `innerHTML`, `outerHTML`,
+  `insertAdjacentHTML`, `document.write`, `eval`/`Function`/string timers, URL
+  attributes and `javascript:`/`data:`, `srcdoc`, framework raw-HTML helpers,
+  template compilation.
+- **Developer mistakes that make a path:** an HTML-text sanitizer whose output
+  lands in an attribute, JS string, URL or template; sanitize-then-edit;
+  escaping at input instead of at each output; HTML-escaping reused inside JS;
+  raw markdown (`html:true`), SVG/MathML/XML reparsing, JSONP, WAF-only
+  filtering, uploads served as HTML/SVG, and one view sanitized while email,
+  admin or export is not.
+- **Trust edges that turn script into impact:** readable tokens or cookies,
+  subdomain cookie scope, OAuth redirects, `postMessage`/CORS trust,
+  same-origin APIs, upload/export origins. A lower-value origin or another
+  class can be the step that carries a gadget up a tier (SSRF → self-XSS,
+  self-XSS + CSRF, subdomain → cookie).
 
 ## Control first
 
@@ -48,6 +123,40 @@ another. Before spending more payloads on an input, ask:
 Once the boundary on one input is understood, a sanitizer that holds there
 sends you to other ways in and other renders, not back to the same input.
 Naming the WAF starts the work.
+
+## When something happens mid-hunt
+
+These are the first moves; the named reference or skill owns the depth.
+
+- **A sanitizer or renderer library is named** (DOMPurify, `sanitize-html`,
+  `filterXSS(`, `sanitizeHtml(`): pin the version; read every call site and its
+  options; follow the return value to its sink — a JS string, inline handler,
+  `setAttribute`, `innerHTML`, template or rawtext re-wrap; check post-sanitize
+  edits; test the live DOM, not the returned string. If styles survive while
+  script is blocked → `css-injection`. Depth:
+  `references/technique-packs/sanitizer-library.md`.
+- **A payload came back escaped, encoded or inert:** name the stage that
+  changed it; confirm the consumer mounted; test another consumer or
+  representation; if bytes arrive as JSON, `text/plain`, an image or a
+  download, ask what sets the type. Depth:
+  `references/payload-engineering/mechanism-ideation.md`.
+- **CSP blocked execution:** get every enforced policy on the final document;
+  check direct failures first (`unsafe-inline`, wildcard or scheme, data/blob,
+  no `script-src`); use what the policy already trusts (JSONP or upload on an
+  allowed host, a gadget, a `strict-dynamic` loader, a reused nonce, an
+  allowlisted redirect). Styles may still land → `css-injection`. Depth:
+  `csp-bypass`.
+- **A block page came back:** find the smallest token that flips it; check
+  whether the edge and origin disagree (another host or path, body vs query, a
+  header, a client-side source the edge never sees); pick a representation the
+  control does not inspect but the consumer still decodes; respect rate limits.
+  Depth: `waf-live-policy`, then `waf` and `references/waf-evasion.md`; on
+  Cloudflare XSS blocks → `cloudflare-xss`.
+- **A payload executed:** capture the finding now (origin, URL or steps,
+  browser and version, evidence); test delivery as a second owned account,
+  logged out, from a plain link; run the impact body on the same origin as an
+  owned account and name the first link that breaks; chain toward the strongest
+  owned effect. Load `impact-escalation` → `xss-escalation`.
 
 ## You see → read
 

@@ -80,6 +80,8 @@ class CspBypassSkillTests(unittest.TestCase):
             "Dynamic CSP injection",
             "A duplicate directive does not simply override the first occurrence",
             "a second enforced policy is cumulative",
+            "under `live-testing-policy` external gadget-source rules",
+            "load `email-access-policy` for the generic fixture identity",
         ):
             with self.subTest(guidance=guidance):
                 self.assertIn(guidance, skill)

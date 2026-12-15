@@ -28,10 +28,10 @@ handoff. Do not drop Mullvad or evade rate controls; egress rotation follows
 rule 2 below. This human-present lane is not an unattended device capability;
 a new device flow is not the original browser's session or challenge.
 
-The eligible human-controlled physical-screen flow remains available: the human
-performs the egress check and target interactions at Nebula's screen, while the
-agent waits. An active `operator_review`, 429 cooldown, or other applicable stop
-still prohibits the corresponding target interaction; handoff does not reset it.
+Eligible human-controlled physical-screen flow: the agent opens the lane browser,
+ensures Mullvad is on, and checks the Mullvad link; the human performs target
+interactions. An active `operator_review`, 429 cooldown, or other stop still
+prohibits the corresponding target interaction; handoff does not reset it.
 
 Prefer a task-scoped MITM for agent-driven browser traffic when practical, but
 do not make it mandatory. Agent-driven work on this human-present Nebula lane
@@ -78,11 +78,11 @@ configure or alter the remote device blindly or infer an unattended capability.
    keeping LAN access and a US West Coast relay. Do not hand-issue relay or
    reconnect commands. If the helper is missing or cannot verify the manager,
    stop and report; without verified egress, stop before target navigation.
-3. **Verify egress inside Chrome** before target navigation and after any
-   rotation: have the human load `https://am.i.mullvad.net/json` and confirm
-   `mullvad_exit_ip: true` + expected relay. Host-side `curl` is not enough.
-   Agent-driven traffic may use the direct VPN exception above; proxy use still
-   requires the route and CA checks above.
+3. **At browser start, ensure Mullvad is on and verify egress inside Chrome**
+   before target navigation and after any rotation: the agent loads
+   `https://am.i.mullvad.net/json` in Chrome and checks `mullvad_exit_ip: true`,
+   expected relay, and not Ryushe's ISP IP; if verified, continue; else stop
+   before navigation. Host-side `curl` is not enough.
 4. **No secrets on the device; dedicated profile only.** Never open or copy
    the owner's personal Chrome profiles.
 5. **Chrome only — Firefox is off-limits.** Firefox is the owner's personal
@@ -232,9 +232,9 @@ selects `$HOME/AI/nebula-lane/runs/<browser_id>/chrome-profile`; the generation
 capability is never put in the remote profile path or process arguments. Chrome
 is headed, with `DISPLAY=:0`, and starts at `about:blank`. A CDP connection is
 not evidence of task proxy routing or CA trust. Apply the proxy or direct-VPN
-decision above. Have the human verify VPN egress inside Chrome before target
-navigation and pause for the human on the physical screen.
-Do not use this lane to replace a `chromium-handoff` CAPTCHA path.
+decision above. Before target navigation, the agent loads
+`https://am.i.mullvad.net/json` in that Chrome via CDP and applies hard
+requirement 3. Do not use this lane to replace a `chromium-handoff` CAPTCHA path.
 
 If the remote port is busy, **do not connect**: an old or legacy browser may
 still be listening. A confirmed `remote CDP port busy` result means this start

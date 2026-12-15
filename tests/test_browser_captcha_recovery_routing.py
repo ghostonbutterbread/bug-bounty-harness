@@ -39,7 +39,11 @@ class BrowserCaptchaRecoveryRoutingTests(unittest.TestCase):
     def test_nebula_preserves_eligible_human_controlled_screen_flow(self):
         text = skill("nebula-browser-lane")
         self.assertIn("human-controlled physical-screen flow", text)
-        self.assertIn("human performs the egress check and target interactions", text)
+        self.assertIn("agent opens the lane browser", text)
+        self.assertIn("checks the Mullvad link", text)
+        self.assertIn("human performs target interactions", text)
+        self.assertIn("At browser start, ensure Mullvad is on", text)
+        self.assertIn("not Ryushe's ISP IP", text)
         self.assertIn("not an unattended device capability", text)
 
     def test_nebula_prefers_proxy_but_permits_verified_vpn_direct(self):

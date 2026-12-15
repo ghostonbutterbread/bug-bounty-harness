@@ -82,6 +82,8 @@ class CspBypassSkillTests(unittest.TestCase):
             "a second enforced policy is cumulative",
             "under `live-testing-policy` external gadget-source rules",
             "load `email-access-policy` for the generic fixture identity",
+            "run our subdomain enumeration on that host",
+            "research the effective CSP and known-host gadget catalogs",
         ):
             with self.subTest(guidance=guidance):
                 self.assertIn(guidance, skill)

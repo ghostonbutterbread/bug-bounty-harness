@@ -48,6 +48,11 @@ creation; framework raw-HTML helpers; sanitizer trust-bypass helpers.
   render)? Can another source (hash instead of query, storage, a message, an API
   response) reach this sink without passing the check?
 
+When an origin check trusts another origin—a `postMessage` sender, CORS
+allowlist, OAuth redirect, or CSP source—that trusted origin is a permitted
+gadget source under `live-testing-policy`: inspect it for the controlled path,
+without hunting the provider.
+
 ## You see → read
 
 | You see | Read |

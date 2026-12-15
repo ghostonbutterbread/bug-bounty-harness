@@ -84,6 +84,9 @@ class CspBypassSkillTests(unittest.TestCase):
             "load `email-access-policy` for the generic fixture identity",
             "run our subdomain enumeration on that host",
             "research the effective CSP and known-host gadget catalogs",
+            "review every origin allowed by every effective directive, not only script sources",
+            "hostable JavaScript, JSONP, uploads, redirects, callbacks, or postMessage/trust gadgets",
+            "the finding stays with the in-scope target",
         ):
             with self.subTest(guidance=guidance):
                 self.assertIn(guidance, skill)

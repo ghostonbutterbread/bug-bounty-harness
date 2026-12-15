@@ -69,7 +69,7 @@ except ImportError:
         RateLimiter = None
         create_api_limiter = None
         DEFAULT_TARGET_RPS = 15.0
-        DEFAULT_PAYLOAD_RPS = 3.0
+        DEFAULT_PAYLOAD_RPS = 15.0
     from attempts import (
         append_attempt,
         new_attempt_run_id,
@@ -252,10 +252,10 @@ def _host_of(url: str) -> str:
 class _PacedPhase:
     """Pace and 429 adaptation for a phase that sends requests.
 
-    Every phase paces at its own rate: reading the app at the host ceiling,
-    payload-bearing phases at the slower `DEFAULT_PAYLOAD_RPS`. The limiter is
-    what carries the backoff, so a phase that throttles slows down instead of
-    continuing into a block.
+    Every phase paces at its own rate: reading the app and payload-bearing
+    phases share the host ceiling by default (`DEFAULT_PAYLOAD_RPS`); a caller
+    can pass a lower rate for fragile flows. The limiter carries the backoff, so
+    a phase that throttles slows down instead of continuing into a block.
     """
 
     def _init_pace(self, rate_limit: float) -> None:
@@ -1279,8 +1279,8 @@ class XSSFramework(_PacedPhase):
     ):
         self.target = target if target.startswith(("http://", "https://")) else f"https://{target}"
         self.program = program
-        # Reading the app runs at the host pace; payload-bearing and stateful
-        # phases stay at the fragile-flow pace unless the caller says otherwise.
+        # Reading the app and payload-bearing/stateful phases share the host
+        # ceiling by default; pass a lower payload_rate for fragile flows.
         self.rate_limit = rate_limit
         self.payload_rate = (
             float(payload_rate) if payload_rate is not None
@@ -1838,7 +1838,8 @@ Examples:
         default=None,
         help=(
             "Requests per second for payload-bearing and stored phases "
-            f"(default: min(--rate-limit, {DEFAULT_PAYLOAD_RPS}); authenticated or fragile flows belong here)"
+            f"(default: min(--rate-limit, {DEFAULT_PAYLOAD_RPS}); pass a lower rate for "
+            "authenticated, state-changing, or fragile flows)"
         ),
     )
     parser.add_argument("--browser-verify", action="store_true", help="Browser-verify findings with Playwright")

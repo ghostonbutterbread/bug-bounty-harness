@@ -138,4 +138,4 @@ A surface can be marked exhausted only after the owner receives the optional
 continuation count and consciously decides whether to review remaining private
 ideas. An agent is never required to clear every candidate before moving on, but
 a candidate with a permitted discriminator is tested at the next checkpoint
-before new mapping; capture does not retire it.
+before new mapping; a static read does not retire it, and capture does not either.

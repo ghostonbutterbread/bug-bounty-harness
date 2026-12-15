@@ -15,7 +15,19 @@ def test_lead_pause_preserves_question_without_archiving():
     assert "a pause, not evidence that a lead is negative or archived" in text
     assert "exact lead ID, remaining question, next discriminator or prerequisite" in text
     assert "meaningful reachable variants are covered" in text
+    assert "a static read never sets a lead negative, archived, or exhausted" in text
+    assert "covered by live results and their permitted discriminators" in text
     assert "explicit account, role, fixture, browser, artifact" in text
+
+
+def test_xss_closure_requires_live_evidence_not_static_inference():
+    cont = " ".join((ROOT / "skills/xss/references/continuation-dimensions.md").read_text().split())
+    value = " ".join((ROOT / "skills/xss/references/xss-value.md").read_text().split())
+    payload = " ".join((ROOT / "skills/xss/references/payload-engineering.md").read_text().split())
+    assert "An axis left unvaried is untested unless a live result on that axis or a reproducible app fact shows it cannot apply." in cont
+    assert '"The layer makes it irrelevant" from its name or source is speculation, not closure' in cont
+    assert "blocked or lower-ranked chain, not a negative XSS result" in value
+    assert "Never call a lane negative from source, a sanitizer name, CSP or expected browser behavior without the live consumer result." in payload
 
 
 def test_coverage_review_does_not_require_browser_for_server_claims():

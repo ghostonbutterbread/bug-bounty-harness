@@ -23,7 +23,7 @@ except ImportError:  # pragma: no cover - standalone script path
     except ImportError:
         RateLimiter = None
         DEFAULT_TARGET_RPS = 15.0
-        DEFAULT_PAYLOAD_RPS = 3.0
+        DEFAULT_PAYLOAD_RPS = 15.0
 
 
 # Payloads for webhook notification bodies
@@ -118,8 +118,9 @@ class WebhookXSS:
             headers={"User-Agent": "XSSHunter/2.0"},
         )
         # Every hinted path is probed and every payload is injected; pace is
-        # what keeps the volume polite. Read probes run at the host pace;
-        # payload POSTs and their delivery reads stay at the fragile-flow pace.
+        # what keeps the volume polite. Read probes, payload POSTs and delivery
+        # reads share the host ceiling by default; pass a lower payload_rate for
+        # authenticated or fragile flows.
         self.rate_limit = rate_limit
         self.payload_rate = (
             float(payload_rate) if payload_rate is not None

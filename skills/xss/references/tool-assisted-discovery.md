@@ -157,10 +157,11 @@ Use `agents/xss_framework.py` for a broad reflected/stored/DOM pass, or
 `agents/xss_hunter.py` for a narrower parameter-focused pass. Check their
 current CLI flags in the selected checkout and keep scope bounded. Neither
 harness caps how many parameters, scripts, or payloads it covers; pace is the
-bound, and both default to the right one: `xss_framework` reads at 15 rps
-(`--rate-limit`) and sends payloads at 3 (`--payload-rate`), and `xss_hunter`,
-which injects on every request, defaults to 3. Lower a rate for a program that
-publishes a smaller limit; raising one above a published limit is out of scope.
+bound, and both default to the host ceiling: `xss_framework` reads and sends
+payloads at 15 rps (`--rate-limit` / `--payload-rate`), and `xss_hunter`, which
+injects on every request, defaults to 15. Lower a rate for a program that
+publishes a smaller limit or an authenticated/fragile flow; raising one above a
+published limit is out of scope.
 
 ```bash
 bbh agents/xss_framework.py --target 'https://target.example/search?q=test' --program target --mode full

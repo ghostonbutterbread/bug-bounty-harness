@@ -42,6 +42,8 @@ def test_capture_is_the_fallback_in_the_hypothesis_ledger():
     assert "capture is the fallback" in text
     assert "capture the result of one that was sent" in text
     assert "tested at the next checkpoint before new mapping" in text
+    assert "a static read does not retire it" in text
+    assert "capture does not either" in text
 
 
 def test_map_store_candidate_keeps_its_vocabulary():

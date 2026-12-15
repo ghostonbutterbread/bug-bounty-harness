@@ -64,6 +64,16 @@ def test_rate_limiter_default_pace_is_the_published_ceiling() -> None:
     assert limiter._rps == rate_limiter.DEFAULT_TARGET_RPS
 
 
+def test_rate_policy_shares_the_ceiling_and_ramps_fragile_flows() -> None:
+    skill = " ".join(
+        (Path(__file__).resolve().parents[1] / "skills/bounty-tools/SKILL.md").read_text(encoding="utf-8").split()
+    )
+    assert "shared by every live agent/process on it; three concurrent agents split it (~5 rps each)" in skill
+    assert "never 15 each" in skill
+    assert "stable read-only or payload-probe loops use the cap" in skill
+    assert "authenticated, state-changing, or fragile flows start at `1-3 rps` and ramp toward it" in skill
+
+
 def test_js_parameter_discovery_reads_every_discovered_script() -> None:
     base = "https://target.invalid"
     session = _RecordingSession(_page_with_scripts(base))
@@ -125,13 +135,13 @@ def test_js_discovery_and_dom_analysis_pace_every_fetch(monkeypatch) -> None:
     assert len(waits) == SCRIPT_COUNT + 1, "DOM analysis must pace every fetch"
 
 
-def test_payload_phases_stay_at_the_fragile_flow_pace() -> None:
-    """`bounty-tools` keeps authenticated/fragile flows at 1-3 rps.
+def test_payload_phases_default_to_the_host_ceiling() -> None:
+    """Stable payload loops use the host ceiling; fragile flows pass a lower rate.
 
-    Reading the app runs at the host ceiling; payload-bearing phases must not
-    inherit it just because the cap came off the discovery loops.
+    Reading the app and stable payload-probe phases default to 15 rps. Pass a
+    lower payload_rate for authenticated, state-changing, or fragile flows.
     """
-    assert rate_limiter.DEFAULT_PAYLOAD_RPS == 3.0
+    assert rate_limiter.DEFAULT_PAYLOAD_RPS == rate_limiter.DEFAULT_TARGET_RPS
     framework = xss_framework.XSSFramework(
         "https://target.invalid/app", program="adhoc", skip_scope=True
     )
@@ -537,7 +547,7 @@ def test_webhook_paces_every_payload_request() -> None:
     assert len(paces) == 2, "each payload-bearing request paces for itself"
 
 
-def test_webhook_payload_pace_is_the_fragile_flow_rate() -> None:
+def test_webhook_payload_pace_defaults_to_the_host_ceiling() -> None:
     tester = webhook.WebhookXSS("https://target.invalid", session=_CatchAllSession())
     assert tester.rate_limit == rate_limiter.DEFAULT_TARGET_RPS
     assert tester.payload_rate == rate_limiter.DEFAULT_PAYLOAD_RPS
@@ -560,8 +570,8 @@ class _RecordingLimiter:
         self.observed.append(getattr(response, "status_code", 0))
 
 
-def test_hunter_default_pace_is_the_injection_rate() -> None:
-    """Every request this tool sends carries a payload."""
+def test_hunter_default_pace_is_the_host_ceiling() -> None:
+    """Every request this tool sends carries a payload; the default is the host ceiling."""
     hunter = XSSHunter("https://target.invalid/app", {"q": "1"})
     assert hunter.rate_limit == rate_limiter.DEFAULT_PAYLOAD_RPS
     parser_default = {
@@ -570,7 +580,7 @@ def test_hunter_default_pace_is_the_injection_rate() -> None:
     assert parser_default == rate_limiter.DEFAULT_PAYLOAD_RPS
 
 
-def test_payload_phase_class_defaults_are_the_fragile_flow_rate() -> None:
+def test_payload_phase_class_defaults_are_the_host_ceiling() -> None:
     """These classes are constructed directly too, not only via XSSFramework."""
     payload_delay = pytest.approx(1.0 / rate_limiter.DEFAULT_PAYLOAD_RPS)
     session = _RecordingSession("<html></html>")

@@ -17,8 +17,10 @@ Before building a bypass, answer three things:
 
 - **What does the filter read?** Which part of the request (path, query, body,
   header, cookie), raw or decoded, and whether it rejects on match or rewrites.
-- **What does it prevent?** If it weren't there, would the value reach an
-  executable consumer? If not, log the filter observation and move on.
+- **What does it prevent?** Test live whether the value can reach an executable
+  consumer without the filter or through a path it doesn't cover; if the consumer
+  is unreachable, record the observed missing link rather than inferring it from
+  the filter label.
 - **Where else does the same value go?** Another way in (API vs UI, import,
   edit vs create, mobile), a stored value rendered later, or a DOM-only source
   may never pass through this filter. A path it doesn't cover is a test in its

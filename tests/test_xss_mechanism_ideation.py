@@ -36,6 +36,8 @@ def test_nonfire_and_sanitizer_branch_preserve_causal_controls() -> None:
     ideation = read("skills/xss/references/payload-engineering/mechanism-ideation.md")
     assert "consumer mounted" in router and "inert control rendered" in router
     assert "do not infer that a sanitizer held" in router
+    assert "Start each plausible path with the smallest context-fit executable proof payload" in payload
+    assert "complex encodings, polyglots, framework and parser-specific candidates are normal next steps" in payload
     assert "Build candidates backward from the final interpreter" in payload
     for distinction in (
         "Mutation XSS (mXSS)",

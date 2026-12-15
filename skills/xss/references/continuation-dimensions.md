@@ -49,5 +49,7 @@ An axis left unvaried because you lack an owned account, role, object, session,
 or fixture is an operational blocker, not exhaustion.
 `general-security-testing-policy/references/testing-posture.md` governs that
 distinction, and `account-testing-policy` owns getting the artifact. An axis
-left unvaried because the enforcing layer makes it irrelevant is a sound
-closure; state that reasoning.
+left unvaried is untested unless a live result on that axis or a reproducible
+app fact shows it cannot apply. "The layer makes it irrelevant" from its name or
+source is speculation, not closure; record the live evidence or list the axis as
+untested with the lead open.

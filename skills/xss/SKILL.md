@@ -22,8 +22,9 @@ the mutation method and decides when a vector counts as closed.
 ## How to look for XSS
 
 The unit is a chain: a source or write you control, the render or consumer that
-shows it, the context that interprets it, and what script there buys. A payload
-is the last decision, not the first.
+shows it, the context that interprets it, and what script there buys. Once a
+plausible consumer and context exist, send a basic context-fit executable payload
+early and read the actual result; an inert marker locates context, not execution.
 
 **Value first.** Ask the inverse question: if script ran on this origin, what is
 the best outcome? The full ranking and widen-reach levers are in
@@ -61,7 +62,7 @@ a warm path closed while its chain has an untried link.
 
 Pass both → `references/grind.md`. Break at a link → hunt that link if your own
 access can reach it; otherwise record the gadget with its tried, untried and
-blocked links and move to the next ranked path.
+blocked links and keep untested XSS discriminators open in the next ranked path.
 
 ## Where XSS shows up
 
@@ -106,8 +107,8 @@ another. Before spending more payloads on an input, ask:
    read: tags, attributes, schemes, characters, the context it assumes? Where
    does it run: client JS, edge, server, a later renderer? Visible code? Read
    the check.
-3. **What does it prevent?** Without it, would you get script? If not, note it
-   and move on; don't grind a control that guards nothing.
+3. **What does it prevent?** Test it live with a context-fit proof payload; if script
+   can't execute even without a bypass, record that observed boundary and don't grind it.
 4. **What did the developers assume, and what have you?** Only the UI writes
    this field? It only renders as text? Only the author sees it?
 5. **Where else does the value go?** In: API vs UI, import or bulk, edit vs
@@ -174,7 +175,7 @@ These are the first moves; the named reference or skill owns the depth.
 | **Payloads and mechanisms** | |
 | Need payload seeds for the observed context (reflected, stored, DOM, attribute, JavaScript, URL, parser or filter) | [`references/payload-selection.md`](references/payload-selection.md): retrieval seeds, not a complete payload ceiling |
 | Need a raw payload corpus to draw candidates from (a corpus, not a plan) | [`prompts/xss-payloads.md`](../../prompts/xss-payloads.md) |
-| A warm or hot vector needs payload selection, mutation or reduction | [`references/payload-engineering.md`](references/payload-engineering.md) |
+| A plausible consumer needs a proof payload, mutation or the next family after a non-fire | [`references/payload-engineering.md`](references/payload-engineering.md) |
 | A mapped source, sink, surprising transform or research clue suggests another mechanism | [`references/payload-engineering/idea-tree.md`](references/payload-engineering/idea-tree.md): a recall aid, not a ceiling on ideas or a quota; start with the relevant leaves and keep other ideas open, including ones the tree doesn't list |
 | Sanitized or escaped output, inert payload matrices, or a second parser leave you short of ideas | [`references/payload-engineering/mechanism-ideation.md`](references/payload-engineering/mechanism-ideation.md): pick a causal branch, not a bigger payload list |
 | An encoding, case, Unicode, entity, charset or double-decode difference between layers | [`references/payload-engineering/parser-stage-character-variants.md`](references/payload-engineering/parser-stage-character-variants.md): which real decoder or normalizer runs before the final grammar |
@@ -211,8 +212,8 @@ Read `general-security-testing-policy` and `live-testing-policy` before live
 action; a new hunt takes scope and cold start from
 `general-security-testing-policy/references/opening-and-knowledge.md`. Observe
 the current input and render context with an inert marker, or trace a plausible
-consumer from its sink, before querying prior work; then pull only memory about
-that surface. A narrow or warm vector doesn't owe a quota of unrelated findings.
+consumer from its sink, before querying prior work; once a consumer is plausible,
+send a context-fit proof payload on that pass, and pull only memory about it.
 
 **Breadth runs need a consumer.** Looking at the surface first keeps a stale
 lead from picking the target, but don't ignore a warm backlog: when unresolved
@@ -225,10 +226,10 @@ for new surface across JS, parameters, routes, flows and hosts; it's an idea
 lens, not a preflight or a reason to leave a warm or hot path.
 
 **Depth.** Once a probe gives signal on an owned surface, load
-`hypothesis-live-testing` and stay in its mutate-compare-continue loop while
-responses still teach. Build each family from a defense thesis and a class
-thesis (`injection-testing-policy`). The surface is gated once, not per payload;
-don't leave a warm vector just to record a blocker.
+`hypothesis-live-testing` and stay in its mutate-compare loop while responses
+still teach. Send a context-fit proof payload early; after a non-fire, build
+each next family from a defense thesis and class thesis (`injection-testing-policy`).
+The surface is gated once, not per payload; don't leave a warm vector to record a blocker.
 
 ## When to investigate a blocker or bypass
 
@@ -284,18 +285,19 @@ them.
 1. Identify the source or sink, its feeders and consumers, and the render
    context; compare raw response and browser when client code could change it.
 2. Use an inert marker or a source/sink trace to separate reflection,
-   persistence, DOM flow, a later consumer and a defense transform. Query prior
-   state for that path; don't let an old lead pick the target.
-3. Choose the next distinct, context-matched discriminator
-   (`references/payload-engineering.md`; `references/technology-research.md`
-   when a fingerprint could change it). Before reading a family that didn't
-   fire, separate input rejected, value stored, consumer mounted, inert control
-   rendered, candidate rendered and execution blocked. If the consumer never
-   mounted, use `references/consumer-reach.md` before recording a gated or
-   exhausted path: a hidden UI or client flag is a reachability question, so do
-   not infer that a sanitizer held. For a mounted consumer, find the first
-   changed representation and derive a different mechanism or a falsifying
-   control (`references/payload-engineering/mechanism-ideation.md`).
+   persistence, DOM flow, a later consumer and a defense transform. If a
+   plausible executable context exists, send a context-fit proof payload on that
+   pass; query prior state for that path and don't let an old lead pick the target.
+3. When a simple proof payload doesn't fire, choose the next distinct,
+   context-matched discriminator (`references/payload-engineering.md`;
+   `references/technology-research.md` when a fingerprint could change it).
+   Before reading a family that didn't fire, separate input rejected, value stored,
+   consumer mounted, inert control rendered, candidate rendered and execution
+   blocked. If the consumer never mounted, use `references/consumer-reach.md`
+   before recording a gated or exhausted path: a hidden UI or client flag is a
+   reachability question, so do not infer that a sanitizer held. For a mounted
+   consumer, find the first changed representation and derive a different
+   mechanism or a falsifying control (`references/payload-engineering/mechanism-ideation.md`).
 4. Load `attempt-recording-policy` for each deliberate probe, comparison and
    retest; it owns the writer, fields, redaction and MapStore promotion (no
    XSS-specific event shape).
@@ -342,7 +344,7 @@ app*.
 - `hot`: controlled bytes influence a dangerous context or executable consumer.
 - `pending`: a correlated blind probe is waiting on its external consumer.
 - `exhausted`: representative families and the parser/consumer boundary are
-  understood.
+  understood from live results; static inference is not exhaustion.
 
 Pivot from `cold` only after a context-appropriate discovery pass fails, not
 after one inert probe. `pending` stays open while the callback is unresolved;
@@ -362,7 +364,7 @@ question, not an automatic negative:
 | --- | --- |
 | An authorized source exists but needs an owned account, field, object or session | `account-testing-policy`; name the missing artifact and the reopening condition |
 | A source exists but the server constrains its value space | `injection-testing-policy` or `waf-live-policy`; characterize the actual server boundary |
-| No attacker-controlled source reaches this consumer | Check the writer inventory in `references/source-acquisition.md` first, then state which link can't exist; reconsider if source or consumer evidence changes |
+| No attacker-controlled source reaches this consumer | Check the writer inventory in `references/source-acquisition.md`, then prove the absent link with a live observation or reproducible artifact; send a permitted live writer test first, and reconsider if evidence changes |
 
 The first two are open work, not `exhausted`, and a client-only regex isn't a
 server constraint. Ingress-path coverage, finding writers, stack-matched

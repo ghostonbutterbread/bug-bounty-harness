@@ -85,7 +85,7 @@ and no sink rule reports them: sanitizer library and version (DOMPurify
 3.2.6–3.4.17 across 16 bundles there), jQuery version (3.7.1 rules out
 CVE-2020-11022/11023), Trusted Types (`createPolicy` in 34 files), and CSP. A
 sink behind a current sanitizer and an enforced policy is a different lead from
-a bare one.
+a bare one; that posture sizes the lead and never closes it without a live consumer result.
 
 **8. Carry provenance into every row.** Join `sha256 -> URL` from the library
 ledger so each finding names a host. It also shows shared bodies: several of

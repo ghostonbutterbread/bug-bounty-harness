@@ -17,6 +17,8 @@ def test_router_starts_from_value_and_routes_each_new_reference() -> None:
         assert ref in router
         assert (ROOT / "skills/xss" / ref).is_file()
     assert "Tiers size depth; they never gate a probe." in router
+    assert "send a basic context-fit executable payload early" in router
+    assert "When a simple proof payload doesn't fire" in router
     assert "a missing delivery path sizes depth but never gates exploring a promising sink" in router
     assert "is a gadget, not a campaign" in router
     assert "extra functionality from a trusted third-party origin" in router
@@ -45,6 +47,8 @@ def test_dry_run_checks_delivery_by_widening_reach_before_impact() -> None:
     assert "references/idea-catalog.md" in value
     assert "assumption-testing" in value
     assert "A recorded blocker is a hypothesis, not a closure." in value
+    assert "not a full takeover grind, but don't close an untested execution path" in value
+    assert "blocked or lower-ranked chain, not a negative XSS result" in value
 
 
 def test_grind_maps_to_existing_owners_and_has_a_falsifiable_exit() -> None:

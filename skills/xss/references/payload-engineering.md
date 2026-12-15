@@ -1,6 +1,6 @@
 # XSS Payload Engineering
 
-Read this when a plausible warm or hot vector needs payload selection, mutation, or reduction, after `xss` and the selected reflected/stored/DOM lane.
+Read this when a plausible executable consumer exists and you're selecting the first proof payload or the next family after a non-fire, after `xss` and the selected lane.
 
 **Contents:**
 - Capability profile, and which leaf note to read next
@@ -31,13 +31,14 @@ current consumer and any later-consumer branch
 Use it to answer: **what language can this input still speak, and which
 executable consumer could interpret it?**
 
-If the honest answer is that no consumer parses this representation as a
-document (the response is JSON, plain text, an image, or a download), stop
-composing families. None of them fire against a parser that never ran, and the
-inert result isn't sanitizer evidence. Work out which component chose the type
-and whether it can choose another (`references/content-type-coercion.md`), then
-rebuild this profile against the new representation: a view that switches to
-HTML usually brings its own escaping.
+If a live browser/renderer check shows no consumer parses this representation as
+a document (the response is JSON, plain text, an image, or a download), stop
+composing families for that representation; headers or content type alone can
+mislead because browsers sniff. None of them fire against a parser that never
+ran, and the inert result isn't sanitizer evidence. Work out which component
+chose the type and whether it can choose another
+(`references/content-type-coercion.md`), then rebuild this profile against the
+new representation: a view that switches to HTML usually brings its own escaping.
 
 Leaf notes for specific questions (all linked from the `xss` skill):
 
@@ -63,7 +64,12 @@ Leaf notes for specific questions (all linked from the `xss` skill):
 
 ## Candidate queues
 
-Keep both queues open for a plausible warm or hot vector.
+Start each plausible path with the smallest context-fit executable proof payload
+you can send—not only an inert marker. Fire or miss, read the actual status,
+reflected bytes, DOM and browser result. If it doesn't fire, that result picks
+the next queue or leaf; complex encodings, polyglots, framework and
+parser-specific candidates are normal next steps here, not rewards reserved for
+a hot vector. Keep both queues open.
 
 ### Context-directed queue
 
@@ -112,6 +118,8 @@ establish that this consumer ran.
 ## Completion
 
 A payload family counts as covered only when its context/transform boundary is
-understood, it branches to another consumer, or policy stops the next probe.
-Don't summarize a lane as "blocked" without its family coverage, observed
-transform, browser result, remaining hypothesis, and exact stop reason.
+understood from a live result, it branches to another consumer, or policy stops
+the next probe. Never call a lane negative from source, a sanitizer name, CSP or
+expected browser behavior without the live consumer result. Don't summarize a
+lane as "blocked" without its family coverage, observed transform, browser
+result, remaining hypothesis, and exact stop reason.

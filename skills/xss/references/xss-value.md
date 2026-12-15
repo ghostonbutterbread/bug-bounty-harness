@@ -68,9 +68,10 @@ self-only.
   of `xss-escalation`'s `references/idea-catalog.md`.
 - **Reflected or DOM:** is it a link or page a victim reaches without the
   attacker's own state (cookie, storage, header)?
-- Still self-only after every lever: not a grind target. Write the gadget
-  (`needs <carrier>`, such as `csrf@<host>` for a login CSRF; `gives xss@<host>`)
-  and move on.
+- Still self-only after every lever: not a full takeover grind, but don't close
+  an untested execution path—send a context-fit proof payload if the consumer is
+  plausible, then write the gadget (`needs <carrier>`, such as `csrf@<host>` for
+  a login CSRF; `gives xss@<host>`) with its live-tested limit.
 
 **b. Impact: would script here reach the payoff?**
 
@@ -91,8 +92,9 @@ context) and re-test them live first. A recorded blocker is a hypothesis, not a 
 - **Passes** delivery and impact → grind the domain (`references/grind.md`).
 - **Breaks at link L** → hunt L if your own access can reach it. Otherwise
   record the gadget with its tried, untried, and blocked links (the
-  `impact-escalation` handoff) and move to the next ranked target. A bypass on
-  a broken chain is a gadget, not a campaign.
+  `impact-escalation` handoff) and move to the next ranked target. This is a
+  blocked or lower-ranked chain, not a negative XSS result; keep untested
+  discriminators open. A bypass on a broken chain is a gadget, not a campaign.
 - Re-run the dry run when the trust map changes.
 
 The dry run proves the chain from the execution context, not the XSS itself.

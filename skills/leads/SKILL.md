@@ -125,9 +125,9 @@ rather than overwriting history. A run ending for time, packet budget, rotation,
 or handoff is a pause, not evidence that a lead is negative or archived. Preserve
 the exact lead ID, remaining question, next discriminator or prerequisite, and
 wake condition in the handoff; keep its existing evidence linked. Scope a negative
-conclusion to the chain link, actor, action, consumer, and version actually
-observed as applicable. Unchecked siblings remain open questions, not proven
-safe. For the chain-closure and live-first decisions, load
+conclusion to the chain link, actor, action, consumer, and version actually observed
+as applicable; a static read never sets a lead negative, archived, or exhausted, and
+unchecked siblings remain open. For the chain-closure and live-first decisions, load
 `general-security-testing-policy` and its `references/testing-posture.md`.
 
 Every lead touched during a run receives a disposition:
@@ -144,8 +144,8 @@ Every lead touched during a run receives a disposition:
 - **control-specific enforcement established** — record the demonstrated control in the fact body; do not apply a blanket lifecycle state to adjacent paths;
 - **stale** — the app, route, account state, or consumer changed;
 - **finding linked** — proof became a linked finding; retain the appropriate lifecycle status and evidence pointer;
-- **archived** — meaningful reachable variants are covered, with a concrete
-  evidence-backed reason and wake condition.
+- **archived** — meaningful reachable variants are covered by live results and
+  their permitted discriminators, with a concrete evidence-backed reason and wake condition.
 
 A rate limit pauses only its affected lead until the recorded cooldown/stability
 wake condition. A persistent CAPTCHA or bot challenge may be classified with a

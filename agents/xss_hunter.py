@@ -26,7 +26,7 @@ except ImportError:  # pragma: no cover - standalone script path
     except ImportError:
         RateLimiter = None
         DEFAULT_TARGET_RPS = 15.0
-        DEFAULT_PAYLOAD_RPS = 3.0
+        DEFAULT_PAYLOAD_RPS = 15.0
 try:
     from subagent_logger import SubagentLogger, compute_pte_lite
 except ImportError:  # pragma: no cover
@@ -102,8 +102,8 @@ class XSSHunter:
         # Volume is bounded by pace, not by truncating what the hunt looks at.
         # The limiter carries 429/Retry-After backoff; the sleep is the fallback
         # when rate_limiter cannot be imported from a standalone script path.
-        # Every request here carries a payload, so the default is the
-        # fragile-flow pace (DEFAULT_PAYLOAD_RPS), not the read ceiling.
+        # The default is the same 15 rps ceiling as reads; pass a lower
+        # --rate-limit for a program limit or authenticated/fragile flow.
         self.rate_limit = rate_limit
         self._request_delay = 1.0 / max(rate_limit, 0.1)
         self._limiter = (
@@ -638,10 +638,8 @@ def build_parser():
     parser.add_argument("--target", required=True, help="Target URL")
     parser.add_argument("--program", default="test", help="Bug bounty program name")
     parser.add_argument("--rate-limit", type=float, default=DEFAULT_PAYLOAD_RPS,
-                        help=f"Requests per second (default: {DEFAULT_PAYLOAD_RPS}). This tool injects "
-                             f"payloads on every request, so it paces at the fragile-flow rate rather "
-                             f"than the {DEFAULT_TARGET_RPS} rps read ceiling; lower it again for a "
-                             f"program that publishes less.")
+                        help=f"Requests per second (default: {DEFAULT_PAYLOAD_RPS}). The same host "
+                             f"ceiling as reads; lower it for a program limit or authenticated/fragile flow.")
     parser.add_argument("--depth", choices=["shallow", "deep"], default="shallow", help="Scan depth")
     parser.add_argument("--output", help="Output file for findings (JSON)")
     parser.add_argument("--verbose", action="store_true", help="Verbose output")

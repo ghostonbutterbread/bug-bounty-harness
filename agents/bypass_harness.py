@@ -64,7 +64,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from agents.rate_limiter import RateLimiter
+from agents.rate_limiter import DEFAULT_TARGET_RPS, RateLimiter
 from agents.scope_validator import ScopeValidator
 from agents.waf_interceptor import WAFInterceptor
 from agents.bypass_redaction import safe_text
@@ -480,7 +480,7 @@ class BypassOrchestrator:
         self,
         timeout: int = 10,
         concurrency: int = 10,
-        rps: float = 5.0,
+        rps: float = DEFAULT_TARGET_RPS,
         verbose: bool = False,
         program: Optional[str] = None,
     ):
@@ -1115,7 +1115,7 @@ async def run_and_report(
     output_dir: Optional[str] = None,
     timeout: int = 10,
     concurrency: int = 10,
-    rps: float = 5.0,
+    rps: float = DEFAULT_TARGET_RPS,
     verbose: bool = False,
     quiet: bool = False,
 ) -> tuple[list[BypassResult], list[BypassResult]]:
@@ -1224,7 +1224,7 @@ Examples:
     p.add_argument("--output-dir",  "-o",              help="Output directory override")
     p.add_argument("--timeout",     type=int, default=10,  help="Request timeout seconds (default: 10)")
     p.add_argument("--concurrency", "-c", type=int, default=10, help="Max parallel requests (default: 10)")
-    p.add_argument("--rps",         type=float, default=5.0,   help="Requests per second (default: 5.0)")
+    p.add_argument("--rps",         type=float, default=DEFAULT_TARGET_RPS, help=f"Requests per second (default: {DEFAULT_TARGET_RPS})")
     p.add_argument("--verbose",     "-v", action="store_true", help="Verbose debug output")
     p.add_argument("--quiet",       "-q", action="store_true", help="Only show hits")
     return p

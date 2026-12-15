@@ -49,9 +49,9 @@ disproven, and stay inside published rules with owned, rate-safe fixtures.
 If the ordinary authorized remedies fail and what's left is external, record it
 with `blockers`, including remediation evidence and a wake condition. Otherwise
 keep the exact missing source-to-consumer link open; don't call the path
-`exhausted` or the sanitizer a negative. A link you've confirmed is impossible
-closes only the tested source, route, and consumer, not sibling routes or
-parsers.
+`exhausted` or the sanitizer a negative. A link confirmed impossible by a live
+check or reproducible artifact closes only the tested source, route, and
+consumer, not sibling routes or parsers.
 
 ## Once it mounts, go back to the XSS lane
 

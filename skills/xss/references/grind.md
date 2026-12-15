@@ -29,7 +29,8 @@ still be self-only. Then work it:
 - **Method:** `hypothesis-live-testing` (change one thing, compare, keep going
   while the response teaches you something; a refusal tells you what the
   control reads).
-- **Each payload family:** state a defense thesis and a class thesis
+- **First test, then theory:** send a context-fit proof payload early; after a
+  non-fire, state a defense thesis and class thesis for each next family
   (`injection-testing-policy`).
 - **Ideas:** the idea tree (`references/payload-engineering/idea-tree.md`) and
   its leaves.

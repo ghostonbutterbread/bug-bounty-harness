@@ -8,8 +8,11 @@ Read this when you need payload ideas for the context you observed: reflection, 
 - Parser And Filter Bypass
 - Useful Local Sources
 
-These are retrieval seeds, not rules and not a complete list. Pick ideas that
-match the observed context, mutate freely, and follow signal.
+These are retrieval seeds, not rules and not a complete list. Once a plausible
+reflection or sink context exists, send the smallest context-fit executable proof
+payload first—a marker locates context, not execution. If it doesn't fire, read
+the transform or browser result and branch into the payload-engineering queues,
+WAF and framework catalogs.
 
 ## Reflection
 

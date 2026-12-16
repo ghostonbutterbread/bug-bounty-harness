@@ -319,6 +319,30 @@ checkout-local interpreter.
   code for secrets or validate a promotion's review claim.
 - **Last verified:** 2026-10-23 (focused offline tests; independent review pending).
 
+## `surface_packet.py`
+
+- **Purpose:** Build one bounded, read-only decision packet for a selected
+  surface by joining existing lane stores: MapStore application behaviors,
+  control matches (including closed cards), live surface coverage, open leads,
+  and matching recorded Attempts. No new store is created.
+- **Inputs:** `--program`, optional `--family` (default `web_bounty`), `--lane`
+  (default `web`), `--root`; at least one selector of `--url`, `--location`, or
+  `--host`; optional `--class`, `--limit` (default 10, 1-200; bounded display
+  sample per section), `--run-id` (restrict Attempts to one exact run stream),
+  and `--json`. Missing stores read as zero counts.
+- **Outputs:** Deterministic Markdown decision packet with per-section
+  `showing X of Y` counts and store/stream pointers, or the structured JSON
+  packet with `--json` (full behavior bodies in JSON, excerpts in Markdown).
+- **Mutates:** Nothing. Read-only over existing stores; no target traffic, no
+  network calls, and no lane scaffolding.
+- **Example:** `bbh scripts/surface_packet.py --program example --lane web --url https://app.example/comments/new --location composer-preview --class xss --limit 5`
+- **Verification:** `.venv/bin/python -m pytest tests/test_surface_packet.py -q`
+  (tmp_path lane fixtures using real MapStore, ControlStore, SurfaceCoverageStore,
+  lead, and Attempt writer APIs; no target traffic).
+- **Owner/scope:** Bug Bounty Harness CLI adapter / `agents/surface_packet.py`;
+  selected program/family/lane stores.
+- **Last verified:** 2026-12-15.
+
 ## `tool_run.py`
 
 - **Purpose:** Run a recon tool into a canonical per-tool run directory and

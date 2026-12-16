@@ -58,7 +58,9 @@ For a stateful/browser-backed capability, use the mapping evidence checklist in
 2. Start from the user goal and a selected route, feature, component, or field.
    Do not rediscover its known inventory from scratch: if you have a concrete
    location, use a bounded `behavior query --location <name>` or `--url <full-url>`
-   to orient on existing factual capabilities. Do not make a broad MapStore or
+   to orient on existing factual capabilities. For a compact current view run
+   `bbh scripts/surface_packet.py --program <program> --lane <lane> --url <url>`
+   with `--location`/`--class` when known. Do not make a broad MapStore or
    findings-ledger read the opening move for creative live testing.
 3. Query MapStore only when you have a concrete URL, endpoint, surface,
    parameter, role boundary, or vuln class and need targeted tested-state,

@@ -137,6 +137,13 @@ stored = append_attempt(attempts_path, {
 })
 ```
 
+For an axis ladder, add a flat top-level `axes` object to each Attempt (for
+example `{"char": "backtick", "context": "title"}`) and keep one
+`payload_family`; `variable_changed` is the fallback. Render the filled and
+missing cells with `bbh scripts/render_grid.py --program <program> --lane <lane>
+--run-id <run-id> --axis char=lt,gt --axis context=attr` (override the declared
+values to match the ladder).
+
 The writer validates the five required compatibility fields and **does not fill
 missing compatibility fields**: callers must supply `timestamp` (for example,
 with `utc_timestamp()`), `tool`, `target`, `outcome`, and `stop_reason` for every

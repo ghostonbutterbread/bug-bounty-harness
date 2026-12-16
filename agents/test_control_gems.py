@@ -308,7 +308,7 @@ def test_sightings_roll_up_onto_one_card(controls: ControlStore, store: MapStore
     done = _append(root, tmp_path, [_attempt("body:text", "stripped"), _attempt("body:text", "stripped"),
                                     _attempt("body:title", "Rejected")])
     assert done.returncode == 0, done.stderr
-    assert "controls.py match" in json.loads(done.stdout)["next"][0]
+    assert json.loads(done.stdout)["next"][0].endswith("logged on control card comment-filter")
     stored = [json.loads(line) for line in attempts.read_text().splitlines()]
     assert {row["control_id"] for row in stored} == {"comment-filter"}  # the name, normalized to the card ID
     assert [row["verdict"] for row in stored] == ["stripped", "stripped", "rejected"]

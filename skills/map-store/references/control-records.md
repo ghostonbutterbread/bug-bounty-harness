@@ -9,6 +9,35 @@ holds the record requirement; this file holds the method. The cards together
 are the bypass board (`controls.py board`), whose fields, gem gate and ranking
 `bypass`'s `references/bypass-board.md` owns.
 
+## Log it in one call
+
+This is the canonical text; `xss`, `upload-surface`, `ssrf`, `lfi` carry it word for word (a hygiene test keeps the copies equal), so change it here and copy it there.
+
+<!-- control-log:start -->
+**A control stopped you? Log it.** If a filter, sanitizer, encoder, validator, allowlist, CSP, WAF rule
+or owned-pair authorization check stopped your test, and getting past it could lead to a bug or start a
+chain toward one, write it down now. Not sure? Write it down and mark it unsure. Add these to the Attempt
+you're recording, and `append_attempt.py` finds the control's card or files one:
+
+- `"control": "<short name>"` and its `"verdict"`: `encoded`, `stripped`, `rejected`, `raw`, `truncated`
+  or `transformed`.
+- `"bypass"`: `immediate` when getting past it is the bug; `chain` when it's one hop of a longer chain,
+  with `"next": "<what the next hop needs>"`; `unknown` when you can't tell yet.
+- `"unsure": true` when you're not sure it's a security control.
+
+Without an Attempt, run `bbh agents/controls.py add --program <program> --url <url> --stops "<what it
+blocked>" --bypass chain --next "<next hop>" --run-id <run>`. Link hops that both have cards with
+`controls.py record --name "<this hop>" --next-control <next card id>`. A CAPTCHA, challenge page, 429 or expired session
+that only stops you working is a blocker, not a control: no card.
+<!-- control-log:end -->
+
+`add` and the Attempt's `control` field join the card with the same name (a card ID works as the name)
+and file a stub only when there is none. The stub's evidencing MapStore observation is written for you,
+and layer, consumer and payoff stay `unknown` until `record` fills them. Joining fills only empty or
+`unknown` fields and reports any value it left alone. Shared words never join cards on their own: a new
+card lists same-host cards that may be the same control, so you can log on that one next time and retire
+the duplicate.
+
 ## When a control stops you: triage, match, record
 
 One card per control, not one per input. In the same turn:
@@ -29,8 +58,10 @@ One card per control, not one per input. In the same turn:
    and one that names no card in the lane.
    The card counts every sighting (how many, at how many input locations, the
    verdict mix), so many canaries against one control roll up onto one card.
-4. **File the card only when nothing matched**, with `record` (below), then
-   record the sighting against it.
+4. **File the card only when nothing matched.** The Attempt's `control` field files or joins the card and
+   records the sighting in one call; `add` files or joins it (by name or card ID, so run `match` first when
+   the card may exist under another name) and you put its ID on the Attempts. `record` (below) fills in
+   the classification afterwards.
 
 Fill the shape axes as evidence arrives; `unknown` is fine until then.
 

@@ -479,7 +479,7 @@ on a non-owned user's object is never a control target. Each control gets one ca
 Application Behavior of kind `control` kept by `agents/controls.py`; other
 records point at it instead of restating it. This is an explicit record requirement, because a
 control described only in prose or a bare `defended` note drops out of every
-queue: when it stops you, match its existing card before filing one (`controls.py match`), give each canary
+queue: when it stops you, log it in one call (the Attempt's `control` field or `controls.py add`, which match before filing), give each canary
 Attempt its `control_id` and `verdict`, classify it on its card, add input -> outcome and bypass-family rows
 rather than rewriting, and link any `defended` observation of it (`write --behavior <control-id>`). Commands,
 triage, the store split and campaign use: `references/control-records.md`.

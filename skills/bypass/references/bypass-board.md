@@ -48,9 +48,29 @@ board row.
 | Control | Class, what the control actually is, its id, what it stops | `--class`, `--description`, `--stops` |
 
 An empty field shows as `unclassified` or `unknown`. Fill it when you know it;
-you need not fill everything before filing the card. The board cuts a
+you need not fill everything before filing the card. A card logged with
+`--bypass immediate` (getting past it is the bug) leads its Gets cell with
+"Immediate:"; a `chain` card adds "chain: then …" to Needs, naming the next
+hop's card or what the next hop needs. The board cuts a
 difficulty note to twelve words and the next test to twenty; `show` keeps both
 whole and adds each gate's reason.
+
+## Chains and unsure cards
+
+Below the table the board prints two more lists.
+
+- **Chains.** Cards linked with `--next-control` form a chain, head first:
+  for example an input filter, then a sanitizer whose allowed markup a page
+  script acts on, then a CSP host that serves script. Each chain shows every
+  hop with its status, the open end (the last hop's `--next` text), how many
+  hops are past (bypassed), and the first hop that isn't: work that one next.
+  A hop past means the chain moved; the rest of the chain is what makes that
+  first bypass worth anything. When a chain card is set to `bypassed`,
+  `record` prints the next hop to work.
+- **Unsure.** Cards logged `--unsure` (not yet sure they are security
+  controls) are listed apart and never ranked or suggested, so they keep the
+  table clean without being lost. Confirm one with
+  `record --sure --reason "<why it is a control>"`, or retire it.
 
 ## Shape and the gem gate
 
@@ -289,8 +309,10 @@ picking a surface; use the board to pick the control.
 
 ## When a card gets filed
 
-- A control stops a test: `blocker-first-analysis` triages it, matches the
-  existing card or files one, and records the sighting in the same turn.
+- A control stops a test: the agent logs it on the Attempt (`"control"`,
+  `"verdict"`, `"bypass"`) or with `controls.py add`, which matches the
+  existing card or files a stub in the same call; `blocker-first-analysis`
+  then triages it.
 - JS review finds a hand-written check: the `js` analysis lens files it when
   seen, before it blocks anything.
 - A Bunny worker names a new control in a checkpoint: that worker files it

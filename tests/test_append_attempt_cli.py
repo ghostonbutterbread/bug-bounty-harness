@@ -428,3 +428,136 @@ def test_stop_reason_verdict_routes_even_when_the_outcome_is_descriptive(tmp_pat
     assert hints[0].startswith("signal: load impact-escalation")
     assert hints[1].startswith("blocked: load blocker-first-analysis")
     assert "impact-escalation" in result.stdout[:200]
+
+
+# -- logging a control from the attempt itself ---------------------------------------------------------
+
+BLOCKED = {**ATTEMPT, "outcome": "blocked", "stop_reason": "sanitizer stripped the handler",
+           "control": "search answer sanitizer", "verdict": "stripped", "bypass": "chain",
+           "next": "a page script that acts on data-* attributes"}
+
+
+def _card(shared: Path, control_id: str) -> dict:
+    path = shared / "web_bounty/example/web/recon/maps/_behaviors" / control_id / "control.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_control_on_an_attempt_files_the_card_and_records_the_sighting(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps(BLOCKED))
+
+    assert result.returncode == 0, result.stderr
+    receipt = json.loads(result.stdout)
+    assert receipt["controls"] == [{"control_id": "search-answer-sanitizer", "filed": True}]
+    assert receipt["next"][0] == ("blocked: load blocker-first-analysis before changing payloads; status/challenge: "
+                                  "http-status-live-policy; WAF: waf-live-policy + waf; logged on control card "
+                                  "search-answer-sanitizer")
+    card = _card(shared, "search-answer-sanitizer")
+    assert (card["bypass"], card["next_hop"], card["vuln_class"]) == (
+        "chain", "a page script that acts on data-* attributes", "xss")
+    assert card["stops"] == "sanitizer stripped the handler"
+    row = json.loads(Path(receipt["path"]).read_text(encoding="utf-8").splitlines()[0])
+    assert (row["control_id"], row["verdict"]) == ("search-answer-sanitizer", "stripped")
+    assert not {"control", "bypass", "next", "unsure"} & set(row)
+
+
+def test_the_same_control_again_joins_its_card(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    first = {**BLOCKED, "target": "https://app.example/search?q=one"}
+    second = {**BLOCKED, "target": "https://app.example/search?q=two", "verdict": "encoded", "unsure": True}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps([first, second]))
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["controls"] == [{"control_id": "search-answer-sanitizer", "filed": True}]
+    again = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps(first))
+    assert json.loads(again.stdout)["controls"] == [
+        {"control_id": "search-answer-sanitizer", "filed": False, "matched": ["same name"]}]
+    behaviors = shared / "web_bounty/example/web/recon/maps/_behaviors"
+    assert [path.name for path in behaviors.iterdir() if path.is_dir()] == ["search-answer-sanitizer"]
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ({"verdict": None}, "needs its verdict"),
+    ({"control_id": "x"}, "not both"),
+    ({"bypass": "maybe"}, "bypass must be one of"),
+    ({"unsure": "yes"}, "unsure must be true or false"),
+    ({"target": "search box on app.example"}, "full URL"),
+])
+def test_control_fields_are_checked_before_anything_is_written(tmp_path: Path, change: dict, message: str) -> None:
+    shared = _shared(tmp_path)
+    attempt = {key: value for key, value in {**BLOCKED, **change}.items() if value is not None}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps(attempt))
+    assert result.returncode == 2 and message in result.stderr
+    assert not (shared / "web_bounty/example/web/recon/maps/_behaviors").exists()
+    assert not (shared / "web_bounty/example/web/attempts/_runs").exists()
+
+
+def test_control_works_with_an_exact_lane_stream(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    stream = shared / "web_bounty/example/web/attempts/_runs/packet-run/attempts.jsonl"
+    result = _run(["--path", str(stream), "--timestamp-now"], tmp_path, stdin=json.dumps(BLOCKED))
+    assert result.returncode == 0, result.stderr
+    assert _card(shared, "search-answer-sanitizer")["run_ids"] == ["packet-run"]
+
+
+def test_a_blocked_attempt_without_a_card_gets_the_fields_to_add(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    attempt = {**ATTEMPT, "outcome": "blocked", "stop_reason": "403 from the edge"}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps(attempt))
+    hint = json.loads(result.stdout)["next"][0]
+    assert '"control": "<short name>"' in hint and '"bypass": "immediate|chain|unknown"' in hint
+    assert '"unsure": true' in hint and "only stops you working is not a control" in hint
+
+
+def test_a_batch_with_a_bad_attempt_files_no_card(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    behaviors = shared / "web_bounty/example/web/recon/maps/_behaviors"
+    typo = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path,
+                stdin=json.dumps([BLOCKED, {**ATTEMPT, "control_id": "no-such-card", "verdict": "stripped"}]))
+    assert typo.returncode == 2 and "names no control card" in typo.stderr
+    two_lines = {**BLOCKED, "control": "second control", "stop_reason": "line one\nline two"}
+    broken = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps([BLOCKED, two_lines]))
+    assert broken.returncode == 2 and "stop_reason must be one line" in broken.stderr
+    assert "attempt 2 of 2" in broken.stderr and "--stops" not in broken.stderr
+    assert not behaviors.exists() or not any(path.is_dir() for path in behaviors.iterdir())
+
+
+def test_a_target_token_never_reaches_the_card(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    attempt = {**BLOCKED, "target": "https://app.example/search?q=x&access_token=sekrit123&nonce=abc"}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps(attempt))
+    assert result.returncode == 0, result.stderr
+    maps = shared / "web_bounty/example/web/recon/maps"
+    for path in maps.rglob("*"):
+        assert "sekrit123" not in str(path)
+        if path.is_file() and path.suffix in (".md", ".json", ".jsonl"):
+            assert "sekrit123" not in path.read_text(encoding="utf-8"), path
+
+
+def test_a_later_attempt_in_the_batch_fills_what_the_first_left_unknown(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    first = {key: value for key, value in BLOCKED.items() if key not in ("bypass", "next")}
+    later = {**BLOCKED, "unsure": True}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps([first, later]))
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["controls"] == [{"control_id": "search-answer-sanitizer", "filed": True}]
+    card = _card(shared, "search-answer-sanitizer")
+    assert (card["bypass"], card["next_hop"], card["unsure"]) == (
+        "chain", "a page script that acts on data-* attributes", True)
+
+
+def test_the_blocked_hint_never_asks_to_resend_the_attempt(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    attempt = {**ATTEMPT, "outcome": "blocked", "stop_reason": "403 from the edge"}
+    hint = json.loads(_run([*_resolver_args(shared), "--timestamp-now"], tmp_path,
+                           stdin=json.dumps(attempt)).stdout)["next"][0]
+    assert "resend" not in hint and "already recorded" in hint and "controls.py add" in hint
+
+
+def test_an_empty_control_beside_a_card_id_leaves_no_naming_fields(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps(BLOCKED))
+    attempt = {**BLOCKED, "control": "", "control_id": "search-answer-sanitizer"}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps(attempt))
+    assert result.returncode == 0, result.stderr
+    row = json.loads(Path(json.loads(result.stdout)["path"]).read_text(encoding="utf-8").splitlines()[-1])
+    assert row["control_id"] == "search-answer-sanitizer" and not {"control", "bypass", "next", "unsure"} & set(row)

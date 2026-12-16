@@ -163,6 +163,15 @@ def test_inferred_axes_variable_changed_parsed_and_fallback(tmp_path: Path) -> N
     assert markdown.returncode == 0, markdown.stderr
     assert "| unlabeled | filled | A-fallback/error |" in markdown.stdout
 
+def test_declared_axis_named_unlabeled_does_not_crash(tmp_path: Path) -> None:
+    stream = _write_stream(tmp_path / "fallback.jsonl", [_event(attempt_id="A-none")])
+    result = _run(["--path", str(stream), "--json", "--axis", "unlabeled=x"], tmp_path)
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)
+    assert data["axes"] == ["unlabeled"]
+    assert data["values"] == {"unlabeled": ["x"]}
+    assert (data["filled"], data["total"], data["unlabeled"]) == (0, 1, 1)
+
 def test_inferred_axes_handle_mixed_axis_sets_and_unlabeled_rows(tmp_path: Path) -> None:
     stream = _write_stream(
         tmp_path / "mixed.jsonl",

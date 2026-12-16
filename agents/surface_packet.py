@@ -37,7 +37,10 @@ def _host_from_url(value: str) -> str:
     text = value.strip()
     if not text:
         return ""
-    parsed = urlsplit(text if "://" in text else f"//{text}")
+    try:
+        parsed = urlsplit(text if "://" in text else f"//{text}")
+    except ValueError:
+        return ""
     return (parsed.hostname or "").lower()
 
 

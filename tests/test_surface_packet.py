@@ -206,10 +206,17 @@ def test_lookalike_hosts_are_excluded_and_markdown_labels_stay_bounded(lane: dic
         "subject": "long labels", "outcome": "O" * 500, "stop_reason": "bounded",
         "payload_family": "Z" * 200,
     })
+    append_attempt(run_path, {
+        "timestamp": "2026-12-01T00:00:07Z", "tool": "xss-probe",
+        "target": "http://[bad", "subject": "malformed target",
+        "outcome": "ignored", "stop_reason": "malformed host",
+        "payload_family": "malformed",
+    })
 
     packet = build_packet(program="demo", root=str(shared), url=URL, class_name="xss", limit=1)
     assert packet["attempts"]["total"] == 4
     assert "foreign" not in packet["attempts"]["by_payload_family"]
+    assert "malformed" not in packet["attempts"]["by_payload_family"]
 
     markdown = render_markdown(packet)
     assert "O" * 200 not in markdown

@@ -234,7 +234,7 @@ def build_view(
 
     unlabeled = 0
     for event, extracted, is_unlabeled in zip(matched, extracted_rows, unlabeled_events):
-        if axes == ["unlabeled"] and is_unlabeled:
+        if not declared_axes and axes == ["unlabeled"] and is_unlabeled:
             cells_by_key[("unlabeled",)].append(_attempt_projection(event))
             continue
         if not axes or is_unlabeled:

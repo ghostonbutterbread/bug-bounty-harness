@@ -787,3 +787,144 @@ def test_host_filter_ignores_port_and_query(controls: ControlStore, store: MapSt
     _card(controls, _observation(store), "Hosted")
     for host in ("widgets.example.com:443", "widgets.example.com?x=1", "https://widgets.example.com/v1/"):
         assert [row["id"] for row in controls.board(host=host)["rows"]] == ["hosted"]
+
+
+# -- quick logging: add, bypass kinds, unsure, chains --------------------------------------------------
+
+HELP = "https://help.example.com/en/search"
+
+
+def _add(controls: ControlStore, **overrides) -> dict:
+    kwargs = {"url": HELP, "stops": "script tags and on* handlers in the answer html", "bypass": "chain",
+              "name": "help answer sanitizer", "agent": "tester", "run_id": "run-q"}
+    kwargs.update(overrides)
+    return controls.add(**kwargs)
+
+
+def test_add_files_a_stub_from_url_stops_and_bypass_alone(controls: ControlStore, store: MapStore):
+    result = _add(controls, next_hop="a page script that acts on data-* attributes")
+    assert result["filed"] and result["id"] == "help-answer-sanitizer"
+    card = controls.require("help-answer-sanitizer")
+    assert (card["layer"], card["consumer"], card["payoff"]) == ("unknown", "unknown", "unknown")
+    assert (card["bypass"], card["next_hop"]) == ("chain", "a page script that acts on data-* attributes")
+    assert card["stops"] == "script tags and on* handlers in the answer html"
+    [path] = card["observation_paths"]
+    entry = next(item for item in store.query() if str(item.get("path")) == path)
+    assert entry["url"] == HELP and "control-log" in entry["tags"]
+    assert "getting past it: chain; next hop: a page script" in controls.render(card)
+
+
+def test_add_joins_the_existing_card_and_only_fills_what_is_empty(controls: ControlStore):
+    _add(controls, bypass="unknown")
+    again = _add(controls, stops="answer html sanitizer strips handlers", next_hop="a data-* gadget")
+    assert not again["filed"] and again["reasons"] == ["same name"]
+    assert again["filled"] == ["bypass", "next_hop"]
+    card = controls.require("help-answer-sanitizer")
+    assert (card["bypass"], card["next_hop"]) == ("chain", "a data-* gadget")
+    third = _add(controls, bypass="immediate")
+    assert third["kept"] == {"bypass": "chain"} and controls.require("help-answer-sanitizer")["bypass"] == "chain"
+    assert len(list(controls._cards(include_closed=True))) == 1
+
+
+def test_add_joins_only_by_name_and_lists_lookalikes_on_the_same_host(controls: ControlStore):
+    _add(controls, layer="sanitizer")
+    lookalike = _add(controls, name="answer sanitizer on help", stops="strips script tags from answer html")
+    assert lookalike["filed"], "shared words never join a card on their own"
+    assert lookalike["similar"] == [{"id": "help-answer-sanitizer", "shared": ["answer", "script", "tags"]}]
+    assert "maybe the same control as: help-answer-sanitizer (shared: answer, script, tags)" in (
+        controls_cli.add_text(controls, lookalike))
+    immediate = _add(controls, name="help csp host list", stops="scripts from hosts outside the list",
+                     bypass="immediate")
+    row = next(row for row in controls.board()["rows"] if row["id"] == immediate["id"])
+    assert controls_cli.you_get(row).startswith("Immediate: unclassified")
+    unrelated = _add(controls, name="search query length cap", stops="queries over 256 characters")
+    assert unrelated["filed"] and unrelated["similar"] == []
+    by_id = _add(controls, name="help-answer-sanitizer", stops="anything")
+    assert not by_id["filed"] and by_id["id"] == "help-answer-sanitizer"
+
+
+def test_add_needs_a_full_url_and_a_known_bypass_kind(controls: ControlStore):
+    with pytest.raises(ValueError, match="full URL"):
+        _add(controls, url="help.example.com/search")
+    with pytest.raises(ValueError, match="invalid bypass"):
+        _add(controls, bypass="maybe")
+    with pytest.raises(ValueError, match="--stops"):
+        _add(controls, stops="  ")
+
+
+def test_unsure_cards_are_listed_apart_until_confirmed(controls: ControlStore):
+    _add(controls, unsure=True, name="odd 406 on search", stops="406 when the query has a backtick")
+    board = controls.board()
+    assert board["rows"] == [] and [item["id"] for item in board["unsure"]] == ["odd-406-on-search"]
+    text = controls_cli.board_markdown(board, program="testprog", filters={})
+    assert "Unsure: is this a control?" in text and "`odd-406-on-search`" in text
+    with pytest.raises(ValueError, match="needs --reason"):
+        controls.record(name="odd 406 on search", observation_paths=[], anchors=None, fields={"unsure": False},
+                        mechanisms=None, summary=None, reason=None, agent="t", run_id=None)
+    controls.record(name="odd 406 on search", observation_paths=[], anchors=None, fields={"unsure": False},
+                    mechanisms=None, summary=None, reason="payload-dependent: a backtick flips it", agent="t",
+                    run_id=None)
+    board = controls.board()
+    assert [row["id"] for row in board["rows"]] == ["odd-406-on-search"] and board["unsure"] == []
+
+
+def _hop(controls: ControlStore, name: str, **fields) -> None:
+    controls.add(url=HELP, stops=f"{name} stops it", bypass=fields.pop("bypass", "chain"), name=name, agent="t",
+                 **fields)
+
+
+def test_cards_link_into_a_multi_hop_chain_the_board_walks_in_order(controls: ControlStore):
+    _hop(controls, "csp wildcard host", bypass="immediate")
+    _hop(controls, "data attribute gadget", next_control="csp-wildcard-host")
+    _hop(controls, "markdown input filter", next_control="data-attribute-gadget")
+    [chain] = controls.chains()
+    assert [hop["id"] for hop in chain["hops"]] == ["markdown-input-filter", "data-attribute-gadget",
+                                                    "csp-wildcard-host"]
+    assert (chain["past"], chain["next"]) == (0, "markdown-input-filter")
+    controls.record(name="markdown input filter", observation_paths=[], anchors=None, fields={"status": "bypassed"},
+                    mechanisms=None, summary=None, reason="escaped < passed", agent="t", run_id=None)
+    [chain] = controls.chains()
+    assert (chain["past"], chain["next"]) == (1, "data-attribute-gadget")
+    assert "next hop is card data-attribute-gadget" in controls.chain_note("markdown-input-filter")
+    text = controls_cli.board_markdown(controls.board(), program="testprog", filters={})
+    assert "### Chains" in text and "1 of 3 hops past. Work next: `data-attribute-gadget`." in text
+    gadget = next(row for row in controls.board()["rows"] if row["id"] == "data-attribute-gadget")
+    assert "chain: then card csp-wildcard-host" in gadget["needs"]
+
+
+def test_next_control_must_exist_and_must_not_loop(controls: ControlStore):
+    _hop(controls, "first hop")
+    with pytest.raises(ValueError, match="names no control card"):
+        _hop(controls, "second hop", next_control="nowhere")
+    _hop(controls, "second hop", next_control="first-hop")
+    with pytest.raises(ValueError, match="loop back"):
+        controls.record(name="first hop", observation_paths=[], anchors=None, fields={"next_control": "second-hop"},
+                        mechanisms=None, summary=None, reason=None, agent="t", run_id=None)
+
+
+def test_a_bypassed_chain_card_with_only_a_description_says_what_to_log_next(controls: ControlStore):
+    _add(controls, next_hop="a page script that acts on data-* attributes")
+    assert controls.chain_note("help-answer-sanitizer") == ""
+    controls.record(name="help answer sanitizer", observation_paths=[], anchors=None, fields={"status": "bypassed"},
+                    mechanisms=None, summary=None, reason="data-* survives", agent="t", run_id=None)
+    note = controls.chain_note("help-answer-sanitizer")
+    assert note.startswith("chain continues: next hop needs a page script") and "--next-control" in note
+
+
+def test_cli_add_prints_the_card_and_the_attempt_fields_to_use(root: Path, capsys):
+    args = ["--program", "testprog", "--root", str(root)]
+    assert controls_cli.main(["add", *args, "--url", HELP, "--stops", "script tags in answers", "--bypass", "chain",
+                              "--name", "help answer sanitizer", "--run-id", "r1", "--model-id", "m1"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("filed help-answer-sanitizer") and '"control_id": "help-answer-sanitizer"' in out
+    assert "chain: say what the next hop needs" in out
+    assert controls_cli.main(["add", *args, "--url", HELP, "--stops", "script tags in answers",
+                              "--name", "help answer sanitizer"]) == 0
+    assert capsys.readouterr().out.startswith("matched help-answer-sanitizer (same name)")
+    assert controls_cli.main(["observe", *args, "--id", "help-answer-sanitizer", "--input", "raw <",
+                              "--outcome", "stripped", "--model-id", "m1"]) == 0
+    assert controls_cli.main(["family", *args, "--id", "help-answer-sanitizer", "--name", "data attributes",
+                              "--state", "open", "--next", "send data-* on a button", "--model-id", "m1"]) == 0
+    assert controls_cli.main(["record", *args, "--name", "help answer sanitizer", "--status", "bypassed",
+                              "--reason", "data-* survives"]) == 0
+    assert "next: chain continues" in capsys.readouterr().out

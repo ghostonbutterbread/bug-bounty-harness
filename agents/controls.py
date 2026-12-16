@@ -26,6 +26,12 @@ Ownership, so nothing is written twice:
 - what getting past the control gives uses the gadget chain words
   (agents/gadget_chain.py), so the board can follow stored gadgets to a payout.
 
+Logging a control is one call: ``add`` (or an Attempt's ``"control"`` field through
+scripts/append_attempt.py) matches an existing card or files a stub with what is
+known. Each card says what getting past it gets (``bypass``: immediate, chain or
+unknown) and may be marked ``unsure``; a chain card names its next hop, and
+``next_control`` links cards into a multi-hop chain the board shows in order.
+
 The board's doctrine (columns, shape axes, gem gate, ranking, difficulty
 rubric, technique memory, naming rule, severity estimate) lives in
 skills/bypass/references/bypass-board.md.
@@ -107,12 +113,22 @@ FEEDBACKS = ("instant", "slow", "human-queue", "unknown")
 COST_GATES = ("none", "paid-plan", "captcha", "human-action", "approval", "other")
 # The 30-second triage verdict an Attempt carries with its control_id: one sighting of the control.
 VERDICTS = ("encoded", "stripped", "rejected", "raw", "truncated", "transformed")
+# What getting past the control gets you: `immediate` means the bypass is the bug; `chain` means it is one hop
+# of a longer chain (name the next hop); `unknown` means not known yet.
+BYPASS_KINDS = ("immediate", "chain", "unknown")
+# How long a chain the board walks before it stops (a cycle guard; real chains run 2-6 hops).
+MAX_CHAIN_HOPS = 12
+# Words too common to say two controls are the same one (used only for "maybe the same control" hints).
+SIMILAR_FILLER = frozenset({"and", "the", "with", "when", "has", "have", "from", "into", "for", "not", "any",
+                            "all", "its", "our", "you", "your", "are", "was", "but", "only", "this", "that", "than",
+                            "then", "who", "what", "via", "per", "e2e", "test", "page", "field", "value", "request"})
 
 # Fields `record` may set; the value of each is a plain string or a list of strings.
 SCALAR_FIELDS = ("layer", "origin", "library", "visibility", "code_ref", "consumer",
                  "payoff", "severity", "research_card", "status", "vuln_class", "description",
                  "stops", "gives_reason", "victim_action", "difficulty", "approach", "difficulty_note",
-                 "behind", "reach", "reach_evidence", "sink", "delivery", "feedback")
+                 "behind", "reach", "reach_evidence", "sink", "delivery", "feedback",
+                 "bypass", "next_hop", "next_control")
 LIST_FIELDS = ("mechanisms", "gives", "gates")
 CLOSED_STATUSES = ("bypassed", "retired")
 
@@ -476,8 +492,165 @@ class ControlStore:
         key = slugify(control_id)
         record = self._read_record(key)
         if not record:
-            raise ValueError(f"unknown control: {control_id}; create it with `controls.py record`")
+            raise ValueError(f"unknown control: {control_id}; log it with `controls.py add`")
         return record
+
+    def _check_next_control(self, control_id: str, next_control: str) -> str:
+        """The next hop is another card in this lane, and following the links never comes back here."""
+        key = slugify(next_control, fallback="")
+        if not key or not self._read_record(key):
+            raise ValueError(f"--next-control {next_control!r} names no control card in this lane; log the next hop"
+                             " with `controls.py add` first, or describe it with --next")
+        seen, current = {control_id}, key
+        for _ in range(MAX_CHAIN_HOPS):
+            if current in seen:
+                raise ValueError(f"--next-control {key} would make the chain loop back to {current}")
+            seen.add(current)
+            current = self._read_record(current).get("next_control") or ""
+            if not current:
+                return key
+        raise ValueError(f"--next-control {key} makes a chain longer than {MAX_CHAIN_HOPS} hops")
+
+    def similar(self, *, name: str, url: str, stops: str = "", limit: int = 3) -> list[dict]:
+        """Cards on the same host sharing at least two distinctive words with this one: maybe the same control.
+
+        Only shown, never joined automatically: shared words across a whole program's cards are
+        too weak a signal, and a sighting on the wrong card is worse than a duplicate. Filler words
+        and the host's own labels do not count.
+        """
+        host = (urlsplit(url).hostname or "").lower()
+        ignore = {*SIMILAR_FILLER, *host.split(".")}
+        mine = _words(f"{name} {stops}") - ignore
+        found = []
+        for item in self.match(url=url, text=" ".join(sorted(mine)) or name):
+            record = self._read_record(item["id"])
+            shared = sorted(mine & _words(" ".join(str(record.get(key) or "") for key in (
+                "name", "description", "stops", "summary", "library"))))
+            if "same host" in item["reasons"] and len(shared) >= 2:
+                found.append({"id": item["id"], "shared": shared})
+        return found[:limit]
+
+    def add(self, *, url: str, stops: str, bypass: str = "unknown", name: str | None = None,
+            next_hop: str | None = None, next_control: str | None = None, unsure: bool = False,
+            layer: str | None = None, vuln_class: str | None = None, gives: str | None = None,
+            agent: str, run_id: str | None = None, model_id: str | None = None) -> dict:
+        """Log a control in one call: join its card, or file a stub card with what is known.
+
+        The same name (or a card ID) is the same card. A stub needs only where it acted (``url``),
+        what it stopped and what getting past it gets (``bypass``); this writes the evidencing
+        MapStore observation itself and leaves every other field ``unknown`` for ``record`` to fill
+        later. Joining fills only empty or ``unknown`` fields; a different stored value is left
+        alone and reported. A new card lists cards on the same host that may be the same control.
+        """
+        url = (url or "").strip()
+        host = (urlsplit(url).hostname or "") if "//" in url else ""
+        if not host:
+            raise ValueError(f"--url {url!r} needs to be a full URL with a host, e.g. https://app.example.com/search")
+        stops = _one_line(stops, "--stops", required=True).strip()
+        bypass = _choice(bypass or "unknown", BYPASS_KINDS, "bypass")
+        layer = _choice(layer, LAYERS, "layer") if layer else None
+        label = class_label(vuln_class) if vuln_class else ""
+        next_hop = (_one_line(next_hop, "--next") or "").strip()
+        next_control = (_one_line(next_control, "--next-control") or "").strip()
+        name = (_one_line(name, "--name") or "").strip() or f"{host} {stops}"[:80]
+        wanted = {"bypass": bypass, "next_hop": next_hop, "next_control": next_control, "layer": layer or "",
+                  "vuln_class": label, "gives": gives or ""}
+        key = slugify(name, fallback="")
+        if not key:
+            raise ValueError("--name needs at least one letter or digit")
+        if self._read_record(key):
+            record = self.require(key)
+            filled, kept = {}, {}
+            for key, value in wanted.items():
+                if not value or (key == "bypass" and value == "unknown"):
+                    continue
+                have = record.get(key)
+                have = " + ".join(have) if isinstance(have, list) else (have or "")
+                if have in ("", "unknown"):
+                    filled[key] = value
+                elif have != value and not (key == "gives" and value in have):
+                    kept[key] = have
+            if unsure and record.get("unsure") is None:
+                filled["unsure"] = True
+            path = None
+            if filled:
+                reason = "filled by controls.py add" if any(record.get(key) == "unknown" for key in filled) else None
+                path = self.record(name=record.get("name", record["id"]), observation_paths=[], anchors=None,
+                                   fields=filled, mechanisms=None, summary=None, reason=reason, agent=agent,
+                                   run_id=run_id, model_id=model_id)
+            return {"id": record["id"], "filed": False, "reasons": ["same name"], "filled": sorted(filled),
+                    "kept": kept, "path": path, "similar": []}
+        similar = self.similar(name=name, url=url, stops=stops)
+        if next_control:
+            self._check_next_control(key, next_control)
+        if self._behavior_entry(key):
+            raise ValueError(f"{key} is an existing application behavior; pick another --name, or adopt it with"
+                             " `controls.py record --adopt`")
+        surface = class_labels()[label] if label else "controls"
+        body = "\n".join([f"A control stopped a test here: {stops}.",
+                          f"Getting past it: {bypass}" + (f"; next hop: {next_hop}" if next_hop else "") + ".",
+                          *(["Unsure whether this is a security control."] if unsure else []),
+                          f"Logged with controls.py add; the card is `{key}`."]) + "\n"
+        observation = self.store.write(url=url, surface=surface, body=body, title=f"Control: {name}",
+                                       tags=["control-log", *([label] if label else [])], agent=agent,
+                                       run_id=run_id, model_id=model_id)
+        relative = observation.relative_to(self.store.maps_root).as_posix()
+        fields = {"layer": layer or "unknown", "consumer": "unknown", "payoff": "unknown", "stops": stops,
+                  "bypass": bypass, "next_hop": next_hop or None, "next_control": next_control or None,
+                  "vuln_class": label or None, "gives": gives, "unsure": True if unsure else None}
+        try:
+            path = self.record(name=name, observation_paths=[relative], anchors=None, fields=fields, mechanisms=None,
+                               summary=None, reason=None, agent=agent, run_id=run_id, model_id=model_id)
+        except Exception:
+            self.store.update_status(path=relative, status="archived", agent=agent,
+                                     reason="controls.py add could not file the card this observation was for")
+            raise
+        return {"id": key, "filed": True, "reasons": [], "filled": [], "kept": {}, "path": path, "similar": similar}
+
+    def chains(self) -> list[dict]:
+        """Every multi-hop chain the cards' ``next_control`` links make, head first.
+
+        Each chain lists its hops in order with their status, the open end (the last hop's
+        ``next_hop`` text, if any), how many hops are already past, and the first hop not past
+        yet: the next piece of work.
+        """
+        records = {entry["id"]: self._read_record(entry["id"]) for entry in self.store.query_behaviors(kind=CONTROL_KIND)}
+        records = {key: record for key, record in records.items() if record}
+        pointed = {record.get("next_control") for record in records.values() if record.get("next_control")}
+        result = []
+        for key in sorted(records):
+            record = records[key]
+            if key in pointed or not record.get("next_control"):
+                continue
+            hops, seen, current = [], set(), key
+            while current and current in records and current not in seen and len(hops) < MAX_CHAIN_HOPS:
+                seen.add(current)
+                card = records[current]
+                hops.append({"id": current, "name": card.get("name", current), "status": card.get("status", "open"),
+                             "bypass": card.get("bypass") or "unknown", "next_hop": card.get("next_hop", "")})
+                current = card.get("next_control") or ""
+            past = [hop for hop in hops if hop["status"] == "bypassed"]
+            work = next((hop for hop in hops if hop["status"] not in CLOSED_STATUSES), None)
+            result.append({"hops": hops, "open_end": hops[-1]["next_hop"], "past": len(past),
+                           "next": work["id"] if work else ""})
+        return result
+
+    def chain_note(self, control_id: str) -> str:
+        """What a chain card says to do next, once it is bypassed: the next hop, or the open end."""
+        record = self.require(control_id)
+        if record.get("bypass") != "chain" or record.get("status") != "bypassed":
+            return ""
+        if record.get("next_control"):
+            following = self._read_record(record["next_control"])
+            return (f"chain continues: next hop is card {record['next_control']} ({following.get('status', 'open')})"
+                    f" - work it next: bbh agents/controls.py show --program {self.store.layout.program}"
+                    f" --id {record['next_control']}")
+        if record.get("next_hop"):
+            return (f"chain continues: next hop needs {record['next_hop']}. When you find that hop, log it with"
+                    " `controls.py add` and link it with `controls.py record --next-control <its id>`; record what"
+                    " got through here as a gadget (map_store.py write --tags gadget,residual --needs ... --gives ...)")
+        return ("chain continues, but this card names no next hop: say what the next hop needs with"
+                " `controls.py record --next \"...\"`, or link the next card with --next-control")
 
     # -- writes ----------------------------------------------------------------
 
@@ -503,6 +676,7 @@ class ControlStore:
         gives = fields.pop("gives", None)
         gates = fields.pop("gates", None)
         wanted_decides = fields.pop("decides_by", None)
+        unsure = fields.pop("unsure", None)
         unknown_fields = set(fields) - set(SCALAR_FIELDS)
         fields = {key: _one_line(value, key) if isinstance(value, str) else value for key, value in fields.items()}
         if unknown_fields:
@@ -511,9 +685,13 @@ class ControlStore:
         for key, allowed in (("layer", LAYERS), ("origin", ORIGINS), ("visibility", VISIBILITIES),
                              ("severity", SEVERITIES), ("status", STATUSES), ("difficulty", DIFFICULTIES),
                              ("approach", APPROACHES), ("behind", BEHIND), ("reach", REACH),
-                             ("delivery", DELIVERIES), ("feedback", FEEDBACKS)):
+                             ("delivery", DELIVERIES), ("feedback", FEEDBACKS), ("bypass", BYPASS_KINDS)):
             if key in values:
                 values[key] = _choice(values[key], allowed, key)
+        if unsure is not None:
+            values["unsure"] = bool(unsure)
+        if values.get("next_control"):  # an empty --next-control clears the link
+            values["next_control"] = self._check_next_control(control_id, values["next_control"])
         if gates is not None:
             values["gates"] = list(dict.fromkeys(_choice(gate, COST_GATES, "gate") for gate in gates))
             if "none" in values["gates"] and len(values["gates"]) > 1:
@@ -608,7 +786,7 @@ class ControlStore:
 
     def observe(self, control_id: str, *, input_text: str, outcome: str, output: str = "",
                 context: str = "", attempt: str = "", note: str = "", supersedes: str = "",
-                agent: str, run_id: str | None) -> dict:
+                agent: str, run_id: str | None, model_id: str | None = None) -> dict:
         """Append one input -> outcome row to the behavior matrix."""
         key = slugify(control_id)
         self.require(key)  # before locking, so an unknown ID leaves nothing behind
@@ -623,12 +801,14 @@ class ControlStore:
                 raise ValueError(f"unknown matrix row to supersede: {supersedes}")
             with self._rows_rollback(key):
                 row = self._append_row(key, {"type": "observe", **texts, "outcome": outcome,
-                                             "supersedes": supersedes, "agent": agent, "run_id": run_id or ""})
-                self._publish(record, agent=agent, run_id=run_id)
+                                             "supersedes": supersedes, "agent": agent, "run_id": run_id or "",
+                                             **({"model_id": model_id} if model_id else {})})
+                self._publish(record, agent=agent, run_id=run_id, model_id=model_id)
             return row
 
     def family(self, control_id: str, *, name: str, state: str, result: str = "",
-               next_check: str = "", attempt: str = "", mismatch: str = "", agent: str, run_id: str | None) -> dict:
+               next_check: str = "", attempt: str = "", mismatch: str = "", agent: str, run_id: str | None,
+               model_id: str | None = None) -> dict:
         """Log a bypass family as open (with its next check) or walked (with its result).
 
         ``mismatch`` names the two parsers that disagree when the family is a parser
@@ -658,8 +838,9 @@ class ControlStore:
                 row = self._append_row(key, {"type": "family", "family": name, "state": state,
                                              "result": result, "next": next_check, "attempt": attempt,
                                              **({"mismatch": mismatch} if mismatch else {}),
-                                             "agent": agent, "run_id": run_id or ""})
-                self._publish(record, agent=agent, run_id=run_id)
+                                             "agent": agent, "run_id": run_id or "",
+                                             **({"model_id": model_id} if model_id else {})})
+                self._publish(record, agent=agent, run_id=run_id, model_id=model_id)
             return row
 
     # -- reads -----------------------------------------------------------------
@@ -768,7 +949,7 @@ class ControlStore:
             names = [(urlsplit(url).hostname or "").lower() for url in urls if url]
             return not host or any(name and hosts_compatible(host, name) for name in names)
 
-        rows, counts, fed = [], {"open": 0, "closed": 0}, []
+        rows, counts, fed, unsure, shown = [], {"open": 0, "closed": 0}, [], [], set()
         for entry, record, open_families, walked in self._cards(include_closed=True):
             closed = record.get("status") in CLOSED_STATUSES
             counts["closed" if closed else "open"] += 1
@@ -783,14 +964,22 @@ class ControlStore:
                 continue
             if not _class_matches([record.get("vuln_class", "")], wanted_class) or not on_host(entry.get("urls", [])):
                 continue
+            shown.add(record["id"])
+            if record.get("unsure"):  # not yet a control anyone has confirmed: listed apart, never ranked
+                unsure.append({"id": record["id"], "name": record.get("name", record["id"]),
+                               "stops": record.get("stops", ""), "bypass": record.get("bypass") or "unknown",
+                               "hosts": sorted({(urlsplit(url).hostname or "").lower()
+                                                for url in entry.get("urls", [])} - {""})})
+                continue
             rows.append(_board_row(record, entry, [*open_families, *walked], len(self.matrix(record["id"])), ctx))
         sinks = [row for row in _sink_rows(ctx, fed)
                  if (not wanted_runs or row["run_id"] in wanted_runs) and on_host([row["url"]])
                  and _class_matches(row["labels"], wanted_class)]
         rows += sinks
         rows.sort(key=_board_key)
+        chains = [chain for chain in self.chains() if any(hop["id"] in shown for hop in chain["hops"])]
         return {"rows": rows, "suggested": _suggest(rows), "open": counts["open"], "closed": counts["closed"],
-                "sinks": len(sinks)}
+                "sinks": len(sinks), "chains": chains, "unsure": unsure}
 
     def _run_ids(self, record: dict, entry: dict, related: list[dict], sightings: dict[str, dict]) -> set[str]:
         """Runs that wrote the card, logged a row or a sighting on it, or wrote an observation or lead it cites or
@@ -920,6 +1109,11 @@ class ControlStore:
             f"- stops: {record.get('stops') or 'unclassified'}",
             f"- gives if bypassed: {gives}"
             + (f" ({record['gives_reason']})" if record.get("gives_reason") else ""),
+            f"- getting past it: {record.get('bypass') or 'unknown'}"
+            + (f"; next hop: {record['next_hop']}" if record.get("next_hop") else "")
+            + (f"; next card: {record['next_control']}" if record.get("next_control") else ""),
+            *(["- unsure: not yet sure this is a security control (`record --sure --reason` once it is)"]
+              if record.get("unsure") else []),
             f"- severity (estimate): {record.get('severity') or 'unclassified'}"
             + f"; victim action: {record.get('victim_action') or 'unclassified'}",
             ("- bypass difficulty: not a target (captcha-policy)" if is_challenge(record) else
@@ -1345,6 +1539,8 @@ def _board_row(record: dict, entry: dict, families: list[dict], matrix_rows: int
         "sink": record.get("sink", ""), "layer": record.get("layer", ""), "stack": stack_label(record),
         "hosts": sorted({(urlsplit(url).hostname or "").lower() for url in entry.get("urls", [])} - {""}),
         "matrix_rows": matrix_rows, "sightings": ctx["sightings"].get(record["id"], EMPTY_SIGHTINGS),
+        "bypass": record.get("bypass") or "unknown", "next_hop": record.get("next_hop", ""),
+        "next_control": record.get("next_control", ""),
         "prior": prior, "chance": bypass_chance(difficulty, prior, sum(row["state"] == "walked-negative"
                                                                       for row in walked)),
     }
@@ -1361,6 +1557,9 @@ def _board_row(record: dict, entry: dict, families: list[dict], matrix_rows: int
     row["rank_state"] = "candidate" if row["state"] == "knowledge" and unproven_only else row["state"]
     row["next"] = _next_test(row, open_families, ctx)
     row["needs"] = _control_needs(row)
+    if row["bypass"] == "chain" and (row["next_control"] or row["next_hop"]):
+        row["needs"].append("chain: then " + (f"card {row['next_control']}" if row["next_control"]
+                                              else f"a hop that needs {row['next_hop']}"))
     best = next((hint for hint in chain if "gadget" in hint), None)
     if best and best["also_needs"] and not (row["not_target"] or row["state"] in CLOSED_STATUSES):
         row["needs"].append(f"the chain also needs {' + '.join(best['also_needs'])}")
@@ -1524,6 +1723,12 @@ def _severity_text(row: dict) -> str:
 
 
 def you_get(row: dict, *, chain: bool = True) -> str:
+    """Gets, led by "Immediate:" when getting past the control is the bug itself."""
+    text = _you_get(row, chain=chain)
+    return f"Immediate: {text}" if row["kind"] == "control" and row.get("bypass") == "immediate" else text
+
+
+def _you_get(row: dict, *, chain: bool = True) -> str:
     """Gets: the payout in plain words, its estimated severity and proof state, the victim action, then at most
     one chain."""
     if row["kind"] == "sink":
@@ -1685,21 +1890,49 @@ def suggested_line(row: dict | None, *, next_words: int | None = BOARD_NEXT_WORD
             f" {you_get(row, chain=False)}; {difficulty_text(row)}). Next: {_cut(row['next'], next_words)}.")
 
 
+def chain_lines(board: dict) -> list[str]:
+    """The Chains section: each multi-hop chain in order, how far it has got, and what to work next."""
+    if not board.get("chains"):
+        return []
+    lines = ["", "### Chains (head first; a hop past is bypassed)"]
+    for number, chain in enumerate(board["chains"], 1):
+        hops = " -> ".join(f"{hop['name']} `{hop['id']}` ({hop['status']})" for hop in chain["hops"])
+        end = f" -> then: {chain['open_end']}" if chain["open_end"] else ""
+        work = f" Work next: `{chain['next']}`." if chain["next"] else " Every hop is past or retired."
+        lines.append(f"{number}. {hops}{end}. {chain['past']} of {len(chain['hops'])} hops past.{work}")
+    return lines
+
+
+def unsure_lines(board: dict) -> list[str]:
+    """The Unsure section: logged because they might matter, not yet confirmed as security controls."""
+    if not board.get("unsure"):
+        return []
+    lines = ["", "### Unsure: is this a control? (logged, not ranked)"]
+    lines += [f"- `{item['id']}` {item['name']}" + (f" on {', '.join(item['hosts'])}" if item["hosts"] else "")
+              + (f". Stops: {item['stops']}" if item["stops"] else "") + f". Bypass: {item['bypass']}."
+              for item in board["unsure"]]
+    lines.append("Confirm one with `controls.py record --name \"<its name>\" --sure --reason \"<why it is a control>\"`,"
+                 " or retire it with `--status retired --reason \"<why not>\"`.")
+    return lines
+
+
 def board_markdown(board: dict, *, program: str, filters: dict[str, str]) -> str:
     scope = ", ".join(f"{key} {value}" for key, value in filters.items() if value)
     title = f"## What can we bypass? {program}" + (f" ({scope})" if scope else "")
     rows = board["rows"]
+    extra = chain_lines(board) + unsure_lines(board)
     if not rows:
         if not board["open"] and not board["closed"]:
-            return (f"No control cards for {program} yet. When a control stops a test, match or file its card in the"
-                    f" same turn: bbh agents/controls.py match --program {program} ..., then record --program"
-                    f" {program} --name \"<what it is>\" --observation <mapstore-path> --run-id <run> ..."
-                    " (map-store references/control-records.md).\n")
+            return (f"No control cards for {program} yet. When a control stops a test, log it in the same turn:"
+                    f" bbh agents/controls.py add --program {program} --url <url> --stops \"<what it blocked>\""
+                    " --bypass immediate|chain|unknown --run-id <run> (or add \"control\" to the Attempt).\n")
         closed = f" and {board['closed']} closed (--include-closed lists them)" if board["closed"] else ""
         if not scope:
-            return f"No open control cards for {program}: {board['open']} open{closed}.\n"
-        return (f"No control cards match {scope}; the program has {board['open']} open{closed}. Drop a filter,"
-                " or file the controls this run hit (map-store references/control-records.md).\n")
+            head = f"No open control cards for {program}: {board['open']} open{closed}."
+        else:
+            head = (f"No control cards match {scope}; the program has {board['open']} open{closed}. Drop a filter,"
+                    " or log the controls this run hit with `controls.py add`.")
+        return "\n".join([head, *extra]) + "\n"
     lines = [title, "", "| Gets | State | How hard | Needs | Control |", "|---|---|---|---|---|"]
     lines += [f"| {_cell(you_get(row))} | {_cell(state_text(row))} | "
               f"{_cell(how_hard(row, note_words=BOARD_NOTE_WORDS))} | "
@@ -1719,7 +1952,7 @@ def board_markdown(board: dict, *, program: str, filters: dict[str, str]) -> str
                  " --delivery) as evidence arrives." if states["candidate"] else "")
               + (f" {unfilled} row(s) have unclassified cells: fill them with `controls.py record`."
                  if unfilled else "")]
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines + extra) + "\n"
 
 
 def show_computed(row: dict) -> str:
@@ -1770,6 +2003,29 @@ def weak_points_markdown(result: dict, *, program: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def add_text(controls: ControlStore, result: dict) -> str:
+    """What `add` did and what to do next, in a few lines an agent can act on."""
+    record = controls.require(result["id"])
+    if result["filed"]:
+        lines = [f"filed {result['id']}: a stub card (layer, consumer and payoff unknown until you know them)"]
+        if result["similar"]:
+            lines.append("maybe the same control as: " + "; ".join(
+                f"{item['id']} (shared: {', '.join(item['shared'])})" for item in result["similar"])
+                + ". If so, log on that card from now on and retire this one as a duplicate.")
+    else:
+        lines = [f"matched {result['id']} ({', '.join(result['reasons'])})"
+                 + (f"; filled {', '.join(result['filled'])}" if result["filled"] else "")]
+        lines += [f"kept the card's {key}: {value} (change it with controls.py record --reason)"
+                  for key, value in result["kept"].items()]
+    lines.append(f"next: put \"control_id\": \"{result['id']}\" and a \"verdict\" ({', '.join(VERDICTS)}) on the"
+                 " attempts it stopped")
+    if record.get("bypass") == "chain" and not (record.get("next_hop") or record.get("next_control")):
+        lines.append("chain: say what the next hop needs with --next, or link the next card with --next-control")
+    if record.get("unsure"):
+        lines.append("unsure: listed apart on the board until someone confirms it (record --sure) or retires it")
+    return "\n".join(lines)
+
+
 def _store(args: argparse.Namespace, *, write: bool) -> ControlStore:
     store = MapStore(args.program, family=args.family, lane=args.lane, root=args.root, create=write)
     if write:
@@ -1793,6 +2049,17 @@ def parser() -> argparse.ArgumentParser:
     def author(s: argparse.ArgumentParser) -> None:
         s.add_argument("--agent", default="ghost")
         s.add_argument("--run-id", default=None)
+        s.add_argument("--model-id", default=None)
+
+    def bypass_fields(s: argparse.ArgumentParser) -> None:
+        s.add_argument("--bypass", choices=BYPASS_KINDS,
+                       help="What getting past it gets you: immediate (the bypass is the bug), chain (one hop of a"
+                            " longer chain; say what comes next with --next or --next-control), or unknown")
+        s.add_argument("--next", dest="next_hop", default=None,
+                       help="For a chain hop: what the next hop needs, e.g. 'a page script that acts on data-*"
+                            " attributes'")
+        s.add_argument("--next-control", default=None,
+                       help="For a chain hop: the card ID of the next hop, linking the cards into one chain")
 
     record = subs.add_parser("record", help="Create a control or update its classification")
     common(record); author(record)
@@ -1853,7 +2120,28 @@ def parser() -> argparse.ArgumentParser:
     record.add_argument("--reason", help="Required when changing a field that already has a value")
     record.add_argument("--adopt", action="store_true",
                         help="Turn an existing application behavior with this name into a control card")
-    record.add_argument("--model-id", default=None)
+    bypass_fields(record)
+    sure = record.add_mutually_exclusive_group()
+    sure.add_argument("--unsure", dest="unsure", action="store_const", const=True, default=None,
+                      help="Not sure this is a security control yet: listed apart on the board, never ranked")
+    sure.add_argument("--sure", dest="unsure", action="store_const", const=False,
+                      help="It is a security control after all (needs --reason when the card was unsure)")
+
+    add = subs.add_parser("add", help="Log a control in one call: join its card, or file a stub with what you know")
+    common(add); author(add)
+    add.add_argument("--url", required=True, help="Full URL where the control acted")
+    add.add_argument("--stops", required=True, help="What it blocked, e.g. 'script tags in the bio field'")
+    add.add_argument("--name", default=None,
+                     help="Short stable name, e.g. 'help search sanitizer', or an existing card ID; the same name is"
+                          " the same card. Defaults to the host and --stops")
+    add.add_argument("--layer", choices=LAYERS, default=None, help="Which part acted, when you know it")
+    add.add_argument("--class", dest="vuln_class", default=None, help="The class it guards, e.g. xss, ssrf, lfi")
+    add.add_argument("--gives", default=None, help="What getting past it gives, in chain words, when you know it")
+    add.add_argument("--unsure", action="store_true",
+                     help="Not sure this is a security control: logged and listed apart, never ranked")
+    add.add_argument("--json", action="store_true")
+    bypass_fields(add)
+    add.set_defaults(bypass="unknown")
 
     observe = subs.add_parser("observe", help="Append one input -> outcome row to a control's matrix")
     common(observe); author(observe)
@@ -1919,7 +2207,7 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
-        controls = _store(args, write=args.command in ("record", "observe", "family"))
+        controls = _store(args, write=args.command in ("record", "observe", "family", "add"))
         if args.command == "record":
             fields = {"layer": args.layer, "origin": args.origin, "library": _one_line(args.library, "--library"),
                       "visibility": args.visibility, "code_ref": _one_line(args.code_ref, "--code-ref"),
@@ -1935,13 +2223,17 @@ def main(argv: list[str] | None = None) -> int:
                       "decides_by": args.decides_by, "behind": args.behind, "reach": args.reach,
                       "reach_evidence": _one_line(args.reach_evidence, "--reach-evidence"),
                       "sink": _one_line(args.sink, "--sink"), "delivery": args.delivery, "feedback": args.feedback,
-                      "gates": args.gate}
+                      "gates": args.gate, "bypass": args.bypass, "next_hop": _one_line(args.next_hop, "--next"),
+                      "next_control": _one_line(args.next_control, "--next-control"), "unsure": args.unsure}
             path = controls.record(name=args.name, observation_paths=args.observation, anchors=args.anchor,
                                    fields=fields, mechanisms=args.mechanism,
                                    summary=_one_line(args.summary, "--summary"), reason=args.reason,
                                    agent=args.agent, run_id=args.run_id, model_id=args.model_id,
                                    adopt=args.adopt)
             print(path.relative_to(controls.store.maps_root).as_posix())
+            note = controls.chain_note(args.name)
+            if note:
+                print(f"next: {note}")
             if reads_as_challenge(controls.require(args.name)):
                 print("note: the description reads like a CAPTCHA or bot challenge, so the board treats it as not a"
                       " target (captcha-policy). Add --mechanism challenge if it is one; reword the description if"
@@ -1949,13 +2241,23 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "observe":
             row = controls.observe(args.id, input_text=args.input, outcome=args.outcome, output=args.output,
                                    context=args.context, attempt=args.attempt, note=args.note,
-                                   supersedes=args.supersedes, agent=args.agent, run_id=args.run_id)
+                                   supersedes=args.supersedes, agent=args.agent, run_id=args.run_id,
+                                   model_id=args.model_id)
             print(row["id"])
         elif args.command == "family":
             row = controls.family(args.id, name=args.name, state=args.state, result=args.result,
                                   next_check=args.next_check, attempt=args.attempt, mismatch=args.mismatch,
-                                  agent=args.agent, run_id=args.run_id)
+                                  agent=args.agent, run_id=args.run_id, model_id=args.model_id)
             print(row["id"])
+        elif args.command == "add":
+            result = controls.add(url=args.url, stops=args.stops, bypass=args.bypass, name=args.name,
+                                  next_hop=args.next_hop, next_control=args.next_control, unsure=args.unsure,
+                                  layer=args.layer, vuln_class=args.vuln_class, gives=_one_line(args.gives, "--gives"),
+                                  agent=args.agent, run_id=args.run_id, model_id=args.model_id)
+            if args.json:
+                print(json.dumps({**result, "path": str(result["path"]) if result["path"] else None}, indent=2))
+            else:
+                print(add_text(controls, result))
         elif args.command == "show":
             detail = controls.detail(args.id)
             if args.json:

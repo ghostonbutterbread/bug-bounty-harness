@@ -48,6 +48,9 @@ lines without a mode skill.
   land (IDOR, CSRF, cache), load `impact-escalation` with the class overlay
   (the table's `escalation`) and the other class's set. Chaining across classes
   is expected, not off-scope.
+- **Controls:** every hunter packet carries the Controls line below, word for word. Workers whose packet
+  named control cards filed one 14 of 14 times; with a silent packet, 19 of 54 (transcript audit,
+  2026-12-15).
 - **Helper commands:** write every BBH helper as `bbh <repo-relative-path> ...`,
   copied verbatim from its owning skill or doc: `bbh scripts/goal_router.py`, not
   `agents/goal_router.py`, and never a bare python3 run of the script path, which
@@ -85,6 +88,9 @@ What we know: bbh agents/map_store.py query --program acme --family web_bounty -
   --url "https://app.example/search" --surface xss --intent dedupe; research: none recorded
 Lead switch: another class → look it up in agents/class-skills.json and load its set before testing it.
 Chains: a primitive that needs another class → `impact-escalation`, `xss-escalation`, and that class's set.
+Controls: a control that stops you and could lead to a bug gets logged on the Attempt: "control", "verdict",
+  "bypass" (immediate|chain|unknown), "next" for a chain hop, "unsure": true if you can't tell (class skill:
+  *A control stopped you*). A CAPTCHA, challenge page or 429 is not a control.
 Scratch: <scratchpad>/hunter-xss-search/ (yours alone; never write at the scratchpad root)
 First checkpoint: list the skills you loaded and the Read first references you read.
 ```

@@ -428,3 +428,81 @@ def test_stop_reason_verdict_routes_even_when_the_outcome_is_descriptive(tmp_pat
     assert hints[0].startswith("signal: load impact-escalation")
     assert hints[1].startswith("blocked: load blocker-first-analysis")
     assert "impact-escalation" in result.stdout[:200]
+
+
+# -- logging a control from the attempt itself ---------------------------------------------------------
+
+BLOCKED = {**ATTEMPT, "outcome": "blocked", "stop_reason": "sanitizer stripped the handler",
+           "control": "search answer sanitizer", "verdict": "stripped", "bypass": "chain",
+           "next": "a page script that acts on data-* attributes"}
+
+
+def _card(shared: Path, control_id: str) -> dict:
+    path = shared / "web_bounty/example/web/recon/maps/_behaviors" / control_id / "control.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_control_on_an_attempt_files_the_card_and_records_the_sighting(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps(BLOCKED))
+
+    assert result.returncode == 0, result.stderr
+    receipt = json.loads(result.stdout)
+    assert receipt["controls"] == [{"control_id": "search-answer-sanitizer", "filed": True}]
+    assert receipt["next"][0] == ("blocked: load blocker-first-analysis before changing payloads; status/challenge: "
+                                  "http-status-live-policy; WAF: waf-live-policy + waf; logged on control card "
+                                  "search-answer-sanitizer")
+    card = _card(shared, "search-answer-sanitizer")
+    assert (card["bypass"], card["next_hop"], card["vuln_class"]) == (
+        "chain", "a page script that acts on data-* attributes", "xss")
+    assert card["stops"] == "sanitizer stripped the handler"
+    row = json.loads(Path(receipt["path"]).read_text(encoding="utf-8").splitlines()[0])
+    assert (row["control_id"], row["verdict"]) == ("search-answer-sanitizer", "stripped")
+    assert not {"control", "bypass", "next", "unsure"} & set(row)
+
+
+def test_the_same_control_again_joins_its_card(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    first = {**BLOCKED, "target": "https://app.example/search?q=one"}
+    second = {**BLOCKED, "target": "https://app.example/search?q=two", "verdict": "encoded", "unsure": True}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps([first, second]))
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["controls"] == [{"control_id": "search-answer-sanitizer", "filed": True}]
+    again = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps(first))
+    assert json.loads(again.stdout)["controls"] == [
+        {"control_id": "search-answer-sanitizer", "filed": False, "matched": ["same name"]}]
+    behaviors = shared / "web_bounty/example/web/recon/maps/_behaviors"
+    assert [path.name for path in behaviors.iterdir() if path.is_dir()] == ["search-answer-sanitizer"]
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ({"verdict": None}, "needs its verdict"),
+    ({"control_id": "x"}, "not both"),
+    ({"bypass": "maybe"}, "bypass must be one of"),
+    ({"unsure": "yes"}, "unsure must be true or false"),
+    ({"target": "search box on app.example"}, "full URL"),
+])
+def test_control_fields_are_checked_before_anything_is_written(tmp_path: Path, change: dict, message: str) -> None:
+    shared = _shared(tmp_path)
+    attempt = {key: value for key, value in {**BLOCKED, **change}.items() if value is not None}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps(attempt))
+    assert result.returncode == 2 and message in result.stderr
+    assert not (shared / "web_bounty/example/web/recon/maps/_behaviors").exists()
+    assert not (shared / "web_bounty/example/web/attempts/_runs").exists()
+
+
+def test_control_works_with_an_exact_lane_stream(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    stream = shared / "web_bounty/example/web/attempts/_runs/packet-run/attempts.jsonl"
+    result = _run(["--path", str(stream), "--timestamp-now"], tmp_path, stdin=json.dumps(BLOCKED))
+    assert result.returncode == 0, result.stderr
+    assert _card(shared, "search-answer-sanitizer")["run_ids"] == ["packet-run"]
+
+
+def test_a_blocked_attempt_without_a_card_gets_the_fields_to_add(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    attempt = {**ATTEMPT, "outcome": "blocked", "stop_reason": "403 from the edge"}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps(attempt))
+    hint = json.loads(result.stdout)["next"][0]
+    assert '"control": "<short name>"' in hint and '"bypass": "immediate|chain|unknown"' in hint
+    assert '"unsure": true' in hint and "only stops you working is not a control" in hint

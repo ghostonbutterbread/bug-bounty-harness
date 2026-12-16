@@ -33,6 +33,25 @@ Before choosing between candidates, list what you can actually reach: every inge
 
 Technique families stay with their owners: type-decision edges in `xss`'s `references/content-type-coercion.md`; name, path and encoding normalization in `bypass` and `injection-testing-policy`; an acting edge or payload filter in `waf` with `waf-live-policy`; handler and parser selection in `rce-technology-research`. Go to the owner with the control fingerprint you observed, not a generic request for bypasses, and file the control on its `map-store` card (`controls.py match` before filing a new one).
 
+## A control stopped you
+<!-- control-log:start -->
+**A control stopped you? Log it.** If a filter, sanitizer, encoder, validator, allowlist, CSP, WAF rule
+or owned-pair authorization check stopped your test, and getting past it could lead to a bug or start a
+chain toward one, write it down now. Not sure? Write it down and mark it unsure. Add these to the Attempt
+you're recording, and `append_attempt.py` finds the control's card or files one:
+
+- `"control": "<short name>"` and its `"verdict"`: `encoded`, `stripped`, `rejected`, `raw`, `truncated`
+  or `transformed`.
+- `"bypass"`: `immediate` when getting past it is the bug; `chain` when it's one hop of a longer chain,
+  with `"next": "<what the next hop needs>"`; `unknown` when you can't tell yet.
+- `"unsure": true` when you're not sure it's a security control.
+
+Without an Attempt, run `bbh agents/controls.py add --program <program> --url <url> --stops "<what it
+blocked>" --bypass chain --next "<next hop>"`. Link hops that both have cards with `controls.py record
+--name "<this hop>" --next-control <next card id>`. A CAPTCHA, challenge page, 429 or expired session
+that only stops you working is a blocker, not a control: no card.
+<!-- control-log:end -->
+
 ## You see → read
 | You see | Read or load |
 |---|---|
@@ -40,7 +59,7 @@ Technique families stay with their owners: type-decision edges in `xss`'s `refer
 | SVG/HTML/XML served from storage, or a type decision worth bending | `xss`'s `references/content-type-coercion.md`; later views of a filename or metadata: `xss`'s `references/lifecycle.md` |
 | An S3/MinIO-like store or a signed retrieval URL | `xss`'s `references/technology-research.md` (ResearchMap) |
 | A matched stack or mechanism that needs a public example, or a `[n]` citation here | `references/public-cases.md`; a case is not proof the current target has the flaw |
-| A control stopped you | *When a candidate is refused* above, then its `map-store` control card |
+| A control stopped you | *When a candidate is refused* above, then log it (*A control stopped you*) |
 
 ## Evidence and closure
 Report a packet of `(normal upload, controlled field and marker, original→stored/derived transformation, exact consumer/trigger, raw response or browser observation, ownership, impact prerequisite, cleanup, next specialist)`. Keep observed fact apart from suspected path. Once a class route takes over, don't duplicate its payload playbook here. A surface is covered only when the material upload paths and discovered consumers each have an observation, an explicit inapplicability reason, or an evidence gap/reopening condition. One refused candidate is not that coverage: name the ingest routes and consumers still unobserved, and record the control fingerprint you measured so the next run extends it instead of repeating it. Keep unresolved candidates in the hypothesis ledger, not as findings.

@@ -105,6 +105,26 @@ payload; do not leave a warm vector to record a blocker.
    or distinct variants explain the remaining control. Record the missing link
    rather than calling the class closed.
 
+## A control stopped you
+
+<!-- control-log:start -->
+**A control stopped you? Log it.** If a filter, sanitizer, encoder, validator, allowlist, CSP, WAF rule
+or owned-pair authorization check stopped your test, and getting past it could lead to a bug or start a
+chain toward one, write it down now. Not sure? Write it down and mark it unsure. Add these to the Attempt
+you're recording, and `append_attempt.py` finds the control's card or files one:
+
+- `"control": "<short name>"` and its `"verdict"`: `encoded`, `stripped`, `rejected`, `raw`, `truncated`
+  or `transformed`.
+- `"bypass"`: `immediate` when getting past it is the bug; `chain` when it's one hop of a longer chain,
+  with `"next": "<what the next hop needs>"`; `unknown` when you can't tell yet.
+- `"unsure": true` when you're not sure it's a security control.
+
+Without an Attempt, run `bbh agents/controls.py add --program <program> --url <url> --stops "<what it
+blocked>" --bypass chain --next "<next hop>"`. Link hops that both have cards with `controls.py record
+--name "<this hop>" --next-control <next card id>`. A CAPTCHA, challenge page, 429 or expired session
+that only stops you working is a blocker, not a control: no card.
+<!-- control-log:end -->
+
 ## Pressure Mode
 
 Resolve the canonical lane stream with `resolve_attempts_path(...)` and write

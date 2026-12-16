@@ -406,7 +406,8 @@ checkout-local interpreter.
 ## `render_grid.py`
 
 - **Purpose:** Render a class-agnostic, read-only grid of filled and missing
-  probe-ladder cells over Attempts, with declared or inferred axes.
+  probe-ladder cells over Attempts, with declared or inferred axes, without
+  materializing the full Cartesian product in memory.
 - **Inputs:** `--path FILE`, or `--program` + `--lane` + `--run-id` with
   optional `--family` (default `web_bounty`) and `--root`. Optional filters:
   `--target-contains TEXT`, `--payload-family NAME`, `--control-id ID`, and
@@ -415,14 +416,20 @@ checkout-local interpreter.
   `variable_changed`, `payload_family`, or `unlabeled`.
 - **Outputs:** Default Markdown header (counts and axes/values) plus a
   one-axis table, two-axis pivot, or three-plus-axis pivot with remaining
-   values and a missing-cells list. When inferred axes differ between attempts,
+  values and a missing-cells list. When inferred axes differ between attempts,
   a missing dimension appears as `(absent)`; rows with no axis data count as
   `unlabeled` unless nothing else has axes. `--json` emits the complete view
   with `stream`, `filters`, `axes`, `values`, `cells`, counts, and `unlabeled`.
-  Every valid row is read; damaged/blank lines are skipped with no caps.
-- **Mutates:** Nothing. Missing streams, invalid axes, and bad usage exit 2
-  with a single stderr line and no traceback.
+  Markdown and JSON are streamed incrementally to stdout; only compact
+  observed cells and attempt projections are stored, while missing cells are
+  rendered lazily. Every valid row is read and damaged/blank lines are skipped
+  with no item caps. Cartesian grids over `MAX_GRID_CELLS` (1,000,000 cells)
+  are refused before allocation with exit 2 and a single stderr line naming the
+  cell count/limit and how to narrow with `--axis` or the filters.
+- **Mutates:** Nothing. Missing streams, invalid axes, oversized grids, and bad
+  usage exit 2 with a single stderr line and no traceback; a closed stdout pipe
+  exits quietly.
 - **Verification:** `.venv/bin/python -m pytest tests/test_render_grid.py -q`
   (disposable `tmp_path` streams and storage; no target traffic).
 - **Owner/scope:** Bug Bounty Harness CLI adapter / read-only Attempts view.
-- **Last verified:** 2026-12-15.
+- **Last verified:** 2026-12-16.

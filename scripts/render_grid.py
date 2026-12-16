@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -15,11 +16,11 @@ try:
     from agents.attempt_grid import (
         UsageError,
         build_view,
+        iter_json,
+        iter_markdown,
         parse_axes,
         parse_wheres,
         read_stream,
-        render_json,
-        render_markdown,
     )
     from agents.attempts import resolve_attempts_path
 except ImportError as exc:
@@ -87,6 +88,24 @@ def resolve_stream(args: argparse.Namespace) -> Path:
         raise UsageError(str(exc)) from None
 
 
+def _emit(chunks) -> int:
+    try:
+        for chunk in chunks:
+            sys.stdout.write(chunk)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(devnull, sys.stdout.fileno())
+            finally:
+                os.close(devnull)
+        except OSError:
+            pass
+        return 0
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
@@ -105,12 +124,10 @@ def main(argv: list[str] | None = None) -> int:
             control_id=args.control_id,
             where=wheres,
         )
-        output = render_json(view) if args.json else render_markdown(view)
     except (UsageError, ValueError, OSError) as exc:
         print(f"render_grid: {exc}", file=sys.stderr)
         return 2
-    print(output, end="" if output.endswith("\n") else "\n")
-    return 0
+    return _emit(iter_json(view) if args.json else iter_markdown(view))
 
 
 if __name__ == "__main__":

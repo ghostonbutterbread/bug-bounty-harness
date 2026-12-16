@@ -142,7 +142,9 @@ example `{"char": "backtick", "context": "title"}`) and keep one
 `payload_family`; `variable_changed` is the fallback. Render the filled and
 missing cells with `bbh scripts/render_grid.py --program <program> --lane <lane>
 --run-id <run-id> --axis char=lt,gt --axis context=attr` (override the declared
-values to match the ladder).
+values to match the ladder). Grid output is streamed incrementally, and
+oversized Cartesian grids are refused with an error instructing the caller to
+narrow with `--axis` or the filters instead of allocating the full grid.
 
 The writer validates the five required compatibility fields and **does not fill
 missing compatibility fields**: callers must supply `timestamp` (for example,

@@ -7,8 +7,8 @@
 - **Intended integration target:** beta
 - **Last updated:** 2026-12-15
 - **Owning feature branch/ref:** feat/closure-audit
-- **Latest immutable recovery checkpoint:** none yet
-- **Feature implementation commit(s):** none yet
+- **Latest immutable recovery checkpoint:** b4b71c68304e97f6b89a8441e791c62d040d6b41
+- **Feature implementation commit(s):** b4b71c68304e97f6b89a8441e791c62d040d6b41
 - **Inspiration / canonical references:** `agents/surface_coverage.py`,
   `scripts/append_attempt.py`, `agents/coverage.py`, `agents/controls.py`
 
@@ -67,9 +67,8 @@ remain unchanged.
 ## Interruption / resume handoff
 
 - **Owning feature branch/ref:** feat/closure-audit
-- **Latest immutable recovery checkpoint:** the committed feature SHA(s) on
-  feat/closure-audit
-- **Feature implementation commit(s):** recorded in branch history
+- **Latest immutable recovery checkpoint:** b4b71c68304e97f6b89a8441e791c62d040d6b41
+- **Feature implementation commit(s):** b4b71c68304e97f6b89a8441e791c62d040d6b41
 - **Exact resume point:** none; implementation and focused tests complete
 - **Working-tree state at handoff:** clean after commit
 

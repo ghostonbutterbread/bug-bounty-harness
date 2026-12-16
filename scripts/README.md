@@ -135,8 +135,7 @@ checkout-local interpreter.
   JSON/Markdown output, exit-2 errors).
 - **Owner/scope:** Bug Bounty Harness / `agents/closure_audit.py` and
   `scripts/closure_audit.py`; closure audit across existing family/lane
-  surface-coverage stores. Branch dossier:
-  [`../docs/integrations/closure-audit.md`](../docs/integrations/closure-audit.md).
+  surface-coverage stores.
 - **Last verified:** 2026-12-15 (focused offline tests; independent review
   pending).
 
@@ -324,7 +323,8 @@ checkout-local interpreter.
 - **Purpose:** Build one bounded, read-only decision packet for a selected
   surface by joining existing lane stores: MapStore application behaviors,
   control matches (including closed cards), live surface coverage, open leads,
-  and matching recorded Attempts. No new store is created.
+  and matching recorded Attempts (URL prefix, parsed host, or matched control).
+  No new store is created.
 - **Inputs:** `--program`, optional `--family` (default `web_bounty`), `--lane`
   (default `web`), `--root`; at least one selector of `--url`, `--location`, or
   `--host`; optional `--class`, `--limit` (default 10, 1-200; bounded display
@@ -356,8 +356,9 @@ checkout-local interpreter.
   must start with `/`.
 - **Outputs:** `normalize` emits canonical key-sorted JSON with preset volatile
   keys (timestamp, server_time, request_id, trace_id, csrf, csrf_token, nonce)
-  dropped, sensitive values replaced by `[REDACTED]` with key presence kept,
-  ignored fields/paths removed, and object keys recursively sorted. `diff`
+  dropped, sensitive keys and credential-shaped scalar values (JWT, bearer/basic
+  token, URL userinfo) replaced by `[REDACTED]` with key presence kept, ignored
+  fields/paths removed, and object keys recursively sorted. `diff`
   emits Markdown by default (summary, assertions, `before -> after` changes) or
   JSON `{ok, assertions, changes, summary}` with `--json`. Keyed arrays with a
   shared unique scalar identity key (`id`, `_id`, `key`, `uuid`, `name`,
@@ -414,8 +415,10 @@ checkout-local interpreter.
   `variable_changed`, `payload_family`, or `unlabeled`.
 - **Outputs:** Default Markdown header (counts and axes/values) plus a
   one-axis table, two-axis pivot, or three-plus-axis pivot with remaining
-  values and a missing-cells list. `--json` emits the complete view with
-  `stream`, `filters`, `axes`, `values`, `cells`, counts, and `unlabeled`.
+   values and a missing-cells list. When inferred axes differ between attempts,
+  a missing dimension appears as `(absent)`; rows with no axis data count as
+  `unlabeled` unless nothing else has axes. `--json` emits the complete view
+  with `stream`, `filters`, `axes`, `values`, `cells`, counts, and `unlabeled`.
   Every valid row is read; damaged/blank lines are skipped with no caps.
 - **Mutates:** Nothing. Missing streams, invalid axes, and bad usage exit 2
   with a single stderr line and no traceback.

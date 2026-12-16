@@ -101,6 +101,31 @@ def test_normalize_drops_volatile_sorts_redacts_and_applies_filters(tmp_path: Pa
         assert secret not in result.stdout
 
 
+def test_redaction_catches_credential_keys_and_values_without_benign_overmatch(tmp_path: Path) -> None:
+    snapshot = {
+        "session_id": "session-value",
+        "sid": "sid-value",
+        "auth": "auth-value",
+        "X-Auth": "xauth-value",
+        "sessionId": "camel-session-value",
+        "footprint": "keep-footprint",
+        "secretary": "keep-secretary",
+        "note": "Bearer abcdefgh123456",
+        "blob": "eyJabcdefgh.abcdefghij.abcdefghijk",
+        "link": "https://user:pass@example.test/path",
+    }
+    source = _write(tmp_path, "snapshot.json", snapshot)
+    result = _run(["normalize", "--input", str(source)], tmp_path)
+    assert result.returncode == 0, result.stderr
+    normalized = json.loads(result.stdout)
+    for key in ("session_id", "sid", "auth", "X-Auth", "sessionId", "note", "blob", "link"):
+        assert normalized[key] == "[REDACTED]", key
+    assert normalized["footprint"] == "keep-footprint"
+    assert normalized["secretary"] == "keep-secretary"
+    for secret in ("session-value", "sid-value", "auth-value", "xauth-value",
+                   "camel-session-value", "abcdefgh123456", "user:pass"):
+        assert secret not in result.stdout
+
 def test_normalize_no_default_ignore_and_output_file(tmp_path: Path) -> None:
     snapshot = {
         "timestamp": "2026-01-01T00:00:00Z",

@@ -163,6 +163,27 @@ def test_inferred_axes_variable_changed_parsed_and_fallback(tmp_path: Path) -> N
     assert markdown.returncode == 0, markdown.stderr
     assert "| unlabeled | filled | A-fallback/error |" in markdown.stdout
 
+def test_inferred_axes_handle_mixed_axis_sets_and_unlabeled_rows(tmp_path: Path) -> None:
+    stream = _write_stream(
+        tmp_path / "mixed.jsonl",
+        [
+            _event(attempt_id="A-one", axes={"char": "lt"}),
+            _event(attempt_id="A-two", axes={"char": "gt", "context": "attr"}),
+            _event(attempt_id="A-none", outcome="error"),
+        ],
+    )
+    result = _run(["--path", str(stream), "--json"], tmp_path)
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)
+    assert data["axes"] == ["char", "context"]
+    assert data["values"] == {"char": ["lt", "gt"], "context": ["attr", "(absent)"]}
+    assert (data["filled"], data["total"], data["unlabeled"]) == (2, 4, 1)
+    cells = {(cell["values"]["char"], cell["values"]["context"]): cell for cell in data["cells"]}
+    assert cells[("lt", "(absent)")]["filled"] is True
+    assert cells[("gt", "attr")]["filled"] is True
+    assert cells[("lt", "attr")]["filled"] is False
+
+
 
 def test_filters_apply_and_are_reported(tmp_path: Path) -> None:
     stream = _write_stream(

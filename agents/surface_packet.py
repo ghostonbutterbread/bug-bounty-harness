@@ -19,6 +19,8 @@ from bounty_core.evidence import validate_event
 
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 BODY_EXCERPT_CHARS = 240
+COUNT_LABEL_CHARS = 80
+LATEST_OUTCOME_CHARS = 160
 LATEST_ATTEMPTS = 5
 MAX_LIMIT = 200
 COVERAGE_ITEM_FIELDS = (
@@ -55,6 +57,54 @@ def _excerpt(text: str) -> str:
 
 def _counts(values: list[str]) -> dict[str, int]:
     return dict(sorted(Counter(values).items()))
+
+
+def _short_label(value: Any, limit: int = COUNT_LABEL_CHARS) -> str:
+    compact = " ".join(str(value or "").split())
+    return compact if len(compact) <= limit else compact[: limit - 1] + "…"
+
+
+def _count_line(counts: dict[str, int], limit: int) -> str:
+    if not counts:
+        return "none"
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    shown = ", ".join(f"{_short_label(key)}={value}" for key, value in ordered[:limit])
+    if len(ordered) > limit:
+        shown += f" … (+{len(ordered) - limit} more)"
+    return shown
+
+
+def _url_prefix_match(target: str, wanted: str) -> bool:
+    left = str(target or "").strip().rstrip("/")
+    right = str(wanted or "").strip().rstrip("/")
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    return left.startswith(right) and left[len(right)] in "/?#"
+
+
+def _attempt_matches_packet(
+    attempt: dict[str, Any],
+    *,
+    packet_url: str,
+    packet_host: str,
+    control_ids: set[str],
+) -> bool:
+    control_id = str(attempt.get("control_id") or "")
+    if control_id and control_id in control_ids:
+        return True
+    target = str(attempt.get("target") or "")
+    subject = str(attempt.get("subject") or "")
+    if packet_url and (
+        _url_prefix_match(target, packet_url) or _url_prefix_match(subject, packet_url)
+    ):
+        return True
+    if packet_host and (
+        _host_from_url(target) == packet_host or _host_from_url(subject) == packet_host
+    ):
+        return True
+    return False
 
 
 def _run_stream_path(layout: Any, run_id: str) -> Path:
@@ -226,13 +276,14 @@ def build_packet(
         })
     leads = {"total": len(lead_entries), "items": lead_items}
 
-    needles = {value.lower() for value in (url, _host_from_url(url) if url else "", packet_host) if value}
     matched_attempts = []
     for attempt in _iter_attempts(layout, run_id):
-        text = f"{attempt.get('target') or ''} {attempt.get('subject') or ''}".lower()
-        control_match = str(attempt.get("control_id") or "") in control_ids
-        text_match = any(needle in text for needle in needles)
-        if control_match or text_match:
+        if _attempt_matches_packet(
+            attempt,
+            packet_url=url or "",
+            packet_host=packet_host,
+            control_ids=control_ids,
+        ):
             matched_attempts.append(attempt)
     matched_attempts.sort(
         key=lambda row: (str(row.get("timestamp") or ""),
@@ -381,8 +432,8 @@ def render_markdown(packet: dict[str, Any]) -> str:
     attempts = packet["attempts"]
     lines.append(f"## Attempts — showing {len(attempts['latest'])} of {attempts['total']}")
     lines.append(f"Stream: `{attempts['stream_path']}`")
-    family_text = ", ".join(f"{key}={value}" for key, value in attempts["by_payload_family"].items()) or "none"
-    outcome_text = ", ".join(f"{key}={value}" for key, value in attempts["by_outcome"].items()) or "none"
+    family_text = _count_line(attempts["by_payload_family"], packet["limit"])
+    outcome_text = _count_line(attempts["by_outcome"], packet["limit"])
     lines.extend([
         f"Payload families: {family_text}",
         f"Outcomes: {outcome_text}",
@@ -393,8 +444,9 @@ def render_markdown(packet: dict[str, Any]) -> str:
         lines.append("- none")
     for item in attempts["latest"]:
         lines.append(
-            f"- {item['timestamp'] or 'unknown'} `{item['id']}` — {item['outcome'] or 'unknown'}"
-            f" ({item['payload_family'] or 'unknown'})"
+            f"- {item['timestamp'] or 'unknown'} `{item['id']}` — "
+            f"{_short_label(item['outcome'] or 'unknown', LATEST_OUTCOME_CHARS)}"
+            f" ({_short_label(item['payload_family'] or 'unknown')})"
         )
     return "\n".join(lines).rstrip() + "\n"
 

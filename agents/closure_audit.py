@@ -14,6 +14,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Iterable
 
+from agents.storage_resolver import normalize_family, normalize_lane
+
 CLASSIFICATIONS = ("reasoning", "absence", "enforcer", "unclassified")
 REOPEN_CLASSIFICATIONS = frozenset({"reasoning", "enforcer"})
 CLOSED_STATUSES = frozenset({"bounded_review", "exhausted"})
@@ -172,8 +174,11 @@ def audit(
     max_axes: int = 2,
     classes: Iterable[str] | None = None,
 ) -> dict[str, Any]:
-    family = _plain_name(family, "family")
-    lane = _plain_name(lane, "lane")
+    try:
+        family = _plain_name(normalize_family(str(family or "web_bounty")), "family")
+        lane = _plain_name(normalize_lane(str(lane or "web")), "lane")
+    except ValueError as exc:
+        raise ClosureAuditError(str(exc)) from None
     if max_axes < 0:
         raise ClosureAuditError("--max-axes must be zero or greater")
     root_path = Path(root).expanduser()

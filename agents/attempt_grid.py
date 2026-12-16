@@ -188,11 +188,15 @@ def build_view(
         )
     ]
     extracted_rows = [extract_axis_values(event) for event in matched]
+    unlabeled_events = [extracted == {"unlabeled": "unlabeled"} for extracted in extracted_rows]
+    missing_marker = None
 
     if declared_axes:
         axes = [name for name, _ in declared_axes]
         values: dict[str, list[str]] = {name: list(vals) for name, vals in declared_axes}
-        for extracted in extracted_rows:
+        for extracted, is_unlabeled in zip(extracted_rows, unlabeled_events):
+            if is_unlabeled:
+                continue
             for name in axes:
                 if name not in extracted:
                     continue
@@ -202,13 +206,26 @@ def build_view(
     else:
         axes = []
         values = {}
-        for extracted in extracted_rows:
+        for extracted, is_unlabeled in zip(extracted_rows, unlabeled_events):
+            if is_unlabeled:
+                continue
             for name, value in extracted.items():
                 if name not in values:
                     axes.append(name)
                     values[name] = []
                 if value not in values[name]:
                     values[name].append(value)
+        if not axes and any(unlabeled_events):
+            axes = ["unlabeled"]
+            values = {"unlabeled": ["unlabeled"]}
+        elif axes:
+            missing_marker = "(absent)"
+            for extracted, is_unlabeled in zip(extracted_rows, unlabeled_events):
+                if is_unlabeled:
+                    continue
+                for name in axes:
+                    if name not in extracted and missing_marker not in values[name]:
+                        values[name].append(missing_marker)
 
     cells_by_key: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     if axes:
@@ -216,14 +233,20 @@ def build_view(
             cells_by_key[combo] = []
 
     unlabeled = 0
-    for event, extracted in zip(matched, extracted_rows):
-        if not axes:
+    for event, extracted, is_unlabeled in zip(matched, extracted_rows, unlabeled_events):
+        if axes == ["unlabeled"] and is_unlabeled:
+            cells_by_key[("unlabeled",)].append(_attempt_projection(event))
+            continue
+        if not axes or is_unlabeled:
             unlabeled += 1
             continue
-        if any(axis not in extracted for axis in axes):
-            unlabeled += 1
-            continue
-        key = tuple(extracted[axis] for axis in axes)
+        if declared_axes:
+            if any(axis not in extracted for axis in axes):
+                unlabeled += 1
+                continue
+            key = tuple(extracted[axis] for axis in axes)
+        else:
+            key = tuple(extracted.get(axis, missing_marker or "(absent)") for axis in axes)
         cell = cells_by_key.get(key)
         if cell is None:
             unlabeled += 1

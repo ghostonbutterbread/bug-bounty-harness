@@ -23,21 +23,30 @@ DEFAULT_VOLATILE_FIELDS = frozenset({
     "csrf_token",
     "nonce",
 })
-SENSITIVE_TOKENS = (
-    "password",
-    "passwd",
-    "secret",
-    "token",
-    "cookie",
-    "authorization",
-    "api_key",
-    "apikey",
-    "private_key",
-    "privatekey",
-    "otp",
-    "recovery",
-    "verification",
-    "credential",
+_SENSITIVE_WORDS = frozenset({
+    "password", "passwd", "secret", "token", "cookie", "authorization",
+    "credential", "credentials", "jwt", "bearer", "otp", "totp", "passcode",
+    "auth", "recovery", "verification",
+})
+_SENSITIVE_COMPACT = frozenset({
+    "sid", "auth", "xauth", "sessionid", "sessiontoken", "accesstoken",
+    "refreshtoken", "idtoken", "apikey", "privatekey", "setcookie", "csrf",
+})
+_SENSITIVE_PAIRS = (
+    ("session", ("id", "token", "key", "secret")),
+    ("api", ("key", "secret", "token")),
+    ("private", ("key",)),
+    ("recovery", ("code", "token", "secret", "key")),
+    ("verification", ("code", "token", "secret", "key")),
+    ("access", ("token", "key")),
+    ("refresh", ("token", "key")),
+    ("client", ("secret", "token")),
+    ("id", ("token",)),
+)
+_CREDENTIAL_VALUE_PATTERNS = (
+    re.compile(r"^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*$"),
+    re.compile(r"(?i)^(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}$"),
+    re.compile(r"(?i)^[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@"),
 )
 IDENTITY_CANDIDATES = ("id", "_id", "key", "uuid", "name", "slug")
 
@@ -59,14 +68,30 @@ def _compact_key(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", value.casefold())
 
 
-_SENSITIVE_COMPACT = tuple(_compact_key(token) for token in SENSITIVE_TOKENS)
+def _key_words(key: str) -> list[str]:
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", key)
+    return [part.casefold() for part in re.split(r"[^A-Za-z0-9]+", spaced) if part]
 
 
 def is_sensitive_key(key: str) -> bool:
     """Return True when a key names a secret-bearing value."""
 
-    compact = _compact_key(key)
-    return any(token in compact for token in _SENSITIVE_COMPACT)
+    if _compact_key(key) in _SENSITIVE_COMPACT:
+        return True
+    words = _key_words(key)
+    if set(words) & _SENSITIVE_WORDS:
+        return True
+    return any(left in words and any(right in words for right in rights)
+               for left, rights in _SENSITIVE_PAIRS)
+
+
+def is_credential_value(value: Any) -> bool:
+    """Return True for a scalar value shaped like a credential (not a key name)."""
+
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    return any(pattern.search(text) for pattern in _CREDENTIAL_VALUE_PATTERNS)
 
 
 def validate_pointer(pointer: str) -> str:
@@ -180,6 +205,8 @@ def _normalize_value(value: Any, pointer_path: str, display_path: str, options: 
                 continue
             normalized_list.append(_normalize_value(item, child_pointer, child_display, options))
         return normalized_list
+    if is_credential_value(value):
+        return REDACTED
     return value
 
 

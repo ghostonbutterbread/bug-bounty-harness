@@ -111,6 +111,10 @@ class ClosureAuditTests(unittest.TestCase):
                   axes=["object"])
 
         result = audit(family="web_bounty", lane="web", root=self.root, max_axes=2)
+        aliased = audit(family="web", lane="Web", root=self.root, max_axes=2)
+        self.assertEqual(aliased["counts"], result["counts"])
+        self.assertEqual(aliased["coverage"]["family"], "web_bounty")
+        self.assertEqual(aliased["coverage"]["lane"], "web")
         self.assertIs(result["coverage"]["exhaustive"], False)
         self.assertEqual(result["summary"]["closed"], 7)
         self.assertEqual(result["counts"], {

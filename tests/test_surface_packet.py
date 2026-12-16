@@ -191,6 +191,30 @@ def test_missing_stores_yield_zero_counts(tmp_path: Path) -> None:
     assert packet["attempts"]["total"] == 0 and packet["attempts"]["latest"] == []
 
 
+def test_lookalike_hosts_are_excluded_and_markdown_labels_stay_bounded(lane: dict) -> None:
+    shared = lane["shared"]
+    run_path = resolve_attempts_path(
+        "demo", family="web_bounty", lane="web", run_id="run-1", root_override=shared,
+    )
+    append_attempt(run_path, {
+        "timestamp": "2026-12-01T00:00:05Z", "tool": "xss-probe",
+        "target": "https://notapp.example.com/comments/new", "subject": "lookalike",
+        "outcome": "not counted", "stop_reason": "foreign host", "payload_family": "foreign",
+    })
+    append_attempt(run_path, {
+        "timestamp": "2026-12-01T00:00:06Z", "tool": "xss-probe", "target": URL,
+        "subject": "long labels", "outcome": "O" * 500, "stop_reason": "bounded",
+        "payload_family": "Z" * 200,
+    })
+
+    packet = build_packet(program="demo", root=str(shared), url=URL, class_name="xss", limit=1)
+    assert packet["attempts"]["total"] == 4
+    assert "foreign" not in packet["attempts"]["by_payload_family"]
+
+    markdown = render_markdown(packet)
+    assert "O" * 200 not in markdown
+    assert "Z" * 200 not in markdown
+
 def test_cli_json_markdown_and_missing_selector(lane: dict) -> None:
     base = [sys.executable, str(SCRIPT), "--program", "demo", "--root", str(lane["shared"])]
     json_result = subprocess.run(

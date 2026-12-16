@@ -105,6 +105,41 @@ checkout-local interpreter.
 - **Owner/scope:** Bug Bounty Harness / cross-skill lane-safe dispatch.
 - **Last verified:** 2026-09-10.
 
+## `closure_audit.py`
+
+- **Purpose:** Read-only audit of closed live-coverage assessments
+  (`bounded_review` or legacy `exhausted`) across programs to surface shallow
+  closure candidates for manual reopening. Closure classification is a
+  keyword heuristic and every output marks `exhaustive: false`; nothing is
+  written or reopened automatically.
+- **Inputs:** Optional `--family` (default `web_bounty`), `--lane` (default
+  `web`), `--root` (default `~/Shared`), repeatable `--program P` filter
+  (default scans every program with that lane's store), `--max-axes` (default
+  `2`), comma-separated `--class CLASS[,CLASS...]`, and `--json` for JSON
+  output. Each scanned program store is
+  `<root>/<family>/<program>/<lane>/ledgers/surface_coverage.sqlite`, opened
+  read-only (`?mode=ro`).
+- **Outputs:** Markdown by default (coverage note, summary counts, candidate
+  table); with `--json`, `{coverage: {exhaustive: false, ...}, summary, counts,
+  candidates}`. Candidates are closed rows with reasoning/enforcer
+  classification and `axes_count <= max_axes`, sorted by `(program, host,
+  class_name, surface_key, input_key)` and uncapped. JSON parse failures in
+  `axes_json` count as `axes_count: 0`. Missing/empty family root, missing
+  requested program store, or malformed input exits 2 with one stderr line.
+- **Mutates:** Nothing. SQLite stores are opened read-only with
+  `PRAGMA query_only`; no database rows, files, or new stores are created.
+  No target traffic.
+- **Verification:** `.venv/bin/python -m pytest tests/test_closure_audit.py -q`
+  (synthetic tmp lane SQLite stores; classification, shallow/class/program
+  filters, legacy schema defaults, malformed axes, read-only row/file checks,
+  JSON/Markdown output, exit-2 errors).
+- **Owner/scope:** Bug Bounty Harness / `agents/closure_audit.py` and
+  `scripts/closure_audit.py`; closure audit across existing family/lane
+  surface-coverage stores. Branch dossier:
+  [`../docs/integrations/closure-audit.md`](../docs/integrations/closure-audit.md).
+- **Last verified:** 2026-12-15 (focused offline tests; independent review
+  pending).
+
 ## `goal_router.py`
 
 - **Purpose:** Classify an explicit `/goal` objective and create a small,

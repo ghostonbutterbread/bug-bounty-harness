@@ -233,7 +233,9 @@ def check_sighting(attempt: dict) -> None:
         attempt.pop("control", None)
         return
     else:
-        attempt.pop("control", None)  # an empty name beside an explicit card ID
+        if "control" in attempt:  # an empty name beside an explicit card ID: drop the naming fields with it
+            for field in ("control", "bypass", "next", "unsure"):
+                attempt.pop(field, None)
         control_id = attempt["control_id"]
         if not isinstance(control_id, str) or not slugify(control_id, fallback=""):
             raise UsageError("control_id must be a control card ID (bbh agents/controls.py match finds it)")

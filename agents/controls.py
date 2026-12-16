@@ -236,6 +236,17 @@ def class_label(value: str) -> str:
     return key
 
 
+def control_url(url: str) -> str:
+    """Where a control acted: scheme, host and path, plus a hash route (``#/settings``) without its query.
+
+    The query and any other fragment are dropped: the card needs the place, and test requests carry
+    tokens there.
+    """
+    parts = urlsplit(url)
+    route = parts.fragment.split("?", 1)[0] if parts.fragment.startswith(("/", "!/")) else ""
+    return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}{parts.path or '/'}" + (f"#{route}" if route else "")
+
+
 def _check_description(text: str) -> str:
     words = {word.strip(".") for word in re.split(r"[^\w.]+|_", text.lower())} - {""}
     if not any(len(word) > 1 and word not in GENERIC_WORDS and not re.fullmatch(r"v?\d+(?:\.[\dx]+)*", word)
@@ -543,8 +554,7 @@ class ControlStore:
         parts = urlsplit(url) if "//" in url else None
         if not parts or not parts.hostname:
             raise ValueError(f"--url {url!r} needs to be a full URL with a host, e.g. https://app.example.com/search")
-        where = redact_attempt_value(f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}{parts.path or '/'}",
-                                     key="target")
+        where = redact_attempt_value(control_url(url), key="target")
         stops = redact_attempt_value(_one_line(stops, "--stops", required=True).strip(), key="stop_reason")
         bypass = _choice(bypass or "unknown", BYPASS_KINDS, "bypass")
         layer = _choice(layer, LAYERS, "layer") if layer else None
@@ -606,23 +616,24 @@ class ControlStore:
                   "stops": want["stops"], "bypass": want["bypass"], "next_hop": want["next_hop"] or None,
                   "next_control": want["next_control"] or None, "vuln_class": want["vuln_class"] or None,
                   "gives": " + ".join(want["gives"]) or None, "unsure": True if unsure else None}
+        def join() -> dict:
+            return self._join(key, want, unsure=unsure, extra_paths=[relative], agent=agent, run_id=run_id,
+                              model_id=model_id)
+
         try:
             if self._read_record(key):  # another agent filed it meanwhile: join it with this evidence
-                return self._join(key, want, unsure=unsure, extra_paths=[relative], agent=agent, run_id=run_id,
-                                  model_id=model_id)
-            path = self.record(name=want["name"], observation_paths=[relative], anchors=None, fields=fields,
-                               mechanisms=None, summary=None, reason=None, agent=agent, run_id=run_id,
-                               model_id=model_id)
-        except ValueError:
-            if self._read_record(key):  # lost the race inside record(): join instead
-                return self._join(key, want, unsure=unsure, extra_paths=[relative], agent=agent, run_id=run_id,
-                                  model_id=model_id)
-            self.store.update_status(path=relative, status="archived", agent=agent,
-                                     reason="controls.py add could not file the card this observation was for")
-            raise
+                return join()
+            try:
+                path = self.record(name=want["name"], observation_paths=[relative], anchors=None, fields=fields,
+                                   mechanisms=None, summary=None, reason=None, agent=agent, run_id=run_id,
+                                   model_id=model_id)
+            except ValueError:
+                if not self._read_record(key):
+                    raise
+                return join()  # lost the race inside record(): join instead
         except Exception:
             self.store.update_status(path=relative, status="archived", agent=agent,
-                                     reason="controls.py add could not file the card this observation was for")
+                                     reason="controls.py add could not file or join the card this observation was for")
             raise
         return {"id": key, "filed": True, "reasons": [], "filled": [], "kept": {}, "path": path,
                 "similar": similar, "status": "open"}
@@ -1080,7 +1091,8 @@ class ControlStore:
         for entry, record, _open, _walked in self._cards(include_closed=True):
             reasons, score = [], 0
             card_hosts = {(urlsplit(value).hostname or "").lower() for value in entry.get("urls", [])} - {""}
-            if wanted_url and wanted_url in entry.get("urls", []):
+            if wanted_url and (wanted_url in entry.get("urls", []) or control_url(wanted_url) in {
+                    control_url(value) for value in entry.get("urls", []) if "//" in value}):
                 score, reasons = score + 3, [*reasons, "same URL"]
             if any(hosts_compatible(want, have) for want in wanted_hosts for have in card_hosts):
                 score, reasons = score + 2, [*reasons, "same host"]

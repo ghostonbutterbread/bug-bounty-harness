@@ -1005,3 +1005,15 @@ def test_a_board_with_only_unsure_cards_says_so(controls: ControlStore):
     _add(controls, unsure=True)
     text = controls_cli.board_markdown(controls.board(), program="testprog", filters={})
     assert text.startswith("No ranked control cards for testprog: 1 unsure, listed below.")
+
+
+def test_control_url_keeps_the_place_and_hash_routes_only():
+    assert controls_cli.control_url("https://u:p@a.example.com/s?q=1&token=x#frag") == "https://a.example.com/s"
+    assert controls_cli.control_url("https://a.example.com/#/settings?tab=2") == "https://a.example.com/#/settings"
+    assert controls_cli.control_url("https://a.example.com") == "https://a.example.com/"
+
+
+def test_match_finds_a_stub_by_its_place_when_given_a_full_url(controls: ControlStore):
+    _add(controls, url="https://help.example.com/en/search?q=first")
+    [found] = controls.match(url="https://help.example.com/en/search?q=other&lang=en")
+    assert found["id"] == "help-answer-sanitizer" and "same URL" in found["reasons"]

@@ -1,6 +1,6 @@
 # Quick control cards integration dossier
 
-- **Status:** review-ready
+- **Status:** accepted for beta
 - **Owner:** Claude Code session (Ryushe's request, 2026-12-15)
 - **Branch:** `feat/quick-control-cards`
 - **Base commit:** `2c112d6c` (origin/beta)
@@ -60,7 +60,10 @@ them gets: `immediate` (the bypass is the bug), `chain` (one hop of a 2-6 hop ch
   (redaction), a gems test pinned to the old hint, writes before batch validation, unsure cards in
   `queue` and hiding sinks, `record` refusing to fill `unknown` stub fields, late `gives` validation,
   concurrent same-name adds, repeated controls in a batch, the hint asking to resend, silent joins of
-  closed cards, plus doc nits. Re-check by the same reviewer: pending.
+  closed cards, plus doc nits. Same reviewer re-checked 7bbfc2be: all 11 fixed; four minor follow-ups
+  (match against path-only stub URLs, hash routes, a race-path orphan observation, helper fields beside
+  an empty control) fixed with tests in the third commit.
+- Decision: accepted for beta.
 
 ## Blockers and deferred work
 

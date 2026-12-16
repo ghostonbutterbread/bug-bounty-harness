@@ -551,3 +551,13 @@ def test_the_blocked_hint_never_asks_to_resend_the_attempt(tmp_path: Path) -> No
     hint = json.loads(_run([*_resolver_args(shared), "--timestamp-now"], tmp_path,
                            stdin=json.dumps(attempt)).stdout)["next"][0]
     assert "resend" not in hint and "already recorded" in hint and "controls.py add" in hint
+
+
+def test_an_empty_control_beside_a_card_id_leaves_no_naming_fields(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps(BLOCKED))
+    attempt = {**BLOCKED, "control": "", "control_id": "search-answer-sanitizer"}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps(attempt))
+    assert result.returncode == 0, result.stderr
+    row = json.loads(Path(json.loads(result.stdout)["path"]).read_text(encoding="utf-8").splitlines()[-1])
+    assert row["control_id"] == "search-answer-sanitizer" and not {"control", "bypass", "next", "unsure"} & set(row)

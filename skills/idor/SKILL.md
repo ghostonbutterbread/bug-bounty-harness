@@ -19,6 +19,8 @@ Read `general-security-testing-policy` first and follow its Cold-Start guidance 
 reference and loads another. A bug exists when those two diverge. Name where
 this endpoint authorizes and where it loads before choosing a mutation, and
 confirm the effect on the authoritative resource rather than on the status line.
+For stateful comparisons, capture authoritative state for both owned contexts
+before and after and diff it with `bbh scripts/state_diff.py`.
 `skills/access-control/references/mutations/idor.md` indexes the mutation groups
 by which divergence each one bets on.
 

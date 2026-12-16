@@ -110,8 +110,10 @@ not a reason to load the findings `/ledger` skill.
    unless ME_AGENT is set), and typed non-secret Attempt/MapStore
    pointers. `in_progress` means work remains; `blocked` requires a concrete
    prerequisite and `--reopen-when`; `bounded_review` requires the exact tested
-   `--boundary`, at least one `--axis`, and supporting evidence. Name the acting
-   control/enforcer in `--boundary`, cite the grid/Attempt IDs, and keep
+   `--boundary`, at least one `--axis`, and supporting evidence. Before
+   `bounded_review`, run `bbh scripts/render_grid.py --program {program} --lane
+   {lane} --run-id <run>` (add `--target-contains`/`--axis`). Name the acting
+   control/enforcer in `--boundary`, cite the rendered grid/Attempt IDs, and keep
    `in_progress` while an axis is still unwalked. It describes
    only that path/class/version, **not** a negative vulnerability verdict or
    permission to stop XSS specialist work. An inert HTTP reflection is not a

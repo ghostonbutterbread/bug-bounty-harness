@@ -83,6 +83,9 @@ owned resources. Record which tiers succeed or fail rather than assuming the
 first account's result applies to everyone.
 
 For two-identity authorization comparisons, load and follow `idor-live-policy`.
+For stateful comparisons, capture authoritative state for both owned contexts
+before and after and diff it with `bbh scripts/state_diff.py`; a changed
+response or status is not proof.
 For API mining, GraphQL, batch REST, or direct replay, load the control-harness
 section of `prompts/access-control-playbook.md`. For a one-shot,
 signed, nonce-bound, or stateful action, use `/single-request-grabber` to

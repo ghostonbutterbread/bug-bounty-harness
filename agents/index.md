@@ -34,10 +34,10 @@ is selected, the normal published scope and AI Policies gates below still apply.
 2. Authority order is published program rules and scope → AI Policies → BBH
    runtime mechanics. BBH does not override scope, account, rate, or impact
    decisions.
-3. Begin from the current user goal and a selected current surface. After a
-   current observation selects a URL, run `bbh scripts/surface_packet.py
-   --program <program> --lane <lane> --url <url>` (add `--location`/`--class`
-   when known) before deep testing for one compact view of stored facts,
+3. Begin from the current user goal and a selected current surface. Look at
+   the selected URL yourself first; then, before deep testing, run
+   `bbh scripts/surface_packet.py --program <program> --lane <lane> --url <url>`
+   (add `--location`/`--class` when known) for one compact view of stored facts,
    controls, coverage, open leads, and Attempts. At a concrete URL, feature, or
    component, also use a bounded MapStore Application Behavior query as an
    optional orientation map rather than rediscovering known input-to-consumer

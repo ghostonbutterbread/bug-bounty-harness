@@ -284,6 +284,38 @@ checkout-local interpreter.
   code for secrets or validate a promotion's review claim.
 - **Last verified:** 2026-10-23 (focused offline tests; independent review pending).
 
+## `state_diff.py`
+
+- **Purpose:** Normalize and diff local authoritative owned-world JSON state
+  snapshots deterministically for server-state readback, without network
+  access or target traffic.
+- **Inputs:** `normalize --input FILE [--output FILE]`; `diff --before FILE
+  --after FILE [--json]`; repeatable `--ignore-field PATTERN` (case-insensitive
+  fnmatch on object keys), `--ignore-path POINTER` (exact/prefix pointer
+  subtree), `--no-default-ignore` (keep preset volatile keys); diff assertions
+  `--expect-changed POINTER` and `--expect-unchanged POINTER`. All pointers
+  must start with `/`.
+- **Outputs:** `normalize` emits canonical key-sorted JSON with preset volatile
+  keys (timestamp, server_time, request_id, trace_id, csrf, csrf_token, nonce)
+  dropped, sensitive values replaced by `[REDACTED]` with key presence kept,
+  ignored fields/paths removed, and object keys recursively sorted. `diff`
+  emits Markdown by default (summary, assertions, `before -> after` changes) or
+  JSON `{ok, assertions, changes, summary}` with `--json`. Keyed arrays with a
+  shared unique scalar identity key (`id`, `_id`, `key`, `uuid`, `name`,
+  `slug`) compare order-insensitively as paths like
+  `/readers/sessions/[id=abc]/role`; other arrays index-compare. Exit 0 when
+  assertions pass (or none), 1 when an assertion fails, and 2 for
+  usage/parse/missing-input errors with one-line stderr and no traceback.
+- **Mutates:** `diff` is read-only; `normalize` is read-only unless
+  `--output FILE` is given, which writes only that file. No target traffic or
+  network calls.
+- **Example:** `scripts/bbh scripts/state_diff.py diff --before before.json --after after.json --expect-changed /readers/sessions/[id=abc]/role --json`
+- **Verification:** `.venv/bin/python -m pytest tests/test_state_diff.py -q`
+  (disposable `tmp_path` JSON fixtures; no target traffic).
+- **Owner/scope:** Bug Bounty Harness CLI adapter / `agents/state_diff.py`;
+  local owned-world JSON state readback normalization and comparison.
+- **Last verified:** 2026-12-15.
+
 ## `tool_run.py`
 
 - **Purpose:** Run a recon tool into a canonical per-tool run directory and

@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+import math
 from itertools import product
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from bounty_core.evidence import validate_event
 
 
 class UsageError(ValueError):
     """A caller-correctable input or stream problem."""
+
+
+MAX_GRID_CELLS = 1_000_000
 
 
 def parse_axis(spec: str) -> tuple[str, list[str]]:
@@ -62,27 +66,29 @@ def parse_wheres(specs: Sequence[str]) -> list[tuple[str, str]]:
     return [parse_where(spec) for spec in specs]
 
 
-def read_stream(path: str | Path) -> list[dict[str, Any]]:
-    """Read every valid Attempt row; blank and damaged/invalid lines are skipped."""
+def read_stream(path: str | Path) -> Iterator[dict[str, Any]]:
+    """Yield every valid Attempt row; blank and damaged/invalid lines are skipped."""
     destination = Path(path)
     if not destination.exists() or not destination.is_file():
         raise UsageError(f"attempts stream not found: {destination}")
-    rows: list[dict[str, Any]] = []
-    try:
-        with destination.open(encoding="utf-8", errors="replace") as handle:
-            for line in handle:
-                if not line.strip():
-                    continue
-                try:
-                    event = json.loads(line)
-                    if not isinstance(event, dict):
+
+    def _iter_rows() -> Iterator[dict[str, Any]]:
+        try:
+            with destination.open(encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if not line.strip():
                         continue
-                    rows.append(validate_event(event))
-                except ValueError:
-                    continue
-    except OSError as exc:
-        raise UsageError(f"could not read attempts stream {destination}: {exc}") from None
-    return rows
+                    try:
+                        event = json.loads(line)
+                        if not isinstance(event, dict):
+                            continue
+                        yield validate_event(event)
+                    except ValueError:
+                        continue
+        except OSError as exc:
+            raise UsageError(f"could not read attempts stream {destination}: {exc}") from None
+
+    return _iter_rows()
 
 
 def _trim_text(value: Any) -> str:
@@ -164,9 +170,63 @@ def _attempt_projection(event: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+class _LazyCells:
+    """Lazy Cartesian cell sequence backed only by filled cells."""
+
+    def __init__(
+        self,
+        axes: Sequence[str],
+        values: Mapping[str, list[str]],
+        filled: Mapping[tuple[str, ...], list[dict[str, Any]]],
+        total: int,
+    ) -> None:
+        self.axes = list(axes)
+        self._values = values
+        self._filled = filled
+        self._total = total
+
+    def __len__(self) -> int:
+        return self._total
+
+    def attempts(self, combo: tuple[str, ...]) -> Sequence[Mapping[str, Any]]:
+        return self._filled.get(combo, ())
+
+    def _cell(self, combo: tuple[str, ...]) -> dict[str, Any]:
+        attempts = self._filled.get(combo)
+        return {
+            "values": dict(zip(self.axes, combo)),
+            "filled": bool(attempts),
+            "attempts": attempts if attempts is not None else [],
+        }
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        if not self.axes:
+            return
+        for combo in product(*(self._values[axis] for axis in self.axes)):
+            yield self._cell(combo)
+
+    def __getitem__(self, index: int | slice) -> Any:
+        if isinstance(index, slice):
+            return [self[position] for position in range(*index.indices(self._total))]
+        if not self.axes:
+            raise IndexError("cell index out of range")
+        if index < 0:
+            index += self._total
+        if index < 0 or index >= self._total:
+            raise IndexError("cell index out of range")
+        remaining = index
+        combo = [""] * len(self.axes)
+        for position in range(len(self.axes) - 1, -1, -1):
+            axis = self.axes[position]
+            axis_values = self._values[axis]
+            remaining, digit = divmod(remaining, len(axis_values))
+            combo[position] = axis_values[digit]
+        return self._cell(tuple(combo))
+
+
 def build_view(
     stream: str,
-    events: Sequence[Mapping[str, Any]],
+    events: Iterable[Mapping[str, Any]],
     *,
     declared_axes: Sequence[tuple[str, list[str]]] = (),
     target_contains: str | None = None,
@@ -174,27 +234,30 @@ def build_view(
     control_id: str | None = None,
     where: Iterable[tuple[str, str]] = (),
 ) -> dict[str, Any]:
-    """Build the complete JSON view over all matching Attempts (no caps)."""
+    """Build the compact view over all matching Attempts without a full cell grid."""
     where_pairs = list(where)
-    matched = [
-        event
-        for event in events
-        if attempt_matches(
+    scanned = 0
+    matched_rows: list[tuple[dict[str, str], bool, dict[str, Any]]] = []
+    for event in events:
+        scanned += 1
+        if not attempt_matches(
             event,
             target_contains=target_contains,
             payload_family=payload_family,
             control_id=control_id,
             where=where_pairs,
-        )
-    ]
-    extracted_rows = [extract_axis_values(event) for event in matched]
-    unlabeled_events = [extracted == {"unlabeled": "unlabeled"} for extracted in extracted_rows]
-    missing_marker = None
+        ):
+            continue
+        extracted = extract_axis_values(event)
+        is_unlabeled = extracted == {"unlabeled": "unlabeled"}
+        matched_rows.append((extracted, is_unlabeled, _attempt_projection(event)))
+    matched = len(matched_rows)
+    missing_marker: str | None = None
 
     if declared_axes:
         axes = [name for name, _ in declared_axes]
         values: dict[str, list[str]] = {name: list(vals) for name, vals in declared_axes}
-        for extracted, is_unlabeled in zip(extracted_rows, unlabeled_events):
+        for extracted, is_unlabeled, _projection in matched_rows:
             if is_unlabeled:
                 continue
             for name in axes:
@@ -206,7 +269,7 @@ def build_view(
     else:
         axes = []
         values = {}
-        for extracted, is_unlabeled in zip(extracted_rows, unlabeled_events):
+        for extracted, is_unlabeled, _projection in matched_rows:
             if is_unlabeled:
                 continue
             for name, value in extracted.items():
@@ -215,27 +278,31 @@ def build_view(
                     values[name] = []
                 if value not in values[name]:
                     values[name].append(value)
-        if not axes and any(unlabeled_events):
+        if not axes and any(is_unlabeled for _, is_unlabeled, _ in matched_rows):
             axes = ["unlabeled"]
             values = {"unlabeled": ["unlabeled"]}
         elif axes:
             missing_marker = "(absent)"
-            for extracted, is_unlabeled in zip(extracted_rows, unlabeled_events):
+            for extracted, is_unlabeled, _projection in matched_rows:
                 if is_unlabeled:
                     continue
                 for name in axes:
                     if name not in extracted and missing_marker not in values[name]:
                         values[name].append(missing_marker)
 
-    cells_by_key: dict[tuple[str, ...], list[dict[str, Any]]] = {}
-    if axes:
-        for combo in product(*(values[axis] for axis in axes)):
-            cells_by_key[combo] = []
+    total = math.prod(len(values[axis]) for axis in axes) if axes else 0
+    if total > MAX_GRID_CELLS:
+        raise UsageError(
+            f"grid has {total} cells (limit {MAX_GRID_CELLS}); narrow with --axis "
+            "or filters --target-contains, --payload-family, --control-id, --where"
+        )
 
+    value_sets = {name: set(vals) for name, vals in values.items()}
+    filled_cells: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     unlabeled = 0
-    for event, extracted, is_unlabeled in zip(matched, extracted_rows, unlabeled_events):
+    for extracted, is_unlabeled, projection in matched_rows:
         if not declared_axes and axes == ["unlabeled"] and is_unlabeled:
-            cells_by_key[("unlabeled",)].append(_attempt_projection(event))
+            filled_cells.setdefault(("unlabeled",), []).append(projection)
             continue
         if not axes or is_unlabeled:
             unlabeled += 1
@@ -247,21 +314,11 @@ def build_view(
             key = tuple(extracted[axis] for axis in axes)
         else:
             key = tuple(extracted.get(axis, missing_marker or "(absent)") for axis in axes)
-        cell = cells_by_key.get(key)
-        if cell is None:
+        if any(value not in value_sets[axis] for axis, value in zip(axes, key)):
             unlabeled += 1
             continue
-        cell.append(_attempt_projection(event))
-
-    cells: list[dict[str, Any]] = []
-    for combo, attempts in cells_by_key.items():
-        cells.append(
-            {
-                "values": dict(zip(axes, combo)),
-                "filled": bool(attempts),
-                "attempts": attempts,
-            }
-        )
+        filled_cells.setdefault(key, []).append(projection)
+    del matched_rows
 
     filters = {
         "target_contains": target_contains,
@@ -274,11 +331,11 @@ def build_view(
         "filters": filters,
         "axes": axes,
         "values": values,
-        "cells": cells,
-        "filled": sum(1 for cell in cells if cell["filled"]),
-        "total": len(cells),
-        "scanned": len(events),
-        "matched": len(matched),
+        "cells": _LazyCells(axes, values, filled_cells, total),
+        "filled": len(filled_cells),
+        "total": total,
+        "scanned": scanned,
+        "matched": matched,
         "unlabeled": unlabeled,
     }
 
@@ -306,97 +363,127 @@ def _cell_labels(attempts: Sequence[Mapping[str, Any]]) -> str:
     return ", ".join(_attempt_label(attempt) for attempt in attempts)
 
 
-def render_markdown(view: Mapping[str, Any]) -> str:
-    """Render the deterministic Markdown grid view."""
+def iter_markdown(view: Mapping[str, Any]) -> Iterator[str]:
+    """Yield the deterministic Markdown grid view incrementally."""
     axes = list(view["axes"])
     values = view["values"]
-    lines: list[str] = ["# Attempt grid", ""]
-    lines.append(f"- **Stream:** `{view['stream']}`")
-    lines.append(f"- **Scanned:** {view['scanned']}")
-    lines.append(f"- **Matched:** {view['matched']}")
-    lines.append(f"- **Filled:** {view['filled']}/{view['total']} cells")
-    lines.append(f"- **Unlabeled:** {view['unlabeled']}")
-    lines.extend(["", "## Axes", ""])
+    grid: _LazyCells = view["cells"]
+    yield "# Attempt grid\n"
+    yield "\n"
+    yield f"- **Stream:** `{view['stream']}`\n"
+    yield f"- **Scanned:** {view['scanned']}\n"
+    yield f"- **Matched:** {view['matched']}\n"
+    yield f"- **Filled:** {view['filled']}/{view['total']} cells\n"
+    yield f"- **Unlabeled:** {view['unlabeled']}\n"
+    yield "\n"
+    yield "## Axes\n"
+    yield "\n"
     if not axes:
-        lines.append("- none")
+        yield "- none\n"
     else:
         for axis in axes:
             rendered = ", ".join(f"`{_md(value)}`" for value in values[axis])
-            lines.append(f"- `{_md(axis)}`: {rendered}")
+            yield f"- `{_md(axis)}`: {rendered}\n"
 
     if not axes:
-        lines.extend(["", "No grid cells.", ""])
-        return "\n".join(lines)
+        yield "\n"
+        yield "No grid cells.\n"
+        return
 
     if len(axes) == 1:
         axis = axes[0]
-        lines.extend(
-            [
-                "",
-                "## Grid",
-                "",
-                f"| {_md(axis)} | status | attempts |",
-                "| --- | --- | --- |",
-            ]
-        )
-        for cell in view["cells"]:
-            value = cell["values"][axis]
-            status = "filled" if cell["filled"] else "missing"
-            lines.append(f"| {_md(value)} | {status} | {_md(_cell_labels(cell['attempts']))} |")
-        lines.append("")
-        return "\n".join(lines)
+        yield "\n"
+        yield "## Grid\n"
+        yield "\n"
+        yield f"| {_md(axis)} | status | attempts |\n"
+        yield "| --- | --- | --- |\n"
+        for value in values[axis]:
+            attempts = grid.attempts((value,))
+            status = "filled" if attempts else "missing"
+            yield f"| {_md(value)} | {status} | {_md(_cell_labels(attempts))} |\n"
+        return
 
     row_axis, col_axis = axes[0], axes[1]
     if len(axes) == 2:
-        lines.extend(["", "## Grid", ""])
+        yield "\n"
+        yield "## Grid\n"
+        yield "\n"
         header = [f"{_md(row_axis)} \\ {_md(col_axis)}"] + [_md(value) for value in values[col_axis]]
-        lines.append("| " + " | ".join(header) + " |")
-        lines.append("| " + " | ".join(["---"] * len(header)) + " |")
-        cell_map = {tuple(cell["values"][axis] for axis in axes): cell for cell in view["cells"]}
+        yield "| " + " | ".join(header) + " |\n"
+        yield "| " + " | ".join(["---"] * len(header)) + " |\n"
         for row_value in values[row_axis]:
             row = [_md(row_value)]
             for col_value in values[col_axis]:
-                cell = cell_map[(row_value, col_value)]
-                row.append(_md(_cell_labels(cell["attempts"])))
-            lines.append("| " + " | ".join(row) + " |")
-        lines.append("")
-        return "\n".join(lines)
+                attempts = grid.attempts((row_value, col_value))
+                row.append(_md(_cell_labels(attempts)))
+            yield "| " + " | ".join(row) + " |\n"
+        return
 
     # Three or more axes: pivot the first two axes and list remaining values per cell.
-    lines.extend(["", f"## Grid (rows: `{_md(row_axis)}`, columns: `{_md(col_axis)}`)", ""])
+    yield "\n"
+    yield f"## Grid (rows: `{_md(row_axis)}`, columns: `{_md(col_axis)}`)\n"
+    yield "\n"
     header = [f"{_md(row_axis)} \\ {_md(col_axis)}"] + [_md(value) for value in values[col_axis]]
-    lines.append("| " + " | ".join(header) + " |")
-    lines.append("| " + " | ".join(["---"] * len(header)) + " |")
+    yield "| " + " | ".join(header) + " |\n"
+    yield "| " + " | ".join(["---"] * len(header)) + " |\n"
     remaining_axes = axes[2:]
-    pivot: dict[tuple[str, str], list[str]] = {
-        (row_value, col_value): []
-        for row_value in values[row_axis]
-        for col_value in values[col_axis]
-    }
-    for cell in view["cells"]:
-        pair = (cell["values"][row_axis], cell["values"][col_axis])
-        remaining = ", ".join(
-            f"{axis}={cell['values'][axis]}" for axis in remaining_axes
-        )
-        for attempt in cell["attempts"]:
-            pivot[pair].append(f"{_attempt_label(attempt)} ({remaining})")
+    remaining_value_lists = [values[axis] for axis in remaining_axes]
     for row_value in values[row_axis]:
         row = [_md(row_value)]
         for col_value in values[col_axis]:
-            labels = pivot[(row_value, col_value)]
+            labels: list[str] = []
+            for rest in product(*remaining_value_lists):
+                combo = (row_value, col_value, *rest)
+                attempts = grid.attempts(combo)
+                if not attempts:
+                    continue
+                remaining = ", ".join(
+                    f"{axis}={value}" for axis, value in zip(remaining_axes, rest)
+                )
+                for attempt in attempts:
+                    labels.append(f"{_attempt_label(attempt)} ({remaining})")
             row.append(_md("; ".join(labels) if labels else "."))
-        lines.append("| " + " | ".join(row) + " |")
+        yield "| " + " | ".join(row) + " |\n"
 
-    lines.extend(["", "## Missing cells", ""])
-    missing = [
-        "- " + ", ".join(f"{axis}={cell['values'][axis]}" for axis in axes)
-        for cell in view["cells"]
-        if not cell["filled"]
-    ]
-    lines.extend(missing or ["- none"])
-    lines.append("")
-    return "\n".join(lines)
+    yield "\n"
+    yield "## Missing cells\n"
+    yield "\n"
+    found_missing = False
+    for combo in product(*(values[axis] for axis in axes)):
+        if grid.attempts(combo):
+            continue
+        found_missing = True
+        yield "- " + ", ".join(
+            f"{axis}={value}" for axis, value in zip(axes, combo)
+        ) + "\n"
+    if not found_missing:
+        yield "- none\n"
 
 
-def render_json(view: Mapping[str, Any]) -> str:
-    return json.dumps(view, indent=2, sort_keys=False)
+def _json_nested(value: Any, indent: str) -> str:
+    return json.dumps(value, indent=2, sort_keys=False).replace("\n", "\n" + indent)
+
+
+def iter_json(view: Mapping[str, Any]) -> Iterator[str]:
+    """Yield the JSON view incrementally with the documented schema and key order."""
+    grid: _LazyCells = view["cells"]
+    yield "{\n"
+    yield f'  "stream": {json.dumps(view["stream"], sort_keys=False)},\n'
+    yield f'  "filters": {_json_nested(view["filters"], "  ")},\n'
+    yield f'  "axes": {_json_nested(view["axes"], "  ")},\n'
+    yield f'  "values": {_json_nested(view["values"], "  ")},\n'
+    total = len(grid)
+    if total == 0:
+        yield '  "cells": [],\n'
+    else:
+        yield '  "cells": [\n'
+        for index, cell in enumerate(grid):
+            chunk = json.dumps(cell, indent=2, sort_keys=False).replace("\n", "\n    ")
+            yield "    " + chunk + (",\n" if index + 1 < total else "\n")
+        yield "  ],\n"
+    yield f'  "filled": {json.dumps(view["filled"])},\n'
+    yield f'  "total": {json.dumps(view["total"])},\n'
+    yield f'  "scanned": {json.dumps(view["scanned"])},\n'
+    yield f'  "matched": {json.dumps(view["matched"])},\n'
+    yield f'  "unlabeled": {json.dumps(view["unlabeled"])}\n'
+    yield "}\n"

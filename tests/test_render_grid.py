@@ -317,3 +317,32 @@ def test_three_axis_markdown_lists_remaining_values_and_missing_cells(tmp_path: 
     assert "## Missing cells" in result.stdout
     assert "- char=quote, context=title, quote=double" in result.stdout
     assert "- char=backtick, context=title, quote=single" in result.stdout
+
+
+def test_oversized_grid_is_refused_with_single_narrowing_error(tmp_path: Path) -> None:
+    axes_a = {f"axis{index}": "a" for index in range(21)}
+    axes_b = {f"axis{index}": "b" for index in range(21)}
+    stream = _write_stream(
+        tmp_path / "oversized.jsonl",
+        [
+            _event(attempt_id="A-oversize-a", axes=axes_a),
+            _event(attempt_id="A-oversize-b", axes=axes_b),
+        ],
+    )
+    for extra in ([], [arg for name in axes_a for arg in ("--axis", f"{name}=a,b")]):
+        result = _run(["--path", str(stream), "--json", *extra], tmp_path)
+        assert result.returncode == 2
+        assert result.stdout == ""
+        assert "Traceback" not in result.stderr
+        assert len(result.stderr.strip().splitlines()) == 1
+        assert "2097152" in result.stderr
+        assert "1000000" in result.stderr
+        assert "narrow" in result.stderr
+        for flag in ("--axis", "--target-contains", "--payload-family", "--control-id", "--where"):
+            assert flag in result.stderr
+
+    markdown = _run(["--path", str(stream)], tmp_path)
+    assert markdown.returncode == 2
+    assert markdown.stdout == ""
+    assert len(markdown.stderr.strip().splitlines()) == 1
+    assert "Traceback" not in markdown.stderr

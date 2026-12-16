@@ -88,9 +88,10 @@ What we know: bbh agents/map_store.py query --program acme --family web_bounty -
   --url "https://app.example/search" --surface xss --intent dedupe; research: none recorded
 Lead switch: another class → look it up in agents/class-skills.json and load its set before testing it.
 Chains: a primitive that needs another class → `impact-escalation`, `xss-escalation`, and that class's set.
-Controls: a control that stops you and could lead to a bug gets logged on the Attempt: "control", "verdict",
-  "bypass" (immediate|chain|unknown), "next" for a chain hop, "unsure": true if you can't tell (class skill:
-  *A control stopped you*). A CAPTCHA, challenge page or 429 is not a control.
+Controls: a control that stops a test gets logged on the Attempt, whatever the class: "control", "verdict",
+  "bypass" (immediate|chain|unknown), "next" for a chain hop, "unsure": true if you can't tell; the Attempt's
+  vuln_class tags it (general-security-testing-policy, *Control capture*). A CAPTCHA, challenge page or 429
+  is a blocker, not a control.
 Scratch: <scratchpad>/hunter-xss-search/ (yours alone; never write at the scratchpad root)
 First checkpoint: list the skills you loaded and the Read first references you read.
 ```

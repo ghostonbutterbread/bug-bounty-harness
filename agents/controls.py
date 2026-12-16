@@ -2004,7 +2004,8 @@ def board_markdown(board: dict, *, program: str, filters: dict[str, str]) -> str
         if not board["open"] and not board["closed"]:
             return (f"No control cards for {program} yet. When a control stops a test, log it in the same turn:"
                     f" bbh agents/controls.py add --program {program} --url <url> --stops \"<what it blocked>\""
-                    " --bypass immediate|chain|unknown --run-id <run> (or add \"control\" to the Attempt).\n")
+                    " --class <vuln class> --bypass immediate|chain|unknown --run-id <run>"
+                    " (or add \"control\" to the Attempt).\n")
         closed = f" and {board['closed']} closed (--include-closed lists them)" if board["closed"] else ""
         unsure = len(board.get("unsure") or [])
         if not scope and unsure:

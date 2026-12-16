@@ -61,13 +61,14 @@ BLOCKED_HINT = "blocked: load blocker-first-analysis before changing payloads; "
     "status/challenge: http-status-live-policy; WAF: waf-live-policy + waf; "
 # The card step itself, not a pointer to it: what to add to the attempt so this command logs the control.
 LOG_CONTROL = (
-    "a filter, sanitizer, encoder, CSP, WAF rule or owned-pair authz check that could lead to a bug gets a control "
-    "card (if unsure, log it anyway). This attempt is already recorded, so log its control with bbh "
-    "agents/controls.py add --program <program> --url <url> --stops \"<what it blocked>\" --bypass "
-    "immediate|chain|unknown --run-id <run>; on later attempts add \"control\": \"<short name>\", \"verdict\": \"<"
+    "a control that stopped this test (filter, sanitizer, encoder, validator, CSP, a WAF rule matching your payload, "
+    "an owned-pair authz check) gets a control card, whatever the class (if unsure, log it anyway). This attempt "
+    "is already recorded, so log its control with bbh "
+    "agents/controls.py add --program <program> --url <url> --stops \"<what it blocked>\" --class <vuln class> "
+    "--bypass immediate|chain|unknown --run-id <run>; on later attempts add \"control\": \"<short name>\", \"verdict\": \"<"
     + "|".join(VERDICTS) + ">\", \"bypass\": \"immediate|chain|unknown\" (a chain adds \"next\": \"<what the next hop "
     "needs>\"; add \"unsure\": true if you can't tell it's a security control) and this command logs it. A CAPTCHA, "
-    "challenge page, 429 or dead session that only stops you working is not a control")
+    "challenge page, 429 or dead session that only stops you working is a blocker, not a control")
 NEXT_STEPS = (
     (re.compile(r"\b(confirmed|executed|exploited|bypassed|leaked|exfiltrated|vulnerable)\b", re.I),
      "signal: load impact-escalation after capturing the finding; "

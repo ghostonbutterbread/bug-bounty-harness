@@ -11,25 +11,18 @@ are the bypass board (`controls.py board`), whose fields, gem gate and ranking
 
 ## Log it in one call
 
-This is the canonical text; `xss`, `upload-surface`, `ssrf`, `lfi` carry it word for word (a hygiene test keeps the copies equal), so change it here and copy it there.
+What to log, and what is a blocker instead, is in `general-security-testing-policy` (*Control capture*);
+the Attempt fields are in `attempt-recording-policy`. This is what the tools do with them:
 
-<!-- control-log:start -->
-**A control stopped you? Log it.** If a filter, sanitizer, encoder, validator, allowlist, CSP, WAF rule
-or owned-pair authorization check stopped your test, and getting past it could lead to a bug or start a
-chain toward one, write it down now. Not sure? Write it down and mark it unsure. Add these to the Attempt
-you're recording, and `append_attempt.py` finds the control's card or files one:
-
-- `"control": "<short name>"` and its `"verdict"`: `encoded`, `stripped`, `rejected`, `raw`, `truncated`
-  or `transformed`.
-- `"bypass"`: `immediate` when getting past it is the bug; `chain` when it's one hop of a longer chain,
-  with `"next": "<what the next hop needs>"`; `unknown` when you can't tell yet.
-- `"unsure": true` when you're not sure it's a security control.
-
-Without an Attempt, run `bbh agents/controls.py add --program <program> --url <url> --stops "<what it
-blocked>" --bypass chain --next "<next hop>" --run-id <run>`. Link hops that both have cards with
-`controls.py record --name "<this hop>" --next-control <next card id>`. A CAPTCHA, challenge page, 429 or expired session
-that only stops you working is a blocker, not a control: no card.
-<!-- control-log:end -->
+- An Attempt that carries `"control": "<short name>"` makes `append_attempt.py` find the control's card or
+  file one. It also carries `"verdict"` (`encoded`, `stripped`, `rejected`, `raw`, `truncated` or
+  `transformed`) and `"bypass"`: `immediate` when getting past it is the bug, `chain` when it's one hop of a
+  longer chain (with `"next": "<what the next hop needs>"`), `unknown` when you can't tell yet. `"unsure":
+  true` keeps the card off the ranked board until someone confirms it. The Attempt's `vuln_class` tags the
+  card.
+- Without an Attempt: `bbh agents/controls.py add --program <program> --url <url> --stops "<what it
+  blocked>" --class <vuln class> --bypass chain --next "<next hop>" --run-id <run>`.
+- Link hops that both have cards with `controls.py record --name "<this hop>" --next-control <next card id>`.
 
 `add` and the Attempt's `control` field join the card with the same name (a card ID works as the name)
 and file a stub only when there is none. The stub's evidencing MapStore observation is written for you,

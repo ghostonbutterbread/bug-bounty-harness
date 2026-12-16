@@ -1,36 +1,51 @@
-"""The "A control stopped you" block is written once and carried word for word by the class skills."""
+"""Control logging has one rule owner and one tool doc that matches the code.
+
+The rule (log any control that stops a test; a blocker gets no card) lives in the always-loaded
+``general-security-testing-policy`` (AI Policies), not in copies inside each class skill.
+``map-store``'s control-records reference documents what the tools do with it, and the Bunny packet
+line carries it to workers.
+"""
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import pytest
 
+from agents.controls import BYPASS_KINDS, VERDICTS
+
 ROOT = Path(__file__).resolve().parents[1]
-CANONICAL = ROOT / "skills/map-store/references/control-records.md"
-COPIES = ("skills/xss/SKILL.md", "skills/upload-surface/SKILL.md", "skills/ssrf/SKILL.md", "skills/lfi/SKILL.md")
-BLOCK = re.compile(r"<!-- control-log:start -->\n(.*?)\n<!-- control-log:end -->", re.S)
+RECORDS = ROOT / "skills/map-store/references/control-records.md"
+CLASS_SKILLS = ("xss", "upload-surface", "ssrf", "lfi", "idor", "sqli", "ssti", "access-control")
 
 
-def _block(path: Path) -> str:
-    found = BLOCK.findall(path.read_text(encoding="utf-8"))
-    assert len(found) == 1, f"{path.relative_to(ROOT)} should carry the control-log block exactly once"
-    return found[0]
+def _section(text: str, heading: str) -> str:
+    start = text.index(heading)
+    end = text.find("\n## ", start + len(heading))
+    return text[start:] if end < 0 else text[start:end]
 
 
-def test_canonical_block_carries_the_one_call_log():
-    text = _block(CANONICAL)
-    for needed in ('"control"', '"verdict"', '"bypass"', "immediate", "chain", '"next"', '"unsure": true',
-                   "controls.py add", "--next-control", "not a control"):
-        assert needed in text
+def test_control_records_documents_the_one_call_log():
+    section = _section(RECORDS.read_text(encoding="utf-8"), "## Log it in one call")
+    for needed in ("general-security-testing-policy", "*Control capture*", "attempt-recording-policy",
+                   '"control"', '"verdict"', '"bypass"', '"next"', '"unsure":', "vuln_class",
+                   "controls.py add", "--class", "--next-control"):
+        assert needed in section, needed
+    for value in (*VERDICTS, *BYPASS_KINDS):
+        assert f"`{value}`" in section, f"control-records.md should list {value!r}"
 
 
-@pytest.mark.parametrize("copy", COPIES)
-def test_class_skills_carry_the_block_word_for_word(copy: str):
-    assert _block(ROOT / copy) == _block(CANONICAL), f"{copy}: copy the block from {CANONICAL.relative_to(ROOT)}"
+@pytest.mark.parametrize("name", CLASS_SKILLS)
+def test_class_skills_leave_the_rule_to_the_general_policy(name: str):
+    path = ROOT / "skills" / name / "SKILL.md"
+    if not path.exists():
+        pytest.skip(f"{name} has no SKILL.md here")
+    text = path.read_text(encoding="utf-8")
+    assert "control-log:start" not in text and "A control stopped you? Log it." not in text, (
+        f"{name}: the control-logging rule is owned by general-security-testing-policy (*Control capture*)")
 
 
 def test_bunny_packets_carry_the_controls_line():
     dispatch = (ROOT / "skills/bunny/references/dispatch.md").read_text(encoding="utf-8")
-    assert "\nControls: a control that stops you and could lead to a bug gets logged on the Attempt" in dispatch
+    assert "\nControls: a control that stops a test gets logged on the Attempt, whatever the class" in dispatch
+    assert "*Control capture*" in dispatch and "is a blocker, not a control" in dispatch

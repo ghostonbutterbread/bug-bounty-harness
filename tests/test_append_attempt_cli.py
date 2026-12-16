@@ -505,7 +505,8 @@ def test_a_blocked_attempt_without_a_card_gets_the_fields_to_add(tmp_path: Path)
     result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps(attempt))
     hint = json.loads(result.stdout)["next"][0]
     assert '"control": "<short name>"' in hint and '"bypass": "immediate|chain|unknown"' in hint
-    assert '"unsure": true' in hint and "only stops you working is not a control" in hint
+    assert '"unsure": true' in hint and "only stops you working is a blocker, not a control" in hint
+    assert "--class <vuln class>" in hint
 
 
 def test_a_batch_with_a_bad_attempt_files_no_card(tmp_path: Path) -> None:

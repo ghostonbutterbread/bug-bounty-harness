@@ -55,7 +55,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agents.attempts import iter_lane_attempts  # noqa: E402
+from agents.attempts import iter_lane_attempts, redact_attempt_value  # noqa: E402
 from agents.gadget_chain import (  # noqa: E402
     PRECONDITIONS, hosts_compatible, parse_gives, satisfies, term_host, term_word,
 )
@@ -530,6 +530,46 @@ class ControlStore:
                 found.append({"id": item["id"], "shared": shared})
         return found[:limit]
 
+    def check_add(self, *, url: str, stops: str, bypass: str = "unknown", name: str | None = None,
+                  next_hop: str | None = None, next_control: str | None = None, layer: str | None = None,
+                  vuln_class: str | None = None, gives: str | None = None) -> dict:
+        """Validate and normalize what `add` would log, writing nothing.
+
+        The URL keeps only scheme, host and path (the card needs where the control acted, not the
+        query), and the URL and ``stops`` go through the Attempt redactor, so a token in a test
+        request never reaches a card or MapStore.
+        """
+        url = (url or "").strip()
+        parts = urlsplit(url) if "//" in url else None
+        if not parts or not parts.hostname:
+            raise ValueError(f"--url {url!r} needs to be a full URL with a host, e.g. https://app.example.com/search")
+        where = redact_attempt_value(f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}{parts.path or '/'}",
+                                     key="target")
+        stops = redact_attempt_value(_one_line(stops, "--stops", required=True).strip(), key="stop_reason")
+        bypass = _choice(bypass or "unknown", BYPASS_KINDS, "bypass")
+        layer = _choice(layer, LAYERS, "layer") if layer else None
+        label = class_label(vuln_class) if vuln_class else ""
+        gives_terms = parse_control_gives(gives) if gives else []
+        if gives_terms == [GIVES_NONE]:
+            raise ValueError("--gives none needs its evidence: use controls.py record --gives none --gives-reason")
+        next_hop = (_one_line(next_hop, "--next") or "").strip()
+        next_control = slugify(_one_line(next_control, "--next-control") or "", fallback="")
+        name = (_one_line(name, "--name") or "").strip() or f"{parts.hostname} {stops}"[:80]
+        key = slugify(name, fallback="")
+        if not key:
+            raise ValueError("--name needs at least one letter or digit")
+        existing = self._read_record(key)
+        if not existing:
+            if next_control:
+                self._check_next_control(key, next_control)
+            if self._behavior_entry(key):
+                raise ValueError(f"{name!r} is the name of an existing application behavior that is not a control"
+                                 " card; pick another name, or adopt it with `controls.py record --adopt`")
+        elif next_control and not existing.get("next_control"):
+            self._check_next_control(key, next_control)
+        return {"url": where, "stops": stops, "bypass": bypass, "layer": layer or "", "vuln_class": label,
+                "gives": gives_terms, "next_hop": next_hop, "next_control": next_control, "name": name, "id": key}
+
     def add(self, *, url: str, stops: str, bypass: str = "unknown", name: str | None = None,
             next_hop: str | None = None, next_control: str | None = None, unsure: bool = False,
             layer: str | None = None, vuln_class: str | None = None, gives: str | None = None,
@@ -541,71 +581,81 @@ class ControlStore:
         MapStore observation itself and leaves every other field ``unknown`` for ``record`` to fill
         later. Joining fills only empty or ``unknown`` fields; a different stored value is left
         alone and reported. A new card lists cards on the same host that may be the same control.
+        Everything is validated before anything is written.
         """
-        url = (url or "").strip()
-        host = (urlsplit(url).hostname or "") if "//" in url else ""
-        if not host:
-            raise ValueError(f"--url {url!r} needs to be a full URL with a host, e.g. https://app.example.com/search")
-        stops = _one_line(stops, "--stops", required=True).strip()
-        bypass = _choice(bypass or "unknown", BYPASS_KINDS, "bypass")
-        layer = _choice(layer, LAYERS, "layer") if layer else None
-        label = class_label(vuln_class) if vuln_class else ""
-        next_hop = (_one_line(next_hop, "--next") or "").strip()
-        next_control = (_one_line(next_control, "--next-control") or "").strip()
-        name = (_one_line(name, "--name") or "").strip() or f"{host} {stops}"[:80]
-        wanted = {"bypass": bypass, "next_hop": next_hop, "next_control": next_control, "layer": layer or "",
-                  "vuln_class": label, "gives": gives or ""}
-        key = slugify(name, fallback="")
-        if not key:
-            raise ValueError("--name needs at least one letter or digit")
+        want = self.check_add(url=url, stops=stops, bypass=bypass, name=name, next_hop=next_hop,
+                              next_control=next_control, layer=layer, vuln_class=vuln_class, gives=gives)
+        key = want["id"]
         if self._read_record(key):
-            record = self.require(key)
-            filled, kept = {}, {}
-            for key, value in wanted.items():
-                if not value or (key == "bypass" and value == "unknown"):
-                    continue
-                have = record.get(key)
-                have = " + ".join(have) if isinstance(have, list) else (have or "")
-                if have in ("", "unknown"):
-                    filled[key] = value
-                elif have != value and not (key == "gives" and value in have):
-                    kept[key] = have
-            if unsure and record.get("unsure") is None:
-                filled["unsure"] = True
-            path = None
-            if filled:
-                reason = "filled by controls.py add" if any(record.get(key) == "unknown" for key in filled) else None
-                path = self.record(name=record.get("name", record["id"]), observation_paths=[], anchors=None,
-                                   fields=filled, mechanisms=None, summary=None, reason=reason, agent=agent,
-                                   run_id=run_id, model_id=model_id)
-            return {"id": record["id"], "filed": False, "reasons": ["same name"], "filled": sorted(filled),
-                    "kept": kept, "path": path, "similar": []}
-        similar = self.similar(name=name, url=url, stops=stops)
-        if next_control:
-            self._check_next_control(key, next_control)
-        if self._behavior_entry(key):
-            raise ValueError(f"{key} is an existing application behavior; pick another --name, or adopt it with"
-                             " `controls.py record --adopt`")
-        surface = class_labels()[label] if label else "controls"
-        body = "\n".join([f"A control stopped a test here: {stops}.",
-                          f"Getting past it: {bypass}" + (f"; next hop: {next_hop}" if next_hop else "") + ".",
+            return self._join(key, want, unsure=unsure, extra_paths=[], agent=agent, run_id=run_id,
+                              model_id=model_id)
+        similar = self.similar(name=want["name"], url=want["url"], stops=want["stops"])
+        body = "\n".join([f"A control stopped a test here: {want['stops']}.",
+                          f"Getting past it: {want['bypass']}"
+                          + (f"; next hop: {want['next_hop']}" if want["next_hop"] else "") + ".",
                           *(["Unsure whether this is a security control."] if unsure else []),
                           f"Logged with controls.py add; the card is `{key}`."]) + "\n"
-        observation = self.store.write(url=url, surface=surface, body=body, title=f"Control: {name}",
-                                       tags=["control-log", *([label] if label else [])], agent=agent,
-                                       run_id=run_id, model_id=model_id)
+        surface = class_labels()[want["vuln_class"]] if want["vuln_class"] else "controls"
+        # A timestamped title: two agents logging the same control at once must not supersede each other.
+        observation = self.store.write(url=want["url"], surface=surface, body=body,
+                                       title=f"Control: {want['name']} ({iso_now()} {uuid.uuid4().hex[:6]})",
+                                       tags=["control-log", *([want["vuln_class"]] if want["vuln_class"] else [])],
+                                       agent=agent, run_id=run_id, model_id=model_id)
         relative = observation.relative_to(self.store.maps_root).as_posix()
-        fields = {"layer": layer or "unknown", "consumer": "unknown", "payoff": "unknown", "stops": stops,
-                  "bypass": bypass, "next_hop": next_hop or None, "next_control": next_control or None,
-                  "vuln_class": label or None, "gives": gives, "unsure": True if unsure else None}
+        fields = {"layer": want["layer"] or "unknown", "consumer": "unknown", "payoff": "unknown",
+                  "stops": want["stops"], "bypass": want["bypass"], "next_hop": want["next_hop"] or None,
+                  "next_control": want["next_control"] or None, "vuln_class": want["vuln_class"] or None,
+                  "gives": " + ".join(want["gives"]) or None, "unsure": True if unsure else None}
         try:
-            path = self.record(name=name, observation_paths=[relative], anchors=None, fields=fields, mechanisms=None,
-                               summary=None, reason=None, agent=agent, run_id=run_id, model_id=model_id)
+            if self._read_record(key):  # another agent filed it meanwhile: join it with this evidence
+                return self._join(key, want, unsure=unsure, extra_paths=[relative], agent=agent, run_id=run_id,
+                                  model_id=model_id)
+            path = self.record(name=want["name"], observation_paths=[relative], anchors=None, fields=fields,
+                               mechanisms=None, summary=None, reason=None, agent=agent, run_id=run_id,
+                               model_id=model_id)
+        except ValueError:
+            if self._read_record(key):  # lost the race inside record(): join instead
+                return self._join(key, want, unsure=unsure, extra_paths=[relative], agent=agent, run_id=run_id,
+                                  model_id=model_id)
+            self.store.update_status(path=relative, status="archived", agent=agent,
+                                     reason="controls.py add could not file the card this observation was for")
+            raise
         except Exception:
             self.store.update_status(path=relative, status="archived", agent=agent,
                                      reason="controls.py add could not file the card this observation was for")
             raise
-        return {"id": key, "filed": True, "reasons": [], "filled": [], "kept": {}, "path": path, "similar": similar}
+        return {"id": key, "filed": True, "reasons": [], "filled": [], "kept": {}, "path": path,
+                "similar": similar, "status": "open"}
+
+    def _join(self, key: str, want: dict, *, unsure: bool, extra_paths: list[str], agent: str,
+              run_id: str | None, model_id: str | None) -> dict:
+        """Fill the card's empty or unknown fields from ``want``; report values it already had."""
+        record = self.require(key)
+        filled, kept = {}, {}
+        for field in ("bypass", "next_hop", "next_control", "layer", "vuln_class"):
+            value = want[field]
+            if not value or (field == "bypass" and value == "unknown"):
+                continue
+            have = record.get(field) or ""
+            if have in ("", "unknown"):
+                filled[field] = value
+            elif have != value:
+                kept[field] = have
+        have_gives = [term for term in record.get("gives") or [] if term != GIVES_UNKNOWN]
+        if want["gives"]:
+            if not have_gives:
+                filled["gives"] = " + ".join(want["gives"])
+            elif set(have_gives) != set(want["gives"]):
+                kept["gives"] = " + ".join(have_gives)
+        if unsure and record.get("unsure") is None:
+            filled["unsure"] = True
+        path = None
+        if filled or extra_paths:
+            path = self.record(name=record.get("name", key), observation_paths=extra_paths, anchors=None,
+                               fields=filled, mechanisms=None, summary=None, reason=None, agent=agent,
+                               run_id=run_id, model_id=model_id)
+        return {"id": key, "filed": False, "reasons": ["same name"], "filled": sorted(filled), "kept": kept,
+                "path": path, "similar": [], "status": record.get("status", "open")}
 
     def chains(self) -> list[dict]:
         """Every multi-hop chain the cards' ``next_control`` links make, head first.
@@ -633,6 +683,19 @@ class ControlStore:
             work = next((hop for hop in hops if hop["status"] not in CLOSED_STATUSES), None)
             result.append({"hops": hops, "open_end": hops[-1]["next_hop"], "past": len(past),
                            "next": work["id"] if work else ""})
+        listed = {hop["id"] for chain in result for hop in chain["hops"]}
+        for key in sorted(records):  # cards in a loop (only a race can make one) have no head; show them anyway
+            if key in listed or not records[key].get("next_control"):
+                continue
+            hops, current = [], key
+            while current and current in records and current not in listed and len(hops) < MAX_CHAIN_HOPS:
+                listed.add(current)
+                card = records[current]
+                hops.append({"id": current, "name": card.get("name", current), "status": card.get("status", "open"),
+                             "bypass": card.get("bypass") or "unknown", "next_hop": card.get("next_hop", "")})
+                current = card.get("next_control") or ""
+            result.append({"hops": hops, "open_end": "loops back", "past": sum(h["status"] == "bypassed" for h in hops),
+                           "next": next((h["id"] for h in hops if h["status"] not in CLOSED_STATUSES), "")})
         return result
 
     def chain_note(self, control_id: str) -> str:
@@ -758,7 +821,8 @@ class ControlStore:
                                   + ", ".join(plain.get("kinds", [])) + ".\n" + _behavior_body(
                                       (self.store.maps_root / plain["path"]).read_text(encoding="utf-8")))
             changes = {key: (existing[key], value) for key, value in values.items()
-                       if key not in ("background", "adopted_tags") and existing.get(key) not in (None, "", [], value)}
+                       if key not in ("background", "adopted_tags")
+                       and existing.get(key) not in (None, "", [], value, GIVES_UNKNOWN, [GIVES_UNKNOWN])}
             if changes and not reason:
                 raise ValueError("changing " + ", ".join(sorted(changes))
                                  + " on an existing control needs --reason")
@@ -889,7 +953,7 @@ class ControlStore:
         """
         rows = [{**record, "open_families": open_families, "walked_count": len(walked)}
                 for _entry, record, open_families, walked in self._cards(include_closed=include_closed)
-                if not is_challenge(record)]  # not a bypass target (captcha-policy)
+                if not is_challenge(record) and not record.get("unsure")]  # challenge: not a target; unsure: unranked
         rows.sort(key=lambda row: (STATUS_RANK.get(row.get("status", "open"), 2),
                                    SEVERITY_RANK.get(row.get("severity", ""), 3),
                                    VISIBILITY_RANK.get(row.get("visibility", ""), 2),
@@ -954,7 +1018,8 @@ class ControlStore:
             closed = record.get("status") in CLOSED_STATUSES
             counts["closed" if closed else "open"] += 1
             buys_nothing = gem_gate(record, families=[], chain=[])["payoff"] == "negated"
-            if not closed and not is_challenge(record) and not buys_nothing:  # what can feed a proven sink
+            if not closed and not is_challenge(record) and not buys_nothing and not record.get("unsure"):
+                # what can feed a proven sink (an unsure card is not yet a control, so it hides no sink)
                 fed += [term for term in record.get("gives") or [] if term not in (GIVES_NONE, GIVES_UNKNOWN)]
             if closed and not include_closed:
                 continue
@@ -967,6 +1032,7 @@ class ControlStore:
             shown.add(record["id"])
             if record.get("unsure"):  # not yet a control anyone has confirmed: listed apart, never ranked
                 unsure.append({"id": record["id"], "name": record.get("name", record["id"]),
+                               "status": record.get("status", "open"),
                                "stops": record.get("stops", ""), "bypass": record.get("bypass") or "unknown",
                                "hosts": sorted({(urlsplit(url).hostname or "").lower()
                                                 for url in entry.get("urls", [])} - {""})})
@@ -1910,6 +1976,7 @@ def unsure_lines(board: dict) -> list[str]:
     lines = ["", "### Unsure: is this a control? (logged, not ranked)"]
     lines += [f"- `{item['id']}` {item['name']}" + (f" on {', '.join(item['hosts'])}" if item["hosts"] else "")
               + (f". Stops: {item['stops']}" if item["stops"] else "") + f". Bypass: {item['bypass']}."
+              + (f" ({item['status']})" if item.get("status", "open") in CLOSED_STATUSES else "")
               for item in board["unsure"]]
     lines.append("Confirm one with `controls.py record --name \"<its name>\" --sure --reason \"<why it is a control>\"`,"
                  " or retire it with `--status retired --reason \"<why not>\"`.")
@@ -1927,7 +1994,10 @@ def board_markdown(board: dict, *, program: str, filters: dict[str, str]) -> str
                     f" bbh agents/controls.py add --program {program} --url <url> --stops \"<what it blocked>\""
                     " --bypass immediate|chain|unknown --run-id <run> (or add \"control\" to the Attempt).\n")
         closed = f" and {board['closed']} closed (--include-closed lists them)" if board["closed"] else ""
-        if not scope:
+        unsure = len(board.get("unsure") or [])
+        if not scope and unsure:
+            head = f"No ranked control cards for {program}: {unsure} unsure, listed below{closed}."
+        elif not scope:
             head = f"No open control cards for {program}: {board['open']} open{closed}."
         else:
             head = (f"No control cards match {scope}; the program has {board['open']} open{closed}. Drop a filter,"
@@ -2017,11 +2087,14 @@ def add_text(controls: ControlStore, result: dict) -> str:
                  + (f"; filled {', '.join(result['filled'])}" if result["filled"] else "")]
         lines += [f"kept the card's {key}: {value} (change it with controls.py record --reason)"
                   for key, value in result["kept"].items()]
+    if record.get("status") in CLOSED_STATUSES:
+        lines.append(f"this card is {record['status']}; if the control is back, reopen it: controls.py record --name"
+                     f" {result['id']} --status open --reason \"<what changed>\"")
     lines.append(f"next: put \"control_id\": \"{result['id']}\" and a \"verdict\" ({', '.join(VERDICTS)}) on the"
                  " attempts it stopped")
     if record.get("bypass") == "chain" and not (record.get("next_hop") or record.get("next_control")):
         lines.append("chain: say what the next hop needs with --next, or link the next card with --next-control")
-    if record.get("unsure"):
+    if record.get("unsure") and record.get("status") not in CLOSED_STATUSES:
         lines.append("unsure: listed apart on the board until someone confirms it (record --sure) or retires it")
     return "\n".join(lines)
 

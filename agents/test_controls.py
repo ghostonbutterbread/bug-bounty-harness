@@ -928,3 +928,80 @@ def test_cli_add_prints_the_card_and_the_attempt_fields_to_use(root: Path, capsy
     assert controls_cli.main(["record", *args, "--name", "help answer sanitizer", "--status", "bypassed",
                               "--reason", "data-* survives"]) == 0
     assert "next: chain continues" in capsys.readouterr().out
+
+
+# -- review fixes ----------------------------------------------------------------------------------------
+
+def test_add_keeps_query_tokens_and_secrets_out_of_cards(controls: ControlStore, store: MapStore):
+    result = _add(controls, url="https://help.example.com/en/search?q=x&access_token=sekrit123#frag",
+                  stops="blocked with Authorization: Bearer sekrit456")
+    card = controls.require(result["id"])
+    dumped = json.dumps(card) + "".join(path.read_text() for path in store.maps_root.rglob("*") if path.is_file()
+                                        and path.suffix in (".md", ".json", ".jsonl"))
+    assert "sekrit123" not in dumped and "sekrit456" not in dumped and "frag" not in dumped
+    [path] = card["observation_paths"]
+    assert next(item for item in store.query() if str(item.get("path")) == path)["url"] == HELP
+
+
+def test_add_refuses_a_bad_gives_before_writing_anything(controls: ControlStore, store: MapStore):
+    before = {str(item.get("path")) for item in store.query(include_archived=True)}
+    with pytest.raises(ValueError, match="gives-reason"):
+        _add(controls, gives="none")
+    with pytest.raises(ValueError):
+        _add(controls, gives="not-a-chain-word")
+    assert {str(item.get("path")) for item in store.query(include_archived=True)} == before
+
+
+def test_record_fills_a_stubs_unknown_fields_without_a_reason(controls: ControlStore):
+    _add(controls, bypass="unknown")
+    controls.record(name="help answer sanitizer", observation_paths=[], anchors=None,
+                    fields={"layer": "sanitizer", "consumer": "Interweave Markup", "payoff": "stored XSS",
+                            "bypass": "chain", "gives": "xss@help.example.com"},
+                    mechanisms=None, summary=None, reason=None, agent="t", run_id=None)
+    card = controls.require("help-answer-sanitizer")
+    assert (card["layer"], card["bypass"], card["gives"]) == ("sanitizer", "chain", ["xss@help.example.com"])
+    with pytest.raises(ValueError, match="needs --reason"):
+        controls.record(name="help answer sanitizer", observation_paths=[], anchors=None, fields={"layer": "csp"},
+                        mechanisms=None, summary=None, reason=None, agent="t", run_id=None)
+
+
+def test_unsure_cards_stay_out_of_the_queue(controls: ControlStore):
+    _add(controls, unsure=True, name="odd 406", stops="406 on a backtick")
+    _add(controls)
+    assert [row["id"] for row in controls.queue()] == ["help-answer-sanitizer"]
+
+
+def test_joining_a_retired_card_says_so(controls: ControlStore):
+    _add(controls, unsure=True)
+    controls.record(name="help answer sanitizer", observation_paths=[], anchors=None, fields={"status": "retired"},
+                    mechanisms=None, summary=None, reason="not a control: a 503", agent="t", run_id=None)
+    again = _add(controls)
+    assert again["status"] == "retired"
+    text = controls_cli.add_text(controls, again)
+    assert "this card is retired" in text and "unsure: listed apart" not in text
+
+
+def test_two_agents_adding_the_same_new_control_at_once_share_one_card(controls: ControlStore, store: MapStore):
+    results, errors = [], []
+
+    def log(stops: str) -> None:
+        try:
+            results.append(_add(controls, stops=stops))
+        except Exception as exc:  # pragma: no cover - the assertion below reports it
+            errors.append(exc)
+
+    threads = [threading.Thread(target=log, args=(f"script tags variant {n}",)) for n in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors and sorted(result["filed"] for result in results) == [False, True]
+    card = controls.require("help-answer-sanitizer")
+    live = {str(item.get("path")) for item in store.query()}
+    assert card["observation_paths"] and set(card["observation_paths"]) <= live
+
+
+def test_a_board_with_only_unsure_cards_says_so(controls: ControlStore):
+    _add(controls, unsure=True)
+    text = controls_cli.board_markdown(controls.board(), program="testprog", filters={})
+    assert text.startswith("No ranked control cards for testprog: 1 unsure, listed below.")

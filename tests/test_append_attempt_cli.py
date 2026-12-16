@@ -506,3 +506,48 @@ def test_a_blocked_attempt_without_a_card_gets_the_fields_to_add(tmp_path: Path)
     hint = json.loads(result.stdout)["next"][0]
     assert '"control": "<short name>"' in hint and '"bypass": "immediate|chain|unknown"' in hint
     assert '"unsure": true' in hint and "only stops you working is not a control" in hint
+
+
+def test_a_batch_with_a_bad_attempt_files_no_card(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    behaviors = shared / "web_bounty/example/web/recon/maps/_behaviors"
+    typo = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path,
+                stdin=json.dumps([BLOCKED, {**ATTEMPT, "control_id": "no-such-card", "verdict": "stripped"}]))
+    assert typo.returncode == 2 and "names no control card" in typo.stderr
+    two_lines = {**BLOCKED, "control": "second control", "stop_reason": "line one\nline two"}
+    broken = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps([BLOCKED, two_lines]))
+    assert broken.returncode == 2 and "stop_reason must be one line" in broken.stderr
+    assert "attempt 2 of 2" in broken.stderr and "--stops" not in broken.stderr
+    assert not behaviors.exists() or not any(path.is_dir() for path in behaviors.iterdir())
+
+
+def test_a_target_token_never_reaches_the_card(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    attempt = {**BLOCKED, "target": "https://app.example/search?q=x&access_token=sekrit123&nonce=abc"}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps(attempt))
+    assert result.returncode == 0, result.stderr
+    maps = shared / "web_bounty/example/web/recon/maps"
+    for path in maps.rglob("*"):
+        assert "sekrit123" not in str(path)
+        if path.is_file() and path.suffix in (".md", ".json", ".jsonl"):
+            assert "sekrit123" not in path.read_text(encoding="utf-8"), path
+
+
+def test_a_later_attempt_in_the_batch_fills_what_the_first_left_unknown(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    first = {key: value for key, value in BLOCKED.items() if key not in ("bypass", "next")}
+    later = {**BLOCKED, "unsure": True}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps([first, later]))
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["controls"] == [{"control_id": "search-answer-sanitizer", "filed": True}]
+    card = _card(shared, "search-answer-sanitizer")
+    assert (card["bypass"], card["next_hop"], card["unsure"]) == (
+        "chain", "a page script that acts on data-* attributes", True)
+
+
+def test_the_blocked_hint_never_asks_to_resend_the_attempt(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    attempt = {**ATTEMPT, "outcome": "blocked", "stop_reason": "403 from the edge"}
+    hint = json.loads(_run([*_resolver_args(shared), "--timestamp-now"], tmp_path,
+                           stdin=json.dumps(attempt)).stdout)["next"][0]
+    assert "resend" not in hint and "already recorded" in hint and "controls.py add" in hint

@@ -26,8 +26,8 @@ you're recording, and `append_attempt.py` finds the control's card or files one:
 - `"unsure": true` when you're not sure it's a security control.
 
 Without an Attempt, run `bbh agents/controls.py add --program <program> --url <url> --stops "<what it
-blocked>" --bypass chain --next "<next hop>"`. Link hops that both have cards with `controls.py record
---name "<this hop>" --next-control <next card id>`. A CAPTCHA, challenge page, 429 or expired session
+blocked>" --bypass chain --next "<next hop>" --run-id <run>`. Link hops that both have cards with
+`controls.py record --name "<this hop>" --next-control <next card id>`. A CAPTCHA, challenge page, 429 or expired session
 that only stops you working is a blocker, not a control: no card.
 <!-- control-log:end -->
 
@@ -58,8 +58,10 @@ One card per control, not one per input. In the same turn:
    and one that names no card in the lane.
    The card counts every sighting (how many, at how many input locations, the
    verdict mix), so many canaries against one control roll up onto one card.
-4. **File the card only when nothing matched**: `add` or the Attempt's `control` field does steps 2 to 4 in
-   one call; `record` (below) fills in the classification afterwards.
+4. **File the card only when nothing matched.** The Attempt's `control` field files or joins the card and
+   records the sighting in one call; `add` files or joins it (by name or card ID, so run `match` first when
+   the card may exist under another name) and you put its ID on the Attempts. `record` (below) fills in
+   the classification afterwards.
 
 Fill the shape axes as evidence arrives; `unknown` is fine until then.
 

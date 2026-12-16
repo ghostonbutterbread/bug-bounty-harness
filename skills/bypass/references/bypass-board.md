@@ -51,7 +51,9 @@ An empty field shows as `unclassified` or `unknown`. Fill it when you know it;
 you need not fill everything before filing the card. A card logged with
 `--bypass immediate` (getting past it is the bug) leads its Gets cell with
 "Immediate:"; a `chain` card adds "chain: then …" to Needs, naming the next
-hop's card or what the next hop needs.
+hop's card or what the next hop needs. The board cuts a
+difficulty note to twelve words and the next test to twenty; `show` keeps both
+whole and adds each gate's reason.
 
 ## Chains and unsure cards
 
@@ -68,9 +70,7 @@ Below the table the board prints two more lists.
 - **Unsure.** Cards logged `--unsure` (not yet sure they are security
   controls) are listed apart and never ranked or suggested, so they keep the
   table clean without being lost. Confirm one with
-  `record --sure --reason "<why it is a control>"`, or retire it. The board cuts a
-difficulty note to twelve words and the next test to twenty; `show` keeps both
-whole and adds each gate's reason.
+  `record --sure --reason "<why it is a control>"`, or retire it.
 
 ## Shape and the gem gate
 

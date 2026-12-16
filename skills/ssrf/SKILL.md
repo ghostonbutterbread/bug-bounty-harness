@@ -120,8 +120,8 @@ you're recording, and `append_attempt.py` finds the control's card or files one:
 - `"unsure": true` when you're not sure it's a security control.
 
 Without an Attempt, run `bbh agents/controls.py add --program <program> --url <url> --stops "<what it
-blocked>" --bypass chain --next "<next hop>"`. Link hops that both have cards with `controls.py record
---name "<this hop>" --next-control <next card id>`. A CAPTCHA, challenge page, 429 or expired session
+blocked>" --bypass chain --next "<next hop>" --run-id <run>`. Link hops that both have cards with
+`controls.py record --name "<this hop>" --next-control <next card id>`. A CAPTCHA, challenge page, 429 or expired session
 that only stops you working is a blocker, not a control: no card.
 <!-- control-log:end -->
 

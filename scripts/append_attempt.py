@@ -39,7 +39,7 @@ try:
         resolve_attempts_path,
         utc_timestamp,
     )
-    from agents.controls import BYPASS_KINDS, CONTROL_FILE, VERDICTS, ControlStore, class_label
+    from agents.controls import BYPASS_KINDS, CLOSED_STATUSES, CONTROL_FILE, VERDICTS, ControlStore, class_label
     from agents.map_store import BEHAVIORS_DIR, MapStore, slugify
     from agents.storage_resolver import DEFAULT_LANES, infer_family_from_lane, resolve_storage
     from bounty_core.evidence import validate_event
@@ -62,19 +62,19 @@ BLOCKED_HINT = "blocked: load blocker-first-analysis before changing payloads; "
 # The card step itself, not a pointer to it: what to add to the attempt so this command logs the control.
 LOG_CONTROL = (
     "a filter, sanitizer, encoder, CSP, WAF rule or owned-pair authz check that could lead to a bug gets a control "
-    "card (if unsure, log it anyway): resend with \"control\": \"<short name>\", \"verdict\": \"<"
+    "card (if unsure, log it anyway). This attempt is already recorded, so log its control with bbh "
+    "agents/controls.py add --program <program> --url <url> --stops \"<what it blocked>\" --bypass "
+    "immediate|chain|unknown --run-id <run>; on later attempts add \"control\": \"<short name>\", \"verdict\": \"<"
     + "|".join(VERDICTS) + ">\", \"bypass\": \"immediate|chain|unknown\" (a chain adds \"next\": \"<what the next hop "
-    "needs>\"; add \"unsure\": true if you can't tell it's a security control) and this command matches or files the "
-    "card; or run bbh agents/controls.py add. A CAPTCHA, challenge page, 429 or dead session that only stops you "
-    "working is not a control")
+    "needs>\"; add \"unsure\": true if you can't tell it's a security control) and this command logs it. A CAPTCHA, "
+    "challenge page, 429 or dead session that only stops you working is not a control")
 NEXT_STEPS = (
     (re.compile(r"\b(confirmed|executed|exploited|bypassed|leaked|exfiltrated|vulnerable)\b", re.I),
      "signal: load impact-escalation after capturing the finding; "
      "if not yet validated, keep varying it (hypothesis-live-testing)"),
     (BLOCKED, BLOCKED_HINT + LOG_CONTROL),
 )
-# Fields read with "control" to log the control; they are not stored on the attempt.
-CONTROL_FIELDS = ("bypass", "next", "unsure")
+
 
 
 class UsageError(Exception):
@@ -91,7 +91,9 @@ def build_parser() -> argparse.ArgumentParser:
             "stop_reason; add Core fields such as vuln_class, payload, payload_family, "
             "input_location, variable_changed and comparison_to when known. A sighting of a control "
             "adds control_id (its card, which must exist in the lane) and verdict "
-            f"({', '.join(VERDICTS)})."
+            f"({', '.join(VERDICTS)}); or name the control instead: \"control\": \"<short name>\" with its verdict, "
+            "\"bypass\" (immediate, chain or unknown), \"next\" (a chain hop: what the next hop needs) and "
+            "\"unsure\": true, and this command joins or files its card."
         ),
         epilog=(
             "Destination: --program/--lane/--run-id resolve the run-owned stream "
@@ -231,6 +233,7 @@ def check_sighting(attempt: dict) -> None:
         attempt.pop("control", None)
         return
     else:
+        attempt.pop("control", None)  # an empty name beside an explicit card ID
         control_id = attempt["control_id"]
         if not isinstance(control_id, str) or not slugify(control_id, fallback=""):
             raise UsageError("control_id must be a control card ID (bbh agents/controls.py match finds it)")
@@ -274,7 +277,7 @@ def check_controls(attempts: list[dict], path: Path) -> None:
     missing = [control_id for control_id in named if not (behaviors / control_id / CONTROL_FILE).is_file()]
     if missing:
         raise UsageError(f"control_id {', '.join(missing)} names no control card in this lane; find it with "
-                         "bbh agents/controls.py match, or file it with controls.py record first")
+                         "bbh agents/controls.py match, or send \"control\": \"<short name>\" instead to log it")
 
 
 def control_store(path: Path, args: argparse.Namespace) -> ControlStore:
@@ -294,31 +297,65 @@ def control_store(path: Path, args: argparse.Namespace) -> ControlStore:
     return ControlStore(store)
 
 
-def resolve_controls(attempts: list[dict], path: Path, args: argparse.Namespace, run_id: str | None) -> list[dict]:
-    """Match or file the card each named ``control`` stands for, and put its ``control_id`` on the attempt."""
-    named = [attempt for attempt in attempts if not _absent(attempt.get("control"))]
-    if not named:
-        return []
-    controls = control_store(path, args)
+# Words in controls.py's errors and the attempt fields an agent actually sent.
+FIELD_NAMES = {"--url": "target", "--stops": "stop_reason", "--name": "control", "--next-control": "next_control",
+               "--next": "next", "--bypass": "bypass", "invalid bypass": "invalid bypass"}
+
+
+def _control_values(attempt: dict) -> dict:
+    try:
+        vuln_class = class_label(attempt["vuln_class"]) if attempt.get("vuln_class") else None
+    except ValueError:
+        vuln_class = None  # an attempt's own class label need not be a card class
+    return {"url": attempt["target"], "stops": attempt["stop_reason"], "name": attempt["control"].strip(),
+            "bypass": str(attempt.get("bypass", "unknown")).strip().lower(), "next_hop": attempt.get("next") or None,
+            "vuln_class": vuln_class}
+
+
+def check_named_controls(attempts: list[dict], controls: ControlStore) -> None:
+    """Every named control would log cleanly; checked for the whole batch before anything is written."""
+    for number, attempt in enumerate(attempts, 1):
+        if _absent(attempt.get("control")):
+            continue
+        try:
+            controls.check_add(**_control_values(attempt))
+        except ValueError as exc:
+            message = str(exc)
+            for flag, field in FIELD_NAMES.items():
+                message = message.replace(flag, field)
+            where = f"attempt {number} of {len(attempts)}: " if len(attempts) > 1 else ""
+            raise UsageError(f"{where}control {attempt['control']!r}: {message}; nothing was written") from None
+
+
+def resolve_controls(attempts: list[dict], controls: ControlStore, args: argparse.Namespace,
+                     run_id: str | None) -> list[dict]:
+    """Join or file the card each named ``control`` stands for, and put its ``control_id`` on the attempt.
+
+    Every attempt that names a control logs it, so a later attempt in a batch can fill what an earlier
+    one left unknown. The receipt has one entry per card.
+    """
     logged: dict[str, dict] = {}
-    for attempt in named:
-        name = attempt.pop("control").strip()
-        bypass = str(attempt.pop("bypass", "unknown")).strip().lower()
-        next_hop, unsure = attempt.pop("next", ""), attempt.pop("unsure", False)
-        if slugify(name) not in logged:
-            try:
-                vuln_class = class_label(attempt["vuln_class"]) if attempt.get("vuln_class") else None
-            except ValueError:
-                vuln_class = None  # an attempt's own class label need not be a card class
-            result = controls.add(url=attempt["target"], stops=attempt["stop_reason"], bypass=bypass, name=name,
-                                  next_hop=next_hop or None, unsure=unsure, vuln_class=vuln_class,
-                                  agent=args.agent_id or "ghost", run_id=run_id, model_id=args.model_id)
-            logged[slugify(name)] = {"control_id": result["id"], "filed": result["filed"],
-                                     **({"matched": result["reasons"]} if not result["filed"] else {}),
-                                     **({"kept": result["kept"]} if result["kept"] else {}),
-                                     **({"maybe_same_as": [item["id"] for item in result["similar"]]}
-                                        if result.get("similar") else {})}
-        attempt["control_id"] = logged[slugify(name)]["control_id"]
+    for attempt in attempts:
+        if _absent(attempt.get("control")):
+            attempt.pop("control", None)
+            continue
+        values, unsure = _control_values(attempt), attempt.get("unsure") is True
+        for field in ("control", "bypass", "next", "unsure"):
+            attempt.pop(field, None)
+        result = controls.add(**values, unsure=unsure, agent=args.agent_id or "ghost", run_id=run_id,
+                              model_id=args.model_id)
+        entry = logged.setdefault(result["id"], {"control_id": result["id"], "filed": result["filed"]})
+        if not result["filed"] and not entry["filed"]:
+            entry["matched"] = result["reasons"]
+        if result["kept"]:
+            entry.setdefault("kept", {}).update(result["kept"])
+        if result.get("similar"):
+            entry["maybe_same_as"] = [item["id"] for item in result["similar"]]
+        if result["status"] in CLOSED_STATUSES:
+            entry["status"] = result["status"]
+            entry["note"] = (f"this card is {result['status']}; if the control is back, reopen it: bbh agents/controls.py"
+                             f" record --name {result['id']} --status open --reason \"<what changed>\"")
+        attempt["control_id"] = result["id"]
     return list(logged.values())
 
 
@@ -363,8 +400,12 @@ def main(argv: list[str] | None = None) -> int:
                     raise
                 raise UsageError(f"attempt {number} of {len(attempts)}: {exc}; nothing was written") from None
         path = resolve_destination(args)
-        logged = resolve_controls(attempts, path, args, stream_run_id or args.run_id)
         check_controls(attempts, path)
+        logged: list[dict] = []
+        if any(not _absent(attempt.get("control")) for attempt in attempts):
+            controls = control_store(path, args)
+            check_named_controls(attempts, controls)
+            logged = resolve_controls(attempts, controls, args, stream_run_id or args.run_id)
         for attempt in attempts:
             stored.append(append_attempt(path, attempt, agent_id=args.agent_id, model_id=args.model_id))
     except (UsageError, ValueError, OSError) as exc:
@@ -390,9 +431,9 @@ def main(argv: list[str] | None = None) -> int:
     receipts = _receipts(stored)
     hints = next_steps(attempts)
     body = {"next": hints} if hints else {}
+    body.update({"attempts": receipts, "path": str(path)} if batch else {**receipts[0], "path": str(path)})
     if logged:
         body["controls"] = logged
-    body.update({"attempts": receipts, "path": str(path)} if batch else {**receipts[0], "path": str(path)})
     print(json.dumps(body))
     return 0
 
@@ -407,13 +448,21 @@ def next_steps(attempts: list[dict]) -> list[str]:
     A blocked attempt already on a control card gets the short hint: the card step is done.
     """
     hints: list[str] = []
+    logged: list[str] = []  # cards the blocked attempts were logged on, in order
     for attempt in attempts:
         verdict = f"{attempt.get('stop_reason', '')} {attempt.get('outcome', '')}"
         for pattern, hint in NEXT_STEPS:
+            if not pattern.search(verdict):
+                continue
             if pattern is BLOCKED and attempt.get("control_id"):
-                hint = BLOCKED_HINT + f"logged on control card {attempt['control_id']}"
-            if pattern.search(verdict) and hint not in hints:
+                if attempt["control_id"] not in logged:
+                    logged.append(attempt["control_id"])
+                hint = BLOCKED_HINT + "logged on control card"
+            if hint not in hints:
                 hints.append(hint)
+    if logged:
+        index = hints.index(BLOCKED_HINT + "logged on control card")
+        hints[index] += ("s " if len(logged) > 1 else " ") + ", ".join(logged)
     return hints
 
 

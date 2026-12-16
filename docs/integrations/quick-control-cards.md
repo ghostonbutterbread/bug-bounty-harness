@@ -23,7 +23,9 @@ them gets: `immediate` (the bypass is the bug), `chain` (one hop of a 2-6 hop ch
 ## Implemented contract
 
 - `controls.py add --url --stops --bypass [--name --next --next-control --unsure --layer --class
-  --gives]`: joins the card with the same name or ID, or files a stub. It writes the evidencing
+  --gives]`: joins the card with the same name or ID, or files a stub. Everything is validated before
+  any write; the URL keeps only scheme, host and path, and URL and stops go through the Attempt
+  redactor. Two agents adding the same new name at once share one card. It writes the evidencing
   MapStore observation itself; layer, consumer and payoff stay `unknown`. Joining fills only empty or
   `unknown` fields and reports kept values. A new card lists same-host cards sharing at least two
   distinctive words as "maybe the same control". Shared words never join cards automatically: an
@@ -48,12 +50,17 @@ them gets: `immediate` (the bypass is the bug), `chain` (one hop of a 2-6 hop ch
 
 ## Evidence and review
 
-- Tests: `pytest -q agents/test_controls.py tests/test_append_attempt_cli.py tests/test_control_log_block.py`
+- Tests: `pytest -q agents/test_controls.py agents/test_control_gems.py tests/test_append_attempt_cli.py
+  tests/test_control_log_block.py`
   plus skill-text suites; `test_skill_size_does_not_regress` fails on four unrelated skills exactly as
   on origin/beta (artifact-decomposition-preflight, bug-goals, js-hunt, js-pull).
 - End to end: real CLI against a scratch copy of Pinterest's MapStore (add, record --next-control,
   append_attempt with control/unsure, record --status bypassed, board).
-- Independent review: pending.
+- Independent review: one reviewer, full diff. Findings fixed in the second commit: token leak into cards
+  (redaction), a gems test pinned to the old hint, writes before batch validation, unsure cards in
+  `queue` and hiding sinks, `record` refusing to fill `unknown` stub fields, late `gives` validation,
+  concurrent same-name adds, repeated controls in a batch, the hint asking to resend, silent joins of
+  closed cards, plus doc nits. Re-check by the same reviewer: pending.
 
 ## Blockers and deferred work
 

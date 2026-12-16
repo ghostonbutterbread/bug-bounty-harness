@@ -310,3 +310,25 @@ checkout-local interpreter.
 - **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest tests/test_skill_hygiene.py -q`
 - **Owner/scope:** Bug Bounty Harness / skill-test conversion review tooling.
 - **Last verified:** 2026-11-23.
+
+## `render_grid.py`
+
+- **Purpose:** Render a class-agnostic, read-only grid of filled and missing
+  probe-ladder cells over Attempts, with declared or inferred axes.
+- **Inputs:** `--path FILE`, or `--program` + `--lane` + `--run-id` with
+  optional `--family` (default `web_bounty`) and `--root`. Optional filters:
+  `--target-contains TEXT`, `--payload-family NAME`, `--control-id ID`, and
+  repeatable `--where KEY=VALUE`. Axis expectations are optional repeatable
+  `--axis NAME=VAL1,VAL2,...`; otherwise axes are inferred from `axes`,
+  `variable_changed`, `payload_family`, or `unlabeled`.
+- **Outputs:** Default Markdown header (counts and axes/values) plus a
+  one-axis table, two-axis pivot, or three-plus-axis pivot with remaining
+  values and a missing-cells list. `--json` emits the complete view with
+  `stream`, `filters`, `axes`, `values`, `cells`, counts, and `unlabeled`.
+  Every valid row is read; damaged/blank lines are skipped with no caps.
+- **Mutates:** Nothing. Missing streams, invalid axes, and bad usage exit 2
+  with a single stderr line and no traceback.
+- **Verification:** `.venv/bin/python -m pytest tests/test_render_grid.py -q`
+  (disposable `tmp_path` streams and storage; no target traffic).
+- **Owner/scope:** Bug Bounty Harness CLI adapter / read-only Attempts view.
+- **Last verified:** 2026-12-15.

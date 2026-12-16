@@ -39,7 +39,7 @@ References expand recognition signals into account/proof/transaction questions a
 ## Testing and proof
 
 - Map claim (email, subject, phone, account ID, tenant, invite, device), verifier (password, mailbox, IdP assertion, MFA, current session, admin approval), pending transaction, and final server-side binding.
-- Establish a valid baseline, then compare bounded mismatches using owned accounts and the least disruptive fixtures. Check the *resulting server-side* account, linked identity, factor, membership/role, and audit/email side effects; record negative results and continue other plausible hypotheses. A negative result or one successful proof does not exhaust independent flows. Stop escalating a proven path at minimum safe evidence.
+- Establish a valid baseline, then compare bounded mismatches using owned accounts and the least disruptive fixtures. For state changes, capture authoritative server state before and after and diff it with `bbh scripts/state_diff.py`. Check the *resulting server-side* account, linked identity, factor, membership/role, and audit/email side effects; record negative results and continue other plausible hypotheses. A negative result or one successful proof does not exhaust independent flows. Stop escalating a proven path at minimum safe evidence.
 - Promote only reproducible unauthorized control of another owned account, wrong-account session/link/reset, security-factor change without required proof, or unauthorized role/membership. UI-only confusion, expected creation, harmless aliases, client flags, response wording, or caller-owned changes without cross-account/security-factor impact are leads, not ATO.
 
 ## Stop conditions and evidence

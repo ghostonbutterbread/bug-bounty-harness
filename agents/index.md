@@ -34,10 +34,14 @@ is selected, the normal published scope and AI Policies gates below still apply.
 2. Authority order is published program rules and scope → AI Policies → BBH
    runtime mechanics. BBH does not override scope, account, rate, or impact
    decisions.
-3. Begin from the current user goal and a selected current surface. At a
-   concrete URL, feature, or component, use a bounded MapStore Application
-   Behavior query as an optional orientation map rather than rediscovering
-   known input-to-consumer edges from scratch. Verify relevant edges live and
+3. Begin from the current user goal and a selected current surface. After a
+   current observation selects a URL, run `bbh scripts/surface_packet.py
+   --program <program> --lane <lane> --url <url>` (add `--location`/`--class`
+   when known) before deep testing for one compact view of stored facts,
+   controls, coverage, open leads, and Attempts. At a concrete URL, feature, or
+   component, also use a bounded MapStore Application Behavior query as an
+   optional orientation map rather than rediscovering known input-to-consumer
+   edges from scratch. Verify relevant edges live and
    explore beyond the map; absence means unknown, not safe. Do not preload
    broad prior leads, findings, or peer theory queues. For a live application
    hunt, consult `/live-map` for class-neutral browser/proxy and source/stack

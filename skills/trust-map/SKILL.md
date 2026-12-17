@@ -99,13 +99,13 @@ record.
 
 `trust_map.md` plus the gadgets. Hand them to the XSS skill's
 `references/xss-value.md`, which turns them into tiers, a ranking, and a dry run.
-The script's "not measured" section lists what still needs a hand check.
+The script's "not measured" and script-host review sections list what still needs a hand check.
 
 ## Related skills
 
 - If you are ranking XSS targets or deciding how deep to go, load `xss` and read
   its `references/xss-value.md`.
-- If an enforced CSP blocks a plausible path, load `csp-bypass`.
+- If script hosts are allowlisted or wildcard, or an enforced CSP blocks a plausible path, load `csp-bypass`.
 - If the CSP allowlists Google Tag Manager, load `xss-gtm`.
 
 ## Scripts

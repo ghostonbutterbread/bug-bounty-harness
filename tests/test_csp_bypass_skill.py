@@ -92,6 +92,19 @@ class CspBypassSkillTests(unittest.TestCase):
                 self.assertIn(guidance, skill)
 
 
+    def test_skill_triggers_on_surviving_markup_and_checks_trusted_consumers(self):
+        skill = (ROOT / "skills/csp-bypass/SKILL.md").read_text(encoding="utf-8")
+        frontmatter = re.match(r"---\n(.*?)\n---\n", skill, flags=re.DOTALL)
+        if frontmatter is None:
+            self.fail("skill frontmatter is missing")
+        self.assertIn("surviving markup", frontmatter.group(1))
+        self.assertIn("wildcard hosts", frontmatter.group(1))
+        self.assertIn("controlled markup survives sanitization", skill)
+        self.assertIn("controlled markup survives a browser-rendered consumer's controls", skill)
+        self.assertIn("DOM-to-capability edges", skill)
+        router = (ROOT / "skills/xss/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("controlled markup survives under an enforced policy", router)
+
     def test_host_census_follows_redirects_to_the_final_document(self):
         # A 307-to-200 app host was filed as NO_CSP and made "all app hosts carry a nonce" false.
         skill = (ROOT / "skills/csp-bypass/SKILL.md").read_text(encoding="utf-8")

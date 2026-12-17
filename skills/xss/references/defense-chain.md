@@ -44,10 +44,14 @@ work, but no defense fingerprint or bypass candidate guarantees XSS.
   expose the *actual* client-side path, read the implementation and
   configuration. Compare raw input, sanitizer output, insertion context, and the
   DOM after insertion; ask whether a later decoder, renderer, mutation, or
-  consumer reparses it differently. Client bundle code doesn't prove the
-  server-side policy, or another view, uses the same sanitizer. For a matching
-  mechanism see `references/technology-research.md`; for context-directed and
-  exploratory candidates see `references/payload-engineering.md`.
+  consumer reparses it differently. When markup survives sanitization, treat it
+  as an HTML-injection primitive and inspect the page's loaded trusted code for
+  DOM-to-capability edges (attribute/selector reads, delegated handlers,
+  script/URL loaders, request helpers) that consume it before calling the path
+  inert. Client bundle code doesn't prove the server-side policy, or another
+  view, uses the same sanitizer. For a matching mechanism see
+  `references/technology-research.md`; for context-directed and exploratory
+  candidates see `references/payload-engineering.md`.
 - **CSP / browser execution:** first show that the value reaches a context the
   browser executes. Read the delivered enforcing policy (not just a Report-Only
   header or static config), its directives, nonce/hash/source relationships,

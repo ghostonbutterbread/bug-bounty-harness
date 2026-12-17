@@ -15,9 +15,10 @@ bbh skills/trust-map/scripts/trust_map.py from-har --program <program> --har <ca
 ```
 
 **Outputs:** `trust_map.json` (rows carry `measured_at` and `source`; `coverage.exhaustive`
-is always `false`), `trust_map.md` (one table row per origin, a CORS table, and a
-"not measured" list), and `gadget_candidates.jsonl` (MapStore proposals with a
-ready `map_store.py write` command; the script never writes MapStore).
+is always `false`), `trust_map.md` (one table row per origin, a "Script hosts needing
+review" section for wildcard/unclassified hosts, a CORS table, and a "not measured"
+list), and `gadget_candidates.jsonl` (MapStore proposals with a ready
+`map_store.py write` command; the script never writes MapStore).
 
 **CSP verdicts, weakest first:** `none`, `report-only`, `weak: inline allowed`,
 `weak: attacker-hostable host allowed`, `weak: scheme or wildcard allowed`,
@@ -27,6 +28,8 @@ allowlist entries. A meta CSP counts for script rules but not for framing.
 
 **Limits:**
 - Host classes (attacker-hostable, GTM, JSONP candidate, gadget-library CDN) are seed lists.
+- Wildcard host-sources and unclassified ("other") script hosts are flagged for
+  subdomain/endpoint review; the script does not enumerate subdomains or probe endpoints.
 - The sibling origin for CORS uses a base-domain guess with no public-suffix list;
   override it with `--sibling-origin`.
 - Sensitive actions, postMessage listeners, OAuth `redirect_uri` patterns, other
@@ -47,9 +50,9 @@ allowlist entries. A meta CSP counts for script rules but not for framing.
 - **Mutates:** Local output directory only. `measure` sends scope-checked GETs through the
   program's rate limiter; it never writes MapStore and never stores response bodies,
   cookie-file contents, or `Set-Cookie` values.
-- **Verification:** `selftest` (12 classifier checks) and `tests/test_trust_map.py`
-  (25 tests: parsing, HAR import, a local-server `measure` run, out-of-scope origins
+- **Verification:** `selftest` (13 classifier checks) and `tests/test_trust_map.py`
+  (29 tests: parsing, HAR import, a local-server `measure` run, out-of-scope origins
   never requested, secrets never written).
 - **Owner/scope:** `trust-map` skill. Requires a saved program scope for `measure`;
   host classes and the sibling-origin guess are heuristics to verify.
-- **Last verified:** 2026-12-10 (selftest 12/12; 25 tests pass; local fixtures only).
+- **Last verified:** 2026-12-16 (selftest 13/13; 29 tests pass; local fixtures only).

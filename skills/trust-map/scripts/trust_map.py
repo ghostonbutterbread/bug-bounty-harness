@@ -5,7 +5,8 @@ For each origin it records the mechanical half of a trust map: the CSP the brows
 actually enforces (per route), the session cookies' scope and flags, framing rules, and
 which other origins a CORS endpoint trusts. It also classifies the hosts a CSP allowlists
 (somewhere anyone can host script? a GTM container you can own?) and proposes MapStore
-gadget lines. It never writes MapStore and never decides impact: sensitive actions,
+gadget lines. Wildcard and unclassified script hosts are flagged for review; this script
+never probes them. It never writes MapStore and never decides impact: sensitive actions,
 postMessage trust, OAuth redirect patterns and token storage stay agent work.
 
     A classification is a seed for review, not a verdict. The host lists are short and
@@ -56,6 +57,8 @@ COVERAGE = {
     "notes": [
         "Host classes come from short seed lists; 'other' means not listed, not safe.",
         "jsonp_candidate and gadget_library_cdn are candidates: verify an endpoint or library version.",
+        "Wildcard host-sources and unclassified ('other') script hosts are flagged for review; "
+        "the script does not enumerate or probe them.",
         "CSP is measured per fetched URL only; other routes may send a different policy.",
         "CORS is measured only on the targets given; an untested API is unknown, not closed.",
         "Not measured: sensitive actions per origin, postMessage listeners, OAuth redirect_uri "
@@ -64,6 +67,8 @@ COVERAGE = {
 }
 
 NOT_MEASURED = [
+    "Wildcard and unclassified script hosts: enumerate subdomains and inspect endpoints/JS for "
+    "attacker-influenced JavaScript (csp-bypass).",
     "Sensitive actions reachable from each origin (email/password change, MFA, API keys, OAuth "
     "authorize, payout): browse as an owned account and note same-origin vs credentialed CORS.",
     "postMessage listeners and their origin checks: skills/xss/scripts/msglisteners.js.",
@@ -186,6 +191,7 @@ def analyze_policy(policy: str, origin: str = "", delivery: str = "header",
             pattern, path = parsed
             hosts.append({"source": src, "host": pattern, "path": path,
                           "classes": classify_host(pattern, validator),
+                          "wildcard": pattern.startswith("*."),
                           "ignored_by_strict_dynamic": strict_dynamic})
     flags = {
         "unsafe_inline_effective": (not restricted) or ("'unsafe-inline'" in lowered and not (nonce or hashed or strict_dynamic)),
@@ -224,13 +230,23 @@ def analyze_csp(enforced: list[str], report_only: list[str], meta: list[str],
     hosts: dict[str, dict] = {}
     for pol in policies:
         for h in pol["hosts"]:
-            hosts.setdefault(h["host"], {"host": h["host"], "classes": h["classes"], "paths": set()})
+            hosts.setdefault(h["host"], {"host": h["host"], "classes": h["classes"], "paths": set(),
+                                         "wildcard": h["host"].startswith("*.")})
             if h["path"]:
                 hosts[h["host"]]["paths"].add(h["path"])
     for h in hosts.values():
         h["allowed_by_all_enforced"] = all(_host_allowed(p, h["host"]) for p in policies)
         h["paths"] = sorted(h["paths"])
         h["notes"] = [CLASS_NOTES[c] for c in h["classes"] if c in CLASS_NOTES]
+        reasons = []
+        if h["wildcard"]:
+            reasons.append("wildcard host-source: enumerate subdomains and inspect endpoints for "
+                           "JS hosting (see csp-bypass)")
+        if not any(c in CLASS_NOTES for c in h["classes"]):
+            reasons.append("unclassified host: verify whether it can serve attacker-influenced "
+                           "JavaScript (see csp-bypass)")
+        h["needs_review"] = bool(reasons)
+        h["review_reasons"] = reasons
     inline = bool(policies) and all(p["flags"]["unsafe_inline_effective"] for p in policies)
     leverage = [h for h in hosts.values() if h["allowed_by_all_enforced"]
                 and {"attacker_hostable", "gtm"} & set(h["classes"])]
@@ -403,10 +419,20 @@ def summarize(origin: str, pages: list[dict], in_scope) -> dict:
     hosts = {}
     for p in measured:
         for h in p["csp"]["script_hosts"]:
-            hosts.setdefault(h["host"], h)
+            prev = hosts.get(h["host"])
+            if prev is None:
+                hosts[h["host"]] = dict(h)
+            else:
+                prev["allowed_by_all_enforced"] = (
+                    bool(prev.get("allowed_by_all_enforced"))
+                    or bool(h.get("allowed_by_all_enforced"))
+                )
+    review_hosts = sorted(h["host"] for h in hosts.values()
+                          if h.get("needs_review") and h.get("allowed_by_all_enforced", True))
     return {"origin": origin, "in_scope": in_scope, "pages": pages,
             "summary": {"weakest_csp_verdict": weakest, "csp_verdict_by_url": verdicts,
                         "cookies": list(cookies.values()), "script_hosts": list(hosts.values()),
+                        "script_hosts_needing_review": review_hosts,
                         "framing": measured[0]["framing"] if measured else None}}
 
 
@@ -435,8 +461,16 @@ def render_md(doc: dict) -> str:
              "|---|---|---|---|---|"]
     for o in doc["origins"]:
         s = o["summary"]
-        hosts = [f"{h['host']} ({'/'.join(h['classes'])})" for h in s["script_hosts"]
-                 if set(h["classes"]) - {"other"} and h.get("allowed_by_all_enforced", True)]
+        hosts = []
+        for h in s["script_hosts"]:
+            if not h.get("allowed_by_all_enforced", True):
+                continue
+            labels = list(h["classes"])
+            if h.get("wildcard"):
+                labels.append("wildcard")
+            if h.get("needs_review"):
+                labels.append("needs review")
+            hosts.append(f"{h['host']} ({'/'.join(labels)})")
         cookies = [f"{c['name']}: {c['domain']}, {'HttpOnly' if c['httponly'] else 'script-readable'}, "
                    f"{c['samesite'].split(' ')[0]}" for c in s["cookies"][:10]]
         fr = s["framing"] or {}
@@ -445,6 +479,13 @@ def render_md(doc: dict) -> str:
         lines.append("| " + " | ".join(_md_escape(x) for x in [
             o["origin"] + scope, s["weakest_csp_verdict"] or "not measured", "; ".join(hosts) or "-",
             "; ".join(cookies) or "-", frame]) + " |")
+    review_lines = []
+    for o in doc["origins"]:
+        for h in o["summary"]["script_hosts"]:
+            if h.get("allowed_by_all_enforced", True) and h.get("needs_review"):
+                review_lines.append(f"- {o['origin']} -> {h['host']}: {'; '.join(h.get('review_reasons') or [])}")
+    if review_lines:
+        lines += ["", "## Script hosts needing review", ""] + review_lines
     if doc["cors"]:
         lines += ["", "## CORS", "", "| target | classes | evidence |", "|---|---|---|"]
         for r in doc["cors"]:
@@ -699,6 +740,11 @@ def selftest() -> int:
     check("GTM classified gtm", classes.get("www.googletagmanager.com") == ["gtm"])
     check("jsdelivr classified attacker_hostable", "attacker_hostable" in classes.get("cdn.jsdelivr.net", []))
     check("host allowlist with hostable host -> weak", allow["verdict"] == "weak: attacker-hostable host allowed")
+    wild = analyze_csp(["script-src 'self' *.example.com plain.example.net"], [], [])
+    wild_hosts = {h["host"]: h for h in wild["script_hosts"]}
+    check("wildcard and unclassified script hosts flagged for review",
+          wild_hosts["*.example.com"]["wildcard"] and wild_hosts["*.example.com"]["needs_review"]
+          and wild_hosts["plain.example.net"]["needs_review"])
     ro = analyze_csp([], ["script-src 'none'"], [])
     check("report-only only -> report-only", ro["verdict"] == "report-only" and ro["report_only_only"])
     both = analyze_csp(["script-src 'unsafe-inline' cdn.jsdelivr.net", "script-src 'self'"], [], [])

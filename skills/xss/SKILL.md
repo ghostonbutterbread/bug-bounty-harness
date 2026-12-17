@@ -249,10 +249,10 @@ not a campaign.
   to map the transform and pick sanitizer- and parser-matched candidates; a
   named library gets `references/technique-packs/sanitizer-library.md` first for
   its version, config and sink-contract checks.
-- CSP behavior: when a delivered enforcing policy blocks a plausible controlled
-  execution path, load `csp-bypass` for the effective policy, trust mechanism
-  and a matching candidate, then return to the selected XSS lane for end-to-end
-  tracing and browser proof.
+- CSP behavior: when controlled markup survives under an enforced policy or a
+  delivered policy blocks a plausible execution path, load `csp-bypass` for the
+  effective policy and trust mechanism, then return to the selected XSS lane for
+  end-to-end tracing and browser proof.
 - WAF/filter behavior: load `waf-live-policy` to classify the control and bring
   its evidence back to the XSS candidate queue. With a plausible consumer and a
   reproducible differential, load `waf` plus `references/waf-evasion.md` for the

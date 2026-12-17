@@ -28,5 +28,7 @@ def test_chain_keeps_all_layers_and_proof_separate():
     ):
         assert phrase in text
     assert "CSP → sanitizer → WAF difficulty ranking" in text
+    assert "HTML-injection primitive" in text
+    assert "DOM-to-capability edges" in text
     assert "attempt-recording-policy" in text
     assert "selected XSS lane" in text

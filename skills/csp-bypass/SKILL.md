@@ -1,15 +1,15 @@
 ---
 name: csp-bypass
-description: Analyze CSP bypass paths when a plausible XSS source reaches a browser consumer.
+description: "Analyze CSP bypass paths for surviving markup under an enforced policy, including wildcard hosts."
 ---
 
 # CSP Bypass
 
-Use this when a plausible attacker-controlled source reaches a browser-rendered consumer but an enforced Content Security Policy (CSP) appears to block execution. CSP is a browser execution/resource policy, not a sanitizer. The task is to learn whether the policy blocks this *actual path*, and whether the application itself has a trusted execution path that consumes controlled input. Research supplies hypotheses; target-specific policy and browser evidence decide applicability.
+Use this when controlled markup survives a browser-rendered consumer's controls or an XSS candidate meets an enforced Content Security Policy (CSP), including when CSP appears to block execution. CSP is a browser execution/resource policy, not a sanitizer. The task is to learn whether the policy blocks this *actual path*, and whether the application itself has a trusted execution path that consumes controlled input. Research supplies hypotheses; target-specific policy and browser evidence decide applicability.
 
 ## When to use
 
-- A CSP violation is the apparent reason an observed XSS candidate did not execute.
+- An enforced policy is present and controlled markup survives sanitization/validation (an HTML-injection primitive), even before a script payload is attempted.
 - A source-to-sink path exists and the policy's script trust model may permit an alternate route.
 - You need to assess a nonce/hash policy, `strict-dynamic`, allowlisted script origins, trusted loaders, or a CSP analyzer warning.
 
@@ -29,7 +29,7 @@ Resolve the directive for the operation: `script-src-elem` / `script-src-attr` a
 
 ### 2. Trace source to the first executable consumer
 
-Record attacker-controlled source, accepted representation, storage/lifecycle, all transforms, final HTML/DOM/script consumer, frame and origin, and browser result. Keep WAF rejection, sanitizer output, template behavior, CSP blocking, and consumer reachability as separate observations. If there is no executable consumer, the result is not a CSP bypass candidate. If execution happened in an allowed path without a policy violation, CSP may be irrelevant to the proof rather than “bypassed.”
+Record attacker-controlled source, accepted representation, storage/lifecycle, all transforms, final HTML/DOM/script consumer, frame and origin, and browser result. Controlled markup that survives sanitization is a source: inspect loaded trusted code for DOM-to-capability edges (attribute/selector readers, delegated handlers, script/URL loaders, request helpers) before calling it inert. Keep WAF rejection, sanitizer output, template behavior, CSP blocking, and consumer reachability as separate observations. If there is no executable consumer, the result is not a CSP bypass candidate. If execution happened in an allowed path without a policy violation, CSP may be irrelevant to the proof rather than “bypassed.”
 
 ### 3. Branch on the policy's actual trust mechanism
 

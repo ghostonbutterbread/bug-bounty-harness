@@ -67,6 +67,62 @@ def test_wildcard_source_covering_a_hostable_suffix():
     assert not tm.patterns_intersect("*.example.com", "example.com")
 
 
+def test_wildcard_and_unclassified_hosts_are_surfaced_for_review():
+    csp = tm.analyze_csp(["script-src 'self' *.vendor.example https://plain.other.example"], [], [])
+    hosts = {h["host"]: h for h in csp["script_hosts"]}
+    assert hosts["*.vendor.example"]["wildcard"] is True
+    assert hosts["*.vendor.example"]["needs_review"] is True
+    assert "wildcard" in " ".join(hosts["*.vendor.example"]["review_reasons"]).lower()
+    assert hosts["plain.other.example"]["wildcard"] is False
+    assert hosts["plain.other.example"]["needs_review"] is True
+    assert "unclassified" in " ".join(hosts["plain.other.example"]["review_reasons"]).lower()
+
+
+def test_trust_map_md_surfaces_wildcard_and_unclassified_hosts_for_review():
+    page = tm.page_record(
+        "https://www.example.com/", "https://www.example.com/", 200, [],
+        tm._header_dict([("Content-Security-Policy",
+                          "script-src 'self' *.vendor.example https://plain.other.example")]),
+        [], b"", "live")
+    origins = [tm.summarize("https://www.example.com", [page], True)]
+    assert origins[0]["summary"]["script_hosts_needing_review"] == [
+        "*.vendor.example", "plain.other.example"]
+    doc, _ = tm.build_doc("synthetic", origins, [], [])
+    md = tm.render_md(doc)
+    assert "*.vendor.example" in md and "plain.other.example" in md
+    assert "Script hosts needing review" in md
+    assert "wildcard host-source" in md and "unclassified host" in md
+    persisted = json.loads(json.dumps(doc))
+    host = next(h for h in persisted["origins"][0]["summary"]["script_hosts"]
+                if h["host"] == "*.vendor.example")
+    assert host["wildcard"] is True and host["needs_review"] is True
+
+
+def test_multipage_summary_review_host_is_order_independent():
+    def page(url, allowed):
+        headers = [("Content-Security-Policy", "script-src *.vendor.example")]
+        if not allowed:
+            headers.append(("Content-Security-Policy", "script-src 'self'"))
+        return tm.page_record(url, url, 200, [], tm._header_dict(headers), [], b"", "live")
+
+    disallowed = page("https://www.example.com/a", False)
+    allowed = page("https://www.example.com/b", True)
+    for pages in ([disallowed, allowed], [allowed, disallowed]):
+        origin = tm.summarize("https://www.example.com", pages, True)
+        assert origin["summary"]["script_hosts_needing_review"] == ["*.vendor.example"]
+        doc, _ = tm.build_doc("synthetic", [origin], [], [])
+        assert "*.vendor.example" in tm.render_md(doc)
+
+
+def test_scoped_unclassified_host_needs_review(scope_dir):
+    (scope_dir / "in-scope.txt").write_text("*.example.com\n")
+    validator = tm.ScopeValidator("synthetic", strict=False)
+    csp = tm.analyze_csp(["script-src static.example.com"], [], [], validator=validator)
+    host = csp["script_hosts"][0]
+    assert "program_scope" in host["classes"]
+    assert host["needs_review"] is True
+
+
 def test_strict_dynamic_ignores_host_allowlist():
     csp = tm.analyze_csp(["script-src 'nonce-a' 'strict-dynamic' cdn.jsdelivr.net"], [], [])
     assert csp["verdict"] == "strict"

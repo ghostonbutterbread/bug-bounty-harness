@@ -62,6 +62,10 @@ def test_cookie_and_storage_sources(snippet, signature, name):
     [
         ("const id = node.dataset.catIdentifier", "dataset.NAME-read", "catIdentifier"),
         ("v = el.getAttribute('data-cat-identifier')", "getAttribute(data-NAME)", "cat-identifier"),
+        ("const u = link.data('url')", "receiver.data(NAME)", "url"),
+        ("v = $el.attr('data-target')", "receiver.attr(data-NAME)", "target"),
+        ("v = el.data ('url')", "receiver.data(NAME)", "url"),
+        ("v = el.attr ('data-target')", "receiver.attr(data-NAME)", "target"),
         ("const s = params.storeId", "route-params.NAME", "storeId"),
         ("map.forEach(params.get('label'))", "URLSearchParams-receiver.get(NAME)", "label"),
         ("formData.get('productCaption')", "FormData.get(NAME)", "productCaption"),
@@ -99,6 +103,12 @@ def test_assignment_not_read():
     # el.dataset.state = 'x' is a WRITE, not a source read
     result = scan_source_sites("el.dataset.state = value")
     assert not [h for h in result["hits"] if h["signature"] == "dataset.NAME-read"]
+
+
+def test_jquery_data_and_attr_setters_are_not_reads():
+    text = "el.data('url', value); el.attr('data-target', value); el.attr({title: 'x'})"
+    hits = scan_source_sites(text)["hits"]
+    assert not [h for h in hits if h["signature"] in {"receiver.data(NAME)", "receiver.attr(data-NAME)"}]
 
 
 @pytest.mark.parametrize("text", [
@@ -174,6 +184,8 @@ def test_rule_table_shape():
         ("sessionStorage.getItem(`orderDetailsParams`)", "sessionStorage.getItem(KEY)", "orderDetailsParams"),
         ("localStorage.getItem(`recentSearches`)", "localStorage.getItem(KEY)", "recentSearches"),
         ("v = el.getAttribute(`data-cat-identifier`)", "getAttribute(data-NAME)", "cat-identifier"),
+        ("const u = link.data(`url`)", "receiver.data(NAME)", "url"),
+        ("v = $el.attr(`data-target`)", "receiver.attr(data-NAME)", "target"),
         ("formData.get(`productCaption`)", "FormData.get(NAME)", "productCaption"),
     ],
 )

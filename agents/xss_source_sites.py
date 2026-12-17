@@ -99,6 +99,14 @@ SOURCE_RULES: tuple[SiteRule, ...] = tuple([
     rule("getAttribute(data-NAME)", "dom_data", "dom-data",
          rf"\.\s*getAttribute\s*\(\s*{QUOTE}data-([a-z0-9\-]{{2,48}}){QUOTE}\s*\)",
          "data-", name_group=1),
+    # Single-argument .data(NAME) reads occur on jQuery objects and other
+    # receivers; keep the seed receiver-agnostic and treat hits as review leads.
+    rule("receiver.data(NAME)", "dom_data", "dom-data",
+         rf"\.\s*data\s*\(\s*{QUOTE}({_NAME}){QUOTE}\s*\)",
+         "data", name_group=1),
+    rule("receiver.attr(data-NAME)", "dom_data", "dom-data",
+         rf"\.\s*attr\s*\(\s*{QUOTE}data-([a-z0-9\-]{{2,48}}){QUOTE}\s*\)",
+         "attr", "data-", name_group=1),
 
     # -- router / route params --------------------------------------------------------
     rule("route-params.NAME", "route_param", "route",

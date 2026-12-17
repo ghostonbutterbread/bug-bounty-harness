@@ -51,8 +51,8 @@ allowlist entries. A meta CSP counts for script rules but not for framing.
   program's rate limiter; it never writes MapStore and never stores response bodies,
   cookie-file contents, or `Set-Cookie` values.
 - **Verification:** `selftest` (13 classifier checks) and `tests/test_trust_map.py`
-  (27 tests: parsing, HAR import, a local-server `measure` run, out-of-scope origins
+  (29 tests: parsing, HAR import, a local-server `measure` run, out-of-scope origins
   never requested, secrets never written).
 - **Owner/scope:** `trust-map` skill. Requires a saved program scope for `measure`;
   host classes and the sibling-origin guess are heuristics to verify.
-- **Last verified:** 2026-12-16 (selftest 13/13; 27 tests pass; local fixtures only).
+- **Last verified:** 2026-12-16 (selftest 13/13; 29 tests pass; local fixtures only).

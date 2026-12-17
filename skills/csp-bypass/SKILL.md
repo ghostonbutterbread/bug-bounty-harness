@@ -1,11 +1,11 @@
 ---
 name: csp-bypass
-description: "Analyze CSP bypass paths when controlled markup or XSS meets an enforced policy, including wildcard script origins."
+description: "Analyze CSP bypass paths for surviving markup under an enforced policy, including wildcard hosts."
 ---
 
 # CSP Bypass
 
-Use this when a plausible attacker-controlled source reaches a browser-rendered consumer but an enforced Content Security Policy (CSP) appears to block execution. CSP is a browser execution/resource policy, not a sanitizer. The task is to learn whether the policy blocks this *actual path*, and whether the application itself has a trusted execution path that consumes controlled input. Research supplies hypotheses; target-specific policy and browser evidence decide applicability.
+Use this when controlled markup survives a browser-rendered consumer's controls or an XSS candidate meets an enforced Content Security Policy (CSP), including when CSP appears to block execution. CSP is a browser execution/resource policy, not a sanitizer. The task is to learn whether the policy blocks this *actual path*, and whether the application itself has a trusted execution path that consumes controlled input. Research supplies hypotheses; target-specific policy and browser evidence decide applicability.
 
 ## When to use
 

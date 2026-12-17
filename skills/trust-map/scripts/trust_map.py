@@ -242,7 +242,7 @@ def analyze_csp(enforced: list[str], report_only: list[str], meta: list[str],
         if h["wildcard"]:
             reasons.append("wildcard host-source: enumerate subdomains and inspect endpoints for "
                            "JS hosting (see csp-bypass)")
-        if h["classes"] == ["other"]:
+        if not any(c in CLASS_NOTES for c in h["classes"]):
             reasons.append("unclassified host: verify whether it can serve attacker-influenced "
                            "JavaScript (see csp-bypass)")
         h["needs_review"] = bool(reasons)
@@ -419,7 +419,14 @@ def summarize(origin: str, pages: list[dict], in_scope) -> dict:
     hosts = {}
     for p in measured:
         for h in p["csp"]["script_hosts"]:
-            hosts.setdefault(h["host"], h)
+            prev = hosts.get(h["host"])
+            if prev is None:
+                hosts[h["host"]] = dict(h)
+            else:
+                prev["allowed_by_all_enforced"] = (
+                    bool(prev.get("allowed_by_all_enforced"))
+                    or bool(h.get("allowed_by_all_enforced"))
+                )
     review_hosts = sorted(h["host"] for h in hosts.values()
                           if h.get("needs_review") and h.get("allowed_by_all_enforced", True))
     return {"origin": origin, "in_scope": in_scope, "pages": pages,

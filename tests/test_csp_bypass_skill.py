@@ -97,9 +97,10 @@ class CspBypassSkillTests(unittest.TestCase):
         frontmatter = re.match(r"---\n(.*?)\n---\n", skill, flags=re.DOTALL)
         if frontmatter is None:
             self.fail("skill frontmatter is missing")
-        self.assertIn("controlled markup", frontmatter.group(1))
-        self.assertIn("wildcard script origins", frontmatter.group(1))
+        self.assertIn("surviving markup", frontmatter.group(1))
+        self.assertIn("wildcard hosts", frontmatter.group(1))
         self.assertIn("controlled markup survives sanitization", skill)
+        self.assertIn("controlled markup survives a browser-rendered consumer's controls", skill)
         self.assertIn("DOM-to-capability edges", skill)
         router = (ROOT / "skills/xss/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("controlled markup survives under an enforced policy", router)

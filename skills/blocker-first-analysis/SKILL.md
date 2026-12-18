@@ -18,6 +18,11 @@ Use during authorized live security testing when a mutation, payload family, or 
 produce the intended effect, and when writing a test update, handoff, pause decision, or no-finding
 summary. Apply scope, account, rate, and live-testing policies first.
 
+When deciding whether to buy a bypass or how deep to go on a control, load
+`control-assessment`; it owns the Door/Baseline/Observation check and the control packet.
+A known blocker is never permission to stop a runnable task; unknown is a probe,
+not a stop.
+
 ## Operator-facing default
 
 Lead with the issue—not a list of payloads:
@@ -107,9 +112,8 @@ choice. Do not record routine setup that the agent can complete itself.
 Before checking, honoring, or recording a blocker, use a **remediation-first**
 pass: attempt every feasible ordinary authorized remedy, including permitted
 signup/free-trial enrollment, owned account/resource or fixture creation, normal
-feature setup, and bounded login/session recovery. A known blocker is never
-permission to stop a runnable task. Only the remaining action that the agent
-cannot physically or authoritatively perform is blocker-worthy.
+feature setup, and bounded login/session recovery. Only the remaining action
+that the agent cannot physically or authoritatively perform is blocker-worthy.
 
 When the storage surface is available, an agent may then check the exact
 operation/scope for a known open blocker. If found, first assess whether the

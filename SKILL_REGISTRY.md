@@ -124,6 +124,7 @@ HARNESS_SHARED_BASE=/custom/shared ./setup.sh --config
 | **error-intelligence** | `/error-intelligence {program} [--url {target_url}]` | `skills/error-intelligence/SKILL.md`; `agents/error_store.py` |
 | **blockers** | `/blockers {program}` | `skills/blockers/SKILL.md`; `agents/blockers.py` |
 | **blocker-first-analysis** | `/blocker-first-analysis {program} {blocked-test}` | `skills/blocker-first-analysis/SKILL.md`; causal interpretation, not a second blocker store |
+| **control-assessment** | Load before spending on a bypass or choosing a control for depth | `skills/control-assessment/SKILL.md`; Door/Baseline/Observation check and recon→hunt control packet |
 | **hybrid** | `/hybrid deep-dive {mode} {program} --input {urls-or-params-file}` | `prompts/hybrid-playbook.md` |
 | **url-ingest** | `/url-ingest {init|ingest|status|mark|search|stats} {program}` | `skills/url-ingest/SKILL.md` |
 | **bounty-storage** | `/bounty-storage` | `skills/bounty-storage/SKILL.md` |

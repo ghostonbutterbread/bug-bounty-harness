@@ -55,18 +55,33 @@ hop's card or what the next hop needs. The board cuts a
 difficulty note to twelve words and the next test to twenty; `show` keeps both
 whole and adds each gate's reason.
 
-## Chains and unsure cards
+## Tiers, chains and unsure cards
 
-Below the table the board prints two more lists.
+Before the full table the board prints two derived tier lists. They are
+computed from the cards, linked chains, and unfed sinks; there is no separate
+tier card or store. A tier counts **remaining edges**, not total hops: a chain
+whose CSP hop is already bypassed and whose one remaining control is open is
+single-tier.
 
-- **Chains.** Cards linked with `--next-control` form a chain, head first:
-  for example an input filter, then a sanitizer whose allowed markup a page
-  script acts on, then a CSP host that serves script. Each chain shows every
-  hop with its status, the open end (the last hop's `--next` text), how many
-  hops are past (bypassed), and the first hop that isn't: work that one next.
-  A hop past means the chain moved; the rest of the chain is what makes that
-  first bypass worth anything. When a chain card is set to `bypassed`,
-  `record` prints the next hop to work.
+- **Single-tier (one edge missing).** Linked chains with exactly one remaining
+  edge (including a chain whose last linked hop is closed but still names an
+  unfiled `--next` hop or a dangling `--next-control`), standalone open
+  controls (or a bypassed control with an unfiled next hop), and unfed proven
+  sinks whose shortest missing-input group has one term. Slots are hidden when
+  a chain covers them: each chain is one entry, not one entry per hop.
+- **Multi-tier (multiple edges missing).** Linked chains with two or more
+  remaining edges, standalone controls with an open control plus a declared
+  unfiled next hop, and unfed sinks whose shortest missing-input group has
+  multiple terms. All entries remain listed; the tier never drops a lead.
+- **What an entry shows.** Each entry carries `kind` (`chain`, `control` or
+  `sink`), `id`, `row_id`, `remaining_edges`, `total_hops`, `past`,
+  `closed_hops`, `hops` (ordered `id`/`name`/`status`/`bypass`), `open_end`,
+  `missing` (the concrete remaining edge(s)), `next`, and rank fields. In JSON:
+  `board["tiers"]["single"]` and `board["tiers"]["multi"]`. Passed hops stay in
+  a chain entry as context (`bypassed` and `retired` are closed), and closed or
+  buys-nothing cards stay out of the tiers while remaining in the full table
+  under the existing rules. When a chain card is set to `bypassed`, `record`
+  prints the next hop to work.
 - **Unsure.** Cards logged `--unsure` (not yet sure they are security
   controls) are listed apart and never ranked or suggested, so they keep the
   table clean without being lost. Confirm one with
@@ -247,12 +262,16 @@ whose bypass pays as recorded; a control that buys nothing does not feed it. Get
 missing"; Needs names the missing input and the gadget's `- untried:` line as
 the next test. Preconditions such as `one-click` never count as missing, and a
 `candidate` gadget is not a proven sink. Once a control's `--gives` feeds it,
-the sink row goes and the control row carries the chain.
+the sink row goes and the control row carries the chain. A sink entry's
+remaining-edge count is the size of its shortest missing-input group (one term
+is single-tier, two or more is multi-tier); alternative missing-input groups
+stay attached to the entry and are never silently discarded.
 
 ## Order and the suggested pick
 
-Payoff ranks first: an ATO or critical row outranks an easier row with a lower
-payoff. In order:
+Tier membership is fixed first: single-tier entries come before multi-tier
+entries. Within either tier, payoff ranks first: an ATO or critical entry
+outranks an easier one with a lower payoff. In order:
 
 1. Rows that buy nothing as recorded (`gives none`, `behind encoded` or
    `sanitized`, `self-only`) go after every other row, and challenges after
@@ -264,23 +283,28 @@ payoff. In order:
 3. Within a tier: gem, then candidate, then an unfed sink, then knowledge. A
    knowledge row whose only failed gate is `reach hypothetical` sorts with the
    candidates of its (already lower) tier, so leaving reach blank only ties
-   with recording it honestly, never outranks it on state.
-4. Then chance of a bypass: the rubric difficulty counts as two trials
+   with recording it honestly, never outranks it on state. For a chain entry,
+   use its first remaining hop for this state, difficulty, and chance, never a
+   bypassed head or a later hop.
+4. Only in the multi-tier: fewer remaining edges first.
+5. Then chance of a bypass: the rubric difficulty counts as two trials
    (easy 0.8, easy-medium 0.65, medium 0.5, hard 0.3, very hard 0.15, not by
    payload 0.05, unclassified 0.4), plus each similar control walked (fell or
    not), plus each family that came back negative on this card. It orders
    rows; it is not a probability to quote.
-5. Then cost: fewer cost gates, then faster feedback.
-6. Then custom before library before vendor, code in hand before black box,
+6. Then cost: fewer cost gates, then faster feedback.
+7. Then custom before library before vendor, code in hand before black box,
    open before not-bypassed, most open families.
 
-The suggested pick skips closed cards, challenges, sinks and rows that buy
-nothing. Payoff first: in the best payoff tier that has such a row, it takes
-the first gem, else the first candidate (or row failing only on hypothetical
-reach) with a known `--gives` a payload can attack. Failing both, across tiers in board order: the first row with a known
-`--gives`, rated medium or above and medium or easier to bypass; then the first
-with a known `--gives` a payload can attack; then the first left. It is a
-suggestion: choose another with a reason.
+The suggested pick skips closed cards, challenges, sinks and entries that buy
+nothing. It prefers single-tier entries and always works the first remaining
+hop (never a bypassed hop or a later chain hop). Within that group, payoff
+first: in the best payoff tier that has such a row, it takes the first gem,
+else the first candidate (or row failing only on hypothetical reach) with a
+known `--gives` a payload can attack. Failing both, across tiers in board
+order: the first row with a known `--gives`, rated medium or above and medium
+or easier to bypass; then the first with a known `--gives` a payload can
+attack; then the first left. It is a suggestion: choose another with a reason.
 
 ## Weak points
 

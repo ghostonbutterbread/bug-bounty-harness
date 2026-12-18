@@ -684,16 +684,25 @@ class ControlStore:
             if key in pointed or not record.get("next_control"):
                 continue
             hops, seen, current = [], set(), key
+            dangling_next = ""
             while current and current in records and current not in seen and len(hops) < MAX_CHAIN_HOPS:
                 seen.add(current)
                 card = records[current]
                 hops.append({"id": current, "name": card.get("name", current), "status": card.get("status", "open"),
                              "bypass": card.get("bypass") or "unknown", "next_hop": card.get("next_hop", "")})
-                current = card.get("next_control") or ""
+                following = card.get("next_control") or ""
+                if following and following not in records:
+                    dangling_next = following
+                    current = ""
+                    break
+                current = following
+            truncated = bool(current and current in records and current not in seen
+                             and len(hops) >= MAX_CHAIN_HOPS)
             past = [hop for hop in hops if hop["status"] == "bypassed"]
             work = next((hop for hop in hops if hop["status"] not in CLOSED_STATUSES), None)
             result.append({"hops": hops, "open_end": hops[-1]["next_hop"], "past": len(past),
-                           "next": work["id"] if work else ""})
+                           "next": work["id"] if work else "", "dangling_next": dangling_next,
+                           "truncated": truncated})
         listed = {hop["id"] for chain in result for hop in chain["hops"]}
         for key in sorted(records):  # cards in a loop (only a race can make one) have no head; show them anyway
             if key in listed or not records[key].get("next_control"):
@@ -706,7 +715,8 @@ class ControlStore:
                              "bypass": card.get("bypass") or "unknown", "next_hop": card.get("next_hop", "")})
                 current = card.get("next_control") or ""
             result.append({"hops": hops, "open_end": "loops back", "past": sum(h["status"] == "bypassed" for h in hops),
-                           "next": next((h["id"] for h in hops if h["status"] not in CLOSED_STATUSES), "")})
+                           "next": next((h["id"] for h in hops if h["status"] not in CLOSED_STATUSES), ""),
+                           "dangling_next": "", "truncated": len(hops) >= MAX_CHAIN_HOPS and bool(current)})
         return result
 
     def chain_note(self, control_id: str) -> str:
@@ -1025,6 +1035,7 @@ class ControlStore:
             return not host or any(name and hosts_compatible(host, name) for name in names)
 
         rows, counts, fed, unsure, shown = [], {"open": 0, "closed": 0}, [], [], set()
+        closed_tail_records: dict[str, dict] = {}
         for entry, record, open_families, walked in self._cards(include_closed=True):
             closed = record.get("status") in CLOSED_STATUSES
             counts["closed" if closed else "open"] += 1
@@ -1032,13 +1043,16 @@ class ControlStore:
             if not closed and not is_challenge(record) and not buys_nothing and not record.get("unsure"):
                 # what can feed a proven sink (an unsure card is not yet a control, so it hides no sink)
                 fed += [term for term in record.get("gives") or [] if term not in (GIVES_NONE, GIVES_UNKNOWN)]
-            if closed and not include_closed:
-                continue
             evidence = [ctx["entries"][path] for path in record.get("observation_paths", []) if path in ctx["entries"]]
             if wanted_runs and not wanted_runs & self._run_ids(
                     record, entry, [*ctx["linked"].get(record["id"], []), *evidence], ctx["sightings"]):
                 continue
             if not _class_matches([record.get("vuln_class", "")], wanted_class) or not on_host(entry.get("urls", [])):
+                continue
+            if closed and record.get("next_hop") and not record.get("next_control") \
+                    and not record.get("unsure") and not is_challenge(record) and not buys_nothing:
+                closed_tail_records[record["id"]] = record
+            if closed and not include_closed:
                 continue
             shown.add(record["id"])
             if record.get("unsure"):  # not yet a control anyone has confirmed: listed apart, never ranked
@@ -1054,9 +1068,77 @@ class ControlStore:
                  and _class_matches(row["labels"], wanted_class)]
         rows += sinks
         rows.sort(key=_board_key)
-        chains = [chain for chain in self.chains() if any(hop["id"] in shown for hop in chain["hops"])]
-        return {"rows": rows, "suggested": _suggest(rows), "open": counts["open"], "closed": counts["closed"],
-                "sinks": len(sinks), "chains": chains, "unsure": unsure}
+        rows_by_id = {row["id"]: row for row in rows}
+        all_chains = self.chains()
+        all_chain_member_ids = {hop["id"] for chain in all_chains for hop in chain["hops"]}
+        has_filters = bool(wanted_runs or wanted_class or host)
+        chains, chain_entries = [], []
+        for chain in all_chains:
+            hop_ids = [hop["id"] for hop in chain["hops"]]
+            open_ids = [hop["id"] for hop in chain["hops"] if hop["status"] not in CLOSED_STATUSES]
+            last = chain["hops"][-1] if chain["hops"] else {}
+            has_tail = bool(chain.get("dangling_next") or (
+                last.get("next_hop") and chain.get("open_end") != "loops back"))
+            remaining = len(open_ids) + (1 if has_tail else 0) + (1 if chain.get("truncated") else 0)
+            if remaining <= 0 or (has_filters and not any(hop_id in shown for hop_id in hop_ids)):
+                continue
+            if open_ids and not all(hop_id in rows_by_id for hop_id in open_ids):
+                continue
+            entry = _chain_entry(chain, rows_by_id, self._read_record)
+            if entry:
+                chains.append(chain)
+                chain_entries.append(entry)
+        standalone_entries = []
+        for row in rows:
+            if row.get("kind") != "control" or row["id"] in all_chain_member_ids:
+                continue
+            if row.get("state") in CLOSED_STATUSES or row.get("bottom") or row.get("not_target"):
+                continue
+            entry = _entry_from_row(row)
+            if entry:
+                standalone_entries.append(entry)
+        sink_entries = []
+        for row in rows:
+            if row.get("kind") != "sink":
+                continue
+            entry = _entry_from_row(row)
+            if entry and not entry.get("bottom") and not entry.get("not_target"):
+                sink_entries.append(entry)
+        tail_entries = []
+        for control_id, record in closed_tail_records.items():
+            if control_id in all_chain_member_ids:
+                continue
+            tail = record.get("next_hop") or ""
+            hop = {"id": control_id, "name": record.get("name", control_id),
+                   "status": record.get("status", "bypassed"),
+                   "bypass": record.get("bypass") or "unknown", "next_hop": tail}
+            rank_row = _default_rank_row(hop, self._read_record)
+            tail_entries.append({
+                "kind": "control", "id": control_id, "name": record.get("name", control_id), "row_id": "",
+                "remaining_edges": 1, "total_hops": 1, "past": int(record.get("status") == "bypassed"),
+                "closed_hops": 1, "hops": [hop], "open_end": tail, "dangling_next": "",
+                "truncated": False, "missing": [f"next hop: {tail}"], "next": "",
+                "severity": rank_row.get("severity", ""), "tier": rank_row.get("tier", 3),
+                "state": rank_row.get("state", ""), "rank_state": rank_row.get("rank_state", "candidate"),
+                "bottom": bool(rank_row.get("bottom")), "not_target": bool(rank_row.get("not_target")),
+                "difficulty": rank_row.get("difficulty", ""), "chance": rank_row.get("chance", UNCLASSIFIED_CHANCE),
+                "cost": rank_row.get("cost", (0, FEEDBACK_RANK["unknown"])),
+                "origin": rank_row.get("origin", ""), "visibility": rank_row.get("visibility", ""),
+                "status": rank_row.get("status", "open"),
+                "open_families": list(rank_row.get("open_families") or []),
+                "gives": list(rank_row.get("gives") or []), "then": rank_row.get("then", ""),
+                "class": rank_row.get("class", ""),
+            })
+        entries = [entry for entry in [*chain_entries, *standalone_entries, *sink_entries, *tail_entries]
+                   if not entry.get("bottom") and not entry.get("not_target")]
+        single = sorted((entry for entry in entries if entry["remaining_edges"] == 1),
+                        key=lambda entry: _entry_key(entry, multi=False))
+        multi = sorted((entry for entry in entries if entry["remaining_edges"] >= 2),
+                       key=lambda entry: _entry_key(entry, multi=True))
+        suggested = _suggest_entries([*single, *multi], rows_by_id) or _suggest(rows)
+        return {"rows": rows, "suggested": suggested, "open": counts["open"], "closed": counts["closed"],
+                "sinks": len(sinks), "chains": chains, "tiers": {"single": single, "multi": multi},
+                "unsure": unsure}
 
     def _run_ids(self, record: dict, entry: dict, related: list[dict], sightings: dict[str, dict]) -> set[str]:
         """Runs that wrote the card, logged a row or a sighting on it, or wrote an observation or lead it cites or
@@ -1693,6 +1775,10 @@ def _sink_rows(ctx: dict, fed: list[str]) -> list[dict]:
         if not options or not min(len(missing) for missing in options):
             continue
         missing = min(options, key=len)
+        alternatives = []
+        for option in options:
+            if option not in alternatives:
+                alternatives.append(option)
         path = str(gadget.get("path", ""))
         untried = UNTRIED_LINE.search(ctx["read"](path) or "")
         tags = {slugify(str(tag)) for tag in gadget.get("tags", [])}
@@ -1705,7 +1791,8 @@ def _sink_rows(ctx: dict, fed: list[str]) -> list[dict]:
             "labels": [gadget.get("surface", ""), *tags], "state": "sink", "rank_state": "sink", "status": status,
             "gives": gadget.get("gives", []), "payouts": payouts, "severity": severity, "severity_source": "payout",
             "tier": SEVERITY_RANK[severity] + (status == "needs_recheck"), "bottom": False, "not_target": False,
-            "no_payoff": False, "missing": missing, "untried": untried.group(1).strip() if untried else "",
+            "no_payoff": False, "missing": missing, "missing_alternatives": alternatives,
+            "untried": untried.group(1).strip() if untried else "",
             "close_to_bug": CLOSE_TO_BUG_TAG in tags, "run_id": gadget.get("run_id", ""),
             "url": gadget.get("url", ""), "chance": 0.0, "cost": (0, FEEDBACK_RANK["unknown"]), "origin": "",
             "visibility": "", "open_families": [], "next": nxt,
@@ -1714,6 +1801,159 @@ def _sink_rows(ctx: dict, fed: list[str]) -> list[dict]:
     return rows
 
 
+def _default_rank_row(hop: dict, record_reader) -> dict:
+    """Fallback rank fields for a chain whose remaining work is an unfiled tail."""
+    rec = record_reader(hop.get("id", "")) if callable(record_reader) else None
+    rec = rec if isinstance(rec, dict) else {}
+    severity = rec.get("severity") or ""
+    gates = [name for name in rec.get("gates") or [] if name != "none"]
+    feedback = rec.get("feedback") or "unknown"
+    gives = list(rec.get("gives") or [])
+    return {
+        "id": hop.get("id", ""), "name": hop.get("name", hop.get("id", "")), "kind": "control",
+        "state": rec.get("status", "open"), "rank_state": "candidate", "status": hop.get("status", "open"),
+        "severity": severity, "tier": SEVERITY_RANK.get(severity, 3),
+        "bottom": gives == [GIVES_NONE], "not_target": is_challenge(rec) if rec else False,
+        "difficulty": rec.get("difficulty", ""), "chance": UNCLASSIFIED_CHANCE,
+        "cost": (len(gates), FEEDBACK_RANK.get(feedback, 1)),
+        "origin": rec.get("origin", ""), "visibility": rec.get("visibility", ""),
+        "open_families": [], "gives": gives, "then": "", "class": rec.get("vuln_class", ""),
+    }
+
+
+def _chain_entry(chain: dict, rows_by_id: dict[str, dict], record_reader=None) -> dict | None:
+    """Turn one linked chain into a tier entry, counting only the edges still ahead."""
+    hops = chain.get("hops") or []
+    if not hops:
+        return None
+    open_hops = [hop for hop in hops if hop.get("status") not in CLOSED_STATUSES]
+    last = hops[-1]
+    dangling = chain.get("dangling_next") or ""
+    tail_text = last.get("next_hop") or ""
+    tail_missing = ""
+    if dangling:
+        tail_missing = f"missing card {dangling}"
+    elif tail_text and chain.get("open_end") != "loops back":
+        tail_missing = f"next hop: {tail_text}"
+    remaining = len(open_hops) + (1 if tail_missing else 0)
+    truncated = bool(chain.get("truncated"))
+    if truncated:
+        remaining += 1
+    if remaining <= 0:
+        return None
+    first_open = open_hops[0] if open_hops else None
+    first_row = rows_by_id.get(first_open["id"]) if first_open else None
+    rank_row = first_row or _default_rank_row(last, record_reader)
+    missing = [f"bypass {hop['id']}" for hop in open_hops]
+    if tail_missing:
+        missing.append(tail_missing)
+    if truncated:
+        missing.append(f"chain truncated at {MAX_CHAIN_HOPS} hops; more may remain")
+    remaining_rows = [rows_by_id[hop["id"]] for hop in open_hops if hop["id"] in rows_by_id]
+    best_tier = min((row["tier"] for row in remaining_rows), default=rank_row["tier"])
+    closed_hops = sum(hop.get("status") in CLOSED_STATUSES for hop in hops)
+    return {
+        "kind": "chain", "id": hops[0]["id"],
+        "name": " -> ".join(str(hop.get("name") or hop["id"]) for hop in hops),
+        "row_id": rank_row["id"] if first_row else "",
+        "remaining_edges": remaining, "total_hops": len(hops) + (1 if tail_missing else 0),
+        "past": chain.get("past", 0), "closed_hops": closed_hops, "hops": hops,
+        "open_end": chain.get("open_end", ""), "dangling_next": dangling, "truncated": truncated,
+        "missing": missing, "next": first_open["id"] if first_open else "",
+        "severity": rank_row.get("severity", ""), "tier": best_tier,
+        "state": rank_row.get("state", ""), "rank_state": rank_row.get("rank_state", "candidate"),
+        "bottom": bool(rank_row.get("bottom")), "not_target": bool(rank_row.get("not_target")),
+        "difficulty": rank_row.get("difficulty", ""), "chance": rank_row.get("chance", UNCLASSIFIED_CHANCE),
+        "cost": rank_row.get("cost", (0, FEEDBACK_RANK["unknown"])),
+        "origin": rank_row.get("origin", ""), "visibility": rank_row.get("visibility", ""),
+        "status": rank_row.get("status", "open"), "open_families": list(rank_row.get("open_families") or []),
+        "gives": list(rank_row.get("gives") or []), "then": rank_row.get("then", ""),
+        "class": rank_row.get("class", ""),
+    }
+
+
+def _entry_from_row(row: dict) -> dict | None:
+    """Turn a standalone control or unfed-sink row into a tier entry."""
+    if row.get("state") in CLOSED_STATUSES:
+        return None
+    base = {
+        "id": row["id"], "name": row.get("name") or row.get("title") or row["id"], "row_id": row["id"],
+        "past": 0, "closed_hops": 0, "open_end": row.get("next_hop", ""), "dangling_next": "",
+        "truncated": False, "severity": row.get("severity", ""), "tier": row.get("tier", 3),
+        "state": row.get("state", ""), "rank_state": row.get("rank_state", "candidate"),
+        "bottom": bool(row.get("bottom")), "not_target": bool(row.get("not_target")),
+        "difficulty": row.get("difficulty", ""), "chance": row.get("chance", UNCLASSIFIED_CHANCE),
+        "cost": row.get("cost", (0, FEEDBACK_RANK["unknown"])),
+        "origin": row.get("origin", ""), "visibility": row.get("visibility", ""),
+        "status": row.get("status", "open"), "open_families": list(row.get("open_families") or []),
+        "gives": list(row.get("gives") or []), "then": row.get("then", ""), "class": row.get("class", ""),
+    }
+    if row.get("kind") == "sink":
+        missing_terms = list(row.get("missing") or [])
+        remaining = max(1, len(missing_terms))
+        missing = [f"find an input that gives {term}" for term in missing_terms] or ["find an input"]
+        for option in row.get("missing_alternatives") or []:
+            label = " or ".join(str(term) for term in option)
+            if label and f"alternative input: {label}" not in missing:
+                missing.append(f"alternative input: {label}")
+        return {
+            **base, "kind": "sink", "title": row.get("title", ""), "missing": missing,
+            "remaining_edges": remaining, "total_hops": remaining, "hops": [],
+            "next": row.get("next", ""), "row_id": row["id"],
+        }
+    tail = row.get("next_hop") or ""
+    dangling = row.get("next_control") or ""
+    remaining = 1 + (1 if (tail or dangling) else 0)
+    missing = [f"bypass {row['id']}"]
+    if dangling:
+        missing.append(f"missing card {dangling}")
+    elif tail:
+        missing.append(f"next hop: {tail}")
+    hops = [{"id": row["id"], "name": row.get("name", row["id"]), "status": row.get("status", "open"),
+             "bypass": row.get("bypass") or "unknown", "next_hop": tail}]
+    return {
+        **base, "kind": "control", "missing": missing, "remaining_edges": remaining,
+        "total_hops": remaining, "hops": hops, "next": row["id"],
+    }
+
+
+def _entry_key(entry: dict, *, multi: bool) -> tuple:
+    return (
+        entry["tier"], STATE_RANK.get(entry.get("rank_state"), 3),
+        entry["remaining_edges"] if multi else 0,
+        -entry.get("chance", 0.0), entry.get("cost", (0, FEEDBACK_RANK["unknown"])),
+        ORIGIN_RANK.get(entry.get("origin", ""), 2), VISIBILITY_RANK.get(entry.get("visibility", ""), 2),
+        STATUS_RANK.get(entry.get("status", "open"), 2), -len(entry.get("open_families") or []),
+        entry["id"],
+    )
+
+
+def _suggest_entries(entries: list[dict], rows_by_id: dict[str, dict]) -> dict | None:
+    """Suggested pick over tier entries: single-tier first, always the first remaining hop."""
+    candidates = [entry for entry in entries if entry.get("kind") in ("chain", "control")
+                  and not entry.get("bottom") and not entry.get("not_target")
+                  and entry.get("status") not in CLOSED_STATUSES and entry.get("row_id") in rows_by_id]
+    if not candidates:
+        return None
+    pool = [entry for entry in candidates if entry["remaining_edges"] == 1]
+    if not pool:
+        pool = candidates
+
+    def payoff_known(entry: dict) -> bool:
+        gives = entry.get("gives") or []
+        return bool(gives) and gives != [GIVES_UNKNOWN]
+
+    top = [entry for entry in pool if entry["tier"] == pool[0]["tier"]]
+    for group, wanted in ((top, lambda entry: entry.get("rank_state") == "gem"),
+                          (top, lambda entry: (entry.get("rank_state") == "candidate" and payoff_known(entry)
+                                               and entry.get("difficulty") != "not-by-payload")),
+                          (pool, lambda entry: (payoff_known(entry) and entry.get("severity") in SEVERITIES[:3]
+                                                and entry.get("difficulty") in DIFFICULTIES[:3])),
+                          (pool, lambda entry: (payoff_known(entry) and entry.get("difficulty") != "not-by-payload"))):
+        found = next((entry for entry in group if wanted(entry)), None)
+        if found:
+            return rows_by_id[found["row_id"]]
+    return rows_by_id[pool[0]["row_id"]]
 def _board_key(row: dict) -> tuple:
     return (row["not_target"], row["bottom"], row["tier"], STATE_RANK.get(row["rank_state"], 3), -row["chance"],
             row["cost"], ORIGIN_RANK.get(row["origin"], 2), VISIBILITY_RANK.get(row["visibility"], 2),
@@ -1969,7 +2209,7 @@ def suggested_line(row: dict | None, *, next_words: int | None = BOARD_NEXT_WORD
 
 
 def chain_lines(board: dict) -> list[str]:
-    """The Chains section: each multi-hop chain in order, how far it has got, and what to work next."""
+    """Backward-compatible view of the Chains section; the board now renders tier_lines."""
     if not board.get("chains"):
         return []
     lines = ["", "### Chains (head first; a hop past is bypassed)"]
@@ -1978,6 +2218,47 @@ def chain_lines(board: dict) -> list[str]:
         end = f" -> then: {chain['open_end']}" if chain["open_end"] else ""
         work = f" Work next: `{chain['next']}`." if chain["next"] else " Every hop is past or retired."
         lines.append(f"{number}. {hops}{end}. {chain['past']} of {len(chain['hops'])} hops past.{work}")
+    return lines
+
+
+def tier_lines(board: dict) -> list[str]:
+    """Single-tier and multi-tier entry sections, ordered within each tier."""
+    tiers = board.get("tiers") or {}
+    if not tiers or not (tiers.get("single") or tiers.get("multi")):
+        return []
+    lines = ["", "Tiers count remaining edges, not total hops; bypassed or retired hops count as closed."]
+    for key, title in (("single", "### Single-tier (one edge missing)"),
+                       ("multi", "### Multi-tier (multiple edges missing)")):
+        lines += ["", title]
+        entries = tiers.get(key) or []
+        if not entries:
+            lines.append("None.")
+            continue
+        for number, entry in enumerate(entries, 1):
+            missing = "; ".join(entry.get("missing") or [])
+            if entry.get("kind") == "chain":
+                hops = " -> ".join(f"{hop['name']} `{hop['id']}` ({hop['status']})" for hop in entry["hops"])
+                end = f" -> then: {entry['open_end']}" if entry.get("open_end") else ""
+                if entry.get("dangling_next"):
+                    end += f" -> missing card `{entry['dangling_next']}`"
+                progress = f"{entry.get('closed_hops', 0)} of {len(entry['hops'])} hops closed"
+                work = f" Work next: `{entry['next']}`." if entry.get("next") else ""
+                lines.append(
+                    f"{number}. {hops}{end}. {progress}; {entry['remaining_edges']} remaining edge(s)."
+                    f" Missing: {missing}.{work}"
+                )
+            elif entry.get("kind") == "sink":
+                lines.append(
+                    f"{number}. Sink `{entry.get('name', entry['id'])}` `{entry['id']}` —"
+                    f" {entry['remaining_edges']} missing input edge(s). Missing: {missing}."
+                    f" Next: {entry.get('next', '')}"
+                )
+            else:
+                lines.append(
+                    f"{number}. `{entry.get('name', entry['id'])}` `{entry['id']}` ({entry.get('status', 'open')}) —"
+                    f" {entry['remaining_edges']} remaining edge(s). Missing: {missing}."
+                    f" Next: {entry.get('next', '')}"
+                )
     return lines
 
 
@@ -1999,7 +2280,9 @@ def board_markdown(board: dict, *, program: str, filters: dict[str, str]) -> str
     scope = ", ".join(f"{key} {value}" for key, value in filters.items() if value)
     title = f"## What can we bypass? {program}" + (f" ({scope})" if scope else "")
     rows = board["rows"]
-    extra = chain_lines(board) + unsure_lines(board)
+    tier = tier_lines(board)
+    unsure_text = unsure_lines(board)
+    extra = tier + unsure_text
     if not rows:
         if not board["open"] and not board["closed"]:
             return (f"No control cards for {program} yet. When a control stops a test, log it in the same turn:"
@@ -2016,7 +2299,8 @@ def board_markdown(board: dict, *, program: str, filters: dict[str, str]) -> str
             head = (f"No control cards match {scope}; the program has {board['open']} open{closed}. Drop a filter,"
                     " or log the controls this run hit with `controls.py add`.")
         return "\n".join([head, *extra]) + "\n"
-    lines = [title, "", "| Gets | State | How hard | Needs | Control |", "|---|---|---|---|---|"]
+    lines = [title, "", *tier, "",
+             "| Gets | State | How hard | Needs | Control |", "|---|---|---|---|---|"]
     lines += [f"| {_cell(you_get(row))} | {_cell(state_text(row))} | "
               f"{_cell(how_hard(row, note_words=BOARD_NOTE_WORDS))} | "
               f"{_cell(needs_text(row, next_words=BOARD_NEXT_WORDS))} | "
@@ -2035,7 +2319,7 @@ def board_markdown(board: dict, *, program: str, filters: dict[str, str]) -> str
                  " --delivery) as evidence arrives." if states["candidate"] else "")
               + (f" {unfilled} row(s) have unclassified cells: fill them with `controls.py record`."
                  if unfilled else "")]
-    return "\n".join(lines + extra) + "\n"
+    return "\n".join(lines + unsure_text) + "\n"
 
 
 def show_computed(row: dict) -> str:

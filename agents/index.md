@@ -31,6 +31,14 @@ is selected, the normal published scope and AI Policies gates below still apply.
    lane, not the BBH launcher.
    Load `/data-store-guidance` early, before choosing persistent reads or writes;
    it is the store-ownership map: what each store holds and its owning skill.
+   Before launching a browser, parallel child agents, or another heavy local
+   job, check host memory headroom with `bbh scripts/memory_guard.py check`. On
+   `soft` or `hard` pressure, stop starting new parallel work, finish or release
+   owned browsers and task proxies, run
+   `bbh skills/chromium-test/scripts/browser_provisioner.py reap-idle` when
+   stale browser resources exist, then wait with
+   `bbh scripts/memory_guard.py wait --timeout-seconds 300` before retrying.
+   Never relax browser admission thresholds to pass a pressure gate.
 2. Authority order is published program rules and scope → AI Policies → BBH
    runtime mechanics. BBH does not override scope, account, rate, or impact
    decisions.

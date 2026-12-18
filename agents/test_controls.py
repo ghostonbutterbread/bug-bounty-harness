@@ -926,6 +926,8 @@ def test_board_tiers_split_single_and_multi_and_count_only_remaining_edges(contr
     assert single["closed-tail"]["remaining_edges"] == 1
     assert single["closed-tail"]["missing"] == ["next hop: an unfiled page gadget"]
     assert single["standalone-control"]["remaining_edges"] == 1
+    assert single["standalone-control"]["next"] == next(
+        row for row in board["rows"] if row["id"] == "standalone-control")["next"]
     assert multi["open-tail"]["remaining_edges"] == 2
     assert multi["open-tail"]["missing"] == ["bypass open-tail", "next hop: a page script that acts on data-*"]
     assert multi["multi-head"]["remaining_edges"] == 3

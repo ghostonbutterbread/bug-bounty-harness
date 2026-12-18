@@ -47,6 +47,9 @@ side effect -> authority boundary`
 Follow caller to callee, forward from the value and backward from its final
 consumer. Follow lazy modules to their entrypoint and matching build, not a
 similarly named archived chunk; source-map names require available source text.
+When the profile is `chunked` (see `chunked-profile.md`), close the selected
+route through its runtime/manifest, entry and lazy chunks, and module graph;
+trace functions across chunk boundaries and keep chunk/module ids build-scoped.
 Check encoding, type coercion, serialization, validation, origin, execution
 context, and later consumers. Reconstruct request shape where possible.
 Identify a plausible benign alternative (constant data, safe text rendering,
@@ -64,8 +67,11 @@ offline. Without a URL to evidence it, name it in the handoff instead.
 
 ## Evidence and handoff
 
-Cite actual evidence: local path/function or offsets, JS URL, hash, packet or
-source-map module, page/flow and nearby scoped request where available.
+Read `manifest.js_profile` and `diff` first; changed/new hashes are unobserved
+and high-signal. Cite actual evidence from the build record: JS URL, sha256,
+offset/line/column from `evidence_ledger.jsonl`, local path/function, packet or
+source-map module, page/flow and nearby scoped request where available. Do not
+reuse an offset under a different build sha.
 When the library and indexes exist, query `js_info.sqlite` for aliases and links,
 and cite durable packet or JSONL evidence where present. Historical bundles or
 GraphQL operation names alone do not establish current reachability. Compare

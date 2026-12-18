@@ -5,48 +5,52 @@ description: Use when collecting or hunting JavaScript for application behavior 
 
 # JavaScript Router
 
-Use `/js` to choose between acquiring JavaScript evidence and interpreting it. An
-unqualified request such as "hunt the JavaScript", "dig into the JS", or "look
-at the JS for vulnerabilities" means **run the adaptive `/js-hunt` workflow**;
-the operator need not name a vulnerability class. Trace a strong lead or
-available local artifact immediately; a missing inventory is not a gate.
-For a broader hunt without suitable material, use `/js-pull` for scoped
-collection when permitted. `/js-hunt` defaults to online: its review pass stays
-offline, then it live-validates the selected leads and gives each a
-disposition. An explicit `--offline` request, or a request for offline or
-static-only work, uses available artifacts with no network collection and no
-target traffic, and reports missing material as a gap. Explicit
-collection-only requests stop after `/js-pull` has produced a usable corpus.
+Use `/js` to choose between acquiring JavaScript evidence and interpreting it.
+An unqualified request such as "hunt the JavaScript" or "dig into the JS" means **run `/js-hunt`**; the operator need not name a class.
+Trace a strong lead or local artifact immediately; a missing inventory is not a gate.
+Use `/js-pull` for broader collection when permitted. `/js-hunt` defaults to online: review
+offline, then live-validate selected leads under the normal policy chain. Offline/static
+requests use available artifacts with no target traffic and report missing material as a gap.
+Collection-only requests stop after a usable corpus exists.
+
+## Profiles, diff and evidence
+
+Every `js_analyzer.py inventory` pull emits `manifest.json` `js_profile`, `diff`
+and `evidence_ledger` sections plus `<run-root>/diff.jsonl`,
+`<run-root>/evidence_ledger.jsonl`, and persisted `<library-root>/profile.json`.
+Read `js_profile` and `diff` before review: changed/new script, inline and
+source-map hashes are unobserved and high-signal; unchanged hashes keep their
+`js_observations` depth. The ledger auto-ingests source/sink rows keyed by build
+`sha256` and character `offset`/`line`/`column`; cite those instead of stale
+offsets across a rebuild.
+
+Profiles describe build shape, not the program: `chunked` or `standard`. Inventory auto-detects
+chunked runtime/manifest evidence and persists it; keep `chunked` when a pull sees no new evidence,
+and override with `--js-profile` only when observed evidence differs. For `chunked` (or an observed
+chunk runtime), read [`references/chunked-profile.md`](references/chunked-profile.md): live-drive
+normal routes/flows with the task browser/proxy to collect initial, lazy/route chunks, pass observed
+URLs with `--input` and `--provenance-input`, and close route → chunk → module → consumer. `--page`
+sees only initial scripts and preloads; treat chunks as a build graph, not standalone files.
 
 ## Intent Routes
 
-- **Pull / collect / inventory** -> load `/js-pull`. Keep the existing
-  `bbh agents/js_analyzer.py inventory` acquisition, hashing, source-map, chunk,
-  provenance, and packet workflow. Collection is not a vulnerability review.
-- **Standalone JS hunt** -> load `/js-hunt`. Its default broad behavior map,
-  evidence-selected deep trace, acquisition and synthesis produce supported
-  leads and specialist handoffs, not just extracted strings.
-- **JS in an existing investigation** -> read this skill's
-  [`references/analysis-lens.md`](references/analysis-lens.md) for the current
-  feature, artifact or question. Do not start a broad campaign or fanout merely
-  because JavaScript is relevant; acquire missing relevant code via `/js-pull`
-  when needed and permitted.
-- **Focused hunt** -> load `/js-hunt` with `--focus endpoints`, `--focus params`,
-  `--focus secrets`, `--focus application-logic`, or `--focus dataflows` (or the
-  equivalent natural-language request). Focus biases review, not scope or proof
-  standards. Keep peripheral vision for strong adjacent evidence.
-- **Generate wordlists** -> first review the JS-derived routes/fields through
-  `/js-hunt` when they have not been interpreted, then load `/create-wordlists`;
-  execution remains with `/use-wordlists` or `/fuzz`.
+- **Pull/inventory** -> `/js-pull`: `bbh agents/js_analyzer.py inventory` handles
+  acquisition, hashing, source maps, chunks, provenance, diff, ledger and packets.
+  Collection is not review.
+- **Standalone hunt** -> `/js-hunt`: adaptive behavior map, deep trace, acquisition
+  and synthesis produce leads and specialist handoffs, not strings.
+- **Existing investigation** -> read [`references/analysis-lens.md`](references/analysis-lens.md);
+  do not start a broad campaign merely because JS is relevant. Acquire missing
+  code via `/js-pull` when needed and permitted.
+- **Focused hunt** -> `/js-hunt --focus endpoints|params|secrets|application-logic|dataflows`
+  (or the equivalent request). Focus biases review, not scope or proof.
+- **Wordlists** -> review JS-derived routes/fields through `/js-hunt`, then load
+  `/create-wordlists`; execution stays with `/use-wordlists` or `/fuzz`.
 
-Legacy `analyze` maps to hunt; `deep` and `offline-fanout` are effort/execution
-choices **within** hunt, not rival pipelines. Legacy `generate` maps to the
-reviewed candidate handoff above. The paths `prompts/js-playbook.md` (`bbh --print-command`) and
-`skills/js/references/offline-fanout.md` are relative to the **BBH repository
-root**, not this skill directory; the former details existing mechanics, and
-the latter governs native
-subagent execution when packet volume warrants it. Do not invoke the legacy
-`bbh agents/js_offline_campaign.py` unless explicitly requested.
+Legacy `analyze` maps to hunt; `deep` and `offline-fanout` are effort/execution choices within hunt;
+`generate` maps to the reviewed candidate handoff. `prompts/js-playbook.md` (`bbh --print-command`) and
+`skills/js/references/offline-fanout.md` are relative to the BBH repository root. Do not invoke legacy
+`bbh agents/js_offline_campaign.py` unless asked.
 
 ## Tool Map
 
@@ -54,37 +58,33 @@ subagent execution when packet volume warrants it. Do not invoke the legacy
   `skills/xss/references/deterministic-surface-pass.md` alongside it; its
   definition-of-done gates any zero.
 - **BBH JS inventory** (`bbh agents/js_analyzer.py inventory`): acquire, hash,
-  deduplicate, extract cheap signals, and create bounded review packets; owned
-  by `/js-pull`.
-- **JSLuice** (upstream CLI): AST-derived URL/request-shape or secret leads from
-  selected local artifacts. Load `/jsluice` for commands and offline handling;
-  parser matches do not prove endpoints or vulnerabilities.
-- **Native subagents**: optional bounded packet reviews under `/js-hunt`. The
-  parent verifies evidence and synthesizes; no fixed all-class team runner.
+  deduplicate, extract signals, emit diff/offset ledger/profile, and create
+  bounded review packets; owned by `/js-pull`.
+- **JSLuice**: AST-derived URL/request-shape or secret leads from selected local
+  artifacts; Load `/jsluice`. Parser matches do not prove endpoints or vulns.
+- **Native subagents**: optional bounded packet reviews under `/js-hunt`; the
+  parent verifies evidence and synthesizes. No fixed team runner.
 
 ## Shared Boundaries
 
-Before any target fetch or browser interaction, apply the program rules and the
-normal `general-security-testing-policy` / `live-testing-policy` chain; load
-`resource-safety-policy` for local artifact processing and
-`artifact-decomposition-preflight` before the first search of a pulled corpus. For script-run coverage
-judgment, load `/bb-script-rules`. Offline JS review never authorizes a live
-probe: the review workers stay offline even in the default online mode, where
-live validation is a separate stage. Vendor hosts are never targets, but
-vendor JS an in-scope page runs is in-scope behavior, tested via that page.
+Apply program rules and `general-security-testing-policy` / `live-testing-policy`
+before any fetch or browser interaction; load `resource-safety-policy` for local
+processing and `artifact-decomposition-preflight` before first search of a
+corpus. For script-run coverage judgment, load `/bb-script-rules`. Offline
+review never authorizes a live probe; in `/js-hunt`'s default mode live
+validation is a separate stage. Vendor hosts are never targets, but vendor JS an
+in-scope page runs is in-scope behavior, tested via that page.
 
-Keep the evidence chain `page/flow -> JS URL -> sha256 -> packet/module ->
-behavior -> related request -> next discriminator`. A regex/AST hit, source-map
-name, hidden feature, client-side permission check, or public-looking key is a
-lead, not proof of reachability, server enforcement, or impact. Missing signals
-never establish absence: a recorded zero names the control that fired in the
-same command, or it is *not yet measured*. Keep raw bundles on disk; pass bounded packets to
-agents. Preserve provenance and coverage distinctions between inventory, deep
-review, and separately validated live behavior.
+Keep `page/flow -> JS URL -> sha256 -> packet/module -> behavior -> related
+request -> next discriminator`. A regex/AST hit, source-map name, hidden
+feature, client permission check, or public-looking key is a lead, not proof of
+reachability, server enforcement, or impact. Missing signals never establish
+absence: a zero names the control that fired in the same command, or it is *not
+yet measured*. Keep raw bundles on disk; pass bounded packets to agents.
+Preserve provenance and coverage distinctions between inventory, deep review,
+and separately validated live behavior.
 
-Class skills own their validation after a concrete handoff. For example,
-route a concrete workflow lead to `/business-logic`; send an observed request to
-`/analyze-endpoint` before `/idor`, `/access-control`, `/xss`, or other scoped
-specialist testing.
-Route a complete exposed username/password pair with in-scope provenance to
-   `/credential-exposure-validation`; do not turn it into a wordlist candidate.
+Class skills own validation after a concrete handoff: route workflow leads to `/business-logic`;
+send observed requests to `/analyze-endpoint` before `/idor`, `/access-control`, `/xss`, or other
+specialist testing. Route complete exposed username/password pairs with in-scope provenance to
+`/credential-exposure-validation`; do not turn them into wordlist candidates.

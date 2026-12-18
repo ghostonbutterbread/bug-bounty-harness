@@ -72,13 +72,17 @@ delegation capability.
    bundle by default (large ASTs use a per-parse resource-fenced worker);
    `--source-map-parse-max-bytes` is an explicit optional coverage limit.
 2. Read available run metadata and indexes (`manifest.json`, `metadata.jsonl`,
-   `packets.jsonl`, and `source_map_modules.jsonl`), if present. Complete atomic
+   `packets.jsonl`, `source_map_modules.jsonl`, and when present `diff.jsonl` and
+   `evidence_ledger.jsonl`), if present. Read `manifest.js_profile` and `diff`
+   first: changed/new hashes are unobserved and high-signal; use
+   `evidence_ledger.jsonl` build-keyed offsets in handoffs. Complete atomic
    packets from an interrupted inventory can be reviewed without final indexes;
    mark missing metadata and coverage as gaps, and do not resume acquisition
    during explicitly offline work. Group available complete packet paths by
-   known page, bundle family, route cluster, or source-map boundary. Keep each
-   worker's input bounded and independent; do not paste full bundles into
-   prompts or invent missing provenance.
+   known page, bundle family, route cluster, source-map boundary, or (for
+   `chunked`) the route's runtime/manifest and chunk closure; keep chunk/module
+   ids build-scoped. Keep each worker's input bounded and independent; do not
+   paste full bundles into prompts or invent missing provenance.
 3. If independent packets justify delegation, dispatch a first wave with at
    most two complementary roles: surface/behavior mapper and classless anomaly
    reviewer. Divide packets between them; the parent reviews uncovered packets

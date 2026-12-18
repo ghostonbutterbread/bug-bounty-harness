@@ -1,6 +1,6 @@
-# XSS value: tiers, ranking, and the dry run
+# XSS value: tiers, ranking, and chain checks
 
-Read this when choosing which domain or path deserves depth, and before you put bypass, takeover, or reliability work into a path.
+Read this to size depth for a domain or path before putting bypass, takeover, or reliability work into it.
 
 `impact-fit-policy` owns how effort gets allocated; this file gives it the
 XSS-specific answer. Value sizes depth. It never closes a path or blocks a discriminating probe.
@@ -39,7 +39,7 @@ The tier sits next to the router's pressure state:
 
 | Tier + pressure | Next |
 | --- | --- |
-| A or B, warm or hot | dry run, then grind (`references/grind.md`) |
+| A or B, warm or hot | chain checks, then depth (`references/grind.md`) |
 | A or B, cold | grind's discovery step: the tier pays for finding paths |
 | C | confirm the trust edge first (cheap), then treat as A or B |
 | D, hot | prove execution and log the gadget; research passes, the harness, and takeover work wait for a chain |
@@ -48,10 +48,10 @@ The tier sits next to the router's pressure state:
 Tiers size effort; they do not override the router's rule to keep pressure on a
 warm vector until its boundary is understood.
 
-## Dry run, before depth on any path
+## Chain checks before depth
 
-It takes minutes and saves hours of takeover work on paths that turn out to be
-self-only.
+These checks take minutes and save hours of takeover work on paths that turn
+out to be self-only. They size depth; they do not gate a permitted probe.
 
 **a. Delivery: can someone other than the attacker reach this content?**
 
@@ -89,13 +89,14 @@ context) and re-test them live first. A recorded blocker is a hypothesis, not a 
 
 **Outcomes**
 
-- **Passes** delivery and impact → grind the domain (`references/grind.md`).
+- **Holds** delivery and impact → `references/grind.md` covers domain-wide
+  depth.
 - **Breaks at link L** → hunt L if your own access can reach it. Otherwise
   record the gadget with its tried, untried, and blocked links (the
   `impact-escalation` handoff) and move to the next ranked target. This is a
   blocked or lower-ranked chain, not a negative XSS result; keep untested
   discriminators open. A bypass on a broken chain is a gadget, not a campaign.
-- Re-run the dry run when the trust map changes.
+- Re-run the checks when the trust map changes.
 
-The dry run proves the chain from the execution context, not the XSS itself.
+These checks prove the chain from the execution context, not the XSS itself.
 Execution proof stays with the selected lane.

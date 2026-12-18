@@ -57,9 +57,9 @@ def detect_chunked_signals(text: str | None, url: str = "") -> list[str]:
     if text:
         signals.extend(_matches(text, _CONTENT_SIGNALS))
     if url:
-        # Ignore source-map URLs and inline-script identities for URL evidence.
+        # Inline-script identities reuse the page URL; they are artifact ids, not chunk URLs.
         parsed_url = url.split("#", 1)[0]
-        if not parsed_url.lower().endswith(".map"):
+        if "#inline-script-" not in url and not parsed_url.lower().endswith(".map"):
             signals.extend(_matches(parsed_url, _URL_SIGNALS))
     return list(dict.fromkeys(signals))
 
@@ -74,7 +74,7 @@ def read_profile(path: Path) -> dict | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, ValueError):
         return None
     if not isinstance(data, dict) or data.get("profile") not in PROFILES:
         return None

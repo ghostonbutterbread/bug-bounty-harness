@@ -39,10 +39,7 @@ from typing import Iterable, Iterator
 if __package__:
     from .artifact_root import preflight_artifact_paths, resolve_artifact_root
     from .js_literal_forms import NOT_QUOTE, QUOTE, object_key
-    from .js_profiles import (
-        PROFILE_CHUNKED, PROFILE_STANDARD, build_profile, detect_chunked_signals,
-        merge_signals, read_profile,
-    )
+    from .js_profiles import build_profile, detect_chunked_signals, merge_signals, read_profile
     from .xss_sink_sites import (
         DEFAULT_SINK_MAX_HITS, DEFAULT_SINK_PER_RULE, DEFAULT_SINK_REGION, scan_sink_sites)
     from .xss_source_sites import scan_source_sites
@@ -50,10 +47,7 @@ if __package__:
 else:
     from artifact_root import preflight_artifact_paths, resolve_artifact_root
     from js_literal_forms import NOT_QUOTE, QUOTE, object_key
-    from js_profiles import (
-        PROFILE_CHUNKED, PROFILE_STANDARD, build_profile, detect_chunked_signals,
-        merge_signals, read_profile,
-    )
+    from js_profiles import build_profile, detect_chunked_signals, merge_signals, read_profile
     from xss_sink_sites import (
         DEFAULT_SINK_MAX_HITS, DEFAULT_SINK_PER_RULE, DEFAULT_SINK_REGION, scan_sink_sites)
     from xss_source_sites import scan_source_sites
@@ -1727,6 +1721,8 @@ def save_ledger(path: Path, ledger: dict) -> None:
     tmp.write_text(text, encoding="utf-8")
     preflight_artifact_paths(tmp, path)
     tmp.replace(path)
+
+
 def _line_column(newlines: list[int], offset: int) -> tuple[int, int]:
     """1-based line/column for a character offset; minified bundles still need a position."""
     line = bisect.bisect_left(newlines, offset) + 1
@@ -1797,7 +1793,7 @@ def build_evidence_ledger_rows(
         base = {
             "program": program,
             "run_id": run_id,
-            "artifact_kind": "script",
+            "artifact_kind": "inline_script" if "#inline-script-" in record.url else "script",
             "offset_basis": "bundle",
             "url": record.url,
             "artifact_path": record.artifact_path,
@@ -2985,6 +2981,7 @@ def _command_inventory(args: argparse.Namespace) -> int:
     provenance_rows_by_url: dict[str, list[dict]] = checkpoint["provenance_rows_by_url"] if checkpoint else {}
     diff_rows: list[dict] = checkpoint.get("diff_rows", []) if checkpoint else []
     diff_unchanged: set[str] = set(checkpoint.get("diff_unchanged", [])) if checkpoint else set()
+    diff_baseline: dict[str, dict] = checkpoint.get("diff_baseline", {}) if checkpoint else {}
     succeeded: list[str] = checkpoint["succeeded"] if checkpoint else []
     published_urls: list[str] = checkpoint.get("published_urls", []) if checkpoint else []
     retryable_failed: dict[str, str] = checkpoint["retryable_failed"] if checkpoint else {}
@@ -3008,6 +3005,7 @@ def _command_inventory(args: argparse.Namespace) -> int:
             "provenance_rows": [asdict(row) for row in provenance_rows],
             "provenance_rows_by_url": provenance_rows_by_url,
             "diff_rows": diff_rows, "diff_unchanged": sorted(diff_unchanged),
+            "diff_baseline": diff_baseline,
         }, ensure_ascii=False) + "\n")
 
     OUTPUT_FLOOR.set(int(args.disk_free_floor_gib * 1024 ** 3))
@@ -3045,7 +3043,9 @@ def _command_inventory(args: argparse.Namespace) -> int:
             attempted_this_run += 1
             # An earlier failed attempt may have produced partial metadata. Replace
             # its rows on retry, leaving immutable content-addressed artifacts intact.
-            if url in retryable_failed:
+            was_retry = url in retryable_failed
+            retry_base = diff_baseline.get(url, {}) if was_retry else {}
+            if was_retry:
                 records[:] = [row for row in records if row.url != url]
                 packet_rows[:] = [row for row in packet_rows if row.get("url") != url]
                 source_map_module_rows[:] = [row for row in source_map_module_rows if row.get("bundle_url") != url]
@@ -3054,11 +3054,20 @@ def _command_inventory(args: argparse.Namespace) -> int:
                 provenance_rows_by_url.pop(url, None)
                 external_integration_rows[:] = [row for row in external_integration_rows if row.found_in_js_url != url]
                 diff_rows[:] = [row for row in diff_rows if row.get("url") != url and row.get("bundle_url") != url]
-                diff_unchanged.difference_update(key for key in diff_unchanged if key.endswith(":" + url))
+                stale_keys = [key for key in diff_unchanged if key.endswith(":" + url)]
+                baseline_map_url = str(retry_base.get("source_map_url") or "")
+                if baseline_map_url:
+                    stale_keys.append(f"source_map:{baseline_map_url}")
+                diff_unchanged.difference_update(stale_keys)
                 retryable_failed.pop(url)
             previous_sha = ledger_lookup_url(ledger, url) or ""
+            if retry_base and "sha256" in retry_base:
+                previous_sha = str(retry_base.get("sha256") or "")
             previous_file = ledger.get("files", {}).get(previous_sha, {}) if previous_sha else {}
-            previous_byte_count = previous_file.get("byte_count") if isinstance(previous_file, dict) else None
+            if retry_base and "byte_count" in retry_base:
+                previous_byte_count = retry_base.get("byte_count")
+            else:
+                previous_byte_count = previous_file.get("byte_count") if isinstance(previous_file, dict) else None
             observed_non_js_suffix = (
                 url not in page_urls and url not in inline_bodies
                 and Path(urllib.parse.urlparse(url).path).suffix.lower() not in JS_URL_SUFFIXES
@@ -3191,6 +3200,9 @@ def _command_inventory(args: argparse.Namespace) -> int:
             previous_source_map = previous_source_map if isinstance(previous_source_map, dict) else {}
             previous_source_map_sha = str(previous_source_map.get("sha256") or "")
             previous_source_map_byte_count = previous_source_map.get("byte_count")
+            if retry_base and retry_base.get("source_map_url") == signals["source_map"]:
+                previous_source_map_sha = str(retry_base.get("source_map_sha256") or "")
+                previous_source_map_byte_count = retry_base.get("source_map_byte_count")
             if signals["source_map"]:
                 if args.source_maps == "off":
                     source_map_status = "disabled"
@@ -3491,6 +3503,16 @@ def _command_inventory(args: argparse.Namespace) -> int:
                 retryable_failed[url] = "bundle_unavailable"
             else:
                 succeeded.append(url)
+            if url in retryable_failed:
+                diff_baseline[url] = {
+                    "sha256": previous_sha,
+                    "byte_count": previous_byte_count,
+                    "source_map_url": signals["source_map"],
+                    "source_map_sha256": previous_source_map_sha,
+                    "source_map_byte_count": previous_source_map_byte_count,
+                }
+            else:
+                diff_baseline.pop(url, None)
             save_ledger(ledger_path, ledger)
             save_checkpoint()
             if paused_reason:
@@ -3511,6 +3533,8 @@ def _command_inventory(args: argparse.Namespace) -> int:
             diff_rows[:] = committed.get("diff_rows", [])
             diff_unchanged.clear()
             diff_unchanged.update(committed.get("diff_unchanged", []))
+            diff_baseline.clear()
+            diff_baseline.update(committed.get("diff_baseline", {}))
             succeeded[:] = committed["succeeded"]
             retryable_failed.clear()
             retryable_failed.update(committed["retryable_failed"])

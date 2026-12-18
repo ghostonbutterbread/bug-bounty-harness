@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from agents import js_analyzer as J
+from agents.js_profiles import detect_chunked_signals, read_profile
 
 
 def _invoke(root: Path, library: Path, source: Path, extra: list[str] | None = None) -> dict:
@@ -196,3 +197,57 @@ def test_inventory_profile_detection_persistence_and_override(tmp_path: Path):
                              ["--source-maps", "off", "--refresh", "--js-profile", "standard"])
     assert (overridden["js_profile"]["profile"], overridden["js_profile"]["source"]) == ("standard", "manual")
     assert json.loads((library / "profile.json").read_text(encoding="utf-8"))["profile"] == "standard"
+
+
+def test_inventory_retry_resume_reports_first_build_as_new(tmp_path: Path):
+    url = "https://app.example.com/static/app.js"
+    source = tmp_path / "urls.txt"
+    source.write_text(url + "\n", encoding="utf-8")
+    library = tmp_path / "library"
+    bundle = b"//# sourceMappingURL=app.js.map\n"
+    map_body = json.dumps({
+        "version": 3, "sources": ["src/app.ts"],
+        "sourcesContent": ["const h = location.hash;\ndocument.body.innerHTML = h;"],
+    }).encode()
+    args = ["--source-map-wayback", "off", "--source-map-module-limit", "0"]
+    with patch.object(J, "http_get", return_value=(bundle, 200, "application/javascript")), \
+            patch.object(J, "http_get_limited", return_value=(map_body, 200, "application/json", False)):
+        first = _invoke(tmp_path / "out", library, source, args + ["--run-id", "retry-run"])
+        assert first["diff"]["new"] == 2
+        resumed = _invoke(tmp_path / "out", library, source,
+                          ["--source-map-wayback", "off", "--source-map-module-limit", "1",
+                           "--run-id", "retry-run", "--resume"])
+    assert resumed["diff"]["new"] == 2
+    assert resumed["diff"]["changed"] == 0
+    assert resumed["diff"]["unchanged"] == 0
+    assert sorted(row["artifact_kind"] for row in _rows(tmp_path / "out" / "diff.jsonl")) == [
+        "script", "source_map"]
+
+
+def test_inline_identities_do_not_select_chunked_profile_or_mark_ledger_as_script(tmp_path: Path):
+    assert detect_chunked_signals(
+        "console.log(1)", "https://app.example.com/static/chunks/editor#inline-script-1") == []
+    page = "https://app.example.com/account"
+    html = b"<html><script>const h = location.hash; document.body.innerHTML = h;</script></html>"
+
+    def page_get(url: str, timeout: int = 20):
+        assert url == page
+        return html, 200, "text/html"
+
+    with patch.object(J, "http_get", side_effect=page_get):
+        assert J.main([
+            "inventory", "demo", "--source-map-wayback", "off", "--page", page, "--target-host", "example.com",
+            "--output-root", str(tmp_path / "out"), "--library-root", str(tmp_path / "library"),
+            "--integration-index-root", str(tmp_path / "integrations"), "--disk-free-floor-gib", "0",
+            "--source-maps", "off",
+        ]) == 0
+    manifest = json.loads((tmp_path / "out" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["js_profile"]["profile"] == "standard"
+    ledger = _rows(tmp_path / "out" / "evidence_ledger.jsonl")
+    assert ledger and all(row["artifact_kind"] == "inline_script" for row in ledger)
+
+
+def test_read_profile_ignores_malformed_bytes(tmp_path: Path):
+    profile = tmp_path / "profile.json"
+    profile.write_bytes(b"\xff\xfe{not json")
+    assert read_profile(profile) is None

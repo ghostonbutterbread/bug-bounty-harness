@@ -229,7 +229,7 @@ esac
      --task-owned --agent-id <agent-id> --run-id <run-id> \
      --purpose "<task>" --url about:blank
    ```
-   Before requesting, run `bbh scripts/memory_guard.py check`; on `soft`/`hard`, back off with `wait`, free owned browsers, and run `reap-idle` before retrying. On `queued`/`queued-timeout`, keep the exact task, account and agent/run.
+   On `queued`/`queued-timeout`, keep the exact task, account and agent/run.
    Never relax RAM admission, launch `chromium_test.py`, or borrow a headed,
    active, attached, manual, held, in-flight or uncertain browser to evade
    admission. For `reason: no-capacity`, inspect with provisioner `cleanup` (a

@@ -44,13 +44,17 @@ For narrow utility skills, `SKILL.md` plus one small reference file may be enoug
   `**Next:** before <moment>, load `<policy>`` for a later decision. Register it
   in `tests/test_skill_hygiene.py`. The AI Policies `policy-authoring` docs
   (*Policy links*) explain the kinds and why a bare mention is not enough.
-- If the skill launches a browser, parallel child agents, or other heavy local
-  work, name the host memory preflight in `SKILL.md` itself (BBH:
-  `bbh scripts/memory_guard.py check`) with the `soft`/`hard` backoff and
-  cleanup route (`wait`, release owned resources, `reap-idle`). Keep the
+- If the skill launches an intensive process without built-in memory protection
+  (a Docker container, large local scan, or parallel child-agent wave), name the
+  host memory preflight in `SKILL.md` itself (BBH:
+  `bbh scripts/memory_guard.py check`) with the `soft`/`hard` backoff and cleanup
+  route (`wait`, clean finished/orphaned resources you own, keep actively used
+  services, never blind-kill shared processes). Do not copy the gate into a
+  skill whose tool already enforces memory admission (for example the browser
+  provisioner); point to that owner's admission and cleanup instead. Keep the
   always-loaded `resource-safety-policy` as the general rule; a script index
   entry or deep reference is not discovery at the moment the agent launches
-  the heavy step.
+  the run.
 - Include exact load order.
 - Load only one deep reference pack after classification.
 - Route to the owning skill instead of duplicating another skill's job.

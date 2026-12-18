@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Read-only host memory pressure guard for BBH agents.
 
-`check` reports whether this node has enough headroom to launch another browser,
-child agent, or heavy local job. `wait` sleeps with bounded backoff until the
-node recovers or the timeout expires. Nothing here stops processes, changes
-browser admission, or mutates host state.
+`check` reports whether this node has enough headroom for an unguarded intensive
+run such as a new Docker container, large local scan, or parallel child-agent
+wave. `wait` sleeps with bounded backoff until the node recovers or the timeout
+expires. Tools with their own admission, such as the browser provisioner, keep
+their gate. Nothing here stops processes or mutates host state.
 
 Exit codes: 0 when status is `ok` (or `wait` recovered), 1 when pressure
 remains or `wait` timed out, 2 for invalid usage.
@@ -123,10 +124,9 @@ def classify(
     else:
         retry_after = RETRY_AFTER_HARD_SECONDS if status == "hard" else RETRY_AFTER_SOFT_SECONDS
         actions = [
-            "stop starting new browsers, child agents, or heavy local jobs",
-            "release your own finished browser and task proxy; run "
-            "`bbh skills/chromium-test/scripts/browser_provisioner.py reap-idle` "
-            "to clean terminal browser and task-proxy resources",
+            "stop starting the new unguarded intensive run",
+            "clean up finished resources you own or clearly orphaned legacy "
+            "items through their owning command; keep actively used services",
             "wait for recovery with `bbh scripts/memory_guard.py wait "
             "--timeout-seconds 300` before retrying",
         ]

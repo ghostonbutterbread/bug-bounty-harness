@@ -887,9 +887,122 @@ def test_cards_link_into_a_multi_hop_chain_the_board_walks_in_order(controls: Co
     assert (chain["past"], chain["next"]) == (1, "data-attribute-gadget")
     assert "next hop is card data-attribute-gadget" in controls.chain_note("markdown-input-filter")
     text = controls_cli.board_markdown(controls.board(), program="testprog", filters={})
-    assert "### Chains" in text and "1 of 3 hops past. Work next: `data-attribute-gadget`." in text
+    assert "### Multi-tier (multiple edges missing)" in text
+    assert "1 of 3 hops closed; 2 remaining edge(s)." in text
+    assert "Work next: `data-attribute-gadget`." in text
     gadget = next(row for row in controls.board()["rows"] if row["id"] == "data-attribute-gadget")
     assert "chain: then card csp-wildcard-host" in gadget["needs"]
+
+
+def _bypass(controls: ControlStore, name: str, reason: str = "bypassed in test") -> None:
+    controls.record(name=name, observation_paths=[], anchors=None, fields={"status": "bypassed"},
+                    mechanisms=None, summary=None, reason=reason, agent="t", run_id=None)
+
+
+def test_board_tiers_split_single_and_multi_and_count_only_remaining_edges(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    _card(controls, obs, "One left", gives="xss", severity="high")
+    _card(controls, obs, "CSP hop", gives="xss", severity="high", next_control="one-left")
+    _bypass(controls, "CSP hop")
+    _card(controls, obs, "Standalone control", gives="xss", severity="high")
+    _card(controls, obs, "Closed tail", gives="xss", severity="high", next_hop="an unfiled page gadget")
+    _bypass(controls, "Closed tail")
+    _card(controls, obs, "Open tail", gives="xss", severity="high", next_hop="a page script that acts on data-*")
+    _card(controls, obs, "Multi last", gives="xss", severity="high")
+    _card(controls, obs, "Multi mid", gives="xss", severity="high", next_control="multi-last")
+    _card(controls, obs, "Multi head", gives="xss", severity="high", next_control="multi-mid")
+
+    board = controls.board()
+    single = {entry["id"]: entry for entry in board["tiers"]["single"]}
+    multi = {entry["id"]: entry for entry in board["tiers"]["multi"]}
+    assert set(single) == {"csp-hop", "standalone-control", "closed-tail"}
+    assert set(multi) == {"open-tail", "multi-head"}
+    assert single["csp-hop"]["kind"] == "chain"
+    assert single["csp-hop"]["remaining_edges"] == 1
+    assert single["csp-hop"]["total_hops"] == 2
+    assert single["csp-hop"]["closed_hops"] == 1
+    assert single["csp-hop"]["missing"] == ["bypass one-left"]
+    assert [hop["status"] for hop in single["csp-hop"]["hops"]] == ["bypassed", "open"]
+    assert single["closed-tail"]["remaining_edges"] == 1
+    assert single["closed-tail"]["missing"] == ["next hop: an unfiled page gadget"]
+    assert single["standalone-control"]["remaining_edges"] == 1
+    assert multi["open-tail"]["remaining_edges"] == 2
+    assert multi["open-tail"]["missing"] == ["bypass open-tail", "next hop: a page script that acts on data-*"]
+    assert multi["multi-head"]["remaining_edges"] == 3
+    assert multi["multi-head"]["total_hops"] == 3
+    assert multi["multi-head"]["hops"][0]["id"] == "multi-head"
+    assert "one-left" not in single and "one-left" not in multi
+    assert "multi-mid" not in multi and "multi-last" not in multi
+    assert board["suggested"]["id"] == "one-left"  # first remaining hop, never the bypassed chain head
+
+
+def test_board_tiers_rank_multi_by_payoff_then_remaining_edges_and_keep_all_entries(controls: ControlStore,
+                                                                                    store: MapStore):
+    obs = _observation(store)
+    # Two multi chains at the same severity: two remaining edges must sort before three.
+    _card(controls, obs, "Three last", gives="xss", severity="high")
+    _card(controls, obs, "Three mid", gives="xss", severity="high", next_control="three-last")
+    _card(controls, obs, "Three head", gives="xss", severity="high", next_control="three-mid")
+    _card(controls, obs, "Two last", gives="xss", severity="high")
+    _card(controls, obs, "Two head", gives="xss", severity="high", next_control="two-last")
+    _card(controls, obs, "Critical multi last", gives="xss", severity="critical")
+    _card(controls, obs, "Critical multi head", gives="xss", severity="critical", next_control="critical-multi-last")
+    [multi] = controls.board()["tiers"]["multi"][:1]
+    assert multi["id"] == "critical-multi-head"
+    ids = [entry["id"] for entry in controls.board()["tiers"]["multi"]]
+    assert set(ids) == {"critical-multi-head", "two-head", "three-head"}
+    assert ids.index("two-head") < ids.index("three-head")
+
+    text = controls_cli.board_markdown(controls.board(), program="testprog", filters={})
+    assert "### Single-tier (one edge missing)" in text
+    assert "### Multi-tier (multiple edges missing)" in text
+    assert "Tiers count remaining edges, not total hops" in text
+
+
+def test_board_tiers_include_unfed_sinks_by_missing_input_count(controls: ControlStore, store: MapStore):
+    store.write(url="https://app.example.com/settings/email", surface="xss", title="Email change without re-auth",
+                body="Capability: script in the app origin changes the account email.\n", tags=["gadget"],
+                needs="xss@app.example.com", gives="internal-read")
+    store.write(url="https://app.example.com/api/export", surface="xss", title="Export by object ID",
+                body="Capability: the export reads any object whose ID is known.\n", tags=["gadget"],
+                needs="xss@app.example.com + known-id", gives="cross-account-read")
+    board = controls.board()
+    sinks = {entry["id"]: entry for entry in board["tiers"]["single"] + board["tiers"]["multi"]
+             if entry["kind"] == "sink"}
+    assert len(sinks) == 2
+    single_ids = {entry["id"] for entry in board["tiers"]["single"] if entry["kind"] == "sink"}
+    multi_ids = {entry["id"] for entry in board["tiers"]["multi"] if entry["kind"] == "sink"}
+    assert len(single_ids) == 1 and len(multi_ids) == 1
+    assert next(entry for entry in sinks.values() if entry["id"] in multi_ids)["remaining_edges"] == 2
+    assert all(not item.startswith("alternative input:") for entry in sinks.values() for item in entry["missing"])
+
+
+def test_board_tiers_keep_matching_chain_under_run_filter(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    _card(controls, obs, "Filtered tail", gives="xss", severity="high", run_id="r1")
+    _card(controls, obs, "Filtered head", gives="xss", severity="high", next_control="filtered-tail",
+          run_id="r2")
+    board = controls.board(run_ids=["r1"])
+    assert [row["id"] for row in board["rows"]] == ["filtered-tail"]
+    multi = {entry["id"]: entry for entry in board["tiers"]["multi"]}
+    assert "filtered-head" in multi
+    assert multi["filtered-head"]["remaining_edges"] == 2
+    assert all(entry["id"] != "filtered-tail" for entry in board["tiers"]["single"])
+
+
+def test_board_tiers_do_not_duplicate_truncated_chain_tail(controls: ControlStore):
+    names = [f"hop {index:02d}" for index in range(1, 14)]
+    ids = ["hop-%02d" % index for index in range(1, 14)]
+    _hop(controls, names[-1], bypass="immediate")
+    for name, nxt in reversed(list(zip(names[:-1], ids[1:]))):
+        _hop(controls, name, next_control=nxt)
+    board = controls.board()
+    tier_ids = {entry["id"] for entry in board["tiers"]["single"] + board["tiers"]["multi"]}
+    assert "hop-01" in tier_ids
+    assert "hop-13" not in tier_ids
+    chain = next(entry for entry in board["tiers"]["multi"] if entry["id"] == "hop-01")
+    assert chain["truncated"] is True
+    assert chain["remaining_edges"] >= 13
 
 
 def test_next_control_must_exist_and_must_not_loop(controls: ControlStore):

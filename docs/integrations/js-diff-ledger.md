@@ -7,8 +7,8 @@
 - **Intended integration target:** `beta`
 - **Last updated:** 2026-12-18
 - **Owning feature branch/ref:** feat/js-diff-ledger
-- **Latest immutable recovery checkpoint:** pending commit
-- **Feature implementation commit(s):** pending commit
+- **Latest immutable recovery checkpoint:** 666e73c8459146471709a3347dffd1a570df9a59
+- **Feature implementation commit(s):** 666e73c8459146471709a3347dffd1a570df9a59
 - **Inspiration / canonical references:** `skills/js`, `skills/js-pull`, `agents/js_analyzer.py`
 
 ## Intent
@@ -25,28 +25,26 @@ Make every JS inventory pull produce three things the JS skill family and future
 ## Evidence and review
 
 - Tests and commands:
-  - `.venv/bin/python -m pytest -q agents/test_js_analyzer.py` (367 passed before new tests; rerun after final edit)
-  - `.venv/bin/python -m pytest -q agents/test_js_inventory_diff_ledger.py` (4 passed)
-  - Focused suite for wayback/source/sink integration to be run after dossier edit
+  - `.venv/bin/python -m pytest -q agents/test_js_analyzer.py agents/test_js_analyzer_wayback.py agents/test_xss_source_sites.py agents/test_xss_sink_sites.py agents/test_xss_source_integration.py agents/test_js_inventory_diff_ledger.py` — 951 passed in 65.60s
 - Independent review: pending
 - Replay/cohort/fixture evidence: tmp-path fixtures in `agents/test_js_inventory_diff_ledger.py` exercise two-build diffs, resume, inline scripts, source-map diff/module offsets, and profile persistence/override.
 - Merge/ancestry evidence: pending
 
 ## Blockers and deferred work
 
-- **Missing test or evidence:** final full focused suite run.
-- **Command / fixture / environment needed:** `.venv/bin/python -m pytest -q agents/test_js_analyzer.py agents/test_js_analyzer_wayback.py agents/test_xss_source_sites.py agents/test_xss_sink_sites.py agents/test_xss_source_integration.py agents/test_js_inventory_diff_ledger.py`
-- **Trigger to run it:** after the last edit.
-- **Why it blocks integration, activation, or promotion:** required verification evidence.
-- **Next completion step / successor reference:** commit branch, report focused results, merge into beta.
+- **Missing test or evidence:** independent review of the branch diff before beta integration.
+- **Command / fixture / environment needed:** review in the branch worktree against beta `00566939`.
+- **Trigger to run it:** before merge.
+- **Why it blocks integration, activation, or promotion:** normal-feature review gate.
+- **Next completion step / successor reference:** independent review, then merge into beta.
 
 ## Interruption / resume handoff
 
 - **Owning feature branch/ref:** feat/js-diff-ledger
-- **Latest immutable recovery checkpoint:** pending commit
-- **Feature implementation commit(s):** pending commit
-- **Exact resume point:** run focused tests, commit, integrate.
-- **Working-tree state at handoff:** intentionally uncommitted while building
+- **Latest immutable recovery checkpoint:** 666e73c8459146471709a3347dffd1a570df9a59
+- **Feature implementation commit(s):** 666e73c8459146471709a3347dffd1a570df9a59
+- **Exact resume point:** independent review, then integrate into beta.
+- **Working-tree state at handoff:** clean after dossier update
 
 ## Decision gates
 
@@ -56,4 +54,4 @@ Make every JS inventory pull produce three things the JS skill family and future
 
 ## Decision record
 
-- 2026-12-18 — created for the Canva JSON/diff/profile build-out.
+- 2026-12-18 — created for the Canva JSON/diff/profile build-out; focused tests passed (951 passed) and implementation committed as 666e73c8.

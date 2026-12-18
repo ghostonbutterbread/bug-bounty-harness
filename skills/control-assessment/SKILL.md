@@ -55,18 +55,17 @@ the consumer, action, data or trust edge — or say "unknown; the bypass is how 
 find out." Unknown is normal for blind, server-side, stored and access
 bypasses; a bounded probe is the door test.
 
-A **known dead end** is different: a fixed static fallback or 404, a
-sandboxed/null-origin frame with no route out, an out-of-scope host with no
-session, a request shape the victim cannot send, or a form of the payload that
-already crossed and did nothing. Stop that line, record what would reopen it,
-and hunt the missing piece (`waf-live-policy`, *Does this bypass matter?*).
+A **known dead end** is different: evidence that the control has no path to a
+reachable consumer. Check `waf-live-policy`, *Does this bypass matter?* for the
+dead-end test and stop only when it says the bypass gets nothing. A bare 404
+still needs `http-status-live-policy` triage; a gate in front of a valuable
+surface is a lead, not `unreachable`. If a pass lands on a static fallback,
+another layer's canned refusal, auth-before-routing or a proxy allowlist, it
+did not open the door; move depth to the layer still blocking the chain.
 
-If a pass lands on a static fallback, another layer's canned refusal,
-auth-before-routing or a proxy allowlist, it did not open the door; move depth
-to the layer still blocking the chain. Counterfactual: *if `<control>`
-disappeared, `<attack>` would `<work / not work>` because `<link>`; remaining
-gates: `<list>`.* Another independent gate means this control is not central
-unless the same bypass crosses both.
+Apply the `hypothesis-expansion-policy` counterfactual: if `<control>`
+disappeared, would `<attack>` work? Name any remaining gate; if one remains,
+this control is not central unless the same bypass crosses both.
 
 ### 2. Baseline: is the path real and is this control what blocks it?
 
@@ -86,11 +85,11 @@ layer.
 
 Decide the channel before building a campaign: it must sit downstream and
 differ between blocked and crossed. Say whether it sits at edge, origin or
-consumer so an edge pass is not called an exploit (`waf-live-policy`, claim
-gate). If the only channel is "if it worked, something would happen," try one
-alternative consumer, error shape, timing, state or callback, then bound the
-work and record what would open a channel. Deep payload grinding cannot fix a
-closed oracle.
+consumer; call it a crossing only at the consumer effect (`waf-live-policy`,
+claim gate). If the only channel is "if it worked, something would happen,"
+try one alternative consumer, error shape, timing, state or callback, then
+bound the work and record what would open a channel. Deep payload grinding
+cannot fix a closed oracle.
 
 ## Decide: go deep, probe first, spread, or park
 

@@ -1925,7 +1925,7 @@ def _entry_from_row(row: dict) -> dict | None:
              "bypass": row.get("bypass") or "unknown", "next_hop": tail}]
     return {
         **base, "kind": "control", "missing": missing, "remaining_edges": remaining,
-        "total_hops": remaining, "hops": hops, "next": row["id"],
+        "total_hops": remaining, "hops": hops, "next": row.get("next", ""),
     }
 
 

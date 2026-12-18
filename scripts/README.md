@@ -431,5 +431,28 @@ checkout-local interpreter.
   exits quietly.
 - **Verification:** `.venv/bin/python -m pytest tests/test_render_grid.py -q`
   (disposable `tmp_path` streams and storage; no target traffic).
-- **Owner/scope:** Bug Bounty Harness CLI adapter / read-only Attempts view.
-- **Last verified:** 2026-12-16.
+ - **Owner/scope:** Bug Bounty Harness CLI adapter / read-only Attempts view.
+ - **Last verified:** 2026-12-16.
+
+## `memory_guard.py`
+
+- **Purpose:** Read-only host memory headroom check and bounded backoff wait for
+  agent-launched browsers, child agents, and heavy local jobs. Browser admission
+  remains owned by `browser_provisioner.py`.
+- **Inputs:** `check`; or `wait` with optional `--timeout-seconds` (default 120)
+  and `--poll-seconds` (default 15).
+- **Outputs:** One JSON object with `status` (`ok`, `soft`, `hard`),
+  `mem_available_mib`, `swap_free_mib`, `memory_pressure` (`some_avg10` and
+  `full_avg10` or null), `reasons`, `retry_after_seconds`, and `actions`;
+  `wait` adds `attempts`, `waited_seconds`, and `timed_out`. Exit 0 when `ok`,
+  1 when pressure remains or `wait` times out, 2 for invalid usage.
+- **Mutates:** Nothing; `wait` sleeps with the status retry delay bounded by the
+  timeout.
+- **Example:** `bbh scripts/memory_guard.py check` or
+  `bbh scripts/memory_guard.py wait --timeout-seconds 300`.
+- **Verification:** `.venv/bin/python -m pytest tests/test_memory_guard.py tests/test_script_policy.py -q`
+  (fixture parsing, threshold classes, injected-clock wait backoff, and one
+  read-only local CLI call).
+- **Owner/scope:** Bug Bounty Harness / node memory pressure guard; it stops no
+  processes and does not relax browser admission.
+- **Last verified:** 2026-12-17.

@@ -1070,9 +1070,8 @@ class ControlStore:
         rows.sort(key=_board_key)
         rows_by_id = {row["id"]: row for row in rows}
         all_chains = self.chains()
-        all_chain_member_ids = {hop["id"] for chain in all_chains for hop in chain["hops"]}
         has_filters = bool(wanted_runs or wanted_class or host)
-        chains, chain_entries = [], []
+        chains, chain_entries, chain_member_ids = [], [], set()
         for chain in all_chains:
             hop_ids = [hop["id"] for hop in chain["hops"]]
             open_ids = [hop["id"] for hop in chain["hops"] if hop["status"] not in CLOSED_STATUSES]
@@ -1082,15 +1081,26 @@ class ControlStore:
             remaining = len(open_ids) + (1 if has_tail else 0) + (1 if chain.get("truncated") else 0)
             if remaining <= 0 or (has_filters and not any(hop_id in shown for hop_id in hop_ids)):
                 continue
-            if open_ids and not all(hop_id in rows_by_id for hop_id in open_ids):
-                continue
             entry = _chain_entry(chain, rows_by_id, self._read_record)
-            if entry:
-                chains.append(chain)
-                chain_entries.append(entry)
+            if not entry or entry.get("bottom") or entry.get("not_target"):
+                continue
+            chains.append(chain)
+            chain_entries.append(entry)
+            chain_member_ids.update(hop_ids)
+            if entry.get("truncated"):
+                current = hop_ids[-1] if hop_ids else ""
+                seen = set(hop_ids)
+                while current and len(seen) < MAX_CHAIN_HOPS + 1000:
+                    record = self._read_record(current) or {}
+                    following = record.get("next_control") or ""
+                    if not following or following in seen:
+                        break
+                    seen.add(following)
+                    chain_member_ids.add(following)
+                    current = following
         standalone_entries = []
         for row in rows:
-            if row.get("kind") != "control" or row["id"] in all_chain_member_ids:
+            if row.get("kind") != "control" or row["id"] in chain_member_ids:
                 continue
             if row.get("state") in CLOSED_STATUSES or row.get("bottom") or row.get("not_target"):
                 continue
@@ -1106,7 +1116,7 @@ class ControlStore:
                 sink_entries.append(entry)
         tail_entries = []
         for control_id, record in closed_tail_records.items():
-            if control_id in all_chain_member_ids:
+            if control_id in chain_member_ids:
                 continue
             tail = record.get("next_hop") or ""
             hop = {"id": control_id, "name": record.get("name", control_id),
@@ -1777,7 +1787,7 @@ def _sink_rows(ctx: dict, fed: list[str]) -> list[dict]:
         missing = min(options, key=len)
         alternatives = []
         for option in options:
-            if option not in alternatives:
+            if option != missing and option not in alternatives:
                 alternatives.append(option)
         path = str(gadget.get("path", ""))
         untried = UNTRIED_LINE.search(ctx["read"](path) or "")
@@ -1843,7 +1853,9 @@ def _chain_entry(chain: dict, rows_by_id: dict[str, dict], record_reader=None) -
         return None
     first_open = open_hops[0] if open_hops else None
     first_row = rows_by_id.get(first_open["id"]) if first_open else None
-    rank_row = first_row or _default_rank_row(last, record_reader)
+    if first_row is None and open_hops:
+        first_row = next((rows_by_id[hop["id"]] for hop in open_hops if hop["id"] in rows_by_id), None)
+    rank_row = first_row or _default_rank_row(first_open or last, record_reader)
     missing = [f"bypass {hop['id']}" for hop in open_hops]
     if tail_missing:
         missing.append(tail_missing)

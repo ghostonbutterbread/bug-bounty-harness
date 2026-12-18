@@ -974,6 +974,35 @@ def test_board_tiers_include_unfed_sinks_by_missing_input_count(controls: Contro
     multi_ids = {entry["id"] for entry in board["tiers"]["multi"] if entry["kind"] == "sink"}
     assert len(single_ids) == 1 and len(multi_ids) == 1
     assert next(entry for entry in sinks.values() if entry["id"] in multi_ids)["remaining_edges"] == 2
+    assert all(not item.startswith("alternative input:") for entry in sinks.values() for item in entry["missing"])
+
+
+def test_board_tiers_keep_matching_chain_under_run_filter(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    _card(controls, obs, "Filtered tail", gives="xss", severity="high", run_id="r1")
+    _card(controls, obs, "Filtered head", gives="xss", severity="high", next_control="filtered-tail",
+          run_id="r2")
+    board = controls.board(run_ids=["r1"])
+    assert [row["id"] for row in board["rows"]] == ["filtered-tail"]
+    multi = {entry["id"]: entry for entry in board["tiers"]["multi"]}
+    assert "filtered-head" in multi
+    assert multi["filtered-head"]["remaining_edges"] == 2
+    assert all(entry["id"] != "filtered-tail" for entry in board["tiers"]["single"])
+
+
+def test_board_tiers_do_not_duplicate_truncated_chain_tail(controls: ControlStore):
+    names = [f"hop {index:02d}" for index in range(1, 14)]
+    ids = ["hop-%02d" % index for index in range(1, 14)]
+    _hop(controls, names[-1], bypass="immediate")
+    for name, nxt in reversed(list(zip(names[:-1], ids[1:]))):
+        _hop(controls, name, next_control=nxt)
+    board = controls.board()
+    tier_ids = {entry["id"] for entry in board["tiers"]["single"] + board["tiers"]["multi"]}
+    assert "hop-01" in tier_ids
+    assert "hop-13" not in tier_ids
+    chain = next(entry for entry in board["tiers"]["multi"] if entry["id"] == "hop-01")
+    assert chain["truncated"] is True
+    assert chain["remaining_edges"] >= 13
 
 
 def test_next_control_must_exist_and_must_not_loop(controls: ControlStore):

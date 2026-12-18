@@ -7,8 +7,8 @@
 - **Intended integration target:** `beta`
 - **Last updated:** 2026-12-18
 - **Owning feature branch/ref:** feat/bypass-board-tiers
-- **Latest immutable recovery checkpoint:** pending commit
-- **Feature implementation commit(s):** pending commit
+- **Latest immutable recovery checkpoint:** 9badfba15f2fdfb85d280ff5488e9b48ba69a447
+- **Feature implementation commit(s):** 9badfba15f2fdfb85d280ff5488e9b48ba69a447
 - **Inspiration / canonical references:** `skills/bypass/references/bypass-board.md`, `agents/controls.py`
 
 ## Intent
@@ -43,10 +43,10 @@ Make "what can we bypass?" surface two explicit groups without a new card type: 
 ## Interruption / resume handoff
 
 - **Owning feature branch/ref:** feat/bypass-board-tiers
-- **Latest immutable recovery checkpoint:** pending commit
-- **Feature implementation commit(s):** pending commit
-- **Exact resume point:** review, commit, integrate.
-- **Working-tree state at handoff:** intentionally uncommitted while building
+- **Latest immutable recovery checkpoint:** 9badfba15f2fdfb85d280ff5488e9b48ba69a447
+- **Feature implementation commit(s):** 9badfba15f2fdfb85d280ff5488e9b48ba69a447
+- **Exact resume point:** independent review, then integrate into beta.
+- **Working-tree state at handoff:** clean after dossier update
 
 ## Decision gates
 
@@ -56,4 +56,4 @@ Make "what can we bypass?" surface two explicit groups without a new card type: 
 
 ## Decision record
 
-- 2026-12-18 — created for the tiered bypass board build-out.
+- 2026-12-18 — created for the tiered bypass board build-out; focused tests passed (105 passed) and implementation committed as 9badfba1.

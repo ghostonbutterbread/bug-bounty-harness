@@ -1,6 +1,7 @@
 # Grind a domain
 
-Read this after a tier-A or tier-B domain passes its dry run (`references/xss-value.md`).
+Read this when a tier-A or tier-B domain or path looks worth deeper work
+(`references/xss-value.md`).
 
 Grinding is a mode, not a technique list: the unit of work becomes **the whole
 domain**, and the depth skills you already have run on every path you can find
@@ -23,8 +24,8 @@ Register each path in `/coverage`. A path list is a queue, not coverage.
 
 ## B. Work each path to a result
 
-Run the path's own dry run first: the domain passed, but a single field can
-still be self-only. Then work it:
+A single field can still be self-only; check delivery and impact before spending
+heavily. Then work it:
 
 - **Method:** `hypothesis-live-testing` (change one thing, compare, keep going
   while the response teaches you something; a refusal tells you what the

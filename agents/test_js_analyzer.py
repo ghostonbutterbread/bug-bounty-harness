@@ -439,9 +439,11 @@ def test_inventory_rejects_each_unmounted_destination_before_any_write_or_networ
     "lib/downloads", "lib/sourcemaps", "lib/chunks", "lib/ledger.json", "lib/ledger.json.tmp",
     "lib/metadata.jsonl", "lib/provenance.jsonl", "lib/observations.jsonl", "lib/js_info.sqlite",
     "lib/js_info.sqlite-journal", "lib/js_info.sqlite-wal", "lib/js_info.sqlite-shm",
+    "lib/profile.json", "lib/profile.json.tmp",
     "out/packets", "out/source_map_packets", "out/checkpoint.json", "out/manifest.json",
     "out/metadata.jsonl", "out/packets.jsonl", "out/source_map_modules.jsonl", "out/page_context.jsonl",
     "out/js_provenance.jsonl", "out/external_integrations.jsonl", "out/pending_urls.txt",
+    "out/diff.jsonl", "out/evidence_ledger.jsonl",
     "integrations/external_urls.jsonl", "integrations/external_hosts.json",
 ])
 def test_inventory_preflights_nested_symlinks_before_any_write_or_network(monkeypatch, tmp_path: Path, subpath: str):

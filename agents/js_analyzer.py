@@ -9,7 +9,9 @@ extracting cheap signals, and writing bounded agent packets for deep review.
 from __future__ import annotations
 
 import argparse
+import bisect
 import fcntl
+from collections import Counter
 from contextvars import ContextVar
 import hashlib
 import html.parser
@@ -37,6 +39,7 @@ from typing import Iterable, Iterator
 if __package__:
     from .artifact_root import preflight_artifact_paths, resolve_artifact_root
     from .js_literal_forms import NOT_QUOTE, QUOTE, object_key
+    from .js_profiles import build_profile, detect_chunked_signals, merge_signals, read_profile
     from .xss_sink_sites import (
         DEFAULT_SINK_MAX_HITS, DEFAULT_SINK_PER_RULE, DEFAULT_SINK_REGION, scan_sink_sites)
     from .xss_source_sites import scan_source_sites
@@ -44,6 +47,7 @@ if __package__:
 else:
     from artifact_root import preflight_artifact_paths, resolve_artifact_root
     from js_literal_forms import NOT_QUOTE, QUOTE, object_key
+    from js_profiles import build_profile, detect_chunked_signals, merge_signals, read_profile
     from xss_sink_sites import (
         DEFAULT_SINK_MAX_HITS, DEFAULT_SINK_PER_RULE, DEFAULT_SINK_REGION, scan_sink_sites)
     from xss_source_sites import scan_source_sites
@@ -385,6 +389,7 @@ class JsRecord:
     hidden_state_hints: list[str] = field(default_factory=list)
     signal_coverage: dict[str, object] = field(default_factory=deterministic_signal_coverage)
     chunk_count: int = 0
+    js_profile_signals: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -1718,6 +1723,140 @@ def save_ledger(path: Path, ledger: dict) -> None:
     tmp.replace(path)
 
 
+def _line_column(newlines: list[int], offset: int) -> tuple[int, int]:
+    """1-based line/column for a character offset; minified bundles still need a position."""
+    line = bisect.bisect_left(newlines, offset) + 1
+    line_start = newlines[line - 2] + 1 if line > 1 else 0
+    return line, offset - line_start + 1
+
+
+def _artifact_newlines(path_text: str) -> list[int] | None:
+    if not path_text:
+        return None
+    path = Path(path_text)
+    if not path.is_file():
+        return None
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    return [match.start() for match in re.finditer("\n", text)]
+
+
+def build_evidence_ledger_rows(
+    *,
+    program: str,
+    run_id: str,
+    records: Iterable[JsRecord],
+    source_map_module_rows: Iterable[dict],
+) -> list[dict]:
+    """Flatten source/sink site scans into build-keyed, offset-indexed ledger rows.
+
+    ``offset`` and ``end`` are character offsets in the artifact named by
+    ``artifact_path`` (bundle text for ``offset_basis=bundle``; module text for
+    ``offset_basis=source_map_module``).  Lines and columns are 1-based.
+    """
+    rows: list[dict] = []
+    record_list = list(records)
+    record_by_url = {record.url: record for record in record_list}
+
+    def append_sites(
+        *,
+        base: dict,
+        newlines: list[int] | None,
+        sites: Iterable[dict],
+        site_kind: str,
+    ) -> None:
+        for site in sites:
+            start = site.get("start")
+            end = site.get("end")
+            if not isinstance(start, int):
+                continue
+            line = column = None
+            if newlines is not None:
+                line, column = _line_column(newlines, start)
+            rows.append({
+                **base,
+                "kind": site_kind,
+                "name": site.get("name") or site.get("signature", ""),
+                "signature": site.get("signature", ""),
+                "family": site.get("family", ""),
+                "tier": site.get("tier", ""),
+                "offset": start,
+                "end": end if isinstance(end, int) else None,
+                "line": line,
+                "column": column,
+            })
+
+    for record in record_list:
+        newlines = _artifact_newlines(record.artifact_path)
+        base = {
+            "program": program,
+            "run_id": run_id,
+            "artifact_kind": "inline_script" if "#inline-script-" in record.url else "script",
+            "offset_basis": "bundle",
+            "url": record.url,
+            "artifact_path": record.artifact_path,
+            "sha256": record.sha256,
+            "bundle_sha256": record.sha256,
+            "page_context": record.page_context,
+            "source": record.source,
+        }
+        append_sites(base=base, newlines=newlines,
+                     sites=record.source_sites, site_kind="source_site")
+        append_sites(base=base, newlines=newlines,
+                     sites=record.sink_sites, site_kind="sink_site")
+
+    for module in source_map_module_rows:
+        sites_source = module.get("source_sites") or []
+        sites_sink = module.get("sink_sites") or []
+        if not sites_source and not sites_sink:
+            continue
+        newlines = _artifact_newlines(str(module.get("module_path") or ""))
+        record = record_by_url.get(str(module.get("bundle_url") or ""))
+        base = {
+            "program": program,
+            "run_id": run_id,
+            "artifact_kind": "source_map_module",
+            "offset_basis": "source_map_module",
+            "url": module.get("bundle_url", ""),
+            "artifact_path": module.get("module_path", ""),
+            "sha256": module.get("bundle_sha256", ""),
+            "bundle_sha256": module.get("bundle_sha256", ""),
+            "source_map_sha256": module.get("source_map_sha256", ""),
+            "source_index": module.get("source_index"),
+            "source_label": module.get("source_label", ""),
+            "module_source": module.get("source", ""),
+            "historical": bool(module.get("historical")),
+            "page_context": record.page_context if record else "",
+            "source": record.source if record else "",
+        }
+        append_sites(base=base, newlines=newlines,
+                     sites=sites_source, site_kind="source_site")
+        append_sites(base=base, newlines=newlines,
+                     sites=sites_sink, site_kind="sink_site")
+    return rows
+
+
+def summarize_diff(diff_rows: list[dict], unchanged_keys: set[str]) -> dict:
+    counts = Counter((row.get("artifact_kind", ""), row.get("kind", "")) for row in diff_rows)
+    unchanged = Counter(key.split(":", 1)[0] for key in unchanged_keys)
+    artifact_kinds = sorted({kind for kind, _ in counts} | set(unchanged))
+    return {
+        "new": sum(count for (_kind, state), count in counts.items() if state == "new"),
+        "changed": sum(count for (_kind, state), count in counts.items() if state == "changed"),
+        "unchanged": len(unchanged_keys),
+        "by_artifact_kind": {
+            kind: {
+                "new": counts.get((kind, "new"), 0),
+                "changed": counts.get((kind, "changed"), 0),
+                "unchanged": unchanged.get(kind, 0),
+            }
+            for kind in artifact_kinds
+        },
+    }
+
+
 def write_external_integration_index(index_root: Path, rows: list[ExternalIntegration]) -> dict[str, str]:
     """Append scoped-run external URL evidence to the program integration index."""
     if not rows:
@@ -2706,7 +2845,7 @@ def preflight_library_paths(library_root: Path, *, inventory: bool = False) -> N
              "js_info.sqlite-wal", "js_info.sqlite-shm"]
     if inventory:
         names += ["downloads", "sourcemaps", "chunks", "ledger.json", "ledger.json.tmp",
-                  "metadata.jsonl", "provenance.jsonl"]
+                  "metadata.jsonl", "provenance.jsonl", "profile.json", "profile.json.tmp"]
     preflight_artifact_paths(library_root, *(library_root / name for name in names))
 
 
@@ -2718,6 +2857,7 @@ def preflight_inventory_paths(root: Path, library_root: Path, integration_index_
             "packets", "source_map_packets", "checkpoint.json", "manifest.json",
             "metadata.jsonl", "packets.jsonl", "source_map_modules.jsonl", "page_context.jsonl",
             "js_provenance.jsonl", "external_integrations.jsonl", "pending_urls.txt",
+            "diff.jsonl", "evidence_ledger.jsonl",
         )),
         *(integration_index_root / name for name in ("external_urls.jsonl", "external_hosts.json")),
     )
@@ -2762,6 +2902,8 @@ def _command_inventory(args: argparse.Namespace) -> int:
     library_metadata_path = library_root / "metadata.jsonl"
     library_observations_path = library_root / "observations.jsonl"
     js_info_db_path = library_root / "js_info.sqlite"
+    profile_path = library_root / "profile.json"
+    previous_profile = read_profile(profile_path)
     ledger = load_ledger(ledger_path)
     provenance_hints = load_provenance_hints(provenance_input)
 
@@ -2837,6 +2979,9 @@ def _command_inventory(args: argparse.Namespace) -> int:
     external_integration_rows: list[ExternalIntegration] = [ExternalIntegration(**row) for row in checkpoint["external_integration_rows"]] if checkpoint else []
     provenance_rows: list[JsProvenance] = [JsProvenance(**row) for row in checkpoint["provenance_rows"]] if checkpoint else []
     provenance_rows_by_url: dict[str, list[dict]] = checkpoint["provenance_rows_by_url"] if checkpoint else {}
+    diff_rows: list[dict] = checkpoint.get("diff_rows", []) if checkpoint else []
+    diff_unchanged: set[str] = set(checkpoint.get("diff_unchanged", [])) if checkpoint else set()
+    diff_baseline: dict[str, dict] = checkpoint.get("diff_baseline", {}) if checkpoint else {}
     succeeded: list[str] = checkpoint["succeeded"] if checkpoint else []
     published_urls: list[str] = checkpoint.get("published_urls", []) if checkpoint else []
     retryable_failed: dict[str, str] = checkpoint["retryable_failed"] if checkpoint else {}
@@ -2859,6 +3004,8 @@ def _command_inventory(args: argparse.Namespace) -> int:
             "external_integration_rows": [asdict(row) for row in external_integration_rows],
             "provenance_rows": [asdict(row) for row in provenance_rows],
             "provenance_rows_by_url": provenance_rows_by_url,
+            "diff_rows": diff_rows, "diff_unchanged": sorted(diff_unchanged),
+            "diff_baseline": diff_baseline,
         }, ensure_ascii=False) + "\n")
 
     OUTPUT_FLOOR.set(int(args.disk_free_floor_gib * 1024 ** 3))
@@ -2896,7 +3043,9 @@ def _command_inventory(args: argparse.Namespace) -> int:
             attempted_this_run += 1
             # An earlier failed attempt may have produced partial metadata. Replace
             # its rows on retry, leaving immutable content-addressed artifacts intact.
-            if url in retryable_failed:
+            was_retry = url in retryable_failed
+            retry_base = diff_baseline.get(url, {}) if was_retry else {}
+            if was_retry:
                 records[:] = [row for row in records if row.url != url]
                 packet_rows[:] = [row for row in packet_rows if row.get("url") != url]
                 source_map_module_rows[:] = [row for row in source_map_module_rows if row.get("bundle_url") != url]
@@ -2904,7 +3053,21 @@ def _command_inventory(args: argparse.Namespace) -> int:
                 provenance_rows[:] = [row for row in provenance_rows if row.js_url != url]
                 provenance_rows_by_url.pop(url, None)
                 external_integration_rows[:] = [row for row in external_integration_rows if row.found_in_js_url != url]
+                diff_rows[:] = [row for row in diff_rows if row.get("url") != url and row.get("bundle_url") != url]
+                stale_keys = [key for key in diff_unchanged if key.endswith(":" + url)]
+                baseline_map_url = str(retry_base.get("source_map_url") or "")
+                if baseline_map_url:
+                    stale_keys.append(f"source_map:{baseline_map_url}")
+                diff_unchanged.difference_update(stale_keys)
                 retryable_failed.pop(url)
+            previous_sha = ledger_lookup_url(ledger, url) or ""
+            if retry_base and "sha256" in retry_base:
+                previous_sha = str(retry_base.get("sha256") or "")
+            previous_file = ledger.get("files", {}).get(previous_sha, {}) if previous_sha else {}
+            if retry_base and "byte_count" in retry_base:
+                previous_byte_count = retry_base.get("byte_count")
+            else:
+                previous_byte_count = previous_file.get("byte_count") if isinstance(previous_file, dict) else None
             observed_non_js_suffix = (
                 url not in page_urls and url not in inline_bodies
                 and Path(urllib.parse.urlparse(url).path).suffix.lower() not in JS_URL_SUFFIXES
@@ -3026,8 +3189,20 @@ def _command_inventory(args: argparse.Namespace) -> int:
             source_map_sha256 = ""
             source_map_artifact_path = ""
             source_map_path: Path | None = None
+            source_map_body: bytes | None = None
             source_map_modules: list[dict] = []
             source_map_modules_with_content = 0
+            profile_signals = detect_chunked_signals(text, url)
+            previous_source_map = (
+                ledger.get("source_maps", {}).get(signals["source_map"], {})
+                if signals["source_map"] else {}
+            )
+            previous_source_map = previous_source_map if isinstance(previous_source_map, dict) else {}
+            previous_source_map_sha = str(previous_source_map.get("sha256") or "")
+            previous_source_map_byte_count = previous_source_map.get("byte_count")
+            if retry_base and retry_base.get("source_map_url") == signals["source_map"]:
+                previous_source_map_sha = str(retry_base.get("source_map_sha256") or "")
+                previous_source_map_byte_count = retry_base.get("source_map_byte_count")
             if signals["source_map"]:
                 if args.source_maps == "off":
                     source_map_status = "disabled"
@@ -3149,6 +3324,7 @@ def _command_inventory(args: argparse.Namespace) -> int:
                 hidden_state_hints=signals["hidden_state_hints"],
                 signal_coverage=signals["signal_coverage"],
                 chunk_count=len(chunks),
+                js_profile_signals=profile_signals,
             )
             if source_map_modules:
                 module_rows, source_map_packets, source_map_budget = write_source_map_modules(
@@ -3196,6 +3372,54 @@ def _command_inventory(args: argparse.Namespace) -> int:
                     packet.update(artifact_kind="historical_source_map_module", historical=True, source_map_history=history)
                 packet_rows.extend(historical_packets)
                 source_map_packet_budgets.append(dict(historical_budget, historical=True, bundle_url=url))
+            if digest:
+                artifact_kind = "inline_script" if "#inline-script-" in url else "script"
+                script_key = f"{artifact_kind}:{url}"
+                if previous_sha and previous_sha == digest:
+                    diff_unchanged.add(script_key)
+                else:
+                    diff_rows.append({
+                        "program": args.program,
+                        "run_id": run_id,
+                        "kind": "new" if not previous_sha else "changed",
+                        "artifact_kind": artifact_kind,
+                        "url": url,
+                        "previous_sha256": previous_sha,
+                        "sha256": digest,
+                        "byte_count": len(body),
+                        "previous_byte_count": previous_byte_count,
+                        "page_context": record.page_context,
+                        "source": record.source,
+                        "signal_counts": {
+                            "endpoints": len(record.endpoints),
+                            "in_scope_endpoints": len(record.in_scope_endpoints),
+                            "params": len(record.params),
+                            "source_sites": len(record.source_sites),
+                            "sink_sites": len(record.sink_sites),
+                        },
+                    })
+            if source_map_sha256:
+                map_key = f"source_map:{signals['source_map']}"
+                if previous_source_map_sha and previous_source_map_sha == source_map_sha256:
+                    diff_unchanged.add(map_key)
+                else:
+                    map_byte_count = len(source_map_body) if source_map_body is not None else None
+                    if map_byte_count is None and source_map_path is not None and source_map_path.exists():
+                        map_byte_count = source_map_path.stat().st_size
+                    diff_rows.append({
+                        "program": args.program,
+                        "run_id": run_id,
+                        "kind": "new" if not previous_source_map_sha else "changed",
+                        "artifact_kind": "source_map",
+                        "url": signals["source_map"],
+                        "bundle_url": url,
+                        "previous_sha256": previous_source_map_sha,
+                        "sha256": source_map_sha256,
+                        "byte_count": map_byte_count,
+                        "previous_byte_count": previous_source_map_byte_count,
+                        "page_context": record.page_context,
+                        "source": record.source,
+                    })
             records.append(record)
             record_provenance_rows = build_provenance_rows(
                 record=record,
@@ -3279,6 +3503,16 @@ def _command_inventory(args: argparse.Namespace) -> int:
                 retryable_failed[url] = "bundle_unavailable"
             else:
                 succeeded.append(url)
+            if url in retryable_failed:
+                diff_baseline[url] = {
+                    "sha256": previous_sha,
+                    "byte_count": previous_byte_count,
+                    "source_map_url": signals["source_map"],
+                    "source_map_sha256": previous_source_map_sha,
+                    "source_map_byte_count": previous_source_map_byte_count,
+                }
+            else:
+                diff_baseline.pop(url, None)
             save_ledger(ledger_path, ledger)
             save_checkpoint()
             if paused_reason:
@@ -3296,6 +3530,11 @@ def _command_inventory(args: argparse.Namespace) -> int:
             provenance_rows[:] = [JsProvenance(**row) for row in committed["provenance_rows"]]
             provenance_rows_by_url.clear()
             provenance_rows_by_url.update(committed["provenance_rows_by_url"])
+            diff_rows[:] = committed.get("diff_rows", [])
+            diff_unchanged.clear()
+            diff_unchanged.update(committed.get("diff_unchanged", []))
+            diff_baseline.clear()
+            diff_baseline.update(committed.get("diff_baseline", {}))
             succeeded[:] = committed["succeeded"]
             retryable_failed.clear()
             retryable_failed.update(committed["retryable_failed"])
@@ -3305,6 +3544,21 @@ def _command_inventory(args: argparse.Namespace) -> int:
     # for projections, shared evidence, SQLite, or the final manifest.
     save_ledger(ledger_path, ledger)
     generated_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    evidence_ledger_rows = build_evidence_ledger_rows(
+        program=args.program, run_id=run_id, records=records,
+        source_map_module_rows=source_map_module_rows,
+    )
+    profile_record = build_profile(
+        requested=args.js_profile,
+        detected_signals=merge_signals(
+            signal for record in records for signal in record.js_profile_signals
+        ),
+        previous=previous_profile,
+        run_id=run_id,
+        updated_at=generated_at,
+    )
+    write_text_atomic(profile_path, json.dumps(profile_record, indent=2, sort_keys=True) + "\n")
+    diff_summary = summarize_diff(diff_rows, diff_unchanged)
     packet_rows_by_sha: dict[str, list[dict]] = {}
     for packet_row in packet_rows:
         packet_rows_by_sha.setdefault(str(packet_row.get("sha256") or ""), []).append(packet_row)
@@ -3326,6 +3580,8 @@ def _command_inventory(args: argparse.Namespace) -> int:
     write_jsonl(root / "page_context.jsonl", page_records)
     write_jsonl(root / "js_provenance.jsonl", (asdict(row) for row in provenance_rows))
     write_jsonl(root / "external_integrations.jsonl", (asdict(row) for row in external_integration_rows))
+    write_jsonl(root / "diff.jsonl", diff_rows)
+    write_jsonl(root / "evidence_ledger.jsonl", evidence_ledger_rows)
     existing_metadata = published_run_urls(library_metadata_path, run_id, "url")
     existing_provenance = published_provenance_rows(library_provenance_path, run_id)
     new_metadata = [row for row in metadata_rows if row["url"] in succeeded and row["url"] not in existing_metadata]
@@ -3445,6 +3701,14 @@ def _command_inventory(args: argparse.Namespace) -> int:
         "packets": len(packet_rows),
         "vendor_scripts_on_scoped_origin": sum(record.vendor_on_scoped_origin for record in records),
         "external_integrations": len(external_integration_rows),
+        "diff": {**diff_summary, "path": str(root / "diff.jsonl")},
+        "evidence_ledger": {
+            "path": str(root / "evidence_ledger.jsonl"),
+            "rows": len(evidence_ledger_rows),
+            "source_site_rows": sum(row["kind"] == "source_site" for row in evidence_ledger_rows),
+            "sink_site_rows": sum(row["kind"] == "sink_site" for row in evidence_ledger_rows),
+        },
+        "js_profile": {**profile_record, "path": str(profile_path)},
         "outputs": {
             "metadata": str(root / "metadata.jsonl"),
             "library_metadata": str(library_metadata_path),
@@ -3456,6 +3720,9 @@ def _command_inventory(args: argparse.Namespace) -> int:
             "library_observations": str(library_observations_path),
             "js_info_db": str(js_info_db_path),
             "external_integrations": str(root / "external_integrations.jsonl"),
+            "diff": str(root / "diff.jsonl"),
+            "evidence_ledger": str(root / "evidence_ledger.jsonl"),
+            "profile": str(profile_path),
             "integration_index": integration_outputs,
             "ledger": str(ledger_path),
             "library": str(library_root),
@@ -3616,6 +3883,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="Individual sink-site pointers kept per signature per artifact (default: uncapped); when a limit is given, near-identical sites in one chunk-sized region share a slot and the rest are spread across regions")
     inv.add_argument("--sink-max-hits", type=int, default=DEFAULT_SINK_MAX_HITS,
                      help="Individual sink-site pointers kept per artifact across all signatures (default: uncapped)")
+    inv.add_argument("--js-profile", choices=("auto", "chunked", "standard"), default="auto",
+                     help="JavaScript handling profile to record: auto-detect chunked runtime evidence by default, or set an explicit chunked/standard override")
     inv.set_defaults(func=command_inventory)
 
     observe = sub.add_parser("observe", help="Append reviewed JS observations and index them in js_info.sqlite")

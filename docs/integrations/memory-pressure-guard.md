@@ -21,10 +21,11 @@ node into thrash.
 - `scripts/memory_guard.py check` reads `/proc/meminfo` (`MemAvailable`,
   `SwapFree`) and `/proc/pressure/memory` (`some`/`full` avg10) and emits one
   deterministic JSON object.
-- `status` is `hard` below 2048 MiB available RAM or at PSI `some >= 50` /
-  `full >= 10`; `soft` below 4096 MiB, below 512 MiB free swap, or at PSI
-  `some >= 10` / `full >= 1`; otherwise `ok`. Unreadable memory info fails
-  closed as `hard`.
+- `status` is `hard` below 2048 MiB available RAM or at PSI `some > 50` /
+  `full > 10`; `soft` below 4096 MiB, at PSI `some > 10` / `full > 1`, or when
+  meaningful total swap has less than 512 MiB free and RAM/healthy PSI cannot
+  cover the shortfall; otherwise `ok`. Hosts with negligible/zero total swap
+  skip the swap gate. Unreadable memory info fails closed as `hard`.
 - `wait` polls until `ok` or timeout with the status retry delay (30 s soft,
   60 s hard) bounded by the remaining timeout.
 - The guard is read-only and sleeps only. Browser admission remains owned by
@@ -40,9 +41,14 @@ node into thrash.
 ## Evidence and review
 
 - Focused tests: `.venv/bin/python -m pytest tests/test_memory_guard.py tests/test_script_policy.py -q`
-- Reviewer: pending self-review / independent review before merge.
-- No target traffic; tests use pure input fixtures, an injected clock, and one
-  read-only local `check` call.
+- Independent review (`MemoryGuardReview`): found P2 false `soft` from depleted/no
+  swap despite ample RAM and P3 PSI equality boundary mismatch. Fixed with a
+  SwapTotal-aware gate, provisioner-style covered-by-RAM/healthy-PSI handling,
+  strict `>` PSI thresholds, and boundary/no-swap/cold-swap tests; re-check
+  requested before merge.
+- No target traffic; tests use pure input fixtures, an injected clock, and
+  read-only local CLI calls (`check`, `wait --timeout-seconds 0`, invalid-option
+  exit checks).
 
 ## Blockers and deferred work
 

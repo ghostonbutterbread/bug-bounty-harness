@@ -27,8 +27,10 @@ PROC_MEMINFO = Path("/proc/meminfo")
 MEMORY_PRESSURE = Path("/proc/pressure/memory")
 
 # Aligned with browser_provisioner.py admission thresholds: a new browser is
-# refused below 2048 MiB available RAM or 512 MiB free swap. The soft gate
-# keeps headroom for processes already starting before that hard floor.
+# refused below 2048 MiB available RAM, and depleted swap is covered by ample
+# available RAM under healthy PSI. The soft gate keeps headroom for processes
+# already starting before that hard floor; a host with no/negligible total swap
+# is not gated on free swap.
 SOFT_RAM_AVAILABLE_MIB = 4096
 HARD_RAM_AVAILABLE_MIB = 2048
 MIN_SWAP_FREE_MIB = 512
@@ -40,16 +42,16 @@ RETRY_AFTER_SOFT_SECONDS = 30
 RETRY_AFTER_HARD_SECONDS = 60
 
 
-def read_meminfo(path: Path = PROC_MEMINFO) -> tuple[int | None, int | None]:
-    """Return (MemAvailable MiB, SwapFree MiB), or (None, None) if unreadable."""
+def read_meminfo(path: Path = PROC_MEMINFO) -> tuple[int | None, int | None, int | None]:
+    """Return (MemAvailable, SwapFree, SwapTotal) MiB, or Nones if unreadable."""
     try:
         fields: dict[str, int] = {}
         for line in path.read_text().splitlines():
             key, value = line.split(":", 1)
             fields[key] = int(value.strip().split()[0]) // 1024
-        return fields.get("MemAvailable"), fields.get("SwapFree")
+        return fields.get("MemAvailable"), fields.get("SwapFree"), fields.get("SwapTotal")
     except (OSError, ValueError, IndexError):
-        return None, None
+        return None, None, None
 
 
 def read_pressure(path: Path = MEMORY_PRESSURE) -> dict[str, float] | None:
@@ -68,6 +70,7 @@ def classify(
     mem_available_mib: int | None,
     swap_free_mib: int | None,
     pressure: dict[str, float] | None,
+    swap_total_mib: int | None = None,
 ) -> dict[str, Any]:
     """Classify node headroom as ok, soft, or hard with stable reasons."""
     reasons: list[str] = []
@@ -83,22 +86,34 @@ def classify(
         soft = True
         reasons.append("ram-available-below-4096-mib")
     if swap_free_mib is not None and swap_free_mib < MIN_SWAP_FREE_MIB:
-        soft = True
-        reasons.append("swap-free-below-512-mib")
+        has_swap_capacity = swap_total_mib is None or swap_total_mib >= MIN_SWAP_FREE_MIB
+        if has_swap_capacity:
+            shortfall = MIN_SWAP_FREE_MIB - swap_free_mib
+            if pressure is None:
+                soft = True
+                reasons.append("swap-free-below-512-mib-pressure-unknown")
+            elif (pressure["some_avg10"] > SOFT_PSI_SOME_AVG10
+                  or pressure["full_avg10"] > SOFT_PSI_FULL_AVG10):
+                soft = True
+                reasons.append("swap-free-below-512-mib-memory-pressure")
+            elif (mem_available_mib is not None
+                  and mem_available_mib < HARD_RAM_AVAILABLE_MIB + shortfall):
+                soft = True
+                reasons.append("swap-free-below-512-mib-ram-cannot-cover-shortfall")
     if pressure is not None:
         some = pressure["some_avg10"]
         full = pressure["full_avg10"]
-        if some >= HARD_PSI_SOME_AVG10:
+        if some > HARD_PSI_SOME_AVG10:
             hard = True
             reasons.append("psi-some-high")
-        if full >= HARD_PSI_FULL_AVG10:
+        if full > HARD_PSI_FULL_AVG10:
             hard = True
             reasons.append("psi-full-high")
         if not hard:
-            if some >= SOFT_PSI_SOME_AVG10:
+            if some > SOFT_PSI_SOME_AVG10:
                 soft = True
                 reasons.append("psi-some-elevated")
-            if full >= SOFT_PSI_FULL_AVG10:
+            if full > SOFT_PSI_FULL_AVG10:
                 soft = True
                 reasons.append("psi-full-elevated")
     status = "hard" if hard else "soft" if soft else "ok"
@@ -119,6 +134,7 @@ def classify(
         "status": status,
         "mem_available_mib": mem_available_mib,
         "swap_free_mib": swap_free_mib,
+        "swap_total_mib": swap_total_mib,
         "memory_pressure": pressure,
         "reasons": reasons,
         "retry_after_seconds": retry_after,
@@ -132,8 +148,8 @@ def check(
     pressure_path: Path = MEMORY_PRESSURE,
 ) -> dict[str, Any]:
     """Read host memory signals once and classify headroom."""
-    available, swap_free = read_meminfo(meminfo_path)
-    return classify(available, swap_free, read_pressure(pressure_path))
+    available, swap_free, swap_total = read_meminfo(meminfo_path)
+    return classify(available, swap_free, read_pressure(pressure_path), swap_total)
 
 
 def wait_for_ok(

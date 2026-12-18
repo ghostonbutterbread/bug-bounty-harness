@@ -97,7 +97,7 @@ leads if available; its output is not an endpoint contract.
 After every pull read `manifest.json` `js_profile` and `diff` before review. `diff.jsonl` lists
 every new/changed script, inline script and source map (all JavaScript, not only chunks) with
 old/new sha; changed/new hashes are unobserved in `js_observations`, so review them first.
-`evidence_ledger.jsonl` auto-ingests source/sink sites keyed by build `sha256`, offset basis,
+`evidence_ledger.jsonl` emits source/sink sites keyed by build `sha256`, offset basis,
 `offset`/`line`/`column`, signature and provenance; cite it instead of stale notes. If `js_profile`
 is `chunked` (or you observe a chunk runtime), prefer live-driving routes/flows with the task
 browser/proxy to collect initial, lazy and route chunks; pass observed URLs with `--input` plus

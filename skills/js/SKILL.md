@@ -8,8 +8,8 @@ description: Use when collecting or hunting JavaScript for application behavior 
 Use `/js` to choose between acquiring JavaScript evidence and interpreting it.
 An unqualified request such as "hunt the JavaScript" or "dig into the JS" means **run `/js-hunt`**; the operator need not name a class.
 Trace a strong lead or local artifact immediately; a missing inventory is not a gate.
-Use `/js-pull` for broader collection when permitted. `/js-hunt` defaults to online: review
-offline, then live-validate selected leads under the normal policy chain. Offline/static
+Use `/js-pull` for broader collection when permitted. `/js-hunt` defaults to online: review workers stay offline,
+then live-validate selected leads under the normal policy chain. Offline/static
 requests use available artifacts with no target traffic and report missing material as a gap.
 Collection-only requests stop after a usable corpus exists.
 
@@ -20,7 +20,7 @@ and `evidence_ledger` sections plus `<run-root>/diff.jsonl`,
 `<run-root>/evidence_ledger.jsonl`, and persisted `<library-root>/profile.json`.
 Read `js_profile` and `diff` before review: changed/new script, inline and
 source-map hashes are unobserved and high-signal; unchanged hashes keep their
-`js_observations` depth. The ledger auto-ingests source/sink rows keyed by build
+`js_observations` depth. The ledger emits source/sink rows keyed by build
 `sha256` and character `offset`/`line`/`column`; cite those instead of stale
 offsets across a rebuild.
 
@@ -84,7 +84,7 @@ yet measured*. Keep raw bundles on disk; pass bounded packets to agents.
 Preserve provenance and coverage distinctions between inventory, deep review,
 and separately validated live behavior.
 
-Class skills own validation after a concrete handoff: route workflow leads to `/business-logic`;
+Class skills own validation after a concrete handoff: route a concrete workflow lead to `/business-logic`;
 send observed requests to `/analyze-endpoint` before `/idor`, `/access-control`, `/xss`, or other
 specialist testing. Route complete exposed username/password pairs with in-scope provenance to
 `/credential-exposure-validation`; do not turn them into wordlist candidates.

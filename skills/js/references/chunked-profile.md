@@ -49,13 +49,13 @@ Every `inventory` pull writes and summarizes:
   Unchanged artifacts are counted in the manifest summary. Diff rows survive
   `--resume`. This is all JavaScript, not only chunks.
 - `<run-root>/evidence_ledger.jsonl` — one flat row per `source_sites` or
-  `sink_site` hit, auto-ingested as the pull runs. Rows carry `program`,
+  `sink_site` hit, emitted with the pulled run. Rows carry `program`,
   `run_id`, `kind`, `artifact_kind`, `url`, `artifact_path`, build `sha256`
   (and bundle/source-map ids for modules), `offset_basis` (`bundle` or
   `source_map_module`), character `offset`/`end`, 1-based `line`/`column`,
   `name`/`signature`, `family`, `tier`, and page/source provenance.
 - `<library-root>/profile.json` — persisted profile (profile, basis, signals,
-  source, run id, timestamp). Read it before pulling or reviewing.
+  source, `run_id`, `updated_at`). Read it before pulling or reviewing.
 
 Read `diff.jsonl` before deep review and start with changed/new hashes: because
 observations are keyed by `sha256`, changed bytes have no prior observation and

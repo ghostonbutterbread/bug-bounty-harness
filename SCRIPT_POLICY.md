@@ -5,8 +5,11 @@ Owner: BBH maintainers
 
 This is the repository-local script policy discovered through the shared
 `script-manager` skill when creating or maintaining scripts. It owns BBH script
-placement, indexing, and maintenance conventions. Shared safety, authorization,
-scope, and lane rules still apply.
+placement, indexing, and maintenance conventions. Shared safety, authorization, scope, and lane rules still apply. Repeated actions or
+generic behaviors should become a script or extend an existing one; a single
+one-off step that will not recur can be done directly. Generic when-to-script
+judgment belongs to `script-manager`; this file owns BBH placement, indexing,
+and maintenance.
 
 ## Discover Before Creating
 
@@ -32,7 +35,10 @@ choice on evidence; this is not a ban on exploratory scratch code or a
 substitute for runtime judgment. A run-local experiment stays scratch until
 promotion is reviewed. Repeated program-only utility belongs in that program's
 indexed script home; a generally useful pattern belongs in a BBH owner, not
-copied into several programs.
+copied into several programs. When a run finds a reusable mechanism discovered
+on one program (for example XSS sink patterns or a parser behavior), extend the
+owning class/skill script so later programs inherit it; keep only genuinely
+program-specific inputs or adapters in the program lane.
 
 For **new program-lane Python scratch scripts**, use the indexed
 `bbh scripts/scratch_scripts.py` helper (`create`, `describe`, `list`, `run`,
@@ -58,6 +64,12 @@ unrelated behavior into one giant script merely to reuse a filename.
 - **Vulnerability-class helper:** `skills/<skill>/scripts/`, such as
   `skills/xss/scripts/`. An existing capability owner such as Recon also keeps
   its focused helper in that skill's `scripts/` directory.
+- **Per-program, per-control offline harness bundle (for example
+  `<lane-root>/xss/harnesses/<control-id>/`, where `<lane-root>` is the
+  resolved lane root from `bounty-storage`): evidence/fixture, not a BBH
+  script.** It is indexed by the owning lane's `harnesses/README.md` and
+  control card, not `scripts/README.md`; promote generalized runner logic
+  through this policy, and discard stale one-off bundles.
 - **Program-specific helper whose program has a BBH skill and whose behavior is
   owned by that skill:** `skills/<program-skill>/scripts/`. A local utility that
   is not part of that skill's interface follows the program-only route below.

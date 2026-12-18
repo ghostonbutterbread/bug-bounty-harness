@@ -33,8 +33,17 @@ ALLOW_UNKNOWN_PROTOCOLS, CUSTOM_ELEMENT_HANDLING, IN_PLACE, WHOLE_DOCUMENT
 1. **Pin the version before anything else.** Read it out of the bundle
    (`version="…"`, the package manifest, or the file's own banner). A CVE fixed
    at or below the deployed version isn't a lead. Current releases close every
-   class the upstream catalogue documents, so a library bypass is the *least*
-   likely finding; don't spend the run there.
+   class the upstream catalogue documents, so the findable bug is usually the
+   configuration, the sink contract, or the framework path that consumes the
+   output. When the library or framework is the named control, first check
+   `<lane-root>/xss/harnesses/README.md` for an existing harness and iterate on
+   it; otherwise pull the exact shipped code and version and run it offline in
+   a durable harness under `<lane-root>/xss/harnesses/<control-id>/` with each
+   run's outputs in `runs/<run-id>/` there. Record the harness (own README plus
+   the lane index row) and link it on the control card. When to build: the
+   shipped library or framework path blocks the candidate and live testing
+   cannot separate configuration/sink behavior from the code itself; don't
+   build one from a black box you cannot extract.
 2. **Read the call site, not just the import.** Find every `sanitize(` and
    record the options object. Each non-default flag needs a reason: does it
    widen tags or attributes, change URI validation, change the output type,
@@ -69,7 +78,9 @@ modification, or library.
 
 ## Stop
 
-No reachable consumer for the sanitized output. Historical payload shapes are
+No reachable consumer for the sanitized output, and every writer and later
+renderer your access can reach is tested. A library that holds on one sink or
+renderer is a fact about that edge, not the surface. Historical payload shapes are
 stale on their own: browsers now escape `<` and `>` inside attribute values, so
 attribute-smuggled closing tags (`<p title="</textarea>…">`) no longer break out
 on current engines. Verify any catalogue payload in the target's browser before

@@ -25,6 +25,8 @@ The unit is a chain: a source or write you control, the render or consumer that
 shows it, the context that interprets it, and what script there buys. Once a
 plausible consumer and context exist, send a basic context-fit executable payload
 early and read the actual result; an inert marker locates context, not execution.
+A canary may go first to find context, but the executable payload goes on that
+same path in the same pass — a canary-only test does not close the surface.
 
 **Value first.** Ask the inverse question: if script ran on this origin, what is
 the best outcome? The full ranking and widen-reach levers are in
@@ -63,6 +65,16 @@ a warm path closed while its chain has an untried link.
 Pass both → `references/grind.md`. Break at a link → hunt that link if your own
 access can reach it; otherwise record the gadget with its tried, untried and
 blocked links and keep untested XSS discriminators open in the next ranked path.
+
+**Test authenticated.** An owned account is the default auth state when the
+feature is available to one (`general-security-testing-policy` →
+`references/authenticated-coverage.md`). If the login, session or account is
+missing, try the approved recovery path (`account-testing-policy`); if it still
+needs Ryushe, send `agent-outreach` (`--kind handoff`) naming the host and what
+login is needed, park only that auth-dependent lane, and keep productive offline
+harnesses, subagents or sibling lanes moving if any are useful; don't force
+busywork while you wait. Never substitute an unauthenticated pass for an
+authenticated surface unless the unauthenticated state is the security question.
 
 ## Where XSS shows up
 
@@ -131,13 +143,19 @@ These are the first moves; the named reference or skill owns the depth.
   `filterXSS(`, `sanitizeHtml(`): pin the version; read every call site and its
   options; follow the return value to its sink — a JS string, inline handler,
   `setAttribute`, `innerHTML`, template or rawtext re-wrap; check post-sanitize
-  edits; test the live DOM, not the returned string. If styles survive while
-  script is blocked → `css-injection`. Depth:
-  `references/technique-packs/sanitizer-library.md`.
+  edits; test the live DOM, not the returned string. When the code is the
+  blocker, first check `<lane-root>/xss/harnesses/README.md` (lane root from
+  `bounty-storage`; the platform lane like `web`/`api`, not the class) for an
+  existing harness, then pull the exact shipped sanitizer and framework and run
+  or iterate it offline under `<lane-root>/xss/harnesses/<control-id>/`; update
+  that harness's README and the lane index, and link the control card. If
+  styles survive while script is blocked → `css-injection`.
+  Depth: `references/technique-packs/sanitizer-library.md`.
 - **A payload came back escaped, encoded or inert:** name the stage that
-  changed it; confirm the consumer mounted; test another consumer or
-  representation; if bytes arrive as JSON, `text/plain`, an image or a
-  download, ask what sets the type. Depth:
+  changed it and what it read; confirm the consumer mounted; that render is
+  evidence about that renderer, not the surface — test another consumer,
+  writer or representation; if bytes arrive as JSON, `text/plain`, an image
+  or a download, ask what sets the type. Depth:
   `references/payload-engineering/mechanism-ideation.md`.
 - **CSP blocked execution:** get every enforced policy on the final document;
   check direct failures first (`unsafe-inline`, wildcard or scheme, data/blob,
@@ -151,11 +169,15 @@ These are the first moves; the named reference or skill owns the depth.
   control does not inspect but the consumer still decodes; respect rate limits.
   Depth: `waf-live-policy`, then `waf` and `references/waf-evasion.md`; on
   Cloudflare XSS blocks → `cloudflare-xss`.
-- **A payload executed:** capture the finding now (origin, URL or steps,
-  browser and version, evidence); test delivery as a second owned account,
-  logged out, from a plain link; run the impact body on the same origin as an
-  owned account and name the first link that breaks; chain toward the strongest
-  owned effect. Load `impact-escalation` → `xss-escalation`.
+- **A payload executed:** capture the initial finding now (FID/evidence, origin,
+  URL or steps, browser and version) — script execution alone is a primitive,
+  not yet impact. Test delivery as a second owned account, logged out, from a
+  plain link; run the impact body on the same origin as an owned account and
+  name the first link that breaks; chain toward the strongest safe owned effect.
+  Load `impact-escalation` → `xss-escalation` and keep working the impact chain
+  without waiting to be prompted; reframe the report when impact lands
+  (`impact-reframe`). Notify Ryushe when reportable impact is proven or the
+  chain needs a human decision, not for the primitive alone.
 
 ## You see → read
 
@@ -184,8 +206,8 @@ These are the first moves; the named reference or skill owns the depth.
 | **Defenses** | |
 | A filter, sanitizer, CSP or later transform seems to stop a plausible executable path | [`references/defense-chain.md`](references/defense-chain.md) and *When to investigate a blocker or bypass* below; an enforced CSP → `csp-bypass` |
 | CSP nonce or cache, Trusted Types, sanitizer configuration, a WAF-changed representation, or a polymorphic candidate is the acting control | [`references/payload-engineering/defense-edges.md`](references/payload-engineering/defense-edges.md) |
-| A sanitizer or HTML/markdown renderer library is named in JS, a bundle, a manifest or a response | [`references/technique-packs/sanitizer-library.md`](references/technique-packs/sanitizer-library.md); pin its version before testing it |
-| A custom sanitizer, escaper, URL validator or origin check with readable source blocks a path | [`references/technique-packs/custom-enforcer.md`](references/technique-packs/custom-enforcer.md): offline harness in the approved runner |
+| A sanitizer or HTML/markdown renderer library is named in JS, a bundle, a manifest or a response | [`references/technique-packs/sanitizer-library.md`](references/technique-packs/sanitizer-library.md); check the lane harness index, pin its version before testing it |
+| A custom sanitizer, escaper, URL validator or origin check with readable source blocks a path | [`references/technique-packs/custom-enforcer.md`](references/technique-packs/custom-enforcer.md): check the lane harness index first, then build or reuse an offline harness in the approved runner |
 | Filtering, normalization, a challenge, or an edge/origin difference | `waf-live-policy` to characterize it; with a plausible consumer and a reproducible differential, `waf` plus [`references/waf-evasion.md`](references/waf-evasion.md) |
 | A filtered representation passes; which later parser gives it executable meaning? | [`references/waf-evasion/technique-questions.md`](references/waf-evasion/technique-questions.md) |
 | A browser-grammar, WAF XSS rule or sanitizer question needs a primary source | [`references/waf-evasion/vendor-and-mechanism-sources.md`](references/waf-evasion/vendor-and-mechanism-sources.md) |
@@ -343,8 +365,10 @@ app*.
   hit with no plausible path isn't `warm`.
 - `hot`: controlled bytes influence a dangerous context or executable consumer.
 - `pending`: a correlated blind probe is waiting on its external consumer.
-- `exhausted`: representative families and the parser/consumer boundary are
-  understood from live results; static inference is not exhaustion.
+- `exhausted`: every consumer, writer and representation your access can reach
+  was tested live with a context-fit executable payload, and each boundary that
+  held names the control and what it read. A held canary or inert render is
+  evidence about one renderer; static inference is not exhaustion.
 
 Pivot from `cold` only after a context-appropriate discovery pass fails, not
 after one inert probe. `pending` stays open while the callback is unresolved;
@@ -445,7 +469,9 @@ rather than preloading every scanner.
   of none.
 - `bbh skills/xss/scripts/enforcer_harness.py`: offline fuzzing of an extracted
   custom check in network-off Chromium; `selftest` first
-  (`references/technique-packs/custom-enforcer.md`).
+  (`references/technique-packs/custom-enforcer.md`). Outputs go under
+  `<lane-root>/xss/harnesses/<control-id>/runs/<run-id>/`; record the harness
+  in `<lane-root>/xss/harnesses/README.md`.
 - Dalfox (broad parameter or reflection screening) and Dursgo (SPA,
   route-cluster or authenticated mapping) give triage leads, not confirmed XSS.
   Do not delay investigation of an existing source-to-sink path for a broad

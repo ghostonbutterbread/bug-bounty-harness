@@ -27,6 +27,34 @@ ask Ryushe to update the profile. Use `--no-sandbox` only while that waits: it
 keeps networking off and records the sandbox state in the summary. Don't run
 target code any other way (Node, a Python eval, your own browser profile).
 
+**Optional harness for a concrete offline question.** A harness is a bounded
+offline check of extracted code, not a required step, a coverage claim, or a
+substitute for mapping the surface or one live confirmation. Use one only when
+a named sanitizer, validator, origin check or framework path with shipped code
+blocks the path, or live testing cannot separate code from sink behavior. Don't
+build one for a black box you can't extract, or when a direct live test answers
+the question faster. `<lane-root>` is the resolved program/lane storage root
+(`bounty-storage`; `--lane` is the platform lane like `web`, not the class).
+
+**Find before building.** Check `<lane-root>/xss/harnesses/README.md` (the
+per-program bundle index), the control card and MapStore for an existing
+harness. Reuse or extend it only if its README's shipped version, source and
+sink context still match; otherwise update it or skip it. A harness bundle is
+run evidence/fixture, not a BBH script: `skills/xss/scripts/enforcer_harness.py`
+is the maintained runner; promote only generalized runner logic through
+`script-manager` + `SCRIPT_POLICY.md`.
+
+**Keep only what is worth keeping.** When you build one, write the extracted
+check, candidate file, fixture, and a `README.md` (control id, source/version,
+what it runs, run command, inputs, last verified date, what fired, when to
+reuse it) under `<lane-root>/xss/harnesses/<control-id>/`, with each run's
+outputs under `runs/<run-id>/` there. Add or update that bundle's row in the
+lane index whenever it is created, the shipped control changes, or a run
+changes its conclusion; link it on the control card. A scratch-only one-off
+that won't be maintained can stay in run scratch and be discarded instead of
+being promoted to the index. The temp copy this runner makes is execution
+isolation, not storage.
+
 ## Steps
 
 1. **Extract** the check and what it calls (helpers, regex constants) from the
@@ -42,7 +70,7 @@ target code any other way (Node, a Python eval, your own browser profile).
    ```bash
    bbh skills/xss/scripts/enforcer_harness.py hints --code enforcer.js
    bbh skills/xss/scripts/enforcer_harness.py run --code enforcer.js \
-     --call 'enforce(input)' --sink innerHTML --out <lane>/xss/enforcer/<run-id>/
+     --call 'enforce(input)' --sink innerHTML --out <lane-root>/xss/harnesses/<control-id>/runs/<run-id>/
    ```
 
    Sinks: `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`,

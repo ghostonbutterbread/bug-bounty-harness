@@ -407,7 +407,9 @@ those as instrument gaps, never as zeros.
   the execution marker), `--no-generate`, `--max`, `--timeout-ms` (settle wait per batch).
 - **Runner:** `bbh skills/xss/scripts/enforcer_harness.py selftest [--no-sandbox]`, then
   `... hints --code <file>` and `... run --code <file> --call '<expr>' --sink innerHTML
-  --out <dir> [--no-sandbox]`.
+  --out <lane-root>/xss/harnesses/<control-id>/runs/<run-id>/ [--no-sandbox]`.
+  Check `<lane-root>/xss/harnesses/README.md` first; record the harness/README
+  row after runs that change its conclusion.
 - **Outputs:** `results.jsonl` (per candidate: payload, output snippet, fired, structural,
   css, error, blocked requests) and `summary.json` (counts, top hits, sandbox state,
   blocked-request count, code-load errors, coverage with `exhaustive: false`).

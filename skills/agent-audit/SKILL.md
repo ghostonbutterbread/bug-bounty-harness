@@ -40,6 +40,41 @@ Return a concise, sanitized receipt with:
 
 Do not call the audit complete until the identified run's available sources have been reconciled and each material gap is explicitly stated. A missing prerequisite is an honest **partial audit**, not fabricated execution evidence.
 
+## Artifacts and influence
+
+Inventory the artifacts a run relied on or produced — transcript, Attempts,
+MapStore facts, control cards, Coverage assessments, findings/FID packets and
+reports, notes/handoffs, harnesses and offline results, run manifests — and mark
+each durable or scratch (`/tmp`, session scratchpad). A harness or evidence
+file that exists only in scratch, or whose README, lane index or control-card
+pointer is stale, is an audit finding: it cannot be reproduced or reused, and a
+later audit or run cannot find or verify what the agent actually ran. Keep the
+audit's own scripts and sanitized measurements in the durable notes/report
+directory with the audit, not in `/tmp`.
+
+Judge claimed behavior from raw records (transcript tool calls, Attempts rows,
+raw response or DOM evidence), not from summaries or self-reports; when only a
+summary exists, say so.
+
+## Change windows
+
+Never pool runs across a skill or policy change to decide whether a weakness is
+still live. Take the window from the commits: first-parent commits that touched
+`skills/` on the executing BBH and AI Policies branches, with their timestamps
+in UTC (`run_summary.py --since <time>` derives them; `--markers` overrides).
+Verify the projected skills the agents actually loaded point at that checkout
+before crediting or blaming a rule; a commit that was not projected yet is not
+live behavior. For influence, use the transcript's own skill-load list
+(`run_timeline.py`) and the run's first request time: a change that was not yet
+projected, or a skill the run never loaded, is not influence.
+
+Bin each run by its start time against those boundaries. Judge "still impacting
+us" from the current period only; earlier runs are the baseline that shows what
+changed. Report runs, attempts and measured ratios per period, and label any
+comparison across periods as cross-period. Check ledger timestamps against
+transcript or commit time, and flag batch, backfilled or synthetic timestamps
+before binning a run.
+
 ## Scripts
 
 See the [script index](scripts/README.md) for `run_timeline.py` (one transcript as a timeline) and `run_summary.py` (all security runs since a time, by change period).

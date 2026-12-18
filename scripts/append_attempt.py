@@ -75,6 +75,11 @@ NEXT_STEPS = (
      "if not yet validated, keep varying it (hypothesis-live-testing)"),
     (BLOCKED, BLOCKED_HINT + LOG_CONTROL),
 )
+CANARY = re.compile(r"\b(canary|marker)\b", re.I)
+EXECUTABLE_PAYLOAD = re.compile(
+    r"(?i)(\bon[a-z]{3,}\s*=|<\s*script|javascript:|data:text/html|srcdoc|alert\s*\(|callback\s*=)")
+CANARY_HINT = ("canary-only: follow with a context-fit executable payload on this path in this "
+               "pass; a marker locates context, not execution (xss core, injection-testing-policy)")
 
 
 
@@ -445,6 +450,19 @@ def _receipts(stored: list[dict]) -> list[dict]:
     return [{"attempt_id": row["attempt_id"], "run_id": row.get("run_id")} for row in stored]
 
 
+def _canary_only(attempt: dict) -> bool:
+    """An attempt whose only payload was an inert marker, with no execution vector recorded."""
+    marker = " ".join(str(attempt.get(key, "")) for key in ("tool", "payload_family"))
+    if not CANARY.search(marker):
+        return False
+    sent = " ".join(str(attempt.get(key, "")) for key in
+                    ("payload", "payload_sent", "payload_sample", "outcome", "stop_reason"))
+    if EXECUTABLE_PAYLOAD.search(sent):
+        return False
+    verdict = f"{attempt.get('stop_reason', '')} {attempt.get('outcome', '')}"
+    return not NEXT_STEPS[0][0].search(verdict)
+
+
 def next_steps(attempts: list[dict]) -> list[str]:
     """Return the routing hints the recorded verdicts call for, deduplicated in order.
 
@@ -463,6 +481,8 @@ def next_steps(attempts: list[dict]) -> list[str]:
                 hint = BLOCKED_HINT + "logged on control card"
             if hint not in hints:
                 hints.append(hint)
+        if _canary_only(attempt) and CANARY_HINT not in hints:
+            hints.append(CANARY_HINT)
     if logged:
         index = hints.index(BLOCKED_HINT + "logged on control card")
         hints[index] += ("s " if len(logged) > 1 else " ") + ", ".join(logged)

@@ -86,6 +86,18 @@ residue, why it is necessary to exercise the named primitive, and why fixture
 authorization covers that residue; do not treat non-reversibility alone as
 execution persistence.
 
+For a confirmed execution primitive, a safe, bounded impact proof is usually
+enough. These are examples to spark ideas, not a checklist: non-destructive
+context reads (`id`, `whoami`, `hostname`, `cat /etc/hosts`), a zero-content
+marker write in a temporary or otherwise non-intrusive path like `/tmp` with a
+named cleanup, or a bounded `sleep` delay or authorized callback to our own
+server for blind execution. "Safe" means non-destructive in temporary or
+non-intrusive locations — little actions that prove execution without harming
+the target. Get creative with an equivalent proof when the situation calls for
+it, within program side-effect rules. Record timing/control and cleanup, stop
+once consequence is demonstrated, and do not expand into host secrets,
+persistence, destructive changes, or third-party effects to decorate severity.
+
 ## Completion
 
 The packet is complete only with baseline, negative control, observed result or

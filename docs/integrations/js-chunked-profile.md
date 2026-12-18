@@ -7,8 +7,8 @@
 - **Intended integration target:** `beta`
 - **Last updated:** 2026-12-18
 - **Owning feature branch/ref:** feat/js-chunked-profile
-- **Latest immutable recovery checkpoint:** pending commit
-- **Feature implementation commit(s):** pending commit
+- **Latest immutable recovery checkpoint:** d0cd8194df25f91167b94773df404718e66dc2b8
+- **Feature implementation commit(s):** d0cd8194df25f91167b94773df404718e66dc2b8
 - **Inspiration / canonical references:** `skills/js/SKILL.md`, `skills/js-pull/SKILL.md`, `skills/js-hunt/SKILL.md`
 
 ## Intent
@@ -43,10 +43,10 @@ Make the generic chunked-JS methodology and all-JS diff/offset-ledger workflow v
 ## Interruption / resume handoff
 
 - **Owning feature branch/ref:** feat/js-chunked-profile
-- **Latest immutable recovery checkpoint:** pending commit
-- **Feature implementation commit(s):** pending commit
-- **Exact resume point:** review, commit, integrate.
-- **Working-tree state at handoff:** intentionally uncommitted while building
+- **Latest immutable recovery checkpoint:** d0cd8194df25f91167b94773df404718e66dc2b8
+- **Feature implementation commit(s):** d0cd8194df25f91167b94773df404718e66dc2b8
+- **Exact resume point:** independent review, then integrate into beta.
+- **Working-tree state at handoff:** clean after dossier update
 
 ## Decision gates
 
@@ -56,4 +56,4 @@ Make the generic chunked-JS methodology and all-JS diff/offset-ledger workflow v
 
 ## Decision record
 
-- 2026-12-18 — created for the generic chunked-JS and diff/ledger skill methodology.
+- 2026-12-18 — created for the generic chunked-JS and diff/ledger skill methodology; tests passed (6/6 JS skill tests; hygiene baseline unchanged), implementation committed as d0cd8194.

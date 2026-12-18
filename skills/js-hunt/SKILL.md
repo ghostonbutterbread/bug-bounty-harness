@@ -17,13 +17,11 @@ control, and a minified one is silent about writers.
 
 ## Modes
 
-- **Default (online):** `/js-hunt` defaults to online. Review the JS offline,
-  then live-validate the selected leads through `references/live-validation.md`
-  and give each a disposition before ending; this stage is the per-lead model
-  for the *Live-first validation* rule in
-  `general-security-testing-policy/references/testing-posture.md`. Review workers stay offline; live work runs
-  in the parent or in separate live validators under the normal scope and
-  live-testing gates.
+- **Default (online):** `/js-hunt` defaults to online. Review the JS offline, then live-validate
+  selected leads through `references/live-validation.md` and give each a disposition before ending;
+  this follows the *Live-first validation* rule in
+  `general-security-testing-policy/references/testing-posture.md`. Review workers stay offline;
+  live work runs in the parent or separate validators under the normal scope and live-testing gates.
 - **Offline** (`--offline`, or a request for offline or static-only work): use
   available artifacts with no target traffic and no network collection, name
   missing material as a gap, and leave each lead open with its next
@@ -42,6 +40,13 @@ the page, flow and asset; code alone does not establish current reachability or
 server enforcement. A strong lead need not wait for a complete map or
 inventory. Explicitly offline work stays offline; offline workers never send
 target requests. Collection-only requests remain collection-only.
+
+Inventory carries `manifest.js_profile`, `diff` and `evidence_ledger`. Read the
+profile and diff first: changed/new hashes are unobserved and high-signal;
+`evidence_ledger.jsonl` gives build-keyed offsets for citations. For `chunked`,
+read [`../js/references/chunked-profile.md`](../js/references/chunked-profile.md)
+and close routes through runtime/manifest → entry/lazy chunks → module graph →
+consumer; live-drive lazy/route chunks rather than reviewing chunks alone.
 
 ## Start and Focus
 
@@ -177,27 +182,22 @@ backend loader.
 
 ## Scale and Execution
 
-For a small run, the parent can inspect bounded packets itself. For independent
-packets, use the native fanout in `skills/js/references/offline-fanout.md`:
-role-based surface map and anomaly review, then a focused tracer only when
-warranted, with at most three active JS-review subagents. The parent allocates
-bounded packets, verifies cited functions, merges duplicates, and covers gaps
-without spawning one worker per vulnerability class. Store each worker report
-separately under `native_fanout/`. No repository-specific team runner. The
-review pass stays offline; in the default mode, live validators run after it as
-a separate stage and never share review-worker slots. `deep` means more
-evidence-selected tracing; `offline-fanout` names the optional execution
-strategy for the review pass, not another method.
+For a small run, inspect bounded packets in the parent. For independent packets use the native
+fanout in `skills/js/references/offline-fanout.md`: role-based surface map and anomaly review,
+then a focused tracer only when warranted, with at most three active JS-review subagents. The
+parent allocates packets, verifies cited functions, merges duplicates, and covers gaps without
+spawning one worker per class. Store each report under `native_fanout/`; no repository-specific
+team runner. The review pass stays offline; live validators run after it as a separate stage and
+never share review-worker slots. `deep` means more evidence-selected tracing; `offline-fanout`
+names the optional execution strategy, not another method.
 
 ### Example handoff (illustrative, not a finding)
 
-A workspace invite builder sends `workspaceId`, `email`, and `role`; a UI picker
-supplies `viewer`. The JS shows the client's allowed values and request shape,
-**not** the server's authorization. The lead asks whether this actor can assign
-other roles to an owned workspace member; an observed request and a bounded
-owned-account comparison would belong to `/analyze-endpoint` and then
-`/access-control`. The default mode runs that comparison and records the
-disposition; in offline mode the status stays **requires server confirmation**.
+A workspace invite builder sends `workspaceId`, `email`, and `role`; a UI picker supplies `viewer`.
+The JS shows the client's allowed values and request shape, **not** server authorization. The lead
+asks whether this actor can assign other roles to an owned workspace member; an observed request and
+a bounded owned-account comparison belong to `/analyze-endpoint` and `/access-control`. Default mode
+runs that comparison and records the disposition; offline mode stays **requires server confirmation**.
 
 ## Script map
 

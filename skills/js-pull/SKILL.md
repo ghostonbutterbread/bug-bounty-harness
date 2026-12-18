@@ -5,14 +5,12 @@ description: Use when collecting, deduplicating, and packetizing scoped JavaScri
 
 # JavaScript Pull
 
-This skill owns the **existing** JavaScript acquisition path, not the security
-interpretation. Run it for an explicit collection request or permitted broader
-collection when useful, not as a prerequisite to tracing a strong lead or local
-artifact. Collection follows scope and policy, except that an explicitly
-offline analysis has no network collection at all. Inspect existing
-material and report missing artifacts instead. The canonical detail is in
-`prompts/js-playbook.md` (`bbh --print-command`) (inventory, source maps, provenance, scope, and artifact
-contracts); do not create a second downloader or copy bundles into prompts.
+This skill owns the **existing** JavaScript acquisition path, not security interpretation. Run it
+for an explicit collection request or permitted broader collection when useful, not as a prerequisite
+to tracing a strong lead or local artifact. Collection follows scope and policy; explicitly offline
+analysis has no network collection and inspects existing material, reporting missing artifacts instead.
+Canonical detail is `prompts/js-playbook.md` (`bbh --print-command`) (inventory, source maps, provenance,
+scope, artifact contracts); do not create a second downloader or copy bundles into prompts.
 
 ## Inputs and Scope
 
@@ -66,25 +64,18 @@ contracts); do not create a second downloader or copy bundles into prompts.
 
 ## Inventory
 
-For a non-default artifact tier, export `BOUNTY_ARTIFACT_ROOT` consistently for
-initialization and every later inventory/observe process. Explicit analyzer
-root flags and explicitly selected analyzer config (`--config` or
-`JS_ANALYZER_CONFIG`) override the environment. Inventory stops when an
-auto-discovered config points a bulk destination into Shared but the selected
-environment root, or default `/mnt/bounty` when unset, is outside Shared.
-Review the reported config and existing corpus; explicitly choose `--output-root`
-and `--library-root` as needed rather than silently moving data. An explicitly
-selected config or root may intentionally retain Shared storage. Observe and
-integration indexes keep their existing roots.
-A one-off initializer `--artifact-root` does not persist configuration: pass its
-handoff's explicit
-inventory roots and the same `--library-root` to observe. The default
-`/mnt/bounty` must be mounted before a write; otherwise choose an explicit
-host-local artifact root and record its actual host and path in Shared. The
-analyzer rechecks concrete write destinations, but cannot eliminate a mount-loss
-race during an individual filesystem operation; stop if it disappears and
-resume from the original checkpoint after restoring it. Never silently use
-Shared as bulk fallback or switch a running corpus between roots.
+For a non-default artifact tier, export `BOUNTY_ARTIFACT_ROOT` consistently for initialization and
+every later inventory/observe process. Explicit analyzer root flags and `--config`/`JS_ANALYZER_CONFIG`
+override the environment. Inventory stops when an auto-discovered config points a bulk destination into
+Shared but the selected environment root (or default `/mnt/bounty` when unset) is outside Shared.
+Review the reported config and existing corpus; choose `--output-root` and `--library-root` explicitly
+rather than silently moving data. A selected config/root may intentionally retain Shared storage; observe
+and integration indexes keep their existing roots. A one-off initializer `--artifact-root` does not
+persist config: pass its explicit roots and the same `--library-root` to observe. `/mnt/bounty` must be
+mounted before a write; otherwise choose an explicit host-local artifact root and record its host/path in
+Shared. The analyzer rechecks concrete destinations but cannot eliminate a mount-loss race; stop if it
+disappears and resume from the checkpoint after restoring it. Never silently use Shared as bulk fallback
+or switch a running corpus between roots.
 
 For a scoped page, use `terminal(command="bbh agents/js_analyzer.py inventory
 <program> --page '<scoped-page-url>' --page-context '<flow>' --target-host
@@ -95,27 +86,35 @@ help before changing limits, provenance input, or `--refresh`. If early packet
 review is intended, set an explicit run ID or output root so the consumer knows
 where completed packets appear.
 
-The helper hashes/deduplicates bodies, records URL aliases, creates bounded
-packets, and retrieves bounded in-scope maps from response headers or actual
-comment declarations. Review `source_map_modules.jsonl` and
-`source_map_packets/` for original modules with embedded text; a module name
-alone does not establish that source text exists or that the module ran. Use
-`/jsluice` on *selected local files* for AST-derived leads if available; its
-output is not an endpoint contract.
+The helper hashes/deduplicates bodies, records URL aliases, creates bounded packets, and retrieves bounded
+in-scope maps from response headers or actual comment declarations. Review `source_map_modules.jsonl` and
+`source_map_packets/` for original modules with embedded text; a module name alone does not establish
+that source text exists or that the module ran. Use `/jsluice` on *selected local files* for AST-derived
+leads if available; its output is not an endpoint contract.
+
+### Profile, diff and offset ledger
+
+After every pull read `manifest.json` `js_profile` and `diff` before review. `diff.jsonl` lists
+every new/changed script, inline script and source map (all JavaScript, not only chunks) with
+old/new sha; changed/new hashes are unobserved in `js_observations`, so review them first.
+`evidence_ledger.jsonl` emits source/sink sites keyed by build `sha256`, offset basis,
+`offset`/`line`/`column`, signature and provenance; cite it instead of stale notes. If `js_profile`
+is `chunked` (or you observe a chunk runtime), prefer live-driving routes/flows with the task
+browser/proxy to collect initial, lazy and route chunks; pass observed URLs with `--input` plus
+`--provenance-input` (`--page` sees only initial scripts/preloads). Read
+`skills/js/references/chunked-profile.md`; profile is auto-detected and persisted in
+`<library-root>/profile.json` (override `--js-profile` only when evidence differs).
 
 ### Missing maps and Wayback recovery
 
-Do not equate `not_detected` or `fetch_failed` with maps never having existed.
-Read `source_map_discovery`, `source_map_reason`, and `source_map_http_status`
-first: 404, rate limits, TLS failures, invalid data and size caps need different
-follow-ups. `scan_failed` means comment discovery was incomplete, not that a map
-was absent: check `parse_limit`, `parser_unavailable` or `parser_memory`. The
-pinned parser comes from the checkout's root requirements; provision it with
-`bash setup.sh --install-python-deps` before selecting that checkout for use.
-Keep `--source-map-parse-max-bytes` at its 8 MiB default unless a selected bundle
-justifies more AST memory. Response headers bypass comment parsing and its cap.
-Reprocessing existing cached JS uses the repaired detector; omit
-`--skip-cached-processing` when checking map coverage.
+Do not equate `not_detected` or `fetch_failed` with maps never existing. Read `source_map_discovery`,
+`source_map_reason`, and `source_map_http_status` first: 404, rate limits, TLS/invalid data and size caps
+need different follow-ups. `scan_failed` means comment discovery was incomplete, not that a map was
+absent: check `parse_limit`, `parser_unavailable` or `parser_memory`. The pinned parser comes from root
+requirements; provision with `bash setup.sh --install-python-deps`. Keep `--source-map-parse-max-bytes`
+at its 8 MiB default unless a selected bundle justifies more AST memory. Response headers bypass comment
+parsing and its cap. Reprocessing cached JS uses the repaired detector; omit `--skip-cached-processing`
+when checking map coverage.
 
 The inventory automatically tries bounded Wayback recovery when a usable live
 map is unavailable, including 404s, invalid map bodies, and missing declarations.
@@ -148,7 +147,8 @@ limits and examples are in `prompts/js-playbook.md`.
 
 ## Handoff and Verification
 
-- Read `manifest.json`, `metadata.jsonl`, `packets.jsonl`,
+- Read `manifest.json` (including `js_profile` and `diff`), `diff.jsonl`,
+  `evidence_ledger.jsonl`, `metadata.jsonl`, `packets.jsonl`,
   `js_provenance.jsonl`, and `source_map_modules.jsonl` when present. The
   append-only `_library/metadata.jsonl`, `_library/provenance.jsonl`, and
   `_library/observations.jsonl` are durable evidence; `js_info.sqlite` is a
@@ -186,12 +186,10 @@ limits and examples are in `prompts/js-playbook.md`.
   reappear as unobserved. Deep claims may also be reopened on new evidence.
   Content addressing also means a chunk resurfacing at a rotated URL adds an
   alias row, not a second copy.
-- If the user requested only collection, report the artifact root, counts from
-  the manifest, provenance quality, and gaps. For a standalone JavaScript hunt,
-  return the run root to `/js-hunt`. For a current investigation, load `/js`
-  and its `skills/js/references/analysis-lens.md` (from the BBH repository root)
-  and return relevant evidence to the
-  calling specialist; do not silently stop at a list of URLs or start a broad
+- If the user requested only collection, report the artifact root, manifest counts, provenance quality,
+  and gaps. For a standalone JS hunt, return the run root to `/js-hunt`. For a current investigation,
+  load `/js` and its `skills/js/references/analysis-lens.md` (from the BBH repository root) and return
+  relevant evidence to the calling specialist; do not silently stop at a list of URLs or start a broad
   campaign solely because collection was needed.
 
 ## Script map

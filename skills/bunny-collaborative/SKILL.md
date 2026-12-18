@@ -19,14 +19,14 @@ When Bunny is invoked with the explicit `multi` parameter (with or without `/goa
 
 ## Coordinator and worker contract
 
-Use the current harness's ordinary subagent tools. Follow the `bunny` skill's `references/dispatch.md`: spawn `bunny-recon` and `bunny-hunter` with their role instructions and scoped packets. Spawn `bunny-verifier` for a credible candidate and `bunny-reporter` after verified evidence is ready for reporting. Use the interactive worker route in `bunny` when the selected worker model requires it. Do not substitute a generic implementation worker, and do not use approval-bypassing one-shot for live work.
+Use the current harness's ordinary subagent tools. Follow the `bunny` skill's `references/dispatch.md`: spawn `bunny-recon` and `bunny-hunter` with their role instructions and scoped packets. Spawn `bunny-verifier` for a credible candidate and `bunny-reporter` after verified evidence has a ledger FID and populated `EVIDENCE.md`, first for the initial Board `STARTER.md` while the hunter keeps working impact, then for the final FID-named report. Use the interactive worker route in `bunny` when the selected worker model requires it. Do not substitute a generic implementation worker, and do not use approval-bypassing one-shot for live work.
 
 For an interactive CLI worker, send one bounded turn at a time through the same owned PTY, read its checkpoint and run status, choose the next decision, then send the next steer there—not `delegate_task` steer/stop, which cannot control that process. A pending approval is a pause for the operator through that worker's approval channel; do not auto-approve, bypass it, or count silence as a checkpoint. Track each process ID and confirmed exit alongside native subagent IDs in the campaign record; if the PTY is lost, account for the still-running worker before admitting another or re-leasing its surface.
 
 - **Hunter/steward:** own one surface and nearby mechanism-distinct lenses while warm/hot. Drive the application, record deliberate attempts in the canonical Attempts path, and checkpoint observations, interpretation, evidence pointers, next discriminator, and deferred hypotheses before declaring coverage exhausted. Ask Bunny for direction or operational help, and exchange relevant observations and questions with recon. Do not allocate peers.
 - **Recon:** map a distinct current coverage gap without duplicating the hunter's tests or exceeding the aggregate budget. Ask Bunny where else to look, send the hunter relevant discoveries, and answer the hunter's mapping questions. Return observed routes, consumers, roles, and evidence.
 - **Verifier:** independently reconstruct a credible candidate from a clean owned context, then argue the vendor's case with the `impact-fit-policy` intent-disproof reference. Return reproduced (boundary crossed), reproduced but not a vulnerability, not reproduced, inconclusive, or blocked with concrete evidence. Its packet carries the claimed behavior and boundary as a testable predicate with evidence pointers, not the hunter's severity or impact argument. Only a boundary-crossed verdict goes to the ledger, and its pointer is the `me_ledger.py add --verification` value. The motivational nudge is not proof.
-- **Reporter:** load the standalone `bunny-report-and-triage` skill directly after the finding owner has populated FID `EVIDENCE.md` with cited proof; create only its FID-named final report and applicable PoC. Request missing proof rather than inventing it, and return the file for independent review and path registration. External submission is separate.
+- **Reporter:** load the standalone `bunny-report-and-triage` skill directly after the finding owner has populated FID `EVIDENCE.md` with cited proof. Create the packet's `STARTER.md` first for the Bounty Board entry while impact work continues, then create the FID-named final report and applicable PoC when reportable impact and evidence are ready. Request missing proof rather than inventing it, and return the file for independent review and path registration. External submission is separate.
 
 ### Fetcher-family stewardship
 
@@ -236,6 +236,18 @@ paragraph to each steer. The distinction below is an internal evidence rule,
 not wording to repeat to the hunter on every turn.
 
 The assertion is a **motivational search stance, never a factual finding** or invented observation. Stop the challenge early on direct disproof of the required chain link, a real blocker, or a candidate ready for independent verification. After 3–5 turns decide from evidence whether to continue the warm chain or close it; defer only when every remaining discriminator is blocked by a named prerequisite or the campaign itself pauses, recording that as the wake condition; do not manufacture a finding or closure to satisfy the count.
+
+A `coverage_exhausted` checkpoint follows the `bug-goals` stop rule: each
+residual is tested live with a context-fit executable payload and names the
+control that held and what it read, is parked on a named operator item, or is
+out of scope. A held canary is not exhaustion.
+
+A `need_account`, login, CAPTCHA or approval that only Ryushe can satisfy goes
+out through `agent-outreach` (`--kind handoff`) naming the host and what is
+needed; the coordinator parks only that lane and keeps productive offline
+harnesses, subagents or sibling lanes working if any are useful; don't force
+busywork while it waits. A silent logout or an auth loss is alerted the same
+way, not worked through anonymously.
 
 ## Campaign loop
 

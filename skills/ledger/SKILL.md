@@ -164,6 +164,15 @@ Completion: the relevant command reports the selected lane and updates the
 pipeline; never edit `ledger.json`, `coverage.json`, or generated indexes by
 hand.
 
+**Board starter before the final report.** After a finding has a ledger FID and
+the finding owner populates its `EVIDENCE.md` with the verified claim and exact
+pointer, create the early Bounty Board entry soon rather than waiting for the
+final report. The reporter (or a bounded reporter subagent when one is
+available) writes `<packet>/STARTER.md` using `bunny-report-and-triage` starter
+mode while the hunter continues impact escalation. The starter is the packet's
+visible report in Bounty Board's Reports list until the final FID-named report
+exists; it is never registered as `report_path` or treated as submission-ready.
+
 ## Durable Hunt Notes
 
 Keep reusable target knowledge in the resolved source/version root:

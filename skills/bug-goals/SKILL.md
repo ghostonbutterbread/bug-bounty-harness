@@ -94,11 +94,23 @@ step names another test:
 4. **Record and repeat.** Record the turn's attempts before it ends, keep facts
    and gadgets in MapStore, then go back to step 1 or 3 with what you learned.
 
-A surface is exhausted only when no step names another test. Running out of
-time or budget is a pause that hands off the queued tests, not exhaustion.
-When every remaining direction needs Ryushe (a credential, CAPTCHA, or
-approval), name that blocker and the queued tests once and stop; never route
-around a policy gate to satisfy the goal.
+## Stop rule
+
+A run can pause for budget, rotation or a context limit that hands off the
+queued tests, but it may stop only when every residual on its list is one of:
+
+- (a) tested live with a context-fit executable payload, naming the control that
+  held and what it read;
+- (b) parked on a named operator item (account, login, CAPTCHA, plan, device,
+  approval), with the queued tests;
+- (c) out of scope.
+
+Anything else on the list is the next task. A held canary or an inert render is
+evidence about one renderer, not a surface. For an operator item, send
+`agent-outreach` (`--kind handoff`) while the run is live, park only that lane,
+and keep productive offline harnesses, subagents or sibling lanes moving if any
+are useful; don't force busywork while waiting. Never route around a policy gate
+to satisfy the goal.
 
 ## Goal-only Coverage checkpoint
 

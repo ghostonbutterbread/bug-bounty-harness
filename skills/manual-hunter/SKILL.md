@@ -28,6 +28,12 @@ passes, apply `impact-fit-policy` to state the demonstrated capability, get a fr
 
 When that evidence is populated, load `bunny-report-and-triage` directly. It is the submission writer and produces the one FID-named report; load it again before any later edit to that report. Any PoC, including an inline `curl`, also loads `triager-first-poc-authoring` and `poc-tooling-policy` in the same package; finish the report and PoC together, and keep inline proof in the report. A scaffold alone is not proof. If only the ledger entry can be produced now, note `evidence: pending` and reconcile the evidence before calling a report ready. Do not substitute `REPORT.md` or `SUBMISSION.md`; do not delete or replace those files in older packets. Register the reviewed Bunny report path through `agents/finding_report.py` only after the final file exists; registration never marks it submitted.
 
+**Board starter before the final report.** Once the FID's `EVIDENCE.md` is
+populated and the ledger entry exists, write `<packet>/STARTER.md` (delegate to
+a bounded reporter subagent when one is available) so Bounty Board shows the
+packet now; keep impact escalation moving in parallel. The starter is not
+submission-ready and is never registered as the final report.
+
 `Attacker gets` and `Proof` also feed the `Severity Rationale`; a rationale
 without a demonstrated capability behind it does not pass the gate.
 

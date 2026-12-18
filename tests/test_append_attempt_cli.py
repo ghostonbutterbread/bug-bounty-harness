@@ -416,6 +416,25 @@ def test_neutral_outcome_carries_no_routing_hint(tmp_path: Path) -> None:
     assert "next" not in json.loads(result.stdout)
 
 
+def test_canary_only_attempt_receipt_asks_for_an_executable_payload(tmp_path: Path) -> None:
+    shared = _shared(tmp_path / "canary")
+    canary = {**ATTEMPT, "tool": "canary", "payload_family": "canary", "outcome": "marker reflected",
+              "stop_reason": "HTML-encoded"}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps(canary))
+    assert result.returncode == 0, result.stderr
+    hints = json.loads(result.stdout)["next"]
+    assert any(hint.startswith("canary-only:") and "executable payload" in hint for hint in hints)
+
+    executed_shared = _shared(tmp_path / "executed")
+    executed = {**ATTEMPT, "tool": "xss-probe", "payload_family": "canary-test",
+                "payload": "<img src=x onerror=alert(1)>", "outcome": "marker reflected",
+                "stop_reason": "HTML-encoded"}
+    result2 = _run([*_resolver_args(executed_shared), "--timestamp-now"], tmp_path,
+                   stdin=json.dumps(executed))
+    assert result2.returncode == 0, result2.stderr
+    assert "canary-only:" not in result2.stdout
+
+
 def test_stop_reason_verdict_routes_even_when_the_outcome_is_descriptive(tmp_path: Path) -> None:
     shared = _shared(tmp_path)
     confirmed = {**ATTEMPT, "outcome": "200 with UserId 27 and B's products returned to A",

@@ -162,9 +162,12 @@ ranked by estimated severity, then whether the code is in hand, then how custom
 the control is (hand-rolled before library before vendor), then the number of
 open families. A campaign on one control starts from `show`, which adds the
 computed gate with each gate's reason, the sightings and the prior from similar
-controls. When the code is in hand, lift it into a local harness and test
+controls. When the code is in hand, check `<lane-root>/xss/harnesses/README.md`
+and the card for an existing harness, then lift it or iterate it and test
 candidates against it offline before sending them live; only survivors need
-target traffic. When it is a black box, build the matrix one property at a time
+target traffic. Keep that harness (code, fixture, results, README) under
+`<lane-root>/xss/harnesses/<control-id>/`, update the lane index when it
+changes, and link it on the card so the next run finds it. When it is a black box, build the matrix one property at a time
 (character class, encoding depth, decode order, position) under the live and
 WAF policies' rate rules. Go as deep as the evidence supports.
 

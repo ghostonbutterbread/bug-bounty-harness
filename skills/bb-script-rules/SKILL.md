@@ -19,5 +19,9 @@ its vocabulary and silent outside it, and that silence reads as clean until boun
 
 If the tailored check merits reuse, route its promotion through `script-manager`
 and BBH `SCRIPT_POLICY.md`; that lifecycle does not delay the current hunt.
+When the run finds a reusable mechanism or sink pattern the shared script lacks
+(for example an XSS sink family found on one program), extend the owning
+class/skill script so later programs inherit it, unless the item is genuinely
+program-specific; keep only that program adapter local.
 If a script or step causes avoidable friction, check `faq` for a known fix,
 then record the friction with `papercuts`.

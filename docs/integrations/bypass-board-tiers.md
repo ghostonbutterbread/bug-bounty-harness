@@ -1,14 +1,14 @@
 # Bypass board tier integration dossier
 
-- **Status:** review-ready
+- **Status:** reviewed — accepted for beta integration
 - **Owner:** BBH build-out worker
 - **Branch:** feat/bypass-board-tiers
 - **Base commit:** 00566939
 - **Intended integration target:** `beta`
 - **Last updated:** 2026-12-18
 - **Owning feature branch/ref:** feat/bypass-board-tiers
-- **Latest immutable recovery checkpoint:** 9badfba15f2fdfb85d280ff5488e9b48ba69a447
-- **Feature implementation commit(s):** 9badfba15f2fdfb85d280ff5488e9b48ba69a447
+- **Latest immutable recovery checkpoint:** 4b1dcb93c5d1f2f35fab436727ce49d90df0274c
+- **Feature implementation commit(s):** 9badfba15f2fdfb85d280ff5488e9b48ba69a447, 4b1dcb93c5d1f2f35fab436727ce49d90df0274c
 - **Inspiration / canonical references:** `skills/bypass/references/bypass-board.md`, `agents/controls.py`
 
 ## Intent
@@ -26,9 +26,9 @@ Make "what can we bypass?" surface two explicit groups without a new card type: 
 ## Evidence and review
 
 - Tests and commands:
-  - `.venv/bin/python -m pytest -q agents/test_controls.py agents/test_control_gems.py` — 105 passed in 23.68s
+  - `.venv/bin/python -m pytest -q agents/test_controls.py agents/test_control_gems.py` — 107 passed in 25.47s
   - `.venv/bin/python -m pytest -q tests/test_skill_hygiene.py` — 15 passed, 1 pre-existing baseline failure (`artifact-decomposition-preflight 214/194`, `js-hunt 222/200`, `js-pull 207/195`)
-- Independent review: pending
+- Independent review: BranchReviewer re-check (2026-12-18): all four P1 findings resolved; no new blocking issues; two minor nonblocking residuals recorded in review.
 - Replay/cohort/fixture evidence: new tier tests in `agents/test_controls.py` cover single/multi classification, bypassed-hop context, closed tail, open tail, duplicate suppression, ranking, sink counts, and markdown headings.
 - Merge/ancestry evidence: pending
 
@@ -43,8 +43,8 @@ Make "what can we bypass?" surface two explicit groups without a new card type: 
 ## Interruption / resume handoff
 
 - **Owning feature branch/ref:** feat/bypass-board-tiers
-- **Latest immutable recovery checkpoint:** 9badfba15f2fdfb85d280ff5488e9b48ba69a447
-- **Feature implementation commit(s):** 9badfba15f2fdfb85d280ff5488e9b48ba69a447
+- **Latest immutable recovery checkpoint:** 4b1dcb93c5d1f2f35fab436727ce49d90df0274c
+- **Feature implementation commit(s):** 9badfba15f2fdfb85d280ff5488e9b48ba69a447, 4b1dcb93c5d1f2f35fab436727ce49d90df0274c
 - **Exact resume point:** independent review, then integrate into beta.
 - **Working-tree state at handoff:** clean after dossier update
 
@@ -56,4 +56,4 @@ Make "what can we bypass?" surface two explicit groups without a new card type: 
 
 ## Decision record
 
-- 2026-12-18 — created for the tiered bypass board build-out; focused tests passed (105 passed) and implementation committed as 9badfba1.
+- 2026-12-18 — created for the tiered bypass board build-out; focused tests passed (107 passed after review fixes) and implementation committed as 9badfba1 + 4b1dcb93. Reviewed and accepted for beta integration.

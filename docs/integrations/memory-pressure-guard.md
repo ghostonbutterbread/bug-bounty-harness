@@ -19,8 +19,8 @@ node into thrash.
 ## Implemented contract
 
 - `scripts/memory_guard.py check` reads `/proc/meminfo` (`MemAvailable`,
-  `SwapFree`) and `/proc/pressure/memory` (`some`/`full` avg10) and emits one
-  deterministic JSON object.
+  `SwapFree`, `SwapTotal`) and `/proc/pressure/memory` (`some`/`full` avg10) and
+  emits one deterministic JSON object.
 - `status` is `hard` below 2048 MiB available RAM or at PSI `some > 50` /
   `full > 10`; `soft` below 4096 MiB, at PSI `some > 10` / `full > 1`, or when
   meaningful total swap has less than 512 MiB free and RAM/healthy PSI cannot
@@ -45,7 +45,9 @@ node into thrash.
   swap despite ample RAM and P3 PSI equality boundary mismatch. Fixed with a
   SwapTotal-aware gate, provisioner-style covered-by-RAM/healthy-PSI handling,
   strict `>` PSI thresholds, and boundary/no-swap/cold-swap tests; re-check
-  requested before merge.
+  approved integration to beta with no remaining correctness, safety,
+  index-contract, or test-coverage blocker. Final decision: integrate into
+  `beta`.
 - No target traffic; tests use pure input fixtures, an injected clock, and
   read-only local CLI calls (`check`, `wait --timeout-seconds 0`, invalid-option
   exit checks).

@@ -437,8 +437,9 @@ checkout-local interpreter.
 ## `memory_guard.py`
 
 - **Purpose:** Read-only host memory headroom check and bounded backoff wait for
-  agent-launched browsers, child agents, and heavy local jobs. Browser admission
-  remains owned by `browser_provisioner.py`.
+  unguarded intensive runs (Docker containers, large local scans, parallel
+  child-agent waves). Tools with their own admission, such as the browser
+  provisioner, keep their gate.
 - **Inputs:** `check`; or `wait` with optional `--timeout-seconds` (default 120)
   and `--poll-seconds` (default 15).
 - **Outputs:** One JSON object with `status` (`ok`, `soft`, `hard`),
@@ -455,5 +456,5 @@ checkout-local interpreter.
   (fixture parsing, threshold classes, injected-clock wait backoff, and
   read-only local CLI calls).
 - **Owner/scope:** Bug Bounty Harness / node memory pressure guard; it stops no
-  processes and does not relax browser admission.
+  processes and does not replace a tool's own admission.
 - **Last verified:** 2026-12-17.

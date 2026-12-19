@@ -7,8 +7,8 @@
 - **Intended integration target:** `beta`
 - **Last updated:** 2026-12-19
 - **Owning feature branch/ref:** `feat/board-reconcile-surface`
-- **Latest immutable recovery checkpoint:** none yet (worktree uncommitted during implementation)
-- **Feature implementation commit(s):** none yet
+- **Latest immutable recovery checkpoint:** `707a7597fe9f42c00d45352f91046c4559b90f5c`
+- **Feature implementation commit(s):** `707a7597fe9f42c00d45352f91046c4559b90f5c`
 - **Inspiration / canonical references:** `skills/bypass/references/bypass-board.md`, `agents/controls.py reconcile`
 
 ## Intent
@@ -80,12 +80,12 @@ contract and board ranking behavior remain unchanged for clean cards.
 ## Interruption / resume handoff
 
 - **Owning feature branch/ref:** `feat/board-reconcile-surface`
-- **Latest immutable recovery checkpoint:** none yet (intentionally uncommitted)
-- **Feature implementation commit(s):** none yet
-- **Exact resume point:** run scoped tests, run independent review, commit, merge
+- **Latest immutable recovery checkpoint:** `707a7597fe9f42c00d45352f91046c4559b90f5c`
+- **Feature implementation commit(s):** `707a7597fe9f42c00d45352f91046c4559b90f5c`
+- **Exact resume point:** commit this dossier update, merge `feat/board-reconcile-surface`
   to `beta`, run integrated checks, remove dossier, push.
-- **Working-tree state at handoff:** intentionally uncommitted (coordinator
-  verifies and commits)
+- **Working-tree state at handoff:** dossier update pending commit; code, tests,
+  reference docs committed at checkpoint.
 
 ## Decision gates
 

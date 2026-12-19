@@ -31,6 +31,9 @@ scripts/append_attempt.py) matches an existing card or files a stub with what is
 known. Each card says what getting past it gets (``bypass``: immediate, chain or
 unknown) and may be marked ``unsure``; a chain card names its next hop, and
 ``next_control`` links cards into a multi-hop chain the board shows in order.
+``reconcile`` audits recorded bypass evidence against each card's status, shape
+axes and next-hop links, and flags chains whose remaining hop is still only
+prose.
 
 The board's doctrine (columns, shape axes, gem gate, ranking, difficulty
 rubric, technique memory, naming rule, severity estimate) lives in
@@ -1236,6 +1239,158 @@ class ControlStore:
                            for dimension, found in groups.items()},
                 "sinks": board["sinks"]}
 
+    def reconcile(self, *, run_ids: list[str] | None = None, ids: list[str] | None = None) -> dict:
+        """Audit recorded bypass evidence against each card's status, shape axes and next-hop links.
+
+        After a bypass campaign, the status, shape axes and chain link have to
+        agree with the family rows and Attempts: a walked-positive family on a
+        card still marked open, a bypassed card missing its shape axes, or a
+        ``--bypass chain`` card whose remaining hop lives only in prose ``--next``
+        are all flagged with the fix. ``run_ids`` selects cards the way ``board``
+        does; ``ids`` keeps named cards; both intersect. Retired, challenge and
+        unflagged unsure cards are skipped.
+        """
+        ctx = self._context()
+        wanted_runs = {run for run in run_ids or [] if run}
+        cards = list(self._cards(include_closed=True))
+        record_map = {record["id"]: record for _entry, record, _open, _walked in cards}
+        wanted_ids: set[str] = set()
+        for raw in ids or []:
+            key = slugify(raw or "", fallback="")
+            if not key or key not in record_map:
+                raise ValueError(f"unknown control: {raw}")
+            wanted_ids.add(key)
+        flagged, checked = [], 0
+
+        def dangling_message(next_control: str) -> str:
+            return (f"next_control {next_control!r} names no control card; file the next gate with"
+                    " `controls.py add` and link it, or clear --next-control and use --next")
+
+        for entry, record, _open, _walked in cards:
+            status = record.get("status") or "open"
+            if status == "retired" or is_challenge(record):
+                continue
+            families = current_families(self._read_rows(record["id"]))
+
+            def family_names(state: str) -> list[str]:
+                return sorted((str(row.get("family") or name) for name, row in families.items()
+                               if row.get("state") == state), key=str.casefold)
+
+            positive = family_names("walked-positive")
+            open_names = family_names("open")
+            unsure = bool(record.get("unsure"))
+            if unsure and not (positive or status == "bypassed"):
+                continue
+            if wanted_runs:
+                evidence = [ctx["entries"][path] for path in record.get("observation_paths", [])
+                            if path in ctx["entries"]]
+                linked = [*ctx["linked"].get(record["id"], []), *evidence]
+                if not wanted_runs & self._run_ids(record, entry, linked, ctx["sightings"]):
+                    continue
+            if wanted_ids and record["id"] not in wanted_ids:
+                continue
+            checked += 1
+            issues: list[dict] = []
+
+            def add(code: str, message: str) -> None:
+                issues.append({"code": code, "message": message})
+
+            if unsure:
+                if positive:
+                    add("unsure-walked-positive",
+                        f"walked-positive family {', '.join(repr(name) for name in positive)} is on an unsure"
+                        " card; confirm it with `controls.py record --sure --reason \"<why it is a control>\"`"
+                        " and reconcile the card")
+                elif status == "bypassed":
+                    add("unsure-walked-positive",
+                        "status is bypassed but the card is unsure; confirm it with `controls.py record --sure"
+                        " --reason \"<why it is a control>\"` and reconcile the card")
+            elif positive and status != "bypassed":
+                add("positive-family-unreconciled",
+                    f"family {', '.join(repr(name) for name in positive)} is walked-positive but status is"
+                    f" {status}; reconcile: record --status bypassed with"
+                    " --gives/--behind/--reach/--delivery/--bypass, log the winning Attempt on the family, and"
+                    " if only this hop fell split the remaining gate into its own card linked with"
+                    " --next-control")
+
+            next_control = record.get("next_control") or ""
+            next_hop = record.get("next_hop") or ""
+            dangling = bool(next_control) and next_control not in record_map
+            bypass = record.get("bypass") or "unknown"
+            chain_checked = False
+            if status == "bypassed":
+                if not positive:
+                    add("bypassed-without-positive-family",
+                        "status is bypassed but no family is walked-positive; log the winning family with"
+                        f" `controls.py family --id {record['id']} --state walked-positive --result \"...\""
+                        " --attempt <attempt id>`")
+                if bypass == "unknown":
+                    add("bypass-kind-missing",
+                        "bypass kind is missing or unknown; set `--bypass immediate` (the bypass is the bug)"
+                        " or `--bypass chain` (name the next hop)")
+                gives = record.get("gives") or []
+                if not gives or gives == [GIVES_UNKNOWN]:
+                    add("gives-unknown",
+                        "gives is unknown; record `--gives <term>` (e.g. xss@host), or `--gives none"
+                        " --gives-reason \"...\"` if it buys nothing")
+                if (record.get("behind") or "unknown") == "unknown":
+                    add("behind-unknown",
+                        "behind is unknown; record what sits behind the control with `--behind"
+                        " raw|transformed-after|encoded|sanitized`")
+                reach, _why = effective_reach(
+                    record, chain_hints(gives, ctx["gadgets"]),
+                    ctx["gadgets_by_path"].get(record.get("sink") or ""))
+                if reach in ("unknown", "hypothetical"):
+                    add("reach-unproven-after-bypass",
+                        f"effective reach is {reach}; record the proof state and evidence with `--reach"
+                        " sink-proven|reach-proven --reach-evidence <Attempt ID or MapStore path>`, or"
+                        " `--sink <gadget path>`")
+                if (record.get("reach") in ("sink-proven", "reach-proven")
+                        and not record.get("reach_evidence") and not record.get("sink")):
+                    add("reach-evidence-missing",
+                        f"reach is {record['reach']} with no reach evidence or sink; add `--reach-evidence"
+                        " <Attempt ID or MapStore path>`")
+                gives_known = bool(gives) and not all(
+                    term in (GIVES_UNKNOWN, GIVES_NONE) for term in gives)
+                if (gives_known and not server_side(record)
+                        and (record.get("delivery") or "unknown") == "unknown"):
+                    add("delivery-unknown",
+                        "gives is client-side but delivery is unknown; record `--delivery"
+                        " cross-user-stored|link|self-only`")
+                if bypass == "chain":
+                    chain_checked = True
+                    if dangling:
+                        add("next-control-dangling", dangling_message(next_control))
+                    elif not next_control and not next_hop:
+                        add("chain-next-missing",
+                            "bypass is chain but no next hop is recorded; name it with `--next \"<what the"
+                            " next hop needs>\"` or link a card with `--next-control <card id>`")
+                    elif not next_control and next_hop:
+                        add("chain-next-unlinked",
+                            f"next hop is only prose in --next ({next_hop!r}); split it into its own card with"
+                            " `controls.py add` and link it with `controls.py record --next-control <card id>`")
+            if dangling and not chain_checked:
+                add("next-control-dangling", dangling_message(next_control))
+            if status == "not-bypassed":
+                if not families:
+                    add("not-bypassed-without-negative-family",
+                        "status is not-bypassed but no family row is logged; log the families that failed"
+                        " (`controls.py family --state walked-negative --result ...`) or reopen with"
+                        " `--status open --reason \"...\"`")
+                if open_names:
+                    add("open-family-on-not-bypassed",
+                        f"status is not-bypassed but family {', '.join(repr(name) for name in open_names)} is"
+                        " still open; the card is still open for bypass work — set `--status open --reason"
+                        " \"...\"` or close the family")
+            if issues:
+                flagged.append({"id": record["id"], "name": record.get("name", record["id"]),
+                                "status": status, "issues": issues})
+        flagged.sort(key=lambda card: card["id"])
+        return {"program": self.store.layout.program,
+                "filters": {"runs": sorted(wanted_runs), "ids": sorted(wanted_ids)},
+                "checked": checked, "clean": checked - len(flagged),
+                "issue_count": sum(len(card["issues"]) for card in flagged), "cards": flagged}
+
     # -- rendering ---------------------------------------------------------------
 
     def _publish(self, record: dict, *, agent: str, run_id: str | None,
@@ -2408,6 +2563,27 @@ def add_text(controls: ControlStore, result: dict) -> str:
     return "\n".join(lines)
 
 
+def reconcile_text(result: dict) -> str:
+    """What `reconcile` found: a header with the filters, then one block per flagged card."""
+    filters = result.get("filters") or {}
+    runs = ", ".join(filters.get("runs") or []) or "any"
+    ids = ", ".join(filters.get("ids") or []) or "any"
+    scope = f"Reconcile ({result.get('program', '')}; run {runs}; id {ids}): "
+    checked = result.get("checked", 0)
+    cards = result.get("cards") or []
+    if not checked:
+        return scope + "no cards matched.\n"
+    if not cards:
+        return scope + f"all {checked} checked card(s) are reconciled.\n"
+    lines = [scope + f"{len(cards)} of {checked} card(s) need reconciliation"
+                      f" ({result.get('issue_count', 0)} issue(s))"]
+    for card in cards:
+        lines.append(f"- {card['id']} ({card.get('status', 'open')}; {card.get('name', card['id'])})")
+        for issue in card.get("issues") or []:
+            lines.append(f"  - [{issue['code']}] {issue['message']}")
+    return "\n".join(lines) + "\n"
+
+
 def _store(args: argparse.Namespace, *, write: bool) -> ControlStore:
     store = MapStore(args.program, family=args.family, lane=args.lane, root=args.root, create=write)
     if write:
@@ -2583,6 +2759,16 @@ def parser() -> argparse.ArgumentParser:
     weak = subs.add_parser("weak-points", help="Where the app is soft and where it holds: cards by layer, host, stack")
     common(weak)
     weak.add_argument("--json", action="store_true")
+
+    reconcile = subs.add_parser("reconcile", help="Audit post-bypass evidence against card status, shape axes and"
+                                                 " next-hop links")
+    common(reconcile)
+    reconcile.add_argument("--run-id", action="append", default=None,
+                           help="Only controls this run wrote to, logged on, evidenced, or linked a lead to; repeat"
+                                " for several runs")
+    reconcile.add_argument("--id", action="append", default=None,
+                           help="Only this control card id; repeat")
+    reconcile.add_argument("--json", action="store_true")
     return p
 
 
@@ -2686,6 +2872,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps({"program": args.program, **result}, indent=2, ensure_ascii=False))
             else:
                 print(weak_points_markdown(result, program=args.program), end="")
+        elif args.command == "reconcile":
+            result = controls.reconcile(run_ids=args.run_id, ids=args.id)
+            if args.json:
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+            else:
+                print(reconcile_text(result), end="")
         else:
             if args.limit < 1:
                 raise ValueError("--limit must be positive")

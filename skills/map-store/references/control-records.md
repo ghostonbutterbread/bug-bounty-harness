@@ -171,6 +171,13 @@ changes, and link it on the card so the next run finds it. When it is a black bo
 (character class, encoding depth, decode order, position) under the live and
 WAF policies' rate rules. Go as deep as the evidence supports.
 
+When a hop falls mid-chain, split it: mark the fallen hop `--status bypassed
+--bypass chain --next "<what remains>"`, file the remaining gate as its own card
+with `add`, and link it with `record --next-control <its id>` so the board counts
+the remaining edges. Run `controls.py reconcile --run-id <run>` at campaign
+close to check status, shape axes and next-hop links against the recorded
+families and Attempts.
+
 ```bash
 bbh agents/controls.py match --program <program> --host <host> --layer sanitizer --text "<words from what it stops>"
 bbh scripts/append_attempt.py --program <program> --lane web --run-id <run> --timestamp-now <<'JSON'
@@ -185,4 +192,5 @@ bbh agents/controls.py show --program <program> --id <control-id>
 bbh agents/controls.py queue --program <program>
 bbh agents/controls.py board --program <program> [--run-id <run> ...] [--class <class>] [--host <host>]
 bbh agents/controls.py weak-points --program <program>
+bbh agents/controls.py reconcile --program <program> [--run-id <run> ...] [--id <control-id>] [--json]
 ```

@@ -176,7 +176,10 @@ When a hop falls mid-chain, split it: mark the fallen hop `--status bypassed
 with `add`, and link it with `record --next-control <its id>` so the board counts
 the remaining edges. Run `controls.py reconcile --run-id <run>` at campaign
 close to check status, shape axes and next-hop links against the recorded
-families and Attempts.
+families and Attempts. `family --state walked-positive` prints the card-update,
+split-chain, and reconcile hint immediately; `board` prints a **Reconcile
+before answering** header and carries the same result under JSON `reconcile`
+when its selected cards have open lines.
 
 ```bash
 bbh agents/controls.py match --program <program> --host <host> --layer sanitizer --text "<words from what it stops>"

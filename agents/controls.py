@@ -1038,8 +1038,10 @@ class ControlStore:
             return not host or any(name and hosts_compatible(host, name) for name in names)
 
         rows, counts, fed, unsure, shown = [], {"open": 0, "closed": 0}, [], [], set()
+        selected_ids: set[str] = set()
         closed_tail_records: dict[str, dict] = {}
-        for entry, record, open_families, walked in self._cards(include_closed=True):
+        cards_all = list(self._cards(include_closed=True))
+        for entry, record, open_families, walked in cards_all:
             closed = record.get("status") in CLOSED_STATUSES
             counts["closed" if closed else "open"] += 1
             buys_nothing = gem_gate(record, families=[], chain=[])["payoff"] == "negated"
@@ -1052,6 +1054,7 @@ class ControlStore:
                 continue
             if not _class_matches([record.get("vuln_class", "")], wanted_class) or not on_host(entry.get("urls", [])):
                 continue
+            selected_ids.add(record["id"])
             if closed and record.get("next_hop") and not record.get("next_control") \
                     and not record.get("unsure") and not is_challenge(record) and not buys_nothing:
                 closed_tail_records[record["id"]] = record
@@ -1151,7 +1154,8 @@ class ControlStore:
         suggested = _suggest_entries([*single, *multi], rows_by_id) or _suggest(rows)
         return {"rows": rows, "suggested": suggested, "open": counts["open"], "closed": counts["closed"],
                 "sinks": len(sinks), "chains": chains, "tiers": {"single": single, "multi": multi},
-                "unsure": unsure}
+                "unsure": unsure,
+                "reconcile": self._reconcile_result(ctx, cards_all, wanted_ids=selected_ids)}
 
     def _run_ids(self, record: dict, entry: dict, related: list[dict], sightings: dict[str, dict]) -> set[str]:
         """Runs that wrote the card, logged a row or a sighting on it, or wrote an observation or lead it cites or
@@ -1250,7 +1254,6 @@ class ControlStore:
         does; ``ids`` keeps named cards; both intersect. Retired, challenge and
         unflagged unsure cards are skipped.
         """
-        ctx = self._context()
         wanted_runs = {run for run in run_ids or [] if run}
         cards = list(self._cards(include_closed=True))
         record_map = {record["id"]: record for _entry, record, _open, _walked in cards}
@@ -1260,17 +1263,26 @@ class ControlStore:
             if not key or key not in record_map:
                 raise ValueError(f"unknown control: {raw}")
             wanted_ids.add(key)
+        result = self._reconcile_result(self._context(), cards, wanted_runs=wanted_runs,
+                                        wanted_ids=wanted_ids if ids else None)
+        return {"program": self.store.layout.program,
+                "filters": {"runs": sorted(wanted_runs), "ids": sorted(wanted_ids)},
+                **result}
+
+    def _reconcile_result(self, ctx: dict, cards, *, wanted_runs: set[str] | None = None,
+                          wanted_ids: set[str] | None = None) -> dict:
+        record_map = {record["id"]: record for _entry, record, _open, _walked in cards}
         flagged, checked = [], 0
 
         def dangling_message(next_control: str) -> str:
             return (f"next_control {next_control!r} names no control card; file the next gate with"
                     " `controls.py add` and link it, or clear --next-control and use --next")
 
-        for entry, record, _open, _walked in cards:
+        for entry, record, open_families, walked in cards:
             status = record.get("status") or "open"
             if status == "retired" or is_challenge(record):
                 continue
-            families = current_families(self._read_rows(record["id"]))
+            families = current_families([*open_families, *walked])
 
             def family_names(state: str) -> list[str]:
                 return sorted((str(row.get("family") or name) for name, row in families.items()
@@ -1287,7 +1299,7 @@ class ControlStore:
                 linked = [*ctx["linked"].get(record["id"], []), *evidence]
                 if not wanted_runs & self._run_ids(record, entry, linked, ctx["sightings"]):
                     continue
-            if wanted_ids and record["id"] not in wanted_ids:
+            if wanted_ids is not None and record["id"] not in wanted_ids:
                 continue
             checked += 1
             issues: list[dict] = []
@@ -1386,9 +1398,7 @@ class ControlStore:
                 flagged.append({"id": record["id"], "name": record.get("name", record["id"]),
                                 "status": status, "issues": issues})
         flagged.sort(key=lambda card: card["id"])
-        return {"program": self.store.layout.program,
-                "filters": {"runs": sorted(wanted_runs), "ids": sorted(wanted_ids)},
-                "checked": checked, "clean": checked - len(flagged),
+        return {"checked": checked, "clean": checked - len(flagged),
                 "issue_count": sum(len(card["issues"]) for card in flagged), "cards": flagged}
 
     # -- rendering ---------------------------------------------------------------
@@ -2443,19 +2453,38 @@ def unsure_lines(board: dict) -> list[str]:
     return lines
 
 
-def board_markdown(board: dict, *, program: str, filters: dict[str, str]) -> str:
+def reconcile_warning(result: dict | None, *, program: str, run_ids: list[str] | None = None) -> list[str]:
+    """A one-line board header when the board's selection has reconciliation issues."""
+    if not result or not result.get("issue_count"):
+        return []
+    cards = result.get("cards") or []
+    shown = cards[:6]
+    details = "; ".join(f"`{card['id']}` ({', '.join(issue['code'] for issue in card['issues'])})"
+                        for card in shown)
+    if len(cards) > len(shown):
+        details += f"; +{len(cards) - len(shown)} more"
+    command = f"bbh agents/controls.py reconcile --program {program}"
+    command += "".join(f" --run-id {run}" for run in run_ids or [] if run)
+    return [f"**Reconcile before answering:** {len(cards)} card(s) need updates"
+            f" ({result['issue_count']} issue(s)) — {details}. Run `{command}` and fix each line.", ""]
+
+
+def board_markdown(board: dict, *, program: str, filters: dict[str, str],
+                   run_ids: list[str] | None = None) -> str:
     scope = ", ".join(f"{key} {value}" for key, value in filters.items() if value)
     title = f"## What can we bypass? {program}" + (f" ({scope})" if scope else "")
+    warning = reconcile_warning(board.get("reconcile"), program=program, run_ids=run_ids)
     rows = board["rows"]
     tier = tier_lines(board)
     unsure_text = unsure_lines(board)
     extra = tier + unsure_text
     if not rows:
         if not board["open"] and not board["closed"]:
-            return (f"No control cards for {program} yet. When a control stops a test, log it in the same turn:"
-                    f" bbh agents/controls.py add --program {program} --url <url> --stops \"<what it blocked>\""
-                    " --class <vuln class> --bypass immediate|chain|unknown --run-id <run>"
-                    " (or add \"control\" to the Attempt).\n")
+            return "\n".join([*warning, f"No control cards for {program} yet. When a control stops a test, log it in"
+                                         f" the same turn: bbh agents/controls.py add --program {program} --url <url>"
+                                         " --stops \"<what it blocked>\" --class <vuln class> --bypass"
+                                         " immediate|chain|unknown --run-id <run> (or add \"control\" to the"
+                                         " Attempt)."]) + "\n"
         closed = f" and {board['closed']} closed (--include-closed lists them)" if board["closed"] else ""
         unsure = len(board.get("unsure") or [])
         if not scope and unsure:
@@ -2465,8 +2494,8 @@ def board_markdown(board: dict, *, program: str, filters: dict[str, str]) -> str
         else:
             head = (f"No control cards match {scope}; the program has {board['open']} open{closed}. Drop a filter,"
                     " or log the controls this run hit with `controls.py add`.")
-        return "\n".join([head, *extra]) + "\n"
-    lines = [title, "", *tier, "",
+        return "\n".join([*warning, head, *extra]) + "\n"
+    lines = [*warning, title, "", *tier, "",
              "| Gets | State | How hard | Needs | Control |", "|---|---|---|---|---|"]
     lines += [f"| {_cell(you_get(row))} | {_cell(state_text(row))} | "
               f"{_cell(how_hard(row, note_words=BOARD_NOTE_WORDS))} | "
@@ -2817,6 +2846,18 @@ def main(argv: list[str] | None = None) -> int:
                                   next_check=args.next_check, attempt=args.attempt, mismatch=args.mismatch,
                                   agent=args.agent, run_id=args.run_id, model_id=args.model_id)
             print(row["id"])
+            if args.state == "walked-positive":
+                card_name = controls.require(args.id).get("name", args.id)
+                run = args.run_id or "<run>"
+                print(f"hint: walked-positive is recorded on `{args.id}` — reconcile the card with"
+                      f" `controls.py record --program {args.program} --name \"{card_name}\" --status bypassed"
+                      " --bypass immediate|chain --gives <term> --behind raw|transformed-after|encoded|sanitized"
+                      " --reach sink-proven|reach-proven --reach-evidence <Attempt ID or MapStore path>"
+                      " --delivery cross-user-stored|link|self-only"
+                      f" --reason \"<why>\" --run-id {run}`; if only this hop fell, file the remaining gate with"
+                      f" `controls.py add` and link this card to it with `controls.py record --name"
+                      f" \"{card_name}\" --next-control <card-id> --reason \"<why>\" --run-id {run}`; then run"
+                      f" `controls.py reconcile --program {args.program} --run-id {run}`.")
         elif args.command == "add":
             result = controls.add(url=args.url, stops=args.stops, bypass=args.bypass, name=args.name,
                                   next_hop=args.next_hop, next_control=args.next_control, unsure=args.unsure,
@@ -2857,7 +2898,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(board_markdown(board, program=args.program,
                                      filters={"run": ", ".join(args.run_id or []), "class": args.vuln_class,
                                               "host": args.host,
-                                              "including": "closed" if args.include_closed else ""}),
+                                              "including": "closed" if args.include_closed else ""},
+                                     run_ids=args.run_id),
                       end="")
         elif args.command == "match":
             matches = controls.match(url=args.url, host=args.host, layer=args.layer, anchors=args.anchor,

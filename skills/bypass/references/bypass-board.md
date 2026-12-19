@@ -10,6 +10,7 @@ write the table by hand.
 ```bash
 bbh agents/controls.py board --program <program> [--run-id <run> ...] [--class <class>] [--host <host>] [--include-closed] [--json]
 bbh agents/controls.py weak-points --program <program> [--json]
+bbh agents/controls.py reconcile --program <program> [--run-id <run> ...] [--id <control-id>] [--json]
 ```
 
 Plain `board` is the theoretical view: every open control and unfed sink on
@@ -317,6 +318,29 @@ untested (only knowledge rows, nothing walked) or hardened (nothing soft or
 open, and an open card was walked out). It also counts the proven sinks with no control in front. Use it before
 picking a surface; use the board to pick the control.
 
+## Reconcile after the campaign
+
+`reconcile` checks that bypass evidence already recorded in families and
+Attempts is reflected in the card: a walked-positive family on a card not yet
+`bypassed`, a `bypassed` card missing `--bypass`, `--gives`, `--behind`,
+`--reach`/`--reach-evidence` or `--delivery`, a `not-bypassed` card with no
+families logged or with an open family, a dangling `--next-control`, and
+a `--bypass chain` card whose remaining hop is only prose in `--next`. It skips
+retired, challenge and unflagged unsure cards; an unsure card with a
+walked-positive family or `bypassed` status is flagged to confirm with `--sure
+--reason`. `--run-id` selects the cards the board's run filter sees, and `--id`
+narrows to one or more card IDs.
+
+Fixing a line means updating the card's status, shape axes and next hop with
+`record --reason "<why>"` (the old values stay as revisions), and logging the
+winning family with `--attempt <attempt id>` so it links the Attempt.
+**Split a fallen hop:** when a bypass only clears the first gate, mark that hop
+`--status bypassed --bypass chain --next "<what remains>"`, file the remaining
+gate as its own card with `controls.py add`, and link it with `record
+--next-control <card id>`. The split lets the board count the remaining edges
+and rank and pick the still-open gate instead of treating the fallen hop as the
+whole win.
+
 ## For this run
 
 1. Read the board, pick a control, and say why.
@@ -330,6 +354,9 @@ picking a surface; use the board to pick the control.
    with `board --run-id <run>` (one `--run-id` per worker run) and the program
    board. Pass `--run-id <run>` on every `controls.py` write so the run's
    board finds the card.
+5. After a family works, and at campaign close, run `controls.py reconcile
+   --run-id <run>` and fix every flagged line before answering `board --run-id
+   <run>`.
 
 ## When a card gets filed
 

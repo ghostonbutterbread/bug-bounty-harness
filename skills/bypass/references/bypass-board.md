@@ -331,6 +331,14 @@ walked-positive family or `bypassed` status is flagged to confirm with `--sure
 --reason`. `--run-id` selects the cards the board's run filter sees, and `--id`
 narrows to one or more card IDs.
 
+`board` runs the same check for the cards its filters select (including closed
+cards hidden from the rows unless `--include-closed` is passed): when any need
+updating, the text output starts with a **Reconcile before answering** header
+naming the cards and issue codes, and the JSON board carries the result under
+`reconcile`. Logging `family --state walked-positive` prints the immediate
+`record --status bypassed ...`, split-chain, and `reconcile --run-id` hint on
+stdout.
+
 Fixing a line means updating the card's status, shape axes and next hop with
 `record --reason "<why>"` (the old values stay as revisions), and logging the
 winning family with `--attempt <attempt id>` so it links the Attempt.

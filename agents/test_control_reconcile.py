@@ -320,3 +320,81 @@ def test_cli_reconcile_text_json_and_clean_output(controls: ControlStore, store:
 
     assert cli.main([*base, "--id", "ghost"]) == 2
     assert "unknown control: ghost" in capsys.readouterr().err
+
+
+def test_board_surfaces_reconcile_warning_and_json_result(controls: ControlStore, store: MapStore, root: Path,
+                                                          capsys: pytest.CaptureFixture[str]):
+    obs = _obs(store, run_id="run-1")
+    _card(controls, obs, "Board stale card", **GEM, vuln_class="xss", run_id="run-1")
+    _family(controls, "board-stale-card", name="Tag filter", state="walked-positive", result="script ran",
+                    attempt="A-1", run_id="run-1")
+    base = ["board", "--program", "alpha", "--root", str(root)]
+
+    assert cli.main([*base, "--run-id", "run-1"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("**Reconcile before answering:** 1 card(s) need updates (1 issue(s))")
+    assert "`board-stale-card` (positive-family-unreconciled)" in out
+    assert "Run `bbh agents/controls.py reconcile --program alpha --run-id run-1` and fix each line." in out
+    assert "## What can we bypass? alpha (run run-1)" in out
+
+    assert cli.main([*base, "--run-id", "run-1", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["reconcile"] == {
+        "checked": 1, "clean": 0, "issue_count": 1,
+        "cards": [{"id": "board-stale-card", "name": "Board stale card", "status": "open",
+                   "issues": [{"code": "positive-family-unreconciled",
+                               "message": payload["reconcile"]["cards"][0]["issues"][0]["message"]}]}]}
+
+    controls.record(name="Board stale card", observation_paths=[], anchors=None,
+                    fields={"status": "bypassed", "bypass": "immediate"}, mechanisms=None, summary=None,
+                    reason="family worked", agent="t", run_id="run-1")
+    assert cli.main([*base, "--run-id", "run-1"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("No control cards match run run-1")
+    assert "Reconcile before answering" not in out
+
+
+def test_board_warning_covers_closed_cards_hidden_from_rows_and_respects_class_filter(
+        controls: ControlStore, store: MapStore, root: Path, capsys: pytest.CaptureFixture[str]):
+    obs = _obs(store, run_id="run-1")
+    _card(controls, obs, "Bypassed stale", **GEM, vuln_class="xss", run_id="run-1")
+    controls.record(name="Bypassed stale", observation_paths=[], anchors=None,
+                    fields={"status": "bypassed", "bypass": "immediate"}, mechanisms=None, summary=None,
+                    reason="marked bypassed without its family row", agent="t", run_id="run-1")
+    _card(controls, obs, "Other class stale", **GEM, vuln_class="idor", run_id="run-1")
+    _family(controls, "other-class-stale", name="tag filter", state="walked-positive", result="script ran",
+                    attempt="A-2", run_id="run-1")
+
+    base = ["board", "--program", "alpha", "--root", str(root), "--run-id", "run-1"]
+    assert cli.main([*base, "--class", "xss"]) == 0
+    out = capsys.readouterr().out
+    assert "`bypassed-stale` (bypassed-without-positive-family)" in out
+    assert "No control cards match" in out
+    assert "other-class-stale" not in out
+
+    assert cli.main([*base]) == 0
+    out = capsys.readouterr().out
+    assert "`other-class-stale` (positive-family-unreconciled)" in out
+    assert "`bypassed-stale` (bypassed-without-positive-family)" in out
+
+
+def test_family_walked_positive_prints_reconcile_hint(controls: ControlStore, store: MapStore, root: Path,
+                                                      capsys: pytest.CaptureFixture[str]):
+    obs = _obs(store)
+    _card(controls, obs, "Hint card", **GEM)
+    base = ["family", "--program", "alpha", "--root", str(root), "--id", "hint-card", "--name", "tag filter"]
+
+    assert cli.main([*base, "--state", "walked-negative", "--result", "blocked", "--run-id", "run-7"]) == 0
+    assert "hint:" not in capsys.readouterr().out
+    assert cli.main([*base, "--state", "open", "--next", "try parser", "--run-id", "run-7"]) == 0
+    assert "hint:" not in capsys.readouterr().out
+    assert cli.main([*base, "--state", "walked-positive", "--result", "script ran", "--run-id", "run-7"]) == 0
+    out = capsys.readouterr().out
+    assert "hint: walked-positive is recorded on `hint-card`" in out
+    assert 'record --program alpha --name "Hint card" --status bypassed' in out
+    assert "--reach-evidence <Attempt ID or MapStore path>" in out
+    assert '`controls.py add` and link this card to it with `controls.py record --name "Hint card" --next-control <card-id>' in out
+    assert "`controls.py reconcile --program alpha --run-id run-7`" in out
+    assert cli.main([*base, "--state", "walked-positive", "--result", "script ran"]) == 0
+    out = capsys.readouterr().out
+    assert "`controls.py reconcile --program alpha --run-id <run>`" in out

@@ -110,10 +110,10 @@ observation justify a bypass campaign. Once the boundary on one input is
 understood, a sanitizer that holds there sends you to other ways in and other
 renders, not back to the same input. Naming the WAF starts the work.
 
-If you decide to bypass a control during XSS work, or Ryushe invokes an XSS
-bypass run, load `bypass` for selection, stack leases and the fallback queue.
-Return here for the XSS carrier representation, render consumer and browser
-proof; the proof standard still requires execution in the claimed consumer.
+When you go to bypass a control, load `bypass` for selection, stack leases and
+the fallback queue. Return here for the XSS carrier representation, render
+consumer and browser proof; the proof standard still requires execution in the
+claimed consumer.
 
 ## Where values and consumers live
 

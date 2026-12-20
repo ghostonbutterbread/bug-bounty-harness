@@ -1,6 +1,6 @@
 ---
 name: bypass
-description: 'Use when bypassing a control or Ryushe invokes a bypass campaign; deep/gem stacks, "what can we bypass?".'
+description: 'Use when going to bypass a control or Ryushe invokes a bypass campaign; deep/gem stacks.'
 ---
 
 # Bypass
@@ -10,10 +10,9 @@ blocking us?" or "what controls do we have?", run `bbh agents/controls.py board 
 
 ## Bypass campaigns
 
-Load this when you decide to bypass a control, or when Ryushe invokes a bypass
-campaign. If you see controls and want to work them, use it to choose a gem, a
-deep stack or a surface pass; a hunter that only meets a control logs it on the
-Attempt or control card and keeps its class skill until bypassing is the next move.
+Load this when you go to bypass a control, or when Ryushe invokes a bypass
+campaign. A hunter that only meets a control logs it on the Attempt or control
+card and keeps its class skill until bypassing is the next move.
 
 A bypass campaign is a control-stack campaign, not a list of payloads. Explicit
 user intent wins (`deep bypass` means deep stacks first; `gem bypass` means

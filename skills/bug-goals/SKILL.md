@@ -82,8 +82,7 @@ step names another test:
      `injection-testing-policy`, `waf`). For access, logic, and race it is
      the request around it (object IDs, method, path or API version,
      headers, role or tenant, step order, timing): `idor-live-policy`,
-     `access-control`, `business-logic`, `race-live-policy`. `bypass` covers
-     every class;
+     `access-control`, `business-logic`, `race-live-policy`;
    - supply the missing piece from another gadget: MapStore `gadget` query;
    - research the defense: list what it allows, every known bypass for that
      configuration, and ones you derive. Examples: for a CSP, does an allowed
@@ -195,9 +194,9 @@ At `cold` or `exhausted`, load the owning skill rather than running a new sweep:
   serve the goal → `surface-expansion`.
 - The runtime map is thin or an owned flow was never exercised → `live-map`.
 - An observed component could change the next decision → `technology-research`.
-- A filter, parser, or access control is why the current path stopped →
-  `bypass`, or `waf` when that skill's trigger applies. That is the creative
-  question: a distinct mechanism, not a second idea list.
+- A filter, parser, or access control is why the current path stopped → load
+  the skill that owns that control (`waf` for a payload filter). That is the
+  creative question: a distinct mechanism, not a second idea list.
 - An auth or role state the goal could depend on is untested → `access-control`.
   A client or UI claim whose server enforcement is unproven → `assumption-testing`.
 
@@ -365,9 +364,7 @@ Do not create a competing permanent knowledge store from the goal state.
   or JavaScript corpus might still serve it, load `surface-expansion`.
 - If the runtime map is thin, load `live-map`.
 - If an observed component could change the next decision, load `technology-research`.
-- If you decide to bypass a control, or Ryushe invokes a bypass campaign, load
-  `bypass` for the control board, quick-gem/deep-stack selection and chain
-  method; if the obstacle is a WAF or payload filter, load `waf`.
+- If a payload filter or WAF is the obstacle, load `waf`.
 - If an auth or role state is untested, load `access-control`. If a client claim's
   server enforcement is unproven, load `assumption-testing`.
 - If a CSP stops an otherwise working payload, load `csp-bypass`; if a sanitizer

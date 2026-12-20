@@ -175,7 +175,11 @@ class SurfaceBuilder:
             raw = line.strip()
             if raw.startswith("http://") or raw.startswith("https://") or raw.startswith("wss://"):
                 host = url_parts(raw).get("host")
-                if host:
+                if host and host.startswith("*."):
+                    suffix = clean_host(host[2:])
+                    if suffix:
+                        self.scope_suffixes.add(suffix)
+                elif host:
                     self.scope_hosts.add(host)
                 continue
             m = _SCOPE_WILDCARD.match(raw)
@@ -430,13 +434,14 @@ class SurfaceBuilder:
         self.source_map = {s["source_id"]: s for s in statuses}
         self._load_url_index(data.get("url_index"))
         self._load_live_param_triage(data.get("live_param_triage"))
-        self._load_api_map(data)
         self._load_global_params(data.get("apimap_param_inventory"))
-        self._load_rpc(data)
         self._load_api_surface_mapping(data.get("api_surface_mapping") or [])
         self._load_app_map(data)
         self._load_csv_map(data)
+        self._load_api_map(data)
+        self._load_rpc(data)
         self._load_coverage(data.get("coverage"))
+        self._link_flow_object_routes()
         self._finalize_gaps()
 
     def _load_live_param_triage(self, rows):
@@ -913,7 +918,10 @@ class SurfaceBuilder:
                     rec["paths"].add(str(p))
             rec["sources"].add("rpc.residue_privileged")
         wire = data.get("rpc_wire") or {}
-        for rpc, row in (wire.get("rpcs") if isinstance(wire, dict) else {}).items():
+        wire_rpcs = wire.get("rpcs") if isinstance(wire, dict) else None
+        if not isinstance(wire_rpcs, dict):
+            wire_rpcs = {}
+        for rpc, row in wire_rpcs.items():
             if not isinstance(row, dict):
                 continue
             rec = self._rpc_rec(rpc)
@@ -922,7 +930,10 @@ class SurfaceBuilder:
             if row.get("service"):
                 rec["services"].add(row["service"])
         stream = data.get("rpc_stream") or {}
-        for key, row in (stream.get("methods") if isinstance(stream, dict) else {}).items():
+        stream_methods = stream.get("methods") if isinstance(stream, dict) else None
+        if not isinstance(stream_methods, dict):
+            stream_methods = {}
+        for key, row in stream_methods.items():
             if not isinstance(row, dict):
                 continue
             service = row.get("service") or key.partition("/")[0]
@@ -1024,43 +1035,40 @@ class SurfaceBuilder:
                     attacker_controlled=1, confidence="medium", lifecycle_class="request",
                     details={"wire_key": wf.get("wire_key"), "dialect": wf.get("dialect"), "ctor": wf.get("ctor")},
                 )
-        # RPC -> HTTP route bridge edges. Restrict to API-prefixed routes so
-        # service-relative RPC paths do not bridge to unrelated marketing/help pages.
-        route_lookup = defaultdict(list)
-        for lid, loc in self.locations.items():
-            if loc.get("kind") == "route" and loc.get("path_key"):
-                if str(loc["path_key"]).startswith(("/_ajax", "/_blob", "/_stream", "/_spi")):
-                    route_lookup[loc["path_key"]].append(lid)
+        # RPC -> HTTP route bridge edges. Match exact route path keys or route
+        # path suffixes under a generic API-like prefix so service-relative RPC
+        # paths bridge to routes without assuming a target-specific prefix.
+        api_prefix = re.compile(
+            r"^(?:_[A-Za-z0-9-]+|api|apis?|rest|graphql|gql|rpc|services?|internal|public|v\d+)$",
+            re.I,
+        )
 
-        def _path_pattern_match(pattern: str, target: str) -> bool:
-            ps = [x for x in str(pattern or "").split("/") if x]
-            ts = [x for x in str(target or "").split("/") if x]
+        def _path_segments(value: str) -> list[str]:
+            return [x for x in str(value or "").split("/") if x]
+
+        def _path_pattern_match(ps: list[str], ts: list[str]) -> bool:
             if len(ps) != len(ts) or not ps:
                 return False
             if all(x == "*" for x in ps):
                 return False
             # Literal pattern segments require the same literal target segment;
-            # a target `*` may satisfy a pattern `*`, not a literal.
+            # a pattern `*` may satisfy any target segment.
             return all(a == "*" or a == b for a, b in zip(ps, ts))
 
-        # Index route keys by segment count and first literal segment so RPC
-        # bridging stays fast even with thousands of URL-index routes.
-        route_entries = []
-        for rk, lids in route_lookup.items():
-            target_keys = [rk]
-            if rk.startswith("/_ajax"):
-                target_keys.append(rk[6:])
-            for tk in target_keys:
-                segs = [x for x in tk.split("/") if x]
-                if not segs:
-                    continue
-                first = segs[0] if segs[0] != "*" else None
-                route_entries.append((len(segs), first, rk, lids))
-        by_len_first = defaultdict(list)
-        by_len = defaultdict(list)
-        for entry in route_entries:
-            by_len_first[(entry[0], entry[1])].append(entry)
-            by_len[entry[0]].append(entry)
+        suffix_by_len = defaultdict(list)
+        suffix_by_len_first = defaultdict(list)
+        for lid, loc in self.locations.items():
+            if loc.get("kind") != "route" or not loc.get("path_key"):
+                continue
+            segs = _path_segments(loc["path_key"])
+            for length in range(1, len(segs) + 1):
+                suffix = segs[-length:]
+                prefix = segs[:-length]
+                entry = (prefix, suffix, lid)
+                suffix_by_len[length].append(entry)
+                first = suffix[0] if suffix[0] != "*" else None
+                if first is not None:
+                    suffix_by_len_first[(length, first)].append(entry)
         for rpc, rec in self.rpc_records.items():
             rpc_lid = rpc_location_id(rpc)
             clean_inventory = sorted(p for p in rec["paths"] if _clean_rpc_path(p))
@@ -1069,34 +1077,27 @@ class SurfaceBuilder:
                 pk = normalize_path(path)
                 if not pk or pk in ("/", "/*"):
                     continue
-                candidates = []
-                if pk in route_lookup:
-                    candidates.extend(route_lookup[pk])
-                ajax_pk = "/_ajax" + pk
-                if ajax_pk in route_lookup:
-                    candidates.extend(route_lookup[ajax_pk])
-                psegs = [x for x in pk.split("/") if x]
-                if psegs and not all(x == "*" for x in psegs):
-                    if psegs[0] != "*":
-                        entries = by_len_first.get((len(psegs), psegs[0]), [])
-                    else:
-                        entries = by_len.get(len(psegs), [])
-                    seen_rks = set()
-                    for _, _, rk, lids in entries:
-                        if rk in seen_rks:
-                            continue
-                        seen_rks.add(rk)
-                        target_keys = [rk]
-                        if rk.startswith("/_ajax"):
-                            target_keys.append(rk[6:])
-                        if any(_path_pattern_match(pk, tk) for tk in target_keys):
-                            candidates.extend(lids)
-                for rlid in sorted(set(candidates)):
-                    self.add_edge(
-                        "rpc", rpc_lid, "http_bridge", "route", rlid,
-                        confidence="medium",
-                        evidence=[{"source": "rpc.inventory", "matched_path": path, "path_key": pk}],
-                    )
+                psegs = _path_segments(pk)
+                if not psegs or all(x == "*" for x in psegs):
+                    continue
+                first = psegs[0] if psegs[0] != "*" else None
+                entries = (
+                    suffix_by_len_first.get((len(psegs), first), [])
+                    if first is not None else suffix_by_len.get(len(psegs), [])
+                )
+                seen_lids = set()
+                for prefix, suffix, lid in entries:
+                    if lid in seen_lids:
+                        continue
+                    seen_lids.add(lid)
+                    if prefix and not all(api_prefix.match(segment) for segment in prefix):
+                        continue
+                    if _path_pattern_match(psegs, suffix):
+                        self.add_edge(
+                            "rpc", rpc_lid, "http_bridge", "route", lid,
+                            confidence="medium",
+                            evidence=[{"source": "rpc.inventory", "matched_path": path, "path_key": pk}],
+                        )
 
     def _load_api_surface_mapping(self, operations):
         for row in operations:
@@ -1110,9 +1111,6 @@ class SurfaceBuilder:
                 self.api_probe_skipped += 1
                 continue
             if str(row.get("state") or "").lower() in {"unrouted", "oracle"}:
-                self.api_probe_skipped += 1
-                continue
-            if row.get("op_id") == "cx-unknown-route":
                 self.api_probe_skipped += 1
                 continue
             pstr = str(path)
@@ -1197,12 +1195,6 @@ class SurfaceBuilder:
                 "steps_json": row.get("steps") or [],
                 "details_json": row,
             }
-            parts = url_parts(row.get("entry_url"))
-            if parts.get("host"):
-                rid = route_location_id(parts["host"], None, parts.get("path_key"))
-                if rid in self.locations:
-                    self.add_edge("flow", fid, "entry_at", "route", rid, confidence="medium",
-                                  evidence=[{"source": "app.flows", "line": row.get("_line")}])
         for row in data.get("app_state_actions") or []:
             url = row.get("url")
             parts = url_parts(url)
@@ -1231,12 +1223,6 @@ class SurfaceBuilder:
                 "observed_at": row.get("observed_at"),
                 "details_json": row,
             }
-            parts = url_parts(row.get("source_url"))
-            if parts.get("host"):
-                rid = route_location_id(parts["host"], None, parts.get("path_key"))
-                if rid in self.locations:
-                    self.add_edge("object", oid, "observed_on", "route", rid, confidence="medium",
-                                  evidence=[{"source": "app.objects", "line": row.get("_line")}])
         for row in data.get("app_auth_boundaries") or []:
             aid = str(row.get("id") or row.get("auth_boundary_id") or ("auth:" + short_hash(str(row))))
             self.auth_boundaries[aid] = {
@@ -1260,6 +1246,30 @@ class SurfaceBuilder:
                 "details_json": jdump(row),
             }
         # A Map of top-level maps rows is loaded in _load_csv_map to keep order.
+
+    def _link_flow_object_routes(self):
+        for fid, flow in self.flows.items():
+            parts = url_parts(flow.get("entry_url"))
+            if not parts.get("host"):
+                continue
+            rid = route_location_id(parts["host"], None, parts.get("path_key"))
+            if rid in self.locations:
+                details = flow.get("details_json") or {}
+                self.add_edge(
+                    "flow", fid, "entry_at", "route", rid, confidence="medium",
+                    evidence=[{"source": "app.flows", "line": details.get("_line")}],
+                )
+        for oid, obj in self.objects.items():
+            parts = url_parts(obj.get("source_url"))
+            if not parts.get("host"):
+                continue
+            rid = route_location_id(parts["host"], None, parts.get("path_key"))
+            if rid in self.locations:
+                details = obj.get("details_json") or {}
+                self.add_edge(
+                    "object", oid, "observed_on", "route", rid, confidence="medium",
+                    evidence=[{"source": "app.objects", "line": details.get("_line")}],
+                )
 
     def _load_csv_map(self, data):
         for row in data.get("map_rows") or []:

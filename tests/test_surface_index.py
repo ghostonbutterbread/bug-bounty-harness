@@ -246,6 +246,15 @@ class SchemaHelperTests(unittest.TestCase):
         self.assertEqual(schema.dom_location_id("app.example.test", "/edit", "search"),
                          "dom:app.example.test:/edit:search")
 
+    def test_url_form_wildcard_scope(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "context").mkdir()
+            (root / "context/in-scope.txt").write_text("https://*.example.test\n", encoding="utf-8")
+            builder = build.SurfaceBuilder(root, program="fixture")
+            self.assertTrue(builder.in_scope_host("app.example.test"))
+            self.assertFalse(builder.in_scope_host("other.invalid"))
+
     def test_field_hints_and_ids(self):
         self.assertTrue(schema.field_hints("bannerUrl")["url_like"])
         self.assertTrue(schema.field_hints("brandname")["html_or_text_like"])
@@ -276,6 +285,41 @@ class BuildAndQueryTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_build_without_optional_rpc_sources(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            result = build.build_index(root, root / "out", program="fixture", update_latest=False)
+            self.assertTrue(Path(result["sqlite"]).exists())
+
+    def test_generic_rpc_bridge_and_deferred_route_edges(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_json(root / "context/target_profile.json", {"program": "fixture"})
+            _write_jsonl(root / "recon/maps/_app/routes.jsonl", [
+                {"id": "R1", "url": "https://app.example.test/_ajax/widgets/abc",
+                 "method": "GET", "host": "app.example.test", "path": "/_ajax/widgets/abc",
+                 "status": 200, "observed_at": "2026-12-19T00:00:00Z"},
+            ])
+            _write_jsonl(root / "recon/maps/_app/flows.jsonl", [
+                {"id": "F1", "name": "widget-flow", "entry_url": "https://app.example.test/_ajax/widgets/abc",
+                 "observed_at": "2026-12-19T00:00:00Z"},
+            ])
+            _write_json(root / "recon/api-inventory/rpc-inventory-js-derived.json", {
+                "widget": [["POST", "/widgets/{id}", "updatewidget"]],
+            })
+            _write_jsonl(root / "recon/maps/api/run/dom_inputs_unique.jsonl", [
+                {"frame": "https://app.example.test/_ajax/widgets/abc", "tag": "input", "type": "text",
+                 "name": "q", "visible": True, "step": 0, "observed_at": "2026-12-19T00:00:00Z"},
+            ])
+            result = build.build_index(root, root / "out", program="fixture", update_latest=False)
+            con = sqlite3.connect(result["sqlite"])
+            edges = con.execute("select src_kind, relation, dst_id from edges").fetchall()
+            con.close()
+            route_id = "route:app.example.test:/_ajax/widgets/abc"
+            self.assertIn(("rpc", "http_bridge", route_id), edges)
+            self.assertIn(("flow", "entry_at", route_id), edges)
+            self.assertIn(("dom_input", "belongs_to_route", route_id), edges)
 
     def test_build_counts_and_exports(self):
         self.assertTrue(self.index.exists())
@@ -464,6 +508,13 @@ class BuildAndQueryTests(unittest.TestCase):
             "resp_content_type": "application/json",
             "first_seen": "2026-12-20T00:00:00Z", "count": 1,
         }])
+        stale_rows = query.list_sources(first, self.root)
+        self.assertTrue(any(
+            row.get("stale") and row.get("stale_reason") == "new_matching_files"
+            for row in stale_rows
+        ))
+        brief = query.brief(first)
+        self.assertIn("glob:recon/maps/api/*/endpoints.jsonl", brief["stale_sources"])
         second = query.ensure_index(self.root)
         self.assertNotEqual(second, first)
         self.assertEqual(query.resolve_index(self.root, None), second)
@@ -498,6 +549,14 @@ class BuildAndQueryTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         refreshed = (self.root / "recon/surface_index/LATEST").read_text(encoding="utf-8").strip()
         self.assertNotEqual(before, refreshed)
+
+    def test_sources_missing_explicit_index_errors(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = cli.main(["sources", "--root", str(self.root),
+                           "--index", "recon/surface_index/nope", "--json"])
+        self.assertEqual(rc, 2)
+        self.assertIn("surface index not found", err.getvalue())
 
     def test_views_and_brief(self):
         b = query.brief(self.index)

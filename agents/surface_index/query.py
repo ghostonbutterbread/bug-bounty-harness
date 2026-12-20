@@ -638,6 +638,46 @@ def packet(index: Path, *, location_id: str | None = None, seed: str | None = No
         con.close()
 
 
+def _new_glob_source_rows(rows: list[dict], root_path: Path) -> list[dict]:
+    try:
+        from .sources import SOURCE_SPECS
+    except ImportError:
+        return []
+    recorded_paths = {
+        str(row.get("path") or "")
+        for row in rows
+        if row.get("path") and not any(ch in str(row.get("path")) for ch in "*?[")
+    }
+    out = []
+    for _, rel, *_ in SOURCE_SPECS:
+        if not any(ch in rel for ch in "*?["):
+            continue
+        actual = {
+            path.relative_to(root_path).as_posix()
+            for path in root_path.glob(rel)
+        }
+        recorded = {path for path in recorded_paths if Path(path).match(rel)}
+        if not actual <= recorded:
+            out.append({
+                "source_id": f"glob:{rel}",
+                "path": rel,
+                "parser": "glob",
+                "exists_flag": 1,
+                "loaded": 1,
+                "records": None,
+                "bytes": None,
+                "mtime": None,
+                "error": None,
+                "note": "new matching files since build",
+                "live_exists": True,
+                "live_mtime": None,
+                "live_bytes": None,
+                "stale": True,
+                "stale_reason": "new_matching_files",
+            })
+    return out
+
+
 def brief(index: Path) -> dict:
     con = _connect(index)
     try:
@@ -651,7 +691,9 @@ def brief(index: Path) -> dict:
                 counts[table] = None
         meta = {r["key"]: r["value"] for r in con.execute("select key, value from meta")}
         root_path = Path(str(meta.get("root") or ".")).resolve()
-        sources = [_live_source(dict(r), root_path) for r in con.execute("select * from sources order by source_id")]
+        raw_sources = [dict(r) for r in con.execute("select * from sources order by source_id")]
+        sources = [_live_source(r, root_path) for r in raw_sources]
+        sources.extend(_new_glob_source_rows(raw_sources, root_path))
         stale_sources = [s["source_id"] for s in sources if s.get("stale")]
         gaps = []
         for r in con.execute("select * from gaps order by kind, gap_id limit 50"):
@@ -687,7 +729,9 @@ def list_sources(index: Path | None = None, root: str = ".") -> list[dict]:
             rows = [dict(r) for r in con.execute("select * from sources order by source_id")]
         finally:
             con.close()
-        return [_live_source(r, root_path) for r in rows]
+        live = [_live_source(r, root_path) for r in rows]
+        live.extend(_new_glob_source_rows(rows, root_path))
+        return live
     from .sources import load_all
     _, statuses = load_all(root_path)
     return statuses
@@ -721,27 +765,11 @@ def _stale_reasons(index: Path, root_path: Path) -> list[str]:
         if live.get("stale"):
             reasons.append(f"{row.get('source_id')}:{live.get('stale_reason')}")
     try:
-        from .sources import API_SURFACE_GLOB, SOURCE_SPECS
-        glob_patterns = [
-            rel for _, rel, *_ in SOURCE_SPECS
-            if any(ch in rel for ch in "*?[")
-        ]
+        from .sources import API_SURFACE_GLOB
     except ImportError:
         API_SURFACE_GLOB = "recon/api_surface_mapping/*/operations.jsonl"
-        glob_patterns = []
-    recorded_paths = {
-        str(row.get("path") or "")
-        for row in rows
-        if row.get("path") and not any(ch in str(row.get("path")) for ch in "*?[")
-    }
-    for pattern in glob_patterns:
-        actual = {
-            path.relative_to(root_path).as_posix()
-            for path in root_path.glob(pattern)
-        }
-        recorded = {path for path in recorded_paths if Path(path).match(pattern)}
-        if not actual <= recorded:
-            reasons.append(f"{pattern} files changed")
+    for row in _new_glob_source_rows(rows, root_path):
+        reasons.append(f"{row['source_id']}:{row['stale_reason']}")
     recorded_glob = {
         str(r.get("path")) for r in rows
         if str(r.get("source_id") or "").startswith("api_surface_mapping:")

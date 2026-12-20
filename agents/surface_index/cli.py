@@ -183,12 +183,15 @@ def main(argv=None) -> int:
             return 0
         if args.command == "sources":
             root = _resolve_root(args)
-            index = None
-            try:
-                if args.index or (Path(root) / "recon/surface_index/LATEST").exists():
-                    index = q.resolve_index(root, args.index)
-            except FileNotFoundError:
+            if args.index:
+                index = q.resolve_index(root, args.index)
+            else:
                 index = None
+                try:
+                    if (Path(root) / "recon/surface_index/LATEST").exists():
+                        index = q.resolve_index(root, None)
+                except FileNotFoundError:
+                    index = None
             rows = q.list_sources(index, root)
             _print_json(rows)
             return 0

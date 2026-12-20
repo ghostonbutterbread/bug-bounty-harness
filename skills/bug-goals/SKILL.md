@@ -68,10 +68,6 @@ A goal run is won by depth: understand the app, then try every trick that fits
 what you see. Run this loop on each surface you take and keep going while any
 step names another test:
 
-An explicit bypass campaign (`deep bypass`, `gem bypass`, or control-stack
-campaign) loads `bypass` before the first target action; `bypass` owns the
-board, quick-gem/deep-stack selection, stack lease and fallback rules.
-
 1. **Know the stack.** Name each observed component and version (framework,
    sanitizer, router, template engine, CDN/WAF, auth provider). Load
    `technology-research`, and `vulnerability-patch-research` for a versioned

@@ -10,6 +10,11 @@ blocking us?" or "what controls do we have?", run `bbh agents/controls.py board 
 
 ## Bypass campaigns
 
+Load this skill when the work turns to bypassing a control or Ryushe invokes a
+bypass campaign. A hunter that only meets a control logs it on the Attempt or
+control card and keeps its assigned class skill; it does not need to load this
+skill up front.
+
 A bypass campaign is a control-stack campaign, not a list of payloads. Explicit
 user intent wins (`deep bypass` means deep stacks first; `gem bypass` means
 quick gems first; `surface`/`map` means map only). Otherwise choose from the

@@ -110,10 +110,10 @@ observation justify a bypass campaign. Once the boundary on one input is
 understood, a sanitizer that holds there sends you to other ways in and other
 renders, not back to the same input. Naming the WAF starts the work.
 
-For a control-stack bypass campaign, load `bypass` for quick-gem/deep-stack
-selection, stack leases and the fallback queue. Return here for the XSS carrier
-representation, render consumer and browser proof; the proof standard still
-requires execution in the claimed consumer.
+When the XSS work turns into a control-stack bypass campaign, load `bypass` for
+quick-gem/deep-stack selection, stack leases and the fallback queue. Return here
+for the XSS carrier representation, render consumer and browser proof; the proof
+standard still requires execution in the claimed consumer.
 
 ## Where values and consumers live
 

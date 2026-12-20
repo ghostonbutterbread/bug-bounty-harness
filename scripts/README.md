@@ -343,6 +343,33 @@ checkout-local interpreter.
   selected program/family/lane stores.
 - **Last verified:** 2026-12-15.
 
+## `surface_index.py`
+
+- **Purpose:** Build and query a derived, read-only, vulnerability-neutral Surface
+  Index over a lane's canonical stores. It joins locations, fields, API/RPC
+  operations, flows, objects, edges, MapStore observations/behaviors, coverage,
+  hypotheses, tested-state detail, and source gaps into a SQLite snapshot plus
+  JSONL exports.
+- **Inputs:** `build`, `query`, `packet`, `brief`, or `sources`; `--program`
+  with `--lane`/`--family`, or an explicit `--root` lane path; optional
+  `--index`, `--view`, filters, `--no-refresh`, and `--json`. Queries use
+  compact cards by default; `--details` expands source details. Auto-refresh is
+  local and read-only over canonical sources.
+- **Outputs:** SQLite index, manifest, source status, brief, JSONL exports, and
+  JSON/Markdown query or packet output under the lane's
+  `recon/surface_index/` tree; `LATEST` points to the latest snapshot.
+- **Mutates:** `build` and auto-refreshing queries write only the derived
+  `recon/surface_index/` artifacts and build lock; no canonical stores, no
+  network calls, and no target traffic.
+- **Example:** `bbh scripts/surface_index.py brief --program example --lane web --json`
+- **Verification:** `.venv/bin/python -m pytest tests/test_surface_index.py -q`
+  (tmp_path lane fixtures for URL-index, API/RPC, live-map, MapStore, coverage,
+  and CLI auto-refresh; no target traffic).
+- **Owner/scope:** Bug Bounty Harness / `agents/surface_index/` and
+  `scripts/surface_index.py`; derived view over selected program/family/lane
+  stores. Source specs use generic globs; missing optional stores appear as gaps.
+- **Last verified:** 2026-12-19.
+
 ## `state_diff.py`
 
 - **Purpose:** Normalize and diff local authoritative owned-world JSON state

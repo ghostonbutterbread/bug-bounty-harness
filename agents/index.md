@@ -46,7 +46,10 @@ is selected, the normal published scope and AI Policies gates below still apply.
    the selected URL yourself first; then, before deep testing, run
    `bbh scripts/surface_packet.py --program <program> --lane <lane> --url <url>`
    (add `--location`/`--class` when known) for one compact view of stored facts,
-   controls, coverage, open leads, and Attempts. At a concrete URL, feature, or
+   controls, coverage, open leads, and Attempts. For the broader current known
+   surface, the derived Surface Index is available through `/surface-index`
+   (`bbh scripts/surface_index.py brief --program <program> --lane <lane> --json`);
+   it is read-only and its candidates still need live validation. At a concrete URL, feature, or
    component, also use a bounded MapStore Application Behavior query as an
    optional orientation map rather than rediscovering known input-to-consumer
    edges from scratch. Verify relevant edges live and

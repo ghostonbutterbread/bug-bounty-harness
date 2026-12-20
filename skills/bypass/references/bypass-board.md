@@ -307,6 +307,16 @@ order: the first row with a known `--gives`, rated medium or above and medium
 or easier to bypass; then the first with a known `--gives` a payload can
 attack; then the first left. It is a suggestion: choose another with a reason.
 
+### Control-depth campaigns
+
+The board is still the card source, but a control-depth campaign uses two
+tracks: work immediate-payoff gems as quick wins, and separately group open
+cards by host/feature control stack. Rank stacks by what crossing buys
+(`gives`/payoff), remaining edges, custom/cross-layer controls and duplicate
+read - not by the easiest single gem. Do not drop a gem because it is easy, and
+do not treat the suggested single-control pick as the campaign queue. The stack
+worksheet and stop rules are in `xss`'s `references/control-stack-campaign.md`.
+
 ## Weak points
 
 `weak-points` groups the cards by layer, host and stack (origin plus vendor or

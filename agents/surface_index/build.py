@@ -1,0 +1,1814 @@
+#!/usr/bin/env python3
+"""Build the derived Surface Index from canonical lane stores."""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+from agents.storage_resolver import default_scopes_base
+
+from . import schema
+from .schema import (
+    SCHEMA_VERSION,
+    clean_host,
+    dom_location_id,
+    field_hints,
+    is_asset_path,
+    jdump,
+    make_field_id,
+    normalize_path,
+    route_location_id,
+    rpc_location_id,
+    short_hash,
+    stream_location_id,
+    url_parts,
+    utc_now,
+    valid_host,
+)
+from .sources import load_all
+
+WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+READ_METHODS = {"GET", "HEAD", "OPTIONS"}
+_SCOPE_WILDCARD = re.compile(r"^\*\.(.+)$")
+
+
+def _valid_scope_line(line: str) -> bool:
+    s = line.strip()
+    return bool(s and not s.startswith("#") and not s.startswith("//"))
+
+
+def _safe_json_list(value):
+    if isinstance(value, list):
+        return value
+    if value is None or value == "":
+        return []
+    try:
+        parsed = json.loads(value)
+        return parsed if isinstance(parsed, list) else []
+    except Exception:
+        return []
+
+
+def _field_type_to_shape(ftype: str | None, name: str | None = None) -> str | None:
+    if not ftype:
+        return None
+    t = str(ftype).lower()
+    if "url" in t or "uri" in t:
+        return "url"
+    if "message" in t:
+        return "object"
+    if "repeated" in t or "array" in t or "list" in t:
+        return "array"
+    if "bool" in t:
+        return "boolean"
+    if "int" in t or "long" in t or "number" in t:
+        return "integer"
+    if "scalar" in t or "string" in t:
+        return "string"
+    return t
+
+
+_RPC_BRACE = re.compile(r"\{([^{}]*)\}")
+
+
+def _clean_rpc_path(path: str | None) -> str | None:
+    p = str(path or "").strip()
+    if not p.startswith("/") or any(ch.isspace() for ch in p):
+        return None
+    if any(ch in p for ch in ('"', "'", "$", ",", "<", ">")):
+        return None
+    for m in _RPC_BRACE.finditer(p):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", m.group(1)):
+            return None
+    return p
+
+
+def _method_side_effect(methods: set[str] | None) -> tuple[int | None, str | None]:
+    if not methods:
+        return None, None
+    ms = {str(m).upper() for m in methods if m}
+    if any(m in WRITE_METHODS for m in ms):
+        return 1, "mutation_or_action"
+    if ms and all(m in READ_METHODS for m in ms):
+        return 0, "read"
+    return None, None
+
+
+def _confidence_better(old: str | None, new: str | None) -> str | None:
+    rank = {"low": 1, "medium": 2, "high": 3, "observed": 3, "source-derived": 2}
+    if not new:
+        return old
+    if not old:
+        return new
+    return new if rank.get(str(new).lower(), 0) > rank.get(str(old).lower(), 0) else old
+
+
+class SurfaceBuilder:
+    def __init__(self, root: Path, program: str | None = None):
+        self.root = Path(root).resolve()
+        self.program = program or self._read_program()
+        self.scope_suffixes: set[str] = set()
+        self.scope_hosts: set[str] = set()
+        self.scope_file: str | None = None
+        self._load_scope()
+        self.locations: dict[str, dict] = {}
+        self.fields: dict[str, dict] = {}
+        self.urls: list[dict] = []
+        self.objects: dict[str, dict] = {}
+        self.flows: dict[str, dict] = {}
+        self.edges: dict[str, dict] = {}
+        self.behaviors: dict[str, dict] = {}
+        self.observations: list[dict] = []
+        self.coverage_surfaces: dict[str, dict] = {}
+        self.coverage_assessments: dict[tuple[str, str], dict] = {}
+        self.auth_boundaries: dict[str, dict] = {}
+        self.hypotheses: dict[str, dict] = {}
+        self.global_params: dict[tuple[str, str], dict] = {}
+        self.url_observations: list[dict] = []
+        self.url_test_runs: list[dict] = []
+        self.gaps: dict[str, dict] = {}
+        self.rpc_records: dict[str, dict] = defaultdict(self._new_rpc_record)
+        self.source_status: list[dict] = []
+        self.source_map: dict[str, dict] = {}
+        self.url_by_id: dict[int, dict] = {}
+        self.obs_counts = Counter()
+        self.test_counts = Counter()
+        self.dom_frame_counts = Counter()
+        self.dom_skipped = 0
+        self.dom_scope_skipped = 0
+        self.url_skipped = 0
+        self.scope_skipped = 0
+        self.unlinked_map_rows = 0
+        self.api_probe_skipped = 0
+        self.warnings: list[str] = []
+
+    def _read_program(self) -> str:
+        p = self.root / "context/target_profile.json"
+        try:
+            obj = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(obj, dict) and obj.get("program"):
+                return str(obj["program"])
+        except Exception:
+            pass
+        return self.root.name
+
+    def _load_scope(self):
+        candidates = [
+            self.root / "context/in-scope.txt",
+            default_scopes_base() / self.program / "in-scope.txt",
+        ]
+        scope_path = next((p for p in candidates if p.exists()), None)
+        if not scope_path:
+            return
+        self.scope_file = str(scope_path)
+        try:
+            lines = scope_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return
+        for line in lines:
+            if not _valid_scope_line(line):
+                continue
+            raw = line.strip()
+            if raw.startswith("http://") or raw.startswith("https://") or raw.startswith("wss://"):
+                host = url_parts(raw).get("host")
+                if host:
+                    self.scope_hosts.add(host)
+                continue
+            m = _SCOPE_WILDCARD.match(raw)
+            if m:
+                suffix = clean_host(m.group(1))
+                if suffix:
+                    self.scope_suffixes.add(suffix)
+                continue
+            host = clean_host(raw.split("/", 1)[0])
+            if host and valid_host(host):
+                self.scope_hosts.add(host)
+
+    def in_scope_host(self, host: str | None) -> bool:
+        if not self.scope_hosts and not self.scope_suffixes:
+            return True
+        if not valid_host(host):
+            return False
+        h = clean_host(host)
+        if h in self.scope_hosts:
+            return True
+        return any(h == s or h.endswith("." + s) for s in self.scope_suffixes)
+
+    @staticmethod
+    def _new_rpc_record():
+        return {
+            "services": set(),
+            "methods": set(),
+            "paths": set(),
+            "merged_paths": {},
+            "sites": set(),
+            "body_class": None,
+            "fields_query": set(),
+            "fields_body": set(),
+            "field_types": {},
+            "write_fields": set(),
+            "privileged_fields": [],
+            "wire": [],
+            "sources": set(),
+            "inventory_refs": [],
+            "notes": [],
+        }
+
+    def add_location(
+        self,
+        location_id: str,
+        kind: str,
+        source_id: str,
+        *,
+        host=None,
+        service=None,
+        operation=None,
+        name=None,
+        method=None,
+        path=None,
+        path_key=None,
+        display_name=None,
+        auth_state=None,
+        confidence=None,
+        confidence_basis=None,
+        freshness=None,
+        details=None,
+    ) -> dict:
+        rec = self.locations.get(location_id)
+        if rec is None:
+            rec = {
+                "location_id": location_id,
+                "kind": kind,
+                "host": None,
+                "service": None,
+                "operation": None,
+                "name": None,
+                "methods": set(),
+                "path": None,
+                "path_key": None,
+                "display_name": None,
+                "auth_state": None,
+                "confidence": None,
+                "confidence_basis": None,
+                "freshness": None,
+                "source_ids": set(),
+                "details": {},
+            }
+            self.locations[location_id] = rec
+        if kind and not rec.get("kind"):
+            rec["kind"] = kind
+        if host and not rec.get("host"):
+            rec["host"] = clean_host(host)
+        if service and not rec.get("service"):
+            rec["service"] = service
+        if operation and not rec.get("operation"):
+            rec["operation"] = operation
+        if name and not rec.get("name"):
+            rec["name"] = name
+        if method:
+            rec["methods"].add(str(method).upper())
+        if path and not rec.get("path"):
+            rec["path"] = str(path)
+        if path_key and not rec.get("path_key"):
+            rec["path_key"] = str(path_key)
+        if display_name and not rec.get("display_name"):
+            rec["display_name"] = display_name
+        if auth_state and not rec.get("auth_state"):
+            rec["auth_state"] = auth_state
+        if confidence:
+            rec["confidence"] = _confidence_better(rec.get("confidence"), confidence)
+        if confidence_basis and not rec.get("confidence_basis"):
+            rec["confidence_basis"] = confidence_basis
+        if freshness:
+            if not rec.get("freshness") or str(freshness) > str(rec["freshness"]):
+                rec["freshness"] = str(freshness)
+        rec["source_ids"].add(source_id)
+        if details:
+            rec["details"].setdefault(source_id, {})
+            if isinstance(details, dict):
+                rec["details"][source_id].update(details)
+        return rec
+
+    def add_field(
+        self,
+        location_id: str,
+        name: str,
+        location_kind: str | None,
+        source_id: str,
+        *,
+        value_shape=None,
+        attacker_controlled=None,
+        confidence=None,
+        lifecycle_class=None,
+        render_relevant=None,
+        constraints=None,
+        evidence=None,
+        details=None,
+    ) -> dict:
+        if not name:
+            return {}
+        name = str(name)
+        kind = location_kind or "unknown"
+        fid = make_field_id(location_id, name, kind)
+        rec = self.fields.get(fid)
+        if rec is None:
+            if attacker_controlled is None and kind in {"query", "body", "dom", "rpc_query", "rpc_body", "stream"}:
+                attacker_controlled = 1
+            rec = {
+                "field_id": fid,
+                "location_id": location_id,
+                "name": name,
+                "location_kind": kind,
+                "value_shape": value_shape,
+                "attacker_controlled": attacker_controlled,
+                "source": source_id,
+                "sources": set(),
+                "confidence": confidence,
+                "lifecycle_class": lifecycle_class,
+                "render_relevant": render_relevant,
+                "constraints_json": [],
+                "hints_json": field_hints(name, kind),
+                "evidence_json": [],
+                "details_json": {},
+            }
+            self.fields[fid] = rec
+        rec.setdefault("sources", set()).add(source_id)
+        if source_id and source_id != rec.get("source"):
+            # Keep the first source as legacy `source`; full union is in sources_json.
+            pass
+        if value_shape and not rec.get("value_shape"):
+            rec["value_shape"] = value_shape
+        if attacker_controlled is not None:
+            if rec.get("attacker_controlled") is None:
+                rec["attacker_controlled"] = attacker_controlled
+            elif attacker_controlled == 1:
+                rec["attacker_controlled"] = 1
+        rec["confidence"] = _confidence_better(rec.get("confidence"), confidence)
+        if lifecycle_class and not rec.get("lifecycle_class"):
+            rec["lifecycle_class"] = lifecycle_class
+        if render_relevant is not None and rec.get("render_relevant") is None:
+            rec["render_relevant"] = render_relevant
+        if constraints:
+            rec["constraints_json"].extend(constraints if isinstance(constraints, list) else [constraints])
+        if evidence:
+            rec["evidence_json"].extend(evidence if isinstance(evidence, list) else [evidence])
+        if details:
+            rec["details_json"].setdefault(source_id, {})
+            if isinstance(details, dict):
+                rec["details_json"][source_id].update(details)
+        rec["hints_json"] = field_hints(name, kind)
+        return rec
+
+    def add_edge(self, src_kind, src_id, relation, dst_kind, dst_id, confidence=None, evidence=None):
+        key = short_hash(src_kind, src_id, relation, dst_kind, dst_id)
+        eid = f"edge:{key}"
+        if eid not in self.edges:
+            self.edges[eid] = {
+                "edge_id": eid,
+                "src_kind": src_kind,
+                "src_id": src_id,
+                "relation": relation,
+                "dst_kind": dst_kind,
+                "dst_id": dst_id,
+                "confidence": confidence,
+                "evidence_json": [],
+            }
+        rec = self.edges[eid]
+        rec["confidence"] = _confidence_better(rec.get("confidence"), confidence)
+        if evidence:
+            rec["evidence_json"].extend(evidence if isinstance(evidence, list) else [evidence])
+        return rec
+
+    def add_gap(self, kind: str, reason: str, source_id: str | None = None, details=None):
+        gid = "gap:" + short_hash(kind, source_id, reason)
+        if gid not in self.gaps:
+            self.gaps[gid] = {
+                "gap_id": gid,
+                "source_id": source_id,
+                "kind": kind,
+                "reason": reason,
+                "details_json": details or {},
+            }
+
+    def _ensure_route_location(
+        self,
+        host: str | None,
+        method: str | None,
+        path: str | None,
+        source_id: str,
+        **kwargs,
+    ) -> tuple[str | None, dict | None]:
+        host = clean_host(host)
+        p = str(path or "")
+        if not host or not p or not valid_host(host) or not self.in_scope_host(host):
+            return None, None
+        if not p.startswith("/") or any(ch.isspace() for ch in p):
+            return None, None
+        path_key = kwargs.pop("path_key", None) or normalize_path(p)
+        loc_id = route_location_id(host, method, path_key)
+        rec = self.add_location(
+            loc_id,
+            "route",
+            source_id,
+            host=host,
+            method=method,
+            path=p,
+            path_key=path_key,
+            display_name=kwargs.pop("display_name", f"{method or 'ANY'} {host}{p}"),
+            **kwargs,
+        )
+        return loc_id, rec
+
+    def load(self):
+        data, statuses = load_all(self.root)
+        self.data = data
+        self.source_status = statuses
+        self.source_map = {s["source_id"]: s for s in statuses}
+        self._load_url_index(data.get("url_index"))
+        self._load_live_param_triage(data.get("live_param_triage"))
+        self._load_api_map(data)
+        self._load_global_params(data.get("apimap_param_inventory"))
+        self._load_rpc(data)
+        self._load_api_surface_mapping(data.get("api_surface_mapping") or [])
+        self._load_app_map(data)
+        self._load_csv_map(data)
+        self._load_coverage(data.get("coverage"))
+        self._finalize_gaps()
+
+    def _load_live_param_triage(self, rows):
+        for row in rows or []:
+            url = row.get("url") or row.get("mutated_url")
+            parts = url_parts(url)
+            host = clean_host(parts.get("host"))
+            if not host or not self.in_scope_host(host):
+                continue
+            loc_id, _ = self._ensure_route_location(
+                host, "GET", parts.get("path") or "/", "url_index.live_param_triage",
+                confidence="medium", confidence_basis="live parameter triage",
+                details={
+                    "lane": row.get("lane"),
+                    "status": row.get("status"),
+                    "params": row.get("params") or [],
+                    "notes": row.get("notes") or [],
+                    "base": row.get("base"),
+                    "test": row.get("test"),
+                    "url": row.get("url"),
+                    "mutated_url": row.get("mutated_url"),
+                },
+            )
+            if not loc_id:
+                continue
+            for param in row.get("params") or []:
+                self.add_field(
+                    loc_id, str(param), "query", "url_index.live_param_triage",
+                    attacker_controlled=1, confidence="observed", lifecycle_class="request",
+                    evidence=[{"source": "url_index.live_param_triage", "url": row.get("url")}],
+                    details={"status": row.get("status"), "notes": row.get("notes") or []},
+                )
+            self.url_test_runs.append({
+                "url_test_run_id": None,
+                "url_id": None,
+                "location_id": loc_id,
+                "lane": row.get("lane"),
+                "skill": "live_param_triage",
+                "test_family": "param_reflection",
+                "technique": "sampled_mutation",
+                "status": row.get("status"),
+                "depth": None,
+                "run_id": row.get("run_id") or "live_param_triage",
+                "param_key": ",".join(str(p) for p in row.get("params") or []) or None,
+                "param_location": "query",
+                "response_summary": jdump({"base": row.get("base"), "test": row.get("test")}),
+                "notes": jdump(row.get("notes") or []),
+                "completed_at": row.get("completed_at") or row.get("timestamp"),
+            })
+
+    def _load_global_params(self, pi):
+        if not isinstance(pi, dict):
+            return
+        for kind in ("query_keys_semantic", "query_keys_all_incl_cachebusters", "body_keys_compact_protocol"):
+            for p in pi.get(kind) or []:
+                if p is None or str(p) == "":
+                    continue
+                self.global_params[(str(p), kind)] = {
+                    "param": str(p),
+                    "kind": kind,
+                    "source": "apimap.param_inventory",
+                }
+
+    def _load_url_index(self, data):
+        if not isinstance(data, dict):
+            return
+        urls = data.get("urls") or []
+        observations = data.get("observations") or []
+        test_runs = data.get("test_runs") or []
+        pobs = data.get("parameter_observations") or []
+        for row in observations:
+            try:
+                self.obs_counts[int(row.get("url_id"))] += 1
+            except Exception:
+                pass
+        for row in test_runs:
+            try:
+                self.test_counts[int(row.get("url_id"))] += 1
+            except Exception:
+                pass
+        for row in urls:
+            try:
+                uid = int(row.get("id"))
+            except Exception:
+                uid = None
+            canonical = row.get("canonical_url") or ""
+            parts = url_parts(canonical)
+            host = clean_host(row.get("host")) or parts.get("host")
+            path = row.get("path") or parts.get("path") or "/"
+            path_key = normalize_path(path)
+            loc_id = None
+            if (valid_host(host) and path.startswith("/") and not any(ch.isspace() for ch in path)
+                    and not is_asset_path(path)):
+                loc_id, _ = self._ensure_route_location(
+                    host,
+                    None,
+                    path,
+                    "url_index",
+                    path_key=path_key,
+                    display_name=f"ANY {host or '*'} {path_key}",
+                    confidence="medium",
+                    confidence_basis="url_index rows",
+                    freshness=row.get("last_seen"),
+                    details={
+                        "url_id": uid,
+                        "canonical_url": canonical,
+                        "source": row.get("source"),
+                        "first_seen": row.get("first_seen"),
+                        "last_seen": row.get("last_seen"),
+                        "param_keys": _safe_json_list(row.get("param_keys")),
+                        "observation_count": self.obs_counts.get(uid, 0),
+                        "test_run_count": self.test_counts.get(uid, 0),
+                    },
+                )
+            else:
+                self.url_skipped += 1
+            u = {
+                "url_id": uid,
+                "canonical_url": canonical,
+                "host": host,
+                "path": path,
+                "path_key": path_key,
+                "param_keys_json": jdump(_safe_json_list(row.get("param_keys"))),
+                "source": row.get("source"),
+                "first_seen": row.get("first_seen"),
+                "last_seen": row.get("last_seen"),
+                "location_id": loc_id,
+                "observation_count": self.obs_counts.get(uid, 0),
+                "test_run_count": self.test_counts.get(uid, 0),
+            }
+            self.urls.append(u)
+            if uid is not None:
+                self.url_by_id[uid] = u
+            if loc_id:
+                for key in _safe_json_list(row.get("param_keys")):
+                    if key:
+                        self.add_field(
+                            loc_id,
+                            str(key),
+                            "query",
+                            "url_index",
+                            attacker_controlled=None,
+                            confidence="observed_url",
+                            lifecycle_class="request",
+                            evidence=[{"source": "url_index.urls", "url_id": uid, "path": str(self.root / "recon/url_index/url_index.sqlite")}],
+                            details={"param_source": row.get("source"), "last_seen": row.get("last_seen")},
+                        )
+        for row in pobs:
+            try:
+                uid = int(row.get("url_id"))
+            except Exception:
+                uid = None
+            u = self.url_by_id.get(uid)
+            if not u and uid is not None:
+                continue
+            # parameter observations may point to a URL not in the current urls table
+            loc_id = u.get("location_id") if u else None
+            if not loc_id:
+                # resolve via canonical URL if present
+                continue
+            pname = row.get("param_key")
+            if not pname:
+                continue
+            loc_kind = row.get("location") or "query"
+            self.add_field(
+                loc_id,
+                pname,
+                loc_kind,
+                "url_index.parameter_observations",
+                value_shape=row.get("value_shape"),
+                attacker_controlled=None,
+                confidence=row.get("confidence") or "observed",
+                lifecycle_class="dom" if loc_kind == "dom" else "request",
+                evidence=[{"source": "url_index.parameter_observations", "id": row.get("id"), "source_ref": row.get("source_ref")}],
+                details={
+                    "source": row.get("source"),
+                    "source_ref": row.get("source_ref"),
+                    "lane_hints": _safe_json_list(row.get("lane_hints")),
+                    "first_seen": row.get("first_seen"),
+                    "last_seen": row.get("last_seen"),
+                },
+            )
+        for row in observations:
+            try:
+                uid = int(row.get("url_id"))
+            except Exception:
+                uid = None
+            u = self.url_by_id.get(uid) or {}
+            self.url_observations.append({
+                "url_observation_id": row.get("id"),
+                "url_id": uid,
+                "location_id": u.get("location_id"),
+                "lane": row.get("lane"),
+                "status": row.get("status"),
+                "param_key": row.get("param_key") or None,
+                "param_location": row.get("param_location"),
+                "evidence_path": row.get("evidence_path"),
+                "notes": row.get("notes"),
+                "created_at": row.get("created_at"),
+            })
+        for row in test_runs:
+            try:
+                uid = int(row.get("url_id"))
+            except Exception:
+                uid = None
+            u = self.url_by_id.get(uid) or {}
+            self.url_test_runs.append({
+                "url_test_run_id": row.get("id"),
+                "url_id": uid,
+                "location_id": u.get("location_id"),
+                "lane": row.get("lane"),
+                "skill": row.get("skill"),
+                "test_family": row.get("test_family"),
+                "technique": row.get("technique"),
+                "status": row.get("status"),
+                "depth": row.get("depth"),
+                "run_id": row.get("run_id"),
+                "param_key": row.get("param_key") or None,
+                "param_location": row.get("param_location"),
+                "response_summary": row.get("response_summary"),
+                "notes": row.get("notes"),
+                "completed_at": row.get("completed_at"),
+            })
+
+    def _load_api_map(self, data):
+        rows = data.get("apimap_endpoints") or []
+        for row in rows:
+            host, method, path = row.get("host"), row.get("method"), row.get("path_template")
+            if not host or not path:
+                continue
+            loc_id, _ = self._ensure_route_location(
+                host,
+                method,
+                path,
+                "apimap.endpoints",
+                confidence="high",
+                confidence_basis="apimap endpoint observation",
+                freshness=row.get("first_seen"),
+                details={
+                    "status": row.get("status"),
+                    "resp_content_type": row.get("resp_content_type"),
+                    "first_seen": row.get("first_seen"),
+                    "count": row.get("count"),
+                    "identity": row.get("identity"),
+                },
+            )
+        for row in data.get("apimap_endpoint_ops") or []:
+            host, method, path = row.get("host"), row.get("method"), row.get("path_template") or row.get("path")
+            if not host or not path:
+                continue
+            loc_id, _ = self._ensure_route_location(
+                host,
+                method,
+                path,
+                "apimap.endpoint_ops",
+                confidence="high",
+                confidence_basis="apimap request observation",
+                freshness=row.get("ts_iso"),
+                details={
+                    "status": row.get("status"),
+                    "req_content_type": row.get("req_content_type"),
+                    "resp_content_type": row.get("resp_content_type"),
+                    "query_keys": row.get("query_keys") or [],
+                    "body_keys": row.get("body_keys") or [],
+                    "ts_iso": row.get("ts_iso"),
+                },
+            )
+            if not loc_id:
+                continue
+            for key in row.get("query_keys") or []:
+                self.add_field(
+                    loc_id, key, "query", "apimap.endpoint_ops",
+                    attacker_controlled=1, confidence="observed", lifecycle_class="request",
+                    evidence=[{"source": "apimap.endpoint_ops", "line": row.get("_line")}],
+                    details={"observed_status": row.get("status"), "ts_iso": row.get("ts_iso")},
+                )
+            for key in row.get("body_keys") or []:
+                self.add_field(
+                    loc_id, key, "body", "apimap.endpoint_ops",
+                    attacker_controlled=1, confidence="observed", lifecycle_class="request",
+                    evidence=[{"source": "apimap.endpoint_ops", "line": row.get("_line")}],
+                    details={"observed_status": row.get("status"), "ts_iso": row.get("ts_iso")},
+                )
+        for row in data.get("apimap_input_fields") or []:
+            host, method, path = row.get("host"), row.get("method"), row.get("path_template")
+            if not host or not path:
+                continue
+            loc_id, _ = self._ensure_route_location(
+                host, method, path, "apimap.input_fields",
+                confidence="high", confidence_basis="observed request input fields",
+                details={"body_content_type": row.get("body_content_type")},
+            )
+            if not loc_id:
+                continue
+            for key in row.get("query_keys") or []:
+                self.add_field(
+                    loc_id, key, "query", "apimap.input_fields",
+                    attacker_controlled=1, confidence="observed", lifecycle_class="request",
+                    evidence=[{"source": "apimap.input_fields", "line": row.get("_line")}],
+                )
+            for key in row.get("body_keys") or []:
+                self.add_field(
+                    loc_id, key, "body", "apimap.input_fields",
+                    attacker_controlled=1, confidence="observed", lifecycle_class="request",
+                    evidence=[{"source": "apimap.input_fields", "line": row.get("_line")}],
+                )
+        for row in data.get("apimap_routes") or []:
+            url = row.get("url")
+            parts = url_parts(url)
+            if not parts.get("host"):
+                continue
+            method = row.get("method") or "GET"
+            loc_id, _ = self._ensure_route_location(
+                parts["host"], method, parts["path"] or "/", "apimap.routes",
+                confidence="high", confidence_basis="browser route observation",
+                freshness=row.get("observed_at"),
+                details={k: row.get(k) for k in ("title", "step", "step_name", "desc", "auth_state", "observed_at")},
+            )
+        for i, row in enumerate(data.get("apimap_dom_inputs") or []):
+            frame = row.get("frame")
+            parts = url_parts(frame)
+            host, path = parts.get("host"), parts.get("path") or "/"
+            if not host or not valid_host(host):
+                continue
+            if not self.in_scope_host(host):
+                self.dom_scope_skipped += 1
+                continue
+            path_key = parts.get("path_key") or normalize_path(path)
+            # Prefer stable input attributes. Do not use aria_label/placeholder as
+            # identifiers: live captures can contain user data or test payloads there.
+            stable = row.get("name") or row.get("id") or row.get("data_testid")
+            if not stable:
+                if str(row.get("type") or "").lower() in {"checkbox", "radio"}:
+                    self.dom_skipped += 1
+                    continue
+                frame_key = (host, path_key)
+                ordinal = self.dom_frame_counts[frame_key]
+                self.dom_frame_counts[frame_key] += 1
+                stable = f"{row.get('tag') or 'input'}:{row.get('type') or 'text'}:{ordinal}"
+            key = str(stable)
+            dlid = dom_location_id(host, path_key, key)
+            safe_details = {
+                "tag": row.get("tag"),
+                "type": row.get("type"),
+                "name": row.get("name"),
+                "id": row.get("id"),
+                "data_testid": row.get("data_testid"),
+                "form_action": row.get("form_action"),
+                "form_method": row.get("form_method"),
+                "required": row.get("required"),
+                "pattern": row.get("pattern"),
+                "maxlength": row.get("maxlength"),
+                "autocomplete": row.get("autocomplete"),
+                "readonly": row.get("readonly"),
+                "disabled": row.get("disabled"),
+                "inputmode": row.get("inputmode"),
+                "visible": row.get("visible"),
+                "step": row.get("step"),
+                "observed_at": row.get("observed_at"),
+            }
+            constraints = [
+                {"name": k, "value": row.get(k)}
+                for k in ("required", "pattern", "maxlength", "autocomplete", "readonly", "disabled", "inputmode")
+                if row.get(k) is not None
+            ]
+            self.add_location(
+                dlid, "dom_input", "apimap.dom_inputs",
+                host=host, operation="dom_input", name=key,
+                path=path, path_key=path_key, display_name=f"DOM {host}{path} {key}",
+                confidence="high", confidence_basis="browser DOM input observation",
+                freshness=row.get("observed_at"),
+                details=safe_details,
+            )
+            self.add_field(
+                dlid, key, "dom", "apimap.dom_inputs",
+                value_shape=row.get("type"), attacker_controlled=1, confidence="observed",
+                lifecycle_class="dom", constraints=constraints,
+                evidence=[{"source": "apimap.dom_inputs", "line": row.get("_line")}],
+                details=safe_details,
+            )
+            rid = route_location_id(host, None, path_key)
+            if rid in self.locations:
+                self.add_edge("dom_input", dlid, "belongs_to_route", "route", rid,
+                              confidence="high", evidence=[{"source": "apimap.dom_inputs", "line": row.get("_line")}])
+
+    def _rpc_rec(self, rpc):
+        return self.rpc_records[rpc]
+
+    def _load_rpc(self, data):
+        for service, rows in (data.get("rpc_inventory") or {}).items():
+            for i, item in enumerate(rows or []):
+                if not isinstance(item, (list, tuple)) or len(item) < 3:
+                    continue
+                method, path, rpc = item[0], item[1], item[2]
+                rec = self._rpc_rec(rpc)
+                rec["services"].add(service)
+                rec["methods"].add(str(method).upper())
+                if path and path != "?":
+                    rec["paths"].add(str(path))
+                rec["inventory_refs"].append({"service": service, "method": method, "path": path, "idx": i})
+                rec["sources"].add("rpc.inventory")
+        for rpc, row in (data.get("rpc_param") or {}).items():
+            if not isinstance(row, dict):
+                continue
+            rec = self._rpc_rec(rpc)
+            if row.get("service"):
+                rec["services"].add(row["service"])
+            for m in row.get("methods") or []:
+                rec["methods"].add(str(m).upper())
+            for p in row.get("paths") or []:
+                # paths here may be JS concatenation expressions, keep them in details only
+                if p and not any(ch in str(p) for ch in ('"', "'", ",")):
+                    rec["paths"].add(str(p))
+            for f in row.get("fields") or []:
+                rec["fields_query"].add(str(f))
+            if row.get("field_types"):
+                rec["field_types"].update(row["field_types"] or {})
+            if row.get("sites") is not None:
+                rec["sites"].add(int(row["sites"]) if isinstance(row["sites"], int) else str(row["sites"]))
+            rec["sources"].add("rpc.param_inventory")
+        for rpc, row in (data.get("rpc_merged") or {}).items():
+            if not isinstance(row, dict):
+                continue
+            rec = self._rpc_rec(rpc)
+            if row.get("service"):
+                rec["services"].add(row["service"])
+            for m in row.get("methods") or []:
+                rec["methods"].add(str(m).upper())
+            for m, p in (row.get("paths") or {}).items():
+                if p:
+                    rec["merged_paths"][str(m).upper()] = str(p)
+                    rec["paths"].add(str(p))
+            for f in row.get("fields") or []:
+                rec["fields_query"].add(str(f))
+            for f in row.get("body_fields") or []:
+                rec["fields_body"].add(str(f))
+            rec["field_types"].update(row.get("field_types") or {})
+            if row.get("body_class"):
+                rec["body_class"] = row["body_class"]
+            if row.get("sites") is not None:
+                rec["sites"].add(int(row["sites"]) if isinstance(row["sites"], int) else str(row["sites"]))
+            rec["sources"].add("rpc.params_merged")
+        for rpc, row in (data.get("rpc_proto") or {}).items():
+            if not isinstance(row, dict):
+                continue
+            rec = self._rpc_rec(rpc)
+            for f in row.get("fields") or []:
+                rec["fields_body"].add(str(f))
+            if row.get("class") and not rec["body_class"]:
+                rec["body_class"] = row.get("class")
+            rec["sources"].add("rpc.proto_fields")
+        for rpc, row in (data.get("rpc_write_path") or {}).items():
+            if not isinstance(row, dict):
+                continue
+            rec = self._rpc_rec(rpc)
+            for f in row.get("filtered_fields") or []:
+                rec["write_fields"].add(str(f))
+            for m in row.get("methods") or []:
+                rec["methods"].add(str(m).upper())
+            rec["sources"].add("rpc.write_path_fields")
+        priv = data.get("rpc_privileged") or {}
+        for row in (priv.get("rpcs") if isinstance(priv, dict) else []) or []:
+            rpc = row.get("rpc")
+            if not rpc:
+                continue
+            rec = self._rpc_rec(rpc)
+            rec["privileged_fields"].extend(row.get("privileged_fields") or [])
+            if row.get("service"):
+                rec["services"].add(row["service"])
+            for m in row.get("methods") or []:
+                rec["methods"].add(str(m).upper())
+            for p in (row.get("paths") or {}).values():
+                if p:
+                    rec["paths"].add(str(p))
+            rec["sources"].add("rpc.residue_privileged")
+        wire = data.get("rpc_wire") or {}
+        for rpc, row in (wire.get("rpcs") if isinstance(wire, dict) else {}).items():
+            if not isinstance(row, dict):
+                continue
+            rec = self._rpc_rec(rpc)
+            rec["wire"].extend(row.get("wire") or [])
+            rec["sources"].add("rpc.residue_wire")
+            if row.get("service"):
+                rec["services"].add(row["service"])
+        stream = data.get("rpc_stream") or {}
+        for key, row in (stream.get("methods") if isinstance(stream, dict) else {}).items():
+            if not isinstance(row, dict):
+                continue
+            service = row.get("service") or key.partition("/")[0]
+            method = row.get("method") or key.partition("/")[2]
+            sid = stream_location_id(service, method)
+            self.add_location(
+                sid, "stream", "rpc.stream_inventory",
+                service=service, operation=method, name=method,
+                display_name=f"stream {service}/{method}", confidence="medium",
+                confidence_basis="JS-derived stream inventory",
+                details={"key": key, **{k: row.get(k) for k in ("builds_observed", "serA_class_example", "serB_class_example", "verdict", "example_call_site_chunk")}},
+            )
+            for label in ("serA_wire", "serB_wire", "deser_wire"):
+                w = row.get(label) or {}
+                for f in (w.get("fields") if isinstance(w, dict) else []) or []:
+                    if not isinstance(f, dict):
+                        continue
+                    fname = f.get("js_prop") or f.get("wire_key") or f.get("name")
+                    if not fname:
+                        continue
+                    self.add_field(
+                        sid, str(fname), "stream", "rpc.stream_inventory",
+                        attacker_controlled=1, confidence="medium", lifecycle_class="request",
+                        evidence=[{"source": "rpc.stream_inventory", "key": key}],
+                        details={"wire_key": f.get("wire_key"), "dialect": f.get("dialect"), "ctor": f.get("ctor"), "field_set": label},
+                    )
+        # Build HTTP RPC locations and fields.
+        for rpc, rec in self.rpc_records.items():
+            loc_id = rpc_location_id(rpc)
+            methods = rec["methods"]
+            all_paths = sorted(rec["paths"])
+            clean_inventory = sorted(p for p in all_paths if _clean_rpc_path(p))
+            clean_merged = sorted(p for p in set(rec["merged_paths"].values()) if _clean_rpc_path(p))
+            bridge_paths = clean_merged or clean_inventory
+            canonical_paths = clean_merged or clean_inventory
+            services = sorted(rec["services"])
+            path = canonical_paths[0] if canonical_paths else None
+            path_key = normalize_path(path) if path else None
+            initial_source = sorted(rec["sources"])[0] if rec["sources"] else "rpc.unknown"
+            self.add_location(
+                loc_id, "rpc", initial_source,
+                service=",".join(services) if services else None,
+                operation=rpc, name=rpc, method=None, path=path, path_key=path_key,
+                display_name=rpc, confidence="medium",
+                confidence_basis="JS-derived RPC inventory/merged/proto",
+                details={
+                    "services": services,
+                    "methods": sorted(methods),
+                    "paths": all_paths,
+                    "canonical_paths": canonical_paths,
+                    "merged_paths": rec["merged_paths"],
+                    "body_class": rec["body_class"],
+                    "sites": sorted(rec["sites"], key=str),
+                    "inventory_refs": rec["inventory_refs"][:50],
+                },
+            )
+            loc = self.locations[loc_id]
+            loc["methods"].update(methods)
+            loc["source_ids"] = set(rec["sources"]) if rec["sources"] else {initial_source}
+            for key in rec["fields_query"]:
+                self.add_field(
+                    loc_id, key, "rpc_query", "rpc.param_inventory",
+                    value_shape=_field_type_to_shape(rec["field_types"].get(key), key),
+                    attacker_controlled=1, confidence="medium", lifecycle_class="request",
+                    details={"source": "rpc inventory/merged fields", "field_type": rec["field_types"].get(key)},
+                )
+            for key in rec["fields_body"]:
+                self.add_field(
+                    loc_id, key, "rpc_body", "rpc.proto_fields",
+                    value_shape=_field_type_to_shape(rec["field_types"].get(key), key),
+                    attacker_controlled=1, confidence="medium", lifecycle_class="request",
+                    details={"body_class": rec["body_class"], "field_types": rec["field_types"].get(key)},
+                )
+            for key in rec["write_fields"]:
+                self.add_field(
+                    loc_id, key, "rpc_body", "rpc.write_path_fields",
+                    attacker_controlled=1, confidence="medium", lifecycle_class="request",
+                    details={"write_path_field": True},
+                )
+            for pf in rec["privileged_fields"]:
+                if not isinstance(pf, dict):
+                    continue
+                fname = pf.get("js_prop") or pf.get("wire_key")
+                if not fname:
+                    continue
+                self.add_field(
+                    loc_id, str(fname), "rpc_body", "rpc.residue_privileged",
+                    attacker_controlled=1, confidence="medium", lifecycle_class="request",
+                    details={"wire_key": pf.get("wire_key"), "dialect": pf.get("dialect"), "ctor": pf.get("ctor"), "privileged": True},
+                )
+            for wf in rec["wire"]:
+                if not isinstance(wf, dict):
+                    continue
+                fname = wf.get("js_prop") or wf.get("wire_key")
+                if not fname:
+                    continue
+                self.add_field(
+                    loc_id, str(fname), "rpc_body", "rpc.residue_wire",
+                    attacker_controlled=1, confidence="medium", lifecycle_class="request",
+                    details={"wire_key": wf.get("wire_key"), "dialect": wf.get("dialect"), "ctor": wf.get("ctor")},
+                )
+        # RPC -> HTTP route bridge edges. Restrict to API-prefixed routes so
+        # service-relative RPC paths do not bridge to unrelated marketing/help pages.
+        route_lookup = defaultdict(list)
+        for lid, loc in self.locations.items():
+            if loc.get("kind") == "route" and loc.get("path_key"):
+                if str(loc["path_key"]).startswith(("/_ajax", "/_blob", "/_stream", "/_spi")):
+                    route_lookup[loc["path_key"]].append(lid)
+
+        def _path_pattern_match(pattern: str, target: str) -> bool:
+            ps = [x for x in str(pattern or "").split("/") if x]
+            ts = [x for x in str(target or "").split("/") if x]
+            if len(ps) != len(ts) or not ps:
+                return False
+            if all(x == "*" for x in ps):
+                return False
+            # Literal pattern segments require the same literal target segment;
+            # a target `*` may satisfy a pattern `*`, not a literal.
+            return all(a == "*" or a == b for a, b in zip(ps, ts))
+
+        # Index route keys by segment count and first literal segment so RPC
+        # bridging stays fast even with thousands of URL-index routes.
+        route_entries = []
+        for rk, lids in route_lookup.items():
+            target_keys = [rk]
+            if rk.startswith("/_ajax"):
+                target_keys.append(rk[6:])
+            for tk in target_keys:
+                segs = [x for x in tk.split("/") if x]
+                if not segs:
+                    continue
+                first = segs[0] if segs[0] != "*" else None
+                route_entries.append((len(segs), first, rk, lids))
+        by_len_first = defaultdict(list)
+        by_len = defaultdict(list)
+        for entry in route_entries:
+            by_len_first[(entry[0], entry[1])].append(entry)
+            by_len[entry[0]].append(entry)
+        for rpc, rec in self.rpc_records.items():
+            rpc_lid = rpc_location_id(rpc)
+            clean_inventory = sorted(p for p in rec["paths"] if _clean_rpc_path(p))
+            clean_merged = sorted(p for p in set(rec["merged_paths"].values()) if _clean_rpc_path(p))
+            for path in (clean_merged or clean_inventory):
+                pk = normalize_path(path)
+                if not pk or pk in ("/", "/*"):
+                    continue
+                candidates = []
+                if pk in route_lookup:
+                    candidates.extend(route_lookup[pk])
+                ajax_pk = "/_ajax" + pk
+                if ajax_pk in route_lookup:
+                    candidates.extend(route_lookup[ajax_pk])
+                psegs = [x for x in pk.split("/") if x]
+                if psegs and not all(x == "*" for x in psegs):
+                    if psegs[0] != "*":
+                        entries = by_len_first.get((len(psegs), psegs[0]), [])
+                    else:
+                        entries = by_len.get(len(psegs), [])
+                    seen_rks = set()
+                    for _, _, rk, lids in entries:
+                        if rk in seen_rks:
+                            continue
+                        seen_rks.add(rk)
+                        target_keys = [rk]
+                        if rk.startswith("/_ajax"):
+                            target_keys.append(rk[6:])
+                        if any(_path_pattern_match(pk, tk) for tk in target_keys):
+                            candidates.extend(lids)
+                for rlid in sorted(set(candidates)):
+                    self.add_edge(
+                        "rpc", rpc_lid, "http_bridge", "route", rlid,
+                        confidence="medium",
+                        evidence=[{"source": "rpc.inventory", "matched_path": path, "path_key": pk}],
+                    )
+
+    def _load_api_surface_mapping(self, operations):
+        for row in operations:
+            host, method, path = row.get("host"), row.get("method"), row.get("path")
+            if not host or not path or not valid_host(host):
+                continue
+            if str(method or "").upper() == "ANY":
+                self.api_probe_skipped += 1
+                continue
+            if row.get("status") in (404, 405):
+                self.api_probe_skipped += 1
+                continue
+            if str(row.get("state") or "").lower() in {"unrouted", "oracle"}:
+                self.api_probe_skipped += 1
+                continue
+            if row.get("op_id") == "cx-unknown-route":
+                self.api_probe_skipped += 1
+                continue
+            pstr = str(path)
+            if ("<unknown>" in pstr or " and " in pstr or "\n" in pstr
+                    or any(ch.isspace() for ch in pstr)):
+                self.api_probe_skipped += 1
+                continue
+            if "{" in pstr and "}" in pstr and "," in pstr:
+                # brace-list probes/enumerations are not concrete route locations
+                self.api_probe_skipped += 1
+                continue
+            src = row.get("_source_id") or "api_surface_mapping"
+            loc_id, _ = self._ensure_route_location(
+                host, method, path, src,
+                confidence="high" if "freshly_observed" in str(row.get("evidence", "")) else "medium",
+                confidence_basis="api_surface_mapping operation",
+                details={
+                    "op_id": row.get("op_id"),
+                    "capability": row.get("capability"),
+                    "auth": row.get("auth"),
+                    "content_type": row.get("content_type"),
+                    "headers": row.get("headers"),
+                    "evidence": row.get("evidence"),
+                    "result": row.get("result"),
+                    "notes": row.get("notes"),
+                    "status": row.get("status"),
+                    "state": row.get("state"),
+                    "anonymous": row.get("anonymous"),
+                    "source_path": row.get("_source_path"),
+                },
+            )
+            if not loc_id:
+                continue
+            body = row.get("body")
+            if isinstance(body, dict):
+                for key in body.keys():
+                    self.add_field(loc_id, key, "body", src, attacker_controlled=1,
+                                   confidence="medium", lifecycle_class="request",
+                                   evidence=[{"source": src, "op_id": row.get("op_id")}])
+            if row.get("headers") and isinstance(row.get("headers"), list):
+                # Header names are context; do not persist raw values.
+                for hn in row.get("headers") or []:
+                    if isinstance(hn, str) and ":" in hn:
+                        name = hn.split(":", 1)[0].strip()
+                        if name:
+                            self.add_field(loc_id, name, "header", src, attacker_controlled=None,
+                                           confidence="medium", lifecycle_class="request",
+                                           details={"header_surface": True})
+
+    def _load_app_map(self, data):
+        for row in data.get("app_routes") or []:
+            url = row.get("url")
+            parts = url_parts(url)
+            if not parts.get("host"):
+                continue
+            method = row.get("method") or "GET"
+            loc_id, _ = self._ensure_route_location(
+                parts["host"], method, row.get("path") or parts["path"] or "/", "app.routes",
+                confidence="high", confidence_basis="runtime route map",
+                freshness=row.get("observed_at"),
+                details={k: row.get(k) for k in ("id", "title", "status", "auth_state", "source", "notes", "tags", "observed_at", "query_keys")},
+            )
+            if loc_id:
+                for key in row.get("query_keys") or []:
+                    if key:
+                        self.add_field(
+                            loc_id, key, "query", "app.routes",
+                            attacker_controlled=1, confidence="observed", lifecycle_class="request",
+                            evidence=[{"source": "app.routes", "id": row.get("id"), "line": row.get("_line")}],
+                        )
+        for row in data.get("app_flows") or []:
+            fid = str(row.get("id") or ("flow:" + short_hash(row.get("name"), row.get("entry_url"), row.get("observed_at"))))
+            self.flows[fid] = {
+                "flow_id": fid,
+                "name": row.get("name"),
+                "flow_type": row.get("flow_type"),
+                "entry_url": row.get("entry_url"),
+                "auth_state": row.get("auth_state"),
+                "source": row.get("source"),
+                "observed_at": row.get("observed_at"),
+                "notes": row.get("notes"),
+                "steps_json": row.get("steps") or [],
+                "details_json": row,
+            }
+            parts = url_parts(row.get("entry_url"))
+            if parts.get("host"):
+                rid = route_location_id(parts["host"], None, parts.get("path_key"))
+                if rid in self.locations:
+                    self.add_edge("flow", fid, "entry_at", "route", rid, confidence="medium",
+                                  evidence=[{"source": "app.flows", "line": row.get("_line")}])
+        for row in data.get("app_state_actions") or []:
+            url = row.get("url")
+            parts = url_parts(url)
+            if not parts.get("host"):
+                continue
+            method = row.get("method") or "GET"
+            loc_id, _ = self._ensure_route_location(
+                parts["host"], method, parts.get("path") or "/", "app.state_actions",
+                confidence="high", confidence_basis="runtime state action",
+                freshness=row.get("observed_at"),
+                details={k: row.get(k) for k in ("id", "action", "name", "auth_state", "observed_at", "notes", "route_id", "source")},
+            )
+        for row in data.get("app_objects") or []:
+            oid = str(row.get("id") or row.get("object_type") or ("object:" + short_hash(str(row))))
+            # Some objects share ids? use type prefix if collision
+            if oid in self.objects and self.objects[oid].get("object_type") != (row.get("object_type") or row.get("kind")):
+                oid = f"{row.get('object_type') or row.get('kind') or 'object'}:{oid}"
+            self.objects[oid] = {
+                "object_id": oid,
+                "object_type": row.get("object_type") or row.get("kind"),
+                "display_name": row.get("name") or row.get("value_hint") or row.get("id"),
+                "owner": row.get("owner"),
+                "visibility": row.get("visibility"),
+                "source_url": row.get("source_url"),
+                "source": row.get("source"),
+                "observed_at": row.get("observed_at"),
+                "details_json": row,
+            }
+            parts = url_parts(row.get("source_url"))
+            if parts.get("host"):
+                rid = route_location_id(parts["host"], None, parts.get("path_key"))
+                if rid in self.locations:
+                    self.add_edge("object", oid, "observed_on", "route", rid, confidence="medium",
+                                  evidence=[{"source": "app.objects", "line": row.get("_line")}])
+        for row in data.get("app_auth_boundaries") or []:
+            aid = str(row.get("id") or row.get("auth_boundary_id") or ("auth:" + short_hash(str(row))))
+            self.auth_boundaries[aid] = {
+                "auth_boundary_id": aid,
+                "auth_state": row.get("auth_state"),
+                "name": row.get("name") or row.get("auth_state"),
+                "description": row.get("notes") or row.get("description"),
+                "details_json": row,
+            }
+        for row in data.get("app_hypotheses") or []:
+            hid = str(row.get("id") or row.get("hypothesis_id") or ("hyp:" + short_hash(str(row))))
+            self.hypotheses[hid] = {
+                "hypothesis_id": hid,
+                "name": row.get("name") or row.get("title") or row.get("summary"),
+                "status": row.get("status"),
+                "confidence": row.get("confidence"),
+                "lane": row.get("lane") or row.get("skill") or row.get("recommended_skill"),
+                "summary": row.get("summary") or row.get("notes"),
+                "source_route_ids_json": jdump(row.get("source_route_ids") or []),
+                "source_object_ids_json": jdump(row.get("source_object_ids") or []),
+                "details_json": jdump(row),
+            }
+        # A Map of top-level maps rows is loaded in _load_csv_map to keep order.
+
+    def _load_csv_map(self, data):
+        for row in data.get("map_rows") or []:
+            parts = url_parts(row.get("url"))
+            host = clean_host(parts.get("host"))
+            raw_url = str(row.get("url") or "")
+            pk = parts.get("path_key")
+            path = parts.get("path") or "/"
+            valid_url = (valid_host(host) and self.in_scope_host(host)
+                         and raw_url.lower().startswith(("http://", "https://", "wss://", "ws://"))
+                         and path.startswith("/") and not any(ch.isspace() for ch in raw_url)
+                         and not is_asset_path(path))
+            loc_id = route_location_id(host, None, pk) if valid_url and host and pk else None
+            if loc_id and loc_id not in self.locations:
+                # MapStore may reference a route not in URL index; keep as low-confidence route.
+                loc_id, _ = self._ensure_route_location(
+                    host, None, path, "maps.map",
+                    confidence="low", confidence_basis="MapStore URL only",
+                    details={"url": raw_url},
+                )
+            elif not loc_id:
+                self.unlinked_map_rows += 1
+            self.observations.append({
+                "url": row.get("url"),
+                "host": host,
+                "path_key": pk,
+                "surface": row.get("surface"),
+                "scope": row.get("scope"),
+                "title": row.get("title"),
+                "status": row.get("status"),
+                "tags_json": jdump(row.get("tags") or []),
+                "evidence_path": row.get("path"),
+                "timestamp": row.get("timestamp"),
+                "run_id": row.get("run_id"),
+                "agent": row.get("agent"),
+                "location_id": loc_id if loc_id in self.locations else None,
+            })
+        for row in data.get("behaviors") or []:
+            bid = str(row.get("id") or ("behavior:" + short_hash(str(row))))
+            self.behaviors[bid] = {
+                "behavior_id": bid,
+                "name": row.get("name"),
+                "kinds_json": jdump(row.get("kinds") or []),
+                "summary": row.get("summary"),
+                "urls_json": jdump(row.get("urls") or []),
+                "tags_json": jdump(row.get("tags") or []),
+                "anchors_json": jdump(row.get("anchors") or []),
+                "path": row.get("path"),
+                "timestamp": row.get("timestamp"),
+                "agent": row.get("agent"),
+                "run_id": row.get("run_id"),
+            }
+        for row in data.get("endpoint_map") or []:
+            host, route = row.get("host"), row.get("route")
+            if not host or not route or not valid_host(host) or is_asset_path(route):
+                continue
+            if any(ch.isspace() for ch in str(route)):
+                continue
+            self._ensure_route_location(
+                host, None, route, "map.endpoint_map",
+                confidence="low", confidence_basis="aggregated endpoint_map recon only",
+                details={"lanes": row.get("lanes") or [], "source": row.get("source"), "url": row.get("url")},
+            )
+
+    def _load_coverage(self, data):
+        if not isinstance(data, dict):
+            return
+        for row in data.get("surfaces") or []:
+            sid = str(row.get("id") or "")
+            if not sid:
+                continue
+            self.coverage_surfaces[sid] = {
+                "surface_id": sid,
+                "kind": row.get("kind"),
+                "host": clean_host(row.get("host")),
+                "surface_key": row.get("surface_key"),
+                "input_key": row.get("input_key"),
+                "consumer": row.get("consumer"),
+                "source_ref": row.get("source_ref"),
+                "run_id": row.get("run_id"),
+                "fingerprint": row.get("fingerprint"),
+                "first_seen": row.get("first_seen"),
+                "last_seen": row.get("last_seen"),
+            }
+        for row in data.get("assessments") or []:
+            sid = str(row.get("surface_id") or "")
+            cname = str(row.get("class_name") or "")
+            if not sid or not cname:
+                continue
+            self.coverage_assessments[(sid, cname)] = {
+                "surface_id": sid,
+                "class_name": cname,
+                "status": row.get("status"),
+                "pressure": row.get("pressure"),
+                "reason": row.get("reason"),
+                "boundary": row.get("boundary"),
+                "evidence_json": row.get("evidence_json") or "[]",
+                "reopen_when": row.get("reopen_when"),
+                "agent": row.get("agent"),
+                "assessment_run_id": row.get("assessment_run_id"),
+                "updated_at": row.get("updated_at"),
+            }
+
+    def _finalize_gaps(self):
+        for st in self.source_status:
+            sid = st["source_id"]
+            if sid.startswith("fallback."):
+                continue
+            if not st.get("loaded"):
+                self.add_gap(
+                    "missing_or_unloaded_source",
+                    st.get("error") or "source not loaded",
+                    source_id=sid,
+                    details={"path": st.get("path"), "parser": st.get("parser")},
+                )
+            elif st.get("error"):
+                self.add_gap(
+                    "malformed_source_lines",
+                    st.get("error"),
+                    source_id=sid,
+                    details={"path": st.get("path")},
+                )
+        data = getattr(self, "data", {})
+        if isinstance(data.get("apimap_param_inventory"), dict):
+            pi = data["apimap_param_inventory"]
+            self.add_gap(
+                "flat_global_parameter_inventory",
+                "param_inventory.json keys are stored in global_params without route scope; attributed fields are in fields table",
+                source_id="apimap.param_inventory",
+                details={k: len(v or []) for k, v in pi.items()},
+            )
+        if not self.auth_boundaries:
+            self.add_gap("empty_auth_boundaries", "recon/maps/_app/auth-boundaries.jsonl is empty", source_id="app.auth_boundaries")
+        if isinstance(data.get("url_index"), dict):
+            nurls = len(data["url_index"].get("urls") or [])
+            npobs = len(data["url_index"].get("parameter_observations") or [])
+            if nurls and npobs < max(10, nurls // 1000):
+                self.add_gap(
+                    "sparse_parameter_observations",
+                    "parameter_observations is sparse relative to URL rows; most fields come from url_index.param_keys or static inventories",
+                    source_id="url_index",
+                    details={"urls": nurls, "parameter_observations": npobs},
+                )
+        if isinstance(data.get("rpc_stream"), dict):
+            methods = data["rpc_stream"].get("methods") or {}
+            self.add_gap(
+                "partial_stream_inventory",
+                "stream RPC inventory is partial and does not cover every service",
+                source_id="rpc.stream_inventory",
+                details={"methods": len(methods)},
+            )
+        if self.url_skipped:
+            self.add_gap(
+                "url_rows_without_route_location",
+                "invalid, whitespace, or static-asset URL rows remain in urls table but were not promoted to route locations",
+                source_id="url_index",
+                details={"skipped": self.url_skipped},
+            )
+        if self.dom_skipped:
+            self.add_gap(
+                "dom_inputs_skipped_low_signal",
+                "unnamed checkbox/radio controls were not promoted to DOM locations",
+                source_id="apimap.dom_inputs",
+                details={"skipped": self.dom_skipped},
+            )
+        if self.dom_scope_skipped:
+            self.add_gap(
+                "dom_inputs_skipped_out_of_scope",
+                "DOM inputs in out-of-scope frames were not promoted",
+                source_id="apimap.dom_inputs", details={"skipped": self.dom_scope_skipped},
+            )
+        if self.unlinked_map_rows:
+            self.add_gap(
+                "map_rows_without_valid_url",
+                "MapStore observation URLs that are free-form/malformed/out-of-scope remain observations without route locations",
+                source_id="maps.map", details={"count": self.unlinked_map_rows},
+            )
+        if self.api_probe_skipped:
+            self.add_gap(
+                "api_surface_probe_rows_skipped",
+                "404/unrouted/ANY/oracle or malformed rows from api_surface_mapping were treated as probes, not locations",
+                source_id="api_surface_mapping", details={"skipped": self.api_probe_skipped},
+            )
+        if not self.locations:
+            self.add_gap("empty_locations", "no locations were normalized from loaded sources", source_id=None)
+        if not self.fields:
+            self.add_gap("empty_fields", "no fields were normalized from loaded sources", source_id=None)
+
+    def _finalize_records(self):
+        # Convert internal mutable collections to serializable rows.
+        loc_rows = []
+        for loc in self.locations.values():
+            write_capable, side_effect = _method_side_effect(loc.get("methods"))
+            details = dict(loc.get("details") or {})
+            if loc.get("methods"):
+                details["_methods"] = sorted(loc["methods"])
+            loc_rows.append({
+                "location_id": loc["location_id"],
+                "kind": loc["kind"],
+                "host": loc.get("host"),
+                "service": loc.get("service"),
+                "operation": loc.get("operation"),
+                "name": loc.get("name"),
+                "method": ",".join(sorted(loc["methods"])) if loc.get("methods") else None,
+                "path": loc.get("path"),
+                "path_key": loc.get("path_key"),
+                "display_name": loc.get("display_name"),
+                "auth_state": loc.get("auth_state"),
+                "write_capable": write_capable,
+                "side_effect": side_effect,
+                "confidence": loc.get("confidence"),
+                "confidence_basis": loc.get("confidence_basis"),
+                "freshness": loc.get("freshness"),
+                "source_ids": jdump(sorted(loc.get("source_ids") or [])),
+                "details_json": jdump(details),
+            })
+        loc_rows.sort(key=lambda r: r["location_id"])
+        field_rows = []
+        for f in self.fields.values():
+            sources_set = set(f.get("sources") or [])
+            if f.get("source"):
+                sources_set.add(f.get("source"))
+            field_rows.append({
+                "field_id": f["field_id"],
+                "location_id": f["location_id"],
+                "name": f["name"],
+                "location_kind": f["location_kind"],
+                "value_shape": f.get("value_shape"),
+                "attacker_controlled": f.get("attacker_controlled"),
+                "source": f.get("source"),
+                "sources_json": jdump(sorted(sources_set)),
+                "confidence": f.get("confidence"),
+                "lifecycle_class": f.get("lifecycle_class"),
+                "render_relevant": f.get("render_relevant"),
+                "constraints_json": jdump(f.get("constraints_json") or []),
+                "hints_json": jdump(f.get("hints_json") or {}),
+                "evidence_json": jdump(f.get("evidence_json") or []),
+                "details_json": jdump(f.get("details_json") or {}),
+            })
+        field_rows.sort(key=lambda r: (r["location_id"], r["name"], r["location_kind"]))
+        edge_rows = []
+        for e in self.edges.values():
+            edge_rows.append({**e, "evidence_json": jdump(e.get("evidence_json") or [])})
+        edge_rows.sort(key=lambda r: r["edge_id"])
+        obj_rows = []
+        for o in self.objects.values():
+            obj_rows.append({**o, "details_json": jdump(o.get("details_json") or {})})
+        obj_rows.sort(key=lambda r: r["object_id"])
+        flow_rows = []
+        for f in self.flows.values():
+            flow_rows.append({
+                **{k: f.get(k) for k in ("flow_id", "name", "flow_type", "entry_url", "auth_state", "source", "observed_at", "notes")},
+                "steps_json": jdump(f.get("steps_json") or []),
+                "details_json": jdump(f.get("details_json") or {}),
+            })
+        flow_rows.sort(key=lambda r: r["flow_id"])
+        behavior_rows = list(self.behaviors.values())
+        behavior_rows.sort(key=lambda r: r["behavior_id"])
+        observation_rows = list(self.observations)
+        coverage_surface_rows = list(self.coverage_surfaces.values())
+        coverage_assessment_rows = list(self.coverage_assessments.values())
+        auth_rows = []
+        for a in self.auth_boundaries.values():
+            auth_rows.append({**a, "details_json": jdump(a.get("details_json") or {})})
+        auth_rows.sort(key=lambda r: r["auth_boundary_id"])
+        gap_rows = []
+        for g in self.gaps.values():
+            gap_rows.append({**g, "details_json": jdump(g.get("details_json") or {})})
+        gap_rows.sort(key=lambda r: r["gap_id"])
+        for idx, obs in enumerate(observation_rows, 1):
+            obs["observation_id"] = idx
+        hypothesis_rows = []
+        for h in self.hypotheses.values():
+            hypothesis_rows.append(h)
+        hypothesis_rows.sort(key=lambda r: r["hypothesis_id"])
+        global_param_rows = sorted(self.global_params.values(), key=lambda r: (r["kind"], r["param"]))
+        url_obs_rows = sorted(self.url_observations, key=lambda r: (r.get("url_observation_id") or 0))
+        url_test_rows = sorted(self.url_test_runs, key=lambda r: (r.get("url_test_run_id") or 0))
+        next_test_id = max([int(r.get("url_test_run_id") or 0) for r in url_test_rows] or [0]) + 1
+        for r in url_test_rows:
+            if r.get("url_test_run_id") is None:
+                r["url_test_run_id"] = next_test_id
+                next_test_id += 1
+        return {
+            "locations": loc_rows,
+            "fields": field_rows,
+            "urls": self.urls,
+            "objects": obj_rows,
+            "flows": flow_rows,
+            "edges": edge_rows,
+            "behaviors": behavior_rows,
+            "observations": observation_rows,
+            "coverage_surfaces": coverage_surface_rows,
+            "coverage_assessments": coverage_assessment_rows,
+            "auth_boundaries": auth_rows,
+            "hypotheses": hypothesis_rows,
+            "global_params": global_param_rows,
+            "url_observations": url_obs_rows,
+            "url_test_runs": url_test_rows,
+            "gaps": gap_rows,
+        }
+
+    def _write_sqlite(self, path: Path, rows: dict, generated_at: str):
+        if path.exists():
+            path.unlink()
+        con = schema.connect(path)
+        try:
+            schema.init_db(con)
+            cur = con.cursor()
+            # meta
+            meta = {
+                "schema_version": SCHEMA_VERSION,
+                "generated_at": generated_at,
+                "program": self.program,
+                "root": str(self.root),
+            }
+            for k, v in meta.items():
+                cur.execute("insert into meta(key, value) values (?, ?)", (k, str(v)))
+            # sources
+            for s in self.source_status:
+                cur.execute(
+                    """insert into sources(source_id, path, parser, exists_flag, loaded, records, bytes, mtime, error, note)
+                       values (?,?,?,?,?,?,?,?,?,?)""",
+                    (s["source_id"], s["path"], s.get("parser"), s.get("exists_flag", 0), s.get("loaded", 0),
+                     s.get("records"), s.get("bytes"), s.get("mtime"), s.get("error"), s.get("note")),
+                )
+            def insert_rows(table, rows_list, columns):
+                if not rows_list:
+                    return
+                q = f"insert into {table}({','.join(columns)}) values ({','.join('?'*len(columns))})"
+                cur.executemany(q, [tuple(r.get(c) for c in columns) for r in rows_list])
+            insert_rows("locations", rows["locations"], [
+                "location_id", "kind", "host", "service", "operation", "name", "method", "path", "path_key",
+                "display_name", "auth_state", "write_capable", "side_effect", "confidence", "confidence_basis",
+                "freshness", "source_ids", "details_json",
+            ])
+            insert_rows("fields", rows["fields"], [
+                "field_id", "location_id", "name", "location_kind", "value_shape", "attacker_controlled",
+                "source", "sources_json", "confidence", "lifecycle_class", "render_relevant", "constraints_json",
+                "hints_json", "evidence_json", "details_json",
+            ])
+            insert_rows("urls", rows["urls"], [
+                "url_id", "canonical_url", "host", "path", "path_key", "param_keys_json", "source",
+                "first_seen", "last_seen", "location_id", "observation_count", "test_run_count",
+            ])
+            insert_rows("objects", rows["objects"], [
+                "object_id", "object_type", "display_name", "owner", "visibility", "source_url", "source",
+                "observed_at", "details_json",
+            ])
+            insert_rows("flows", rows["flows"], [
+                "flow_id", "name", "flow_type", "entry_url", "auth_state", "source", "observed_at", "notes",
+                "steps_json", "details_json",
+            ])
+            insert_rows("edges", rows["edges"], [
+                "edge_id", "src_kind", "src_id", "relation", "dst_kind", "dst_id", "confidence", "evidence_json",
+            ])
+            insert_rows("behaviors", rows["behaviors"], [
+                "behavior_id", "name", "kinds_json", "summary", "urls_json", "tags_json", "anchors_json",
+                "path", "timestamp", "agent", "run_id",
+            ])
+            insert_rows("observations", rows["observations"], [
+                "observation_id", "url", "host", "path_key", "surface", "scope", "title", "status", "tags_json",
+                "evidence_path", "timestamp", "run_id", "agent", "location_id",
+            ])
+            insert_rows("coverage_surfaces", rows["coverage_surfaces"], [
+                "surface_id", "kind", "host", "surface_key", "input_key", "consumer", "source_ref", "run_id",
+                "fingerprint", "first_seen", "last_seen",
+            ])
+            insert_rows("coverage_assessments", rows["coverage_assessments"], [
+                "surface_id", "class_name", "status", "pressure", "reason", "boundary", "evidence_json",
+                "reopen_when", "agent", "assessment_run_id", "updated_at",
+            ])
+            insert_rows("auth_boundaries", rows["auth_boundaries"], [
+                "auth_boundary_id", "auth_state", "name", "description", "details_json",
+            ])
+            insert_rows("hypotheses", rows["hypotheses"], [
+                "hypothesis_id", "name", "status", "confidence", "lane", "summary",
+                "source_route_ids_json", "source_object_ids_json", "details_json",
+            ])
+            insert_rows("global_params", rows["global_params"], ["param", "kind", "source"])
+            insert_rows("url_observations", rows["url_observations"], [
+                "url_observation_id", "url_id", "location_id", "lane", "status", "param_key",
+                "param_location", "evidence_path", "notes", "created_at",
+            ])
+            insert_rows("url_test_runs", rows["url_test_runs"], [
+                "url_test_run_id", "url_id", "location_id", "lane", "skill", "test_family", "technique",
+                "status", "depth", "run_id", "param_key", "param_location", "response_summary", "notes",
+                "completed_at",
+            ])
+            insert_rows("gaps", rows["gaps"], ["gap_id", "source_id", "kind", "reason", "details_json"])
+            con.commit()
+        finally:
+            con.close()
+
+    def _write_exports(self, out_dir: Path, rows: dict):
+        for name in ("locations", "fields", "urls", "objects", "flows", "edges", "behaviors",
+                     "observations", "coverage_surfaces", "coverage_assessments", "auth_boundaries",
+                     "hypotheses", "global_params", "url_observations", "url_test_runs", "gaps"):
+            p = out_dir / f"{name}.jsonl"
+            with p.open("w", encoding="utf-8") as fh:
+                for row in rows.get(name) or []:
+                    fh.write(jdump(row) + "\n")
+
+    def _write_brief(self, out_dir: Path, rows: dict, generated_at: str):
+        counts = {k: len(v) for k, v in rows.items()}
+        loaded = [s for s in self.source_status if s.get("loaded")]
+        missing = [s for s in self.source_status if not s.get("loaded") and not str(s.get("source_id", "")).startswith("fallback.")]
+        hints = Counter()
+        for f in rows["fields"]:
+            h = schema.jload(f.get("hints_json"), {})
+            for key in ("html_or_text_like", "url_like", "id_like", "file_like", "dom_input", "auth_or_permission_like"):
+                if h.get(key):
+                    hints[key] += 1
+        by_kind = Counter(r.get("kind") for r in rows["locations"])
+        top = Counter(r.get("location_id") for r in rows["fields"])
+        loc_by_id = {r["location_id"]: r for r in rows["locations"]}
+        lines = [
+            "# Surface Index Brief",
+            "",
+            f"Generated: `{generated_at}`",
+            f"Program: `{self.program}`",
+            f"Schema: `{SCHEMA_VERSION}`",
+            f"Root: `{self.root}`",
+            "",
+            "## Counts",
+            "",
+            "| table | rows |",
+            "|---|---:|",
+        ]
+        for k in ("locations", "fields", "urls", "objects", "flows", "edges", "behaviors",
+                  "observations", "coverage_surfaces", "coverage_assessments", "auth_boundaries",
+                  "hypotheses", "global_params", "url_observations", "url_test_runs", "gaps"):
+            lines.append(f"| {k} | {counts.get(k, 0)} |")
+        lines += ["", "## View candidate counts (heuristic)", "", "| view | locations |", "|---|---:|"]
+        try:
+            from . import query as _q
+            idx_path = out_dir / "surface_index.sqlite"
+            for view in ("general", "xss", "idor", "ssrf", "csrf", "redirect", "injection"):
+                try:
+                    n = _q.query_locations(idx_path, view=view, limit=0)["total_candidates"]
+                except Exception:
+                    n = None
+                lines.append(f"| {view} | {n if n is not None else 'n/a'} |")
+        except Exception:
+            pass
+        lines += ["", "## Locations by kind", "", "| kind | count |", "|---|---:|"]
+        for k, v in by_kind.most_common():
+            lines.append(f"| {k} | {v} |")
+        lines += ["", "## Field hint counts (heuristic only)", "", "| hint | fields |", "|---|---:|"]
+        for k, v in hints.most_common():
+            lines.append(f"| {k} | {v} |")
+        lines += ["", "## Top locations by field count", "", "| location | kind | fields |", "|---|---|---:|"]
+        for lid, n in top.most_common(20):
+            loc = loc_by_id.get(lid, {})
+            lines.append(f"| `{lid}` | {loc.get('kind', '')} | {n} |")
+        lines += ["", "## Sources", "", f"- loaded: {len(loaded)} / {len(self.source_status)} (including fallbacks)",
+                  f"- missing/unloaded primary: {len(missing)}"]
+        if missing:
+            lines += ["", "| source | path | error |", "|---|---|---|"]
+            for s in missing[:30]:
+                lines.append(f"| {s['source_id']} | `{s['path']}` | {s.get('error') or ''} |")
+        lines += ["", "### Source freshness", "", "| source | loaded | mtime |", "|---|---|---|"]
+        for s in self.source_status:
+            lines.append(f"| {s['source_id']} | {s.get('loaded', 0)} | {s.get('mtime') or ''} |")
+        lines += ["", "## Gaps", ""]
+        for g in rows["gaps"][:40]:
+            lines.append(f"- `{g['kind']}` ({g.get('source_id') or 'global'}): {g.get('reason')}")
+        lines += ["", "## Notes", "", "- This is a derived, offline, read-only query view; it is not proof of vulnerability.",
+                  "- Views and field hints are candidate-discovery heuristics. Verify behavior live.",
+                  "- Raw evidence remains in canonical stores; `source_ids` and JSON details point back to them.", ""]
+        (out_dir / "SURFACE-BRIEF.md").write_text("\n".join(lines), encoding="utf-8")
+
+    def write(self, out_dir: Path, export_jsonl: bool = True, update_latest: bool = True):
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        generated_at = utc_now()
+        rows = self._finalize_records()
+        self._write_sqlite(out_dir / "surface_index.sqlite", rows, generated_at)
+        if export_jsonl:
+            self._write_exports(out_dir, rows)
+        self._write_brief(out_dir, rows, generated_at)
+        counts = {k: len(v) for k, v in rows.items()}
+        manifest = {
+            "schema_version": SCHEMA_VERSION,
+            "generated_at": generated_at,
+            "program": self.program,
+            "root": str(self.root),
+            "out_dir": str(out_dir.resolve()),
+            "source_count": len(self.source_status),
+            "sources_loaded": sum(1 for s in self.source_status if s.get("loaded")),
+            "counts": counts,
+            "sources": self.source_status,
+            "warnings": [
+                "Derived offline view; no live network/browser verification.",
+                "Field hints and views are heuristic candidate discovery, not proof.",
+                "Canonical stores remain authoritative; this index can be rebuilt.",
+            ],
+        }
+        (out_dir / "manifest.json").write_text(jdump(manifest), encoding="utf-8")
+        (out_dir / "sources.json").write_text(jdump(self.source_status), encoding="utf-8")
+        latest_path = None
+        if update_latest:
+            latest = self.root / "recon/surface_index/LATEST"
+            latest.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                rel = str(out_dir.resolve().relative_to(self.root))
+            except ValueError:
+                rel = str(out_dir.resolve())
+            tmp = latest.with_name(latest.name + ".tmp")
+            tmp.write_text(rel + "\n", encoding="utf-8")
+            tmp.replace(latest)
+            latest_path = str(latest)
+        return {
+            "out_dir": str(out_dir.resolve()),
+            "sqlite": str((out_dir / "surface_index.sqlite").resolve()),
+            "manifest": str((out_dir / "manifest.json").resolve()),
+            "latest": latest_path,
+            "counts": counts,
+            "sources_loaded": manifest["sources_loaded"],
+            "source_count": manifest["source_count"],
+        }
+
+
+def build_index(root=".", out_dir=None, program=None, export_jsonl=True, update_latest=True):
+    root_path = Path(root).resolve()
+    if out_dir is None:
+        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        out_path = root_path / "recon/surface_index" / ts
+        n = 2
+        while out_path.exists():
+            out_path = root_path / "recon/surface_index" / f"{ts}-{n}"
+            n += 1
+    else:
+        out_path = Path(out_dir)
+        if not out_path.is_absolute():
+            out_path = (root_path / out_path).resolve()
+    builder = SurfaceBuilder(root_path, program=program)
+    builder.load()
+    return builder.write(out_path, export_jsonl=export_jsonl, update_latest=update_latest)
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(description="Build the derived Surface Index")
+    ap.add_argument("--root", default=".")
+    ap.add_argument("--out")
+    ap.add_argument("--program")
+    ap.add_argument("--no-export", action="store_true")
+    ap.add_argument("--no-latest", action="store_true")
+    args = ap.parse_args()
+    res = build_index(args.root, args.out, args.program, not args.no_export, not args.no_latest)
+    print(json.dumps(res, indent=2))

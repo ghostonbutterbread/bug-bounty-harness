@@ -1,0 +1,83 @@
+---
+name: surface-index
+description: "Use to inspect known surface, candidates, coverage, or gaps in a lane."
+---
+
+# Surface Index
+
+- **What:** a derived, read-only, vulnerability-neutral view over the lane's
+  known locations, fields, API/RPC operations, flows, objects, observations,
+  coverage, hypotheses, and gaps.
+- **When:** you want to see the current known surface, choose or inspect a
+  candidate location, understand how a route or RPC connects, check prior
+  observations or coverage, or find thin spots in the map.
+- **How:** resolve the lane with `--program/--lane`, run the compact brief,
+  query, or packet command, then validate the selected surface live. `query`
+  returns compact cards by default; use `packet` for one chosen location.
+- **Policy:** load `data-store-guidance` before treating the index as a store.
+  It is a derived view, not a source of truth. Live testing still follows
+  `general-security-testing-policy` and the applicable live chain.
+
+## Locate and query it
+
+The index lives under the resolved lane root:
+
+```text
+<lane-root>/recon/surface_index/LATEST
+```
+
+Use the BBH launcher; it resolves the selected checkout and pinned Python
+environment:
+
+```bash
+bbh scripts/surface_index.py brief --program <program> --lane <lane> --json
+bbh scripts/surface_index.py query --program <program> --lane <lane> \
+  --view xss --limit 50 --json
+bbh scripts/surface_index.py packet --program <program> --lane <lane> \
+  --seed '<url-or-path>' --json
+```
+
+`query`, `packet`, and `brief` auto-refresh `LATEST` when canonical sources
+changed or no snapshot exists. Each refresh is a local rebuild under a build
+lock; it sends no target traffic. `--no-refresh` reads the current snapshot
+without rebuilding, and an explicit `--index` is an immutable snapshot.
+`sources` only reports freshness. For a nonstandard lane root, pass `--root`
+instead of `--program`.
+
+Useful query filters: `--view general|xss|idor|ssrf|csrf|redirect|injection`,
+`--kind`, `--host`, `--text`, `--field`, `--write-capable`, and `--has-fields`.
+Add `--details` only when the raw source shape is needed. Start with `brief` if
+you need orientation; use a view or packet when you have a concrete question.
+
+## Read the result
+
+- `locations`: routes, RPCs, DOM inputs, stream methods, and other entry points.
+- `fields`: named inputs with value shape, attacker-control hints, and source
+  evidence. `sources_json` shows multiple merged sources.
+- `edges`: relationships such as RPC -> route bridges, flow -> route, and
+  object -> route. Follow them to find related URLs, observations, and tests.
+- `urls`, `url_observations`, `url_test_runs`: indexed URLs and tested-state
+  detail.
+- `observations`, `behaviors`, `coverage`: prior facts, controls, and review
+  state. Treat them as evidence pointers, not a queue of confirmed findings.
+- `hypotheses`: leads with route/object references; these are not proof.
+- `gaps`: missing or partial sources and index limitations. An empty packet or
+  missing field means unknown, not safe.
+- `global_params`: a flat parameter vocabulary from `param_inventory.json`; it
+  is not attributed to a route and is not proof that a route accepts a field.
+
+View results are heuristic candidate ordering. `attacker_controlled` and field
+hints are low-confidence leads. Verify the current application before treating
+any edge as true.
+
+## Write-back ownership
+
+The index is derived and read-only. Write durable facts, controls, observations,
+coverage, and attempts through their normal owners (`map-store`, `url-ingest`,
+`coverage`, Attempts, etc.). The next query or packet rebuilds `LATEST` when
+those sources change; never edit its SQLite database or JSONL exports as if
+they were canonical.
+
+If the map is thin or a gap identifies missing evidence, use
+`surface-expansion`, `recon`, or `focused-recon` to gather more surface. The
+agent decides whether to use the index or expand; there is no mandatory gate.

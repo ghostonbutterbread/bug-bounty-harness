@@ -46,6 +46,8 @@ Follow `agents/index.md`, `general-security-testing-policy`, published program s
 
 **Standing ownership question (every packet, including offhand).** Before any comment, follow, react, message, post, or other engagement, the worker asks whose item or account that **action** touches — not whether the overall task is "ours." If it is not an owned/approved resource, or ownership is unclear, the worker loads `account-testing-policy` and follows it. Do not paraphrase that policy as etiquette. If the needed owned fixture does not exist, record `blocked` with a wake condition; do not re-scope onto third-party surfaces to keep a wave moving.
 
+For a bypass or control-depth campaign, the coordinator also loads `bypass` and every hunter packet names it in Load first; `bypass` owns the control board, quick-gem/deep-stack selection, stack lease and fallback rules, while each class skill owns its final proof.
+
 For every worker packet, resolve a program-specific artifact destination via
 `bounty-storage` for bulky run outputs, downloads and logs. Keep Shared ledgers
 and URL inventories in their canonical stores; leave concise sanitized pointers

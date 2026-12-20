@@ -68,6 +68,10 @@ A goal run is won by depth: understand the app, then try every trick that fits
 what you see. Run this loop on each surface you take and keep going while any
 step names another test:
 
+An explicit bypass campaign (`deep bypass`, `gem bypass`, or control-stack
+campaign) loads `bypass` before the first target action; `bypass` owns the
+board, quick-gem/deep-stack selection, stack lease and fallback rules.
+
 1. **Know the stack.** Name each observed component and version (framework,
    sanitizer, router, template engine, CDN/WAF, auth provider). Load
    `technology-research`, and `vulnerability-patch-research` for a versioned
@@ -365,8 +369,9 @@ Do not create a competing permanent knowledge store from the goal state.
   or JavaScript corpus might still serve it, load `surface-expansion`.
 - If the runtime map is thin, load `live-map`.
 - If an observed component could change the next decision, load `technology-research`.
-- If a filter, parser, or access control stopped the path, load `bypass`; if the
-  obstacle is a WAF or payload filter, load `waf`.
+- If the goal is a bypass campaign, or a filter, parser, or access control
+  stopped the path, load `bypass`; if the obstacle is a WAF or payload filter,
+  load `waf`.
 - If an auth or role state is untested, load `access-control`. If a client claim's
   server enforcement is unproven, load `assumption-testing`.
 - If a CSP stops an otherwise working payload, load `csp-bypass`; if a sanitizer

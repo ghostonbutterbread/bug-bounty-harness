@@ -110,46 +110,10 @@ observation justify a bypass campaign. Once the boundary on one input is
 understood, a sanitizer that holds there sends you to other ways in and other
 renders, not back to the same input. Naming the WAF starts the work.
 
-## Control-stack campaigns
-
-Use this selection whenever an XSS or bypass campaign has mapped controls,
-including a normal Bunny/goal campaign. Explicit user intent wins (`deep
-bypass` means deep stacks first; `gem bypass` means quick gems first;
-`surface`/`map` means map only). Otherwise choose from evidence at the start and
-after each stack checkpoint:
-
-- **Quick gems:** work a gem whose bypass yields execution or impact now. Easy
-  execution is worth taking; log it and keep the deep-stack queue moving.
-- **Deep stacks:** group open cards by host/feature stack and lease one stack
-  per owner when the crossing has a real door/trust edge and either two or more
-  independent controls, a missing writer/consumer, or a cross-layer carrier
-  chain. Difficulty is not a filter.
-- **Surface mapping:** when the board is thin, no stack has a real door/trust
-  edge, or a parked stack is missing a writer/consumer/link that surface
-  research could find, send a mapper or do that mapping before more payloads.
-  Return with stack candidates or the missing link.
-
-A plain `bypass campaign` with no stated mode defaults to a mixed campaign: take
-a cheap gem if one is actually executable, keep at least one deep stack moving
-when one has a real door/trust edge, and keep a fallback stack queued. Do not
-make the user choose the mode unless the scope or prerequisite decision actually
-needs them. After each stack checkpoint the coordinator chooses deepen, verify,
-activate fallback, or map the missing link, and records the reason.
-
-The unit is **control stack -> carrier representation -> consumer -> trust
-edge**. A bypass is only a carrier until it survives the next control and
-executes in the final consumer. For each control, record what it reads and
-ignores, its transform, and the representation that survives it. Read
-`references/control-stack-campaign.md` for the worksheet, stack lease shape and
-fallback loop. `control-assessment` owns the per-control Door / Baseline /
-Observation gates; `bypass` owns the board and families; `bunny` owns team mode.
-
-A stack stops at browser/consumer proof plus a same-shape negative control, or
-at a recorded blocked hop with a wake condition (missing writer, consumer,
-account, tool, etc.). A parked stack activates the next stack on the fallback
-queue; it does not end the campaign. When script on a new origin would reuse an
-existing impact chain, name the origin/trust edge and state whether that chain
-was re-run or is prior verified context.
+For a control-stack bypass campaign, load `bypass` for quick-gem/deep-stack
+selection, stack leases and the fallback queue. Return here for the XSS carrier
+representation, render consumer and browser proof; the proof standard still
+requires execution in the claimed consumer.
 
 ## Where values and consumers live
 

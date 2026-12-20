@@ -365,9 +365,9 @@ Do not create a competing permanent knowledge store from the goal state.
   or JavaScript corpus might still serve it, load `surface-expansion`.
 - If the runtime map is thin, load `live-map`.
 - If an observed component could change the next decision, load `technology-research`.
-- If the goal is a bypass campaign, or a filter, parser, or access control
-  stopped the path, load `bypass`; if the obstacle is a WAF or payload filter,
-  load `waf`.
+- If you decide to bypass a control, or Ryushe invokes a bypass campaign, load
+  `bypass` for the control board, quick-gem/deep-stack selection and chain
+  method; if the obstacle is a WAF or payload filter, load `waf`.
 - If an auth or role state is untested, load `access-control`. If a client claim's
   server enforcement is unproven, load `assumption-testing`.
 - If a CSP stops an otherwise working payload, load `csp-bypass`; if a sanitizer

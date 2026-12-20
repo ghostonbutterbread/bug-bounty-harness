@@ -1,11 +1,55 @@
 ---
 name: bypass
-description: 'Use for "what can we bypass?" and bypass techniques: parser, WAF, redirect, path, CORS, filters.'
+description: 'For bypass campaigns: deep bypass, gem bypass, control stacks, "what can we bypass?", parser/WAF.'
 ---
 
 # Bypass
 
-**Board first.** Asked "what can we bypass?", "what are our bypasses?", "what's blocking us?" or "what controls do we have?", run `bbh agents/controls.py board --program <program>` (add `--run-id <run>` per run for a campaign) and answer from its single-tier and multi-tier sections, gems first; `controls.py weak-points` shows where the app is soft and where it holds. Add any open external prerequisite (paid plan, human CAPTCHA) from `blockers`. [`references/bypass-board.md`](references/bypass-board.md) owns its fields, the gem gate, the ranking, and the flow for picking a control to bypass this run.
+**Board first.** Asked "what can we bypass?", "what are our bypasses?", "what's
+blocking us?" or "what controls do we have?", run `bbh agents/controls.py board --program <program>` (add `--run-id <run>` per run for a campaign) and answer from its single-tier and multi-tier sections, gems first; `controls.py weak-points` shows where the app is soft and where it holds. Add any open external prerequisite (paid plan, human CAPTCHA) from `blockers`. [`references/bypass-board.md`](references/bypass-board.md) owns its fields, the gem gate, the ranking, and the flow for picking a control to bypass this run.
+
+## Bypass campaigns
+
+A bypass campaign is a control-stack campaign, not a list of payloads. Explicit
+user intent wins (`deep bypass` means deep stacks first; `gem bypass` means
+quick gems first; `surface`/`map` means map only). Otherwise choose from the
+board and evidence at campaign start and after each stack checkpoint:
+
+- **Quick gems:** work a gem whose bypass yields the guarded effect or impact
+  now. Easy execution is worth taking; log it and keep the deep-stack queue
+  moving.
+- **Deep stacks:** group open cards by host/feature stack and lease one stack
+  per owner when the crossing has a real door, guarded action or trust edge and
+  either two or more independent controls, a missing writer/consumer/actor, or a
+  cross-layer chain. Difficulty is not a filter.
+- **Surface mapping:** when the board is thin, no stack has a real door/edge, or
+  a parked stack is missing a writer, consumer, actor, object or link that
+  mapping could find, map before more payloads and return with candidates or the
+  missing link.
+
+A plain `bypass campaign` with no stated mode defaults to a mixed campaign: take
+a cheap gem if one is actually executable, keep at least one deep stack moving
+when one has a real door/edge, and keep a fallback stack queued. Do not make the
+user choose the mode unless scope or a prerequisite needs them. After each stack
+checkpoint choose deepen, verify, activate fallback, or map the missing link and
+record the reason.
+
+The unit is **control stack -> surviving representation/request -> guarded
+consumer or action -> impact/trust edge**. A bypass is only a carrier until it
+survives the next control and produces the class-specific effect at the guarded
+consumer/action. For each control record what it reads and ignores, its
+transform, and the representation that survives it. Read
+`references/control-stack-campaign.md` for the worksheet, stack lease and
+campaign record. `control-assessment` owns the per-control Door / Baseline /
+Observation gates; the selected class skill owns the final proof (XSS browser
+execution, IDOR owned-account object access, etc.).
+
+A stack stops at final-consumer/guarded-action proof plus a same-shape negative
+control, or at a recorded blocked hop with a wake condition (missing writer,
+consumer, actor, account, tool, etc.). A parked stack activates the next stack
+on the fallback queue; it does not end the campaign. When a new path on an
+origin, actor or object reuses an existing impact chain, name the trust edge and
+state whether that chain was re-run or is prior verified context.
 
 Use the unified bypass workflow when a target URL, endpoint, or parameter looks protected by access control, parser validation, filtering, WAF rules, allowlists, or brittle normalization. Attribute the layer that actually refused and route by it using `references/enforcer-index.md` — route matcher, output encoder, input validator, authorization/query scope, cache key, path resolver, or deserializer — rather than by vulnerability class; the `<type>` below selects a harness family, not the technique set.
 

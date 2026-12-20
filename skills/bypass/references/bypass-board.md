@@ -315,7 +315,7 @@ cards by host/feature control stack. Rank stacks by what crossing buys
 (`gives`/payoff), remaining edges, custom/cross-layer controls and duplicate
 read - not by the easiest single gem. Do not drop a gem because it is easy, and
 do not treat the suggested single-control pick as the campaign queue. The stack
-worksheet and stop rules are in `xss`'s `references/control-stack-campaign.md`.
+worksheet and stop rules are in `references/control-stack-campaign.md`.
 
 ## Weak points
 

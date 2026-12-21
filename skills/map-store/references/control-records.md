@@ -98,9 +98,11 @@ layer, a consumer and a payoff; `unknown` is a valid consumer or payoff.
   `--raw-control-file <path>` stores the exact observed control value (for
   example the raw CSP header) as `raw_control` in `control.json`. It is kept
   verbatim (case, quotes, semicolons, nonces, whitespace, newlines) and
-  rendered in a fenced code block on the card; changing it needs `--reason`
-  and the old/new values stay in `control_rows.jsonl`. `add` accepts the same
-  flags and fills `raw_control` only when the card has none.
+   rendered in a fenced code block on the card; changing it needs `--reason`
+   and the old/new values stay in `control_rows.jsonl`. `add` accepts the same
+   flags and fills `raw_control` only when the card has none.
+  `controls.py show --json` returns the exact `raw_control`; Surface Index
+  packets expose it as `behaviors.raw_control`.
 - **older cards** — a card with the old `impact` field reads it as
   `severity` and stores it that way on its next write; `--impact` still
   works as an alias for `--severity`. A card written before the shape axes
@@ -196,9 +198,10 @@ JSON
 bbh agents/controls.py record --program <program> --name "<stable control name>" --observation <mapstore-path> --layer sanitizer --mechanism strip --origin custom --visibility code --code-ref "<file and function>" --consumer "<what sits behind it>" --payoff "<what getting past it buys>" --anchor <param> --run-id <run>
 bbh agents/controls.py record --program <program> --name "<stable control name>" --class stored-xss --description "<what it actually is, and where>" --stops "<what it stops>" --gives "xss@<host>" --severity high --victim-action "visits a page" --run-id <run>
 bbh agents/controls.py record --program <program> --name "<stable control name>" --decides-by strip --behind raw --reach reach-proven --reach-evidence <attempt-id> --delivery cross-user-stored --feedback instant --gate none --reason "<evidence>" --run-id <run>
+bbh agents/controls.py record --program <program> --name "<stable control name>" --raw-control-file <path-to-exact-header> --observation <mapstore-path> --layer csp --consumer "<what it guards>" --payoff "<payoff>" --run-id <run>
 bbh agents/controls.py observe --program <program> --id <control-id> --input "<input class>" --outcome stripped --output "<what came back>" --attempt <attempt-id> --run-id <run>
 bbh agents/controls.py family --program <program> --id <control-id> --name "<family>" --state open --next "<test to send>" [--mismatch "<parser A>; <parser B>"] --run-id <run>
-bbh agents/controls.py show --program <program> --id <control-id>
+bbh agents/controls.py show --program <program> --id <control-id> --json
 bbh agents/controls.py queue --program <program>
 bbh agents/controls.py board --program <program> [--run-id <run> ...] [--class <class>] [--host <host>]
 bbh agents/controls.py weak-points --program <program>

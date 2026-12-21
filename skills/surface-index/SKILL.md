@@ -57,8 +57,17 @@ you need orientation; use a view or packet when you have a concrete question.
 `status`, `observed_at`/`captured_at`, `source`, `evidence_path`, `challenge`,
 exact raw `csp`/`csp_report_only` or `csp_ro`, `note`). Raw header values are
 stored byte-exact in `header_observations.raw_csp` and
-`raw_csp_report_only`; derived `csp_verdict`, `csp_class`, and posture JSON are
-separate columns. Schema version is `surface_index/2`.
+ `raw_csp_report_only`; derived `csp_verdict`, `csp_class`, and posture JSON are
+ separate columns. Schema version is `surface_index/2`.
+
+A capture producer appends one JSON object per line to
+`recon/headers/header_observations.jsonl` (never edit the derived snapshot):
+required `url`; optional fields as above; keep `csp`/`csp_report_only` values
+byte-exact and store only CSP/security-header values (no cookies or tokens).
+To log the exact raw value of a control card, use `/map-store`
+(`controls.py record/add --raw-control` or `--raw-control-file`; inspect with
+`controls.py show --json`); the value appears as `behaviors.raw_control` and in
+packets.
 
 ## Read the result
 
@@ -73,7 +82,9 @@ separate columns. Schema version is `surface_index/2`.
   state. Treat them as evidence pointers, not a queue of confirmed findings.
 - `header_observations` (and compact `csp_headers` on query location cards,
   full rows in packets): exact raw CSP header values plus derived CSP class and
-  posture. Behaviors may carry exact `raw_control` from their control card.
+  posture; `--details` adds per-header `host`, `path`, `path_key`, `location_id`,
+  `method`, `note`, and `csp_posture`. Behaviors may carry exact `raw_control`
+  from their control card.
   `brief` reports the header count and `csp_class_counts`; exports include
   `header_observations.jsonl`.
 - `hypotheses`: leads with route/object references; these are not proof.
@@ -89,10 +100,13 @@ any edge as true.
 ## Write-back ownership
 
 The index is derived and read-only. Write durable facts, controls, observations,
-coverage, and attempts through their normal owners (`map-store`, `url-ingest`,
-`coverage`, Attempts, etc.). The next query or packet rebuilds `LATEST` when
-those sources change or the schema version differs; never edit its SQLite
-database or JSONL exports as if they were canonical.
+ coverage, and attempts through their normal owners (`map-store`, `url-ingest`,
+ `coverage`, Attempts, etc.). Raw CSP header rows are appended to
+ `recon/headers/header_observations.jsonl` by the capture producer (schema
+ above), and raw control values live on MapStore control cards. The next query or
+ packet rebuilds `LATEST` when those sources change or the schema version
+ differs; never edit its SQLite database or JSONL exports as if they were
+ canonical.
 
 If the map is thin or a gap identifies missing evidence, use
 `surface-expansion`, `recon`, or `focused-recon` to gather more surface. The

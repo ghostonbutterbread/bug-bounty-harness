@@ -14,8 +14,10 @@ Evidence kinds, highest confidence first:
   most recent preceding document navigation for that origin in the same flow
   file, preferring the same ``client_conn`` id within ``--sequence-window``.
 
-Output carries only page/chunk URLs, evidence metadata, SHA-256/byte counts,
-and flow file names; cookies, tokens, raw headers, and bodies are never emitted.
+Output carries only sanitized page/chunk URLs (URL userinfo and sensitive query
+values such as OAuth codes/tokens are stripped), evidence metadata, SHA-256/byte
+counts, and flow file names; cookies, tokens, raw headers, and bodies are never
+emitted.
 """
 from __future__ import annotations
 
@@ -27,11 +29,12 @@ import os
 import sys
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Iterable
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import unquote_plus, urljoin, urlsplit, urlunsplit
 
 from mitmproxy import http
 from mitmproxy.io import FlowReader
@@ -129,12 +132,72 @@ def _host_of_url(url: str) -> str:
     return _host_of_parts(parts)
 
 
-def _strip_fragment(url: str) -> str:
+# Query parameter names that commonly carry OAuth/CSRF/session credentials.
+_SENSITIVE_QUERY_KEYS = frozenset({
+    "code", "state", "token", "access_token", "refresh_token", "id_token",
+    "auth", "authorization", "oauth_token", "oauth_verifier", "oauth_signature",
+    "api_key", "apikey", "key", "secret", "client_secret", "password",
+    "passwd", "pwd", "session", "sessionid", "sid", "sig", "signature",
+    "credential", "credentials", "ticket", "jwt", "assertion", "grant",
+    "sso", "csrf", "csrf_token", "nonce",
+})
+_SENSITIVE_QUERY_SUBSTRINGS = (
+    "token", "secret", "password", "passwd", "credential", "session",
+    "signature", "oauth", "jwt", "api_key", "api-key", "apikey",
+    "access_key", "private_key", "authorization", "auth_code",
+)
+
+
+def _is_sensitive_query_key(name: str) -> bool:
+    lower = _clean(name).lower()
+    if not lower:
+        return False
+    if lower in _SENSITIVE_QUERY_KEYS:
+        return True
+    if lower.endswith(("_code", "_key", "_sig")):
+        return True
+    return any(part in lower for part in _SENSITIVE_QUERY_SUBSTRINGS)
+
+
+def _looks_like_secret_value(value: str) -> bool:
+    text = _clean(value)
+    if not text:
+        return False
+    lower = text.lower()
+    if lower.startswith(("bearer ", "basic ")):
+        return True
+    # Compact JWS/JWT shape: header.payload.signature.
+    return text.startswith("eyJ") and text.count(".") >= 2
+
+
+def _sanitize_query(query: str) -> str:
+    if not query:
+        return ""
+    kept: list[str] = []
+    for part in query.split("&"):
+        if not part:
+            continue
+        raw_name, _, raw_value = part.partition("=")
+        if _is_sensitive_query_key(unquote_plus(raw_name)):
+            continue
+        if raw_value and _looks_like_secret_value(unquote_plus(raw_value)):
+            continue
+        kept.append(part)
+    return "&".join(kept)
+
+
+def _strip_userinfo(netloc: str) -> str:
+    return netloc.rsplit("@", 1)[1] if "@" in netloc else netloc
+
+
+def _sanitize_page_url(url: str) -> str:
     try:
         parts = urlsplit(url)
     except (TypeError, ValueError):
         return ""
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ""))
+    netloc = _strip_userinfo(parts.netloc)
+    query = _sanitize_query(parts.query)
+    return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
 
 
 def _canonical_chunk_url(url: str) -> str:
@@ -142,7 +205,8 @@ def _canonical_chunk_url(url: str) -> str:
         parts = urlsplit(url)
     except (TypeError, ValueError):
         return ""
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+    netloc = _strip_userinfo(parts.netloc)
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 
 
 def _origin(url: str) -> str:
@@ -208,9 +272,20 @@ class _ScriptSrcParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.srcs: list[str] = []
+        self.base_href: str | None = None
 
     def handle_starttag(self, tag, attrs) -> None:
-        if tag.lower() != "script":
+        tag_name = tag.lower()
+        if tag_name == "base":
+            if self.base_href is None:
+                for name, value in attrs:
+                    if name.lower() == "href" and value is not None:
+                        cleaned = _clean(value)
+                        if cleaned:
+                            self.base_href = cleaned
+                        break
+            return
+        if tag_name != "script":
             return
         for name, value in attrs:
             if name.lower() == "src" and value is not None:
@@ -221,13 +296,13 @@ class _ScriptSrcParser(HTMLParser):
         self.handle_starttag(tag, attrs)
 
 
-def _parse_html_script_srcs(content: bytes, max_bytes: int) -> tuple[list[str], bool]:
+def _parse_html_script_srcs(content: bytes, max_bytes: int) -> tuple[list[str], str | None, bool]:
     if not content:
-        return [], False
+        return [], None, False
     truncated = len(content) > max_bytes
     bounded = content[:max_bytes] if truncated else content
     if not bounded:
-        return [], truncated
+        return [], None, truncated
     parser = _ScriptSrcParser()
     try:
         parser.feed(bounded.decode("utf-8", errors="replace"))
@@ -235,7 +310,7 @@ def _parse_html_script_srcs(content: bytes, max_bytes: int) -> tuple[list[str], 
     except Exception:
         # HTMLParser is tolerant; keep any srcs parsed before an unexpected error.
         pass
-    return parser.srcs, truncated
+    return parser.srcs, parser.base_href, truncated
 
 
 def _merge_candidate(records: dict[tuple[str, str], dict], key: tuple[str, str],
@@ -319,7 +394,9 @@ class _FileExtractor:
 
         sha256 = ""
         bytes_len: int | None = None
-        if status != 304:
+        # Only a complete 200 response body is safe to hash; 204/206/304 may be
+        # empty or partial and would otherwise produce bogus SHA-256/byte counts.
+        if status == 200:
             try:
                 content = response.content
             except Exception:
@@ -344,7 +421,7 @@ class _FileExtractor:
                                      self.options.page_host_suffixes):
                     self.counts["page_host_filtered"] += 1
                     return
-                page_url = _strip_fragment(referer_raw)
+                page_url = _sanitize_page_url(referer_raw)
                 if not page_url:
                     return
                 detail = _detail(self.flow_name, "proxy_referer", (("referer", "full"),))
@@ -421,7 +498,7 @@ class _FileExtractor:
         parts = _parse_http_url(request_url)
         if parts is None:
             return
-        page_url = _strip_fragment(request_url)
+        page_url = _sanitize_page_url(request_url)
         if not page_url:
             return
         page_host = _host_of_parts(parts)
@@ -435,15 +512,22 @@ class _FileExtractor:
         except Exception:
             content = None
         if content:
-            srcs, truncated = _parse_html_script_srcs(content, self.options.max_html_bytes)
+            srcs, base_href, truncated = _parse_html_script_srcs(
+                content, self.options.max_html_bytes,
+            )
             if truncated:
                 self.counts["html_truncated"] += 1
             self.counts["html_scripts_found"] += len(srcs)
+            script_base = page_url
+            if base_href:
+                resolved_base = urljoin(page_url, base_href)
+                if _parse_http_url(resolved_base) is not None:
+                    script_base = resolved_base
             for raw_src in srcs:
                 src = _clean(raw_src)
                 if not src:
                     continue
-                joined = urljoin(page_url, src)
+                joined = urljoin(script_base, src)
                 joined_parts = _parse_http_url(joined)
                 if joined_parts is None:
                     self.counts["non_http_script_src"] += 1
@@ -657,29 +741,69 @@ def extract_provenance(*, flows: Iterable[str | Path] | str | Path,
                 results.append(_failed_file_result(path_str, exc))
     else:
         effective_workers = min(requested_workers, len(path_strs))
-        pending: dict[int, object] = {}
-        next_index = 0
-        with ProcessPoolExecutor(
-            max_workers=effective_workers,
-            initializer=_init_worker,
-            initargs=(options, known),
-        ) as executor:
-            def submit_next() -> None:
-                nonlocal next_index
-                while next_index < len(path_strs) and len(pending) < effective_workers * 2:
-                    pending[next_index] = executor.submit(
-                        _worker_process_file, path_strs[next_index],
-                    )
-                    next_index += 1
+        results_by_index: list[dict | None] = [None] * len(path_strs)
+        try:
+            with ProcessPoolExecutor(
+                max_workers=effective_workers,
+                initializer=_init_worker,
+                initargs=(options, known),
+            ) as executor:
+                pending: dict[int, object] = {}
+                next_index = 0
 
-            submit_next()
-            for index in range(len(path_strs)):
-                future = pending.pop(index)
-                try:
-                    results.append(future.result())
-                except Exception as exc:
-                    results.append(_failed_file_result(path_strs[index], exc))
+                def submit_next() -> None:
+                    nonlocal next_index
+                    while next_index < len(path_strs) and len(pending) < effective_workers * 2:
+                        index = next_index
+                        try:
+                            pending[index] = executor.submit(
+                                _worker_process_file, path_strs[index],
+                            )
+                        except BrokenProcessPool as exc:
+                            # The pool broke before submission; report this and
+                            # every not-yet-submitted file as failed so a partial
+                            # TSV is still written with completed_with_failures.
+                            for remaining in range(index, len(path_strs)):
+                                if results_by_index[remaining] is None:
+                                    results_by_index[remaining] = _failed_file_result(
+                                        path_strs[remaining], exc,
+                                    )
+                            next_index = len(path_strs)
+                            return
+                        next_index += 1
+
                 submit_next()
+                for index in range(len(path_strs)):
+                    if results_by_index[index] is not None:
+                        continue
+                    future = pending.pop(index, None)
+                    if future is None:
+                        results_by_index[index] = _failed_file_result(
+                            path_strs[index], RuntimeError("worker task was not submitted"),
+                        )
+                        continue
+                    try:
+                        results_by_index[index] = future.result()
+                    except BrokenProcessPool as exc:
+                        results_by_index[index] = _failed_file_result(path_strs[index], exc)
+                        for remaining in range(index + 1, len(path_strs)):
+                            if (results_by_index[remaining] is None
+                                    and remaining not in pending):
+                                results_by_index[remaining] = _failed_file_result(
+                                    path_strs[remaining], exc,
+                                )
+                    except Exception as exc:
+                        results_by_index[index] = _failed_file_result(path_strs[index], exc)
+                    submit_next()
+        except BrokenProcessPool as exc:
+            for index in range(len(path_strs)):
+                if results_by_index[index] is None:
+                    results_by_index[index] = _failed_file_result(path_strs[index], exc)
+        for index, path_str in enumerate(path_strs):
+            item = results_by_index[index]
+            if item is None:
+                item = _failed_file_result(path_str, RuntimeError("worker produced no result"))
+            results.append(item)
 
     merged: dict[tuple[str, str], dict] = {}
     failed_files: list[dict] = []

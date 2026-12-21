@@ -176,24 +176,108 @@ def _row_record(*, route_url: str, chunk_url: str, sha256: str, evidence_kind: s
     return record
 
 
-def _put(records: dict[tuple, dict], record: dict, priority: int, skipped: Counter) -> None:
-    key = (
+def _is_empty_value(value) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip() == ""
+    if isinstance(value, (list, dict, tuple, set)):
+        return len(value) == 0
+    return False
+
+
+def _merge_missing_fields(target: dict, source: dict) -> None:
+    """Fill target gaps from source without overwriting richer non-empty fields."""
+    for key, value in source.items():
+        if key == "_priority":
+            continue
+        if _is_empty_value(target.get(key)) and not _is_empty_value(value):
+            target[key] = value
+
+
+def _base_key(record: dict) -> tuple:
+    return (
         record["route_host"], record["route_path_key"],
-        record["chunk_host"], record["chunk_path_key"], record["chunk_sha256"],
+        record["chunk_host"], record["chunk_path_key"],
     )
+
+
+def _put(records: dict[tuple, dict], record: dict, priority: int, skipped: Counter) -> None:
+    base = _base_key(record)
+    sha = record.get("chunk_sha256") or ""
+    key = (*base, sha)
     prior = records.get(key)
-    if prior is None:
-        record["_priority"] = priority
-        records[key] = record
+    if prior is not None:
+        prior_priority = int(prior.get("_priority", 0))
+        if priority <= prior_priority:
+            # Keep the richer existing row, but accept missing metadata from it.
+            _merge_missing_fields(prior, record)
+            skipped["duplicate"] += 1
+            return
+        # A better-evidenced mapping for the same route/chunk/sha replaces the
+        # row; carry richer scalar metadata forward rather than blanking it.
+        merged = dict(record)
+        _merge_missing_fields(merged, prior)
+        merged["_priority"] = priority
+        records[key] = merged
+        skipped["replaced_duplicate"] += 1
         return
-    prior_priority = int(prior.get("_priority", 0))
-    if priority <= prior_priority:
-        skipped["duplicate"] += 1
-        return
-    # A better-evidenced mapping for the same route/chunk/sha replaces the row.
+
+    # When only one side has a SHA-256 (e.g. an HTML proxy row with no captured
+    # body vs. a known-SHA route row), match by route/chunk path and merge.
+    if not sha:
+        related = [
+            (existing_key, existing) for existing_key, existing in records.items()
+            if existing_key[:4] == base
+            and not _is_empty_value(existing.get("chunk_sha256"))
+        ]
+    else:
+        related = [
+            (existing_key, existing) for existing_key, existing in records.items()
+            if existing_key[:4] == base
+            and _is_empty_value(existing.get("chunk_sha256"))
+        ]
+    if related:
+        related.sort(key=lambda item: (-int(item[1].get("_priority", 0)), item[0][4]))
+        old_key, prior = related[0]
+        prior_priority = int(prior.get("_priority", 0))
+        prior_sha = prior.get("chunk_sha256") or ""
+        if not sha:
+            # Incoming row lacks SHA; fill it from the existing mapping.
+            if prior_sha:
+                if priority <= prior_priority:
+                    _merge_missing_fields(prior, record)
+                    skipped["duplicate"] += 1
+                    return
+                merged = dict(record)
+                merged["chunk_sha256"] = prior_sha
+                _merge_missing_fields(merged, prior)
+                merged["_priority"] = priority
+                records[old_key] = merged
+                skipped["replaced_duplicate"] += 1
+                return
+        else:
+            # Existing row lacks SHA; promote it to the known SHA and merge.
+            new_key = (*base, sha)
+            if priority <= prior_priority:
+                prior["chunk_sha256"] = sha
+                _merge_missing_fields(prior, record)
+                records.pop(old_key, None)
+                records[new_key] = prior
+                skipped["duplicate"] += 1
+                return
+            merged = dict(record)
+            _merge_missing_fields(merged, prior)
+            merged["chunk_sha256"] = sha
+            merged["_priority"] = priority
+            records.pop(old_key, None)
+            records[new_key] = merged
+            skipped["replaced_duplicate"] += 1
+            return
+
+    record = dict(record)
     record["_priority"] = priority
     records[key] = record
-    skipped["replaced_duplicate"] += 1
 
 
 def _load_origins(paths: list[Path], skipped: Counter) -> dict[tuple, dict]:

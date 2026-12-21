@@ -8,8 +8,10 @@ import io
 import json
 import tempfile
 import unittest
+from concurrent.futures.process import BrokenProcessPool
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from mitmproxy import connection, http
 from mitmproxy.io import FlowWriter
@@ -314,6 +316,204 @@ class ProxyProvenanceTests(unittest.TestCase):
                              hashlib.sha256(b"fresh").hexdigest())
             self.assertEqual(by_chunk["https://static.example.test/c.js"]["bytes"], "5")
             self.assertEqual(summary["counts"].get("known_chunk_sha_fallbacks"), 1)
+
+    def test_sensitive_query_and_userinfo_are_not_emitted(self):
+        html_flow = _flow(
+            "https://user:pass@www.canva.com/design/play?x=1&code=OAUTHSECRET&access_token=TOKENSECRET",
+            body=(
+                b"<script src='https://user:pass@static.canva.com/a.js?"
+                b"token=CHUNKTOKEN#frag'></script>"
+            ),
+            response_headers=HTML,
+            timestamp=1000.0,
+            client_id="client-1",
+        )
+        referer_flow = _flow(
+            "https://static.canva.com/b.js?auth=AUTHSECRET#chunkfrag",
+            body=b"b",
+            request_headers={
+                "Referer": (
+                    "https://user:pass@www.canva.com/learn/page?"
+                    "q=1&id_token=IDTOKSECRET&foo=eyJhbGciOiJIUzI1NiJ9."
+                    "eyJzdWIiOiIxIn0.signature#frag"
+                ),
+                "Sec-Fetch-Dest": "script",
+            },
+            timestamp=1001.0,
+            client_id="client-1",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            flow_path = root / "flows.mitm"
+            _write_flows(flow_path, [html_flow, referer_flow])
+            rows, summary = js_proxy_provenance.extract_provenance(
+                flows=[flow_path],
+                page_host_suffixes=["canva.com"],
+                chunk_host_suffixes=["canva.com"],
+                workers=1,
+            )
+            by_key = {(row["route"], row["chunk_url"]): row for row in rows}
+            self.assertIn(
+                ("https://www.canva.com/design/play?x=1",
+                 "https://static.canva.com/a.js"),
+                by_key,
+            )
+            self.assertIn(
+                ("https://www.canva.com/learn/page?q=1",
+                 "https://static.canva.com/b.js"),
+                by_key,
+            )
+            out = root / "proxy.tsv"
+            js_proxy_provenance.write_tsv(out, rows)
+            serialized = out.read_text(encoding="utf-8") + json.dumps(rows, sort_keys=True)
+            for secret in (
+                "OAUTHSECRET", "TOKENSECRET", "CHUNKTOKEN", "AUTHSECRET",
+                "IDTOKSECRET", "eyJhbGciOiJIUzI1NiJ9", "user:pass",
+                "access_token=", "code=", "id_token=", "auth=",
+            ):
+                self.assertNotIn(secret, serialized)
+            self.assertEqual(summary["status"], "completed")
+
+    def test_base_href_resolves_scripts_before_host_filter(self):
+        flows = [
+            _flow(
+                "https://www.canva.com/page1",
+                body=(
+                    b"<head><base href='https://static.canva.com/assets/'>"
+                    b"<base href='https://evil.example.test/'></head>"
+                    b"<body><script src='app.js?v=1'></script>"
+                    b"<script src='//cdn.example.test/lib.js'></script></body>"
+                ),
+                response_headers=HTML,
+                timestamp=1000.0,
+                client_id="client-1",
+            ),
+            _flow(
+                "https://www.canva.com/page2",
+                body=b"<base href='/rel-assets/'><script src='rel.js'></script>",
+                response_headers=HTML,
+                timestamp=1001.0,
+                client_id="client-1",
+            ),
+            _flow(
+                "https://www.canva.com/page3",
+                body=(
+                    b"<base href='https://evil.example.test/x/'>"
+                    b"<script src='a.js'></script>"
+                ),
+                response_headers=HTML,
+                timestamp=1002.0,
+                client_id="client-1",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            flow_path = Path(td) / "flows.mitm"
+            _write_flows(flow_path, flows)
+            rows, summary = js_proxy_provenance.extract_provenance(
+                flows=[flow_path],
+                page_host_suffixes=["canva.com"],
+                chunk_host_suffixes=["canva.com"],
+                workers=1,
+            )
+            by_key = {(row["route"], row["chunk_url"]): row for row in rows}
+            self.assertIn(
+                ("https://www.canva.com/page1", "https://static.canva.com/assets/app.js"),
+                by_key,
+            )
+            self.assertIn(
+                ("https://www.canva.com/page2", "https://www.canva.com/rel-assets/rel.js"),
+                by_key,
+            )
+            self.assertEqual(summary["rows"], 2)
+            self.assertFalse(any(row["route"] == "https://www.canva.com/page3" for row in rows))
+            self.assertFalse(any("cdn.example.test" in row["chunk_url"] for row in rows))
+
+    def test_partial_and_no_content_responses_do_not_hash_bodies(self):
+        flows = [
+            _flow("https://static.example.test/partial.js", status=206, body=b"partial",
+                  request_headers={"Referer": "https://www.example.test/page"},
+                  timestamp=1000.0),
+            _flow("https://static.example.test/empty.js", status=204, body=b"",
+                  request_headers={"Referer": "https://www.example.test/page"},
+                  timestamp=1001.0),
+            _flow("https://static.example.test/cached.js", status=304, body=b"",
+                  request_headers={"Referer": "https://www.example.test/page"},
+                  timestamp=1002.0),
+            _flow("https://static.example.test/full.js", status=200, body=b"full",
+                  request_headers={"Referer": "https://www.example.test/page"},
+                  timestamp=1003.0),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            flow_path = Path(td) / "flows.mitm"
+            _write_flows(flow_path, flows)
+            rows, summary = js_proxy_provenance.extract_provenance(
+                flows=[flow_path], workers=1,
+            )
+            by_chunk = {row["chunk_url"]: row for row in rows}
+            for chunk in (
+                "https://static.example.test/partial.js",
+                "https://static.example.test/empty.js",
+                "https://static.example.test/cached.js",
+            ):
+                row = by_chunk[chunk]
+                self.assertEqual(row["evidence_kind"], "proxy_referer")
+                self.assertEqual(row["sha256"], "")
+                self.assertEqual(row["bytes"], "")
+            full = by_chunk["https://static.example.test/full.js"]
+            self.assertEqual(full["sha256"], hashlib.sha256(b"full").hexdigest())
+            self.assertEqual(full["bytes"], "4")
+            self.assertEqual(summary["counts"].get("script_sha_from_response"), 1)
+
+    def test_broken_process_pool_reports_failed_files_and_writes_tsv(self):
+        class BrokenExecutor:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def submit(self, *args, **kwargs):
+                raise BrokenProcessPool("simulated broken pool")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_flows(root / "a.mitm", [
+                _flow("https://www.example.test/a",
+                      body=b"<script src='/a.js'></script>",
+                      response_headers=HTML),
+            ])
+            _write_flows(root / "b.mitm", [
+                _flow("https://www.example.test/b",
+                      body=b"<script src='/b.js'></script>",
+                      response_headers=HTML),
+            ])
+            out = root / "proxy.tsv"
+            stdout = io.StringIO()
+            with patch.object(js_proxy_provenance, "ProcessPoolExecutor", BrokenExecutor):
+                with redirect_stdout(stdout):
+                    code = js_proxy_provenance.main([
+                        "build", "--flows", str(root), "--output", str(out),
+                        "--workers", "2", "--json",
+                    ])
+            self.assertEqual(code, 0)
+            summary = json.loads(stdout.getvalue())
+            self.assertEqual(summary["status"], "completed_with_failures")
+            self.assertEqual(summary["flows_discovered"], 2)
+            self.assertEqual(summary["flows_processed"], 0)
+            self.assertEqual(summary["flows_failed"], 2)
+            self.assertEqual(
+                {Path(item["file"]).name for item in summary["failed_files"]},
+                {"a.mitm", "b.mitm"},
+            )
+            self.assertIn("BrokenProcessPool", summary["failed_files"][0]["error"])
+            self.assertTrue(out.is_file())
+            self.assertEqual(
+                out.read_text(encoding="utf-8").splitlines(),
+                ["\t".join(js_proxy_provenance.TSV_COLUMNS)],
+            )
 
     def test_max_html_bytes_bounds_document_parsing(self):
         flows = [

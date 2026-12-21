@@ -287,19 +287,39 @@ def _merge_candidate(records: dict[tuple[str, str], dict], key: tuple[str, str],
     new_priority = int(candidate.get("priority", 0))
     old_priority = int(prior.get("priority", 0))
     new_sha = candidate.get("sha256") or ""
-    new_bytes = candidate.get("bytes")
+    old_sha = prior.get("sha256") or ""
+    # Measured 200-response hashes always beat known-chunks fallbacks, even
+    # when the fallback row has higher evidence priority (e.g. HTML script).
+    new_measured = candidate.get("sha_source") == "measured" and bool(new_sha)
+    old_measured = prior.get("sha_source") == "measured" and bool(old_sha)
+
     if new_priority > old_priority:
         merged = {**candidate}
-        merged["sha256"] = new_sha or prior.get("sha256") or ""
-        if new_bytes is None:
-            merged["bytes"] = prior.get("bytes")
-        records[key] = merged
-        return
-    # Same or lower evidence: keep the existing row/details, fill missing facts.
-    if not prior.get("sha256") and new_sha:
-        prior["sha256"] = new_sha
-    if prior.get("bytes") is None and new_bytes is not None:
-        prior["bytes"] = new_bytes
+    else:
+        merged = {**prior}
+
+    if new_measured and not old_measured:
+        sha_winner = candidate
+    elif old_measured and not new_measured:
+        sha_winner = prior
+    elif new_measured and old_measured:
+        sha_winner = candidate if new_priority > old_priority else prior
+    elif new_priority > old_priority:
+        sha_winner = candidate if new_sha else (prior if old_sha else candidate)
+    else:
+        sha_winner = prior if old_sha else (candidate if new_sha else prior)
+
+    merged["sha256"] = sha_winner.get("sha256") or ""
+    merged["sha_source"] = sha_winner.get("sha_source") or ""
+    if sha_winner.get("bytes") is not None:
+        merged["bytes"] = sha_winner.get("bytes")
+    elif merged.get("bytes") is None:
+        fallback_bytes = (
+            prior.get("bytes") if sha_winner is candidate else candidate.get("bytes")
+        )
+        if fallback_bytes is not None:
+            merged["bytes"] = fallback_bytes
+    records[key] = merged
 
 
 class _FileExtractor:
@@ -361,6 +381,7 @@ class _FileExtractor:
         self.counts["script_requests"] += 1
 
         sha256 = ""
+        sha_source = ""
         bytes_len: int | None = None
         # Only a complete 200 response body is safe to hash; 204/206/304 may be
         # empty or partial and would otherwise produce bogus SHA-256/byte counts.
@@ -371,12 +392,14 @@ class _FileExtractor:
                 content = None
             if content is not None:
                 sha256 = hashlib.sha256(content).hexdigest()
+                sha_source = "measured"
                 bytes_len = len(content)
                 self.counts["script_sha_from_response"] += 1
         if not sha256:
             known_sha = self.known_chunks.get(chunk_url)
             if known_sha:
                 sha256 = known_sha
+                sha_source = "known"
                 self.counts["known_chunk_sha_fallbacks"] += 1
 
         referer_raw = _clean(request.headers.get("referer", ""))
@@ -396,7 +419,10 @@ class _FileExtractor:
                 if not page_url:
                     return
                 detail = _detail(self.flow_name, "proxy_referer", (("referer", "full"),))
-                self._add(page_url, chunk_url, "proxy_referer", sha256, bytes_len, detail)
+                self._add(
+                    page_url, chunk_url, "proxy_referer", sha256, bytes_len,
+                    detail, sha_source,
+                )
                 return
             target_origin = _origin(referer_raw)
             if not target_origin:
@@ -409,7 +435,8 @@ class _FileExtractor:
             referer_mode = "missing"
 
         self._sequence_fallback(
-            flow, request, target_origin, referer_mode, chunk_url, sha256, bytes_len,
+            flow, request, target_origin, referer_mode, chunk_url,
+            sha256, bytes_len, sha_source,
         )
 
     def _within_window(self, age: float | None) -> bool:
@@ -426,7 +453,8 @@ class _FileExtractor:
         return script_ts - document_ts
 
     def _sequence_fallback(self, flow, request, target_origin: str, referer_mode: str,
-                           chunk_url: str, sha256: str, bytes_len: int | None) -> None:
+                           chunk_url: str, sha256: str, bytes_len: int | None,
+                           sha_source: str = "") -> None:
         conn_id = _client_id(flow)
         script_ts = _request_timestamp(request)
         chosen = None
@@ -455,7 +483,10 @@ class _FileExtractor:
             ("age_s", age_text),
             ("client_match", "yes" if client_match else "no"),
         ))
-        self._add(chosen["page_url"], chunk_url, "proxy_sequence", sha256, bytes_len, detail)
+        self._add(
+            chosen["page_url"], chunk_url, "proxy_sequence", sha256, bytes_len,
+            detail, sha_source,
+        )
         self.counts["sequence_matches"] += 1
 
     def _handle_document(self, flow, request, response) -> None:
@@ -531,7 +562,10 @@ class _FileExtractor:
                 if known_sha:
                     self.counts["known_chunk_sha_fallbacks"] += 1
                 detail = _detail(self.flow_name, "proxy_html_script")
-                self._add(page_url, chunk_url, "proxy_html_script", known_sha, None, detail)
+                self._add(
+                    page_url, chunk_url, "proxy_html_script", known_sha, None,
+                    detail, "known" if known_sha else "",
+                )
         elif content == b"":
             self.counts["html_empty_body"] += 1
 
@@ -549,13 +583,15 @@ class _FileExtractor:
             self.docs_by_origin_conn[(origin, document["client_id"])] = document
 
     def _add(self, page_url: str, chunk_url: str, evidence_kind: str,
-             sha256: str, bytes_len: int | None, detail: str) -> None:
+             sha256: str, bytes_len: int | None, detail: str,
+             sha_source: str = "") -> None:
         candidate = {
             "page_url": page_url,
             "chunk_url": chunk_url,
             "evidence_kind": evidence_kind,
             "priority": PROXY_EVIDENCE_PRIORITY[evidence_kind],
             "sha256": sha256 or "",
+            "sha_source": sha_source if sha256 else "",
             "bytes": bytes_len,
             "narrowed_from": detail,
         }

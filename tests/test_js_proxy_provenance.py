@@ -326,6 +326,54 @@ class ProxyProvenanceTests(unittest.TestCase):
             self.assertEqual(html_row["bytes"], "")
             self.assertEqual(summary["counts"].get("known_chunk_sha_fallbacks"), 2)
 
+    def test_measured_sha_beats_stale_known_chunk_sha_both_orders(self):
+        measured_a = b"measured-a"
+        measured_b = b"measured-b"
+        flows = [
+            _flow("https://www.example.test/a",
+                  body=b"<script src='https://static.example.test/a.js'></script>",
+                  response_headers=HTML, timestamp=1000.0),
+            _flow("https://static.example.test/a.js", body=measured_a,
+                  request_headers={"Referer": "https://www.example.test/a"},
+                  timestamp=1001.0),
+            _flow("https://static.example.test/b.js", body=measured_b,
+                  request_headers={"Referer": "https://www.example.test/b"},
+                  timestamp=1002.0),
+            _flow("https://www.example.test/b",
+                  body=b"<script src='https://static.example.test/b.js'></script>",
+                  response_headers=HTML, timestamp=1003.0),
+        ]
+        known = (
+            json.dumps({"chunk_url": "https://static.example.test/a.js",
+                        "chunk_sha256": "s" * 64}) + "\n"
+            + json.dumps({"chunk_url": "https://static.example.test/b.js",
+                          "chunk_sha256": "t" * 64}) + "\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            flow_path = root / "flows.mitm"
+            _write_flows(flow_path, flows)
+            known_path = root / "known.jsonl"
+            _write_text(known_path, known)
+            rows, summary = js_proxy_provenance.extract_provenance(
+                flows=[flow_path], known_chunks=[known_path], workers=1,
+            )
+            by_chunk = {row["chunk_url"]: row for row in rows}
+            for chunk, measured in (
+                ("https://static.example.test/a.js", measured_a),
+                ("https://static.example.test/b.js", measured_b),
+            ):
+                row = by_chunk[chunk]
+                self.assertEqual(row["evidence_kind"], "proxy_html_script")
+                self.assertIn("evidence=proxy_html_script", row["narrowed_from"])
+                self.assertEqual(row["sha256"], hashlib.sha256(measured).hexdigest())
+                self.assertEqual(row["bytes"], str(len(measured)))
+            serialized = json.dumps(rows, sort_keys=True)
+            self.assertNotIn("s" * 64, serialized)
+            self.assertNotIn("t" * 64, serialized)
+            self.assertEqual(summary["counts"].get("known_chunk_sha_fallbacks"), 2)
+            self.assertEqual(summary["counts"].get("script_sha_from_response"), 2)
+
     def test_sensitive_query_and_userinfo_are_not_emitted(self):
         html_flow = _flow(
             (

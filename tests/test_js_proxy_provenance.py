@@ -319,7 +319,14 @@ class ProxyProvenanceTests(unittest.TestCase):
 
     def test_sensitive_query_and_userinfo_are_not_emitted(self):
         html_flow = _flow(
-            "https://user:pass@www.canva.com/design/play?x=1&code=OAUTHSECRET&access_token=TOKENSECRET",
+            (
+                "https://user:pass@www.canva.com/design/play?"
+                "x=1&code=OAUTHSECRET&access_token=TOKENSECRET"
+                "&code[]=ARRAYCODESECRET&state[0]=ARRAYSTATESECRET"
+                "&authCode=AUTHCODESECRET&code_verifier=VERIFIERSECRET"
+                "&access-key=ACCESSKEYSECRET&authkey=AUTHKEYSECRET"
+                "&foo=1;code=SEMICOLONSECRET"
+            ),
             body=(
                 b"<script src='https://user:pass@static.canva.com/a.js?"
                 b"token=CHUNKTOKEN#frag'></script>"
@@ -354,7 +361,7 @@ class ProxyProvenanceTests(unittest.TestCase):
             )
             by_key = {(row["route"], row["chunk_url"]): row for row in rows}
             self.assertIn(
-                ("https://www.canva.com/design/play?x=1",
+                ("https://www.canva.com/design/play?x=1&foo=1",
                  "https://static.canva.com/a.js"),
                 by_key,
             )
@@ -369,7 +376,11 @@ class ProxyProvenanceTests(unittest.TestCase):
             for secret in (
                 "OAUTHSECRET", "TOKENSECRET", "CHUNKTOKEN", "AUTHSECRET",
                 "IDTOKSECRET", "eyJhbGciOiJIUzI1NiJ9", "user:pass",
-                "access_token=", "code=", "id_token=", "auth=",
+                "ARRAYCODESECRET", "ARRAYSTATESECRET", "AUTHCODESECRET",
+                "VERIFIERSECRET", "ACCESSKEYSECRET", "AUTHKEYSECRET",
+                "SEMICOLONSECRET", "access_token=", "code=", "id_token=",
+                "auth=", "code[]=", "state[0]=", "authCode=",
+                "code_verifier=", "access-key=", "authkey=",
             ):
                 self.assertNotIn(secret, serialized)
             self.assertEqual(summary["status"], "completed")
@@ -514,6 +525,67 @@ class ProxyProvenanceTests(unittest.TestCase):
                 out.read_text(encoding="utf-8").splitlines(),
                 ["\t".join(js_proxy_provenance.TSV_COLUMNS)],
             )
+
+    def test_malformed_base_and_script_urls_do_not_fail_flow_file(self):
+        flows = [
+            _flow(
+                "https://www.example.test/malformed1",
+                body=b"<base href='http://[::1'><script src='/ok1.js'></script>",
+                response_headers=HTML,
+                timestamp=1000.0,
+                client_id="client-1",
+            ),
+            _flow(
+                "https://www.example.test/malformed2",
+                body=(
+                    b"<base href='http://[bad]/x/'>"
+                    b"<script src='http://[bad]/a.js'></script>"
+                    b"<script src='/ok2.js'></script>"
+                ),
+                response_headers=HTML,
+                timestamp=1001.0,
+                client_id="client-1",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            flow_path = Path(td) / "flows.mitm"
+            _write_flows(flow_path, flows)
+            rows, summary = js_proxy_provenance.extract_provenance(
+                flows=[flow_path], workers=1,
+            )
+            self.assertEqual(summary["status"], "completed")
+            self.assertEqual(summary["failed_files"], [])
+            self.assertEqual(summary["rows"], 2)
+            by_chunk = {row["chunk_url"]: row for row in rows}
+            self.assertIn("https://www.example.test/ok1.js", by_chunk)
+            self.assertIn("https://www.example.test/ok2.js", by_chunk)
+            self.assertNotIn("http://[bad]/a.js", by_chunk)
+            self.assertEqual(summary["counts"].get("invalid_base_href"), 2)
+            self.assertEqual(summary["counts"].get("invalid_script_src"), 1)
+
+    def test_empty_first_base_href_freezes_document_base(self):
+        flow = _flow(
+            "https://www.canva.com/freeze",
+            body=(
+                b"<base href=''><base href='https://static.canva.com/assets/'>"
+                b"<script src='app.js'></script>"
+            ),
+            response_headers=HTML,
+            timestamp=1000.0,
+            client_id="client-1",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            flow_path = Path(td) / "flows.mitm"
+            _write_flows(flow_path, [flow])
+            rows, summary = js_proxy_provenance.extract_provenance(
+                flows=[flow_path],
+                page_host_suffixes=["canva.com"],
+                chunk_host_suffixes=["canva.com"],
+                workers=1,
+            )
+            self.assertEqual(summary["rows"], 1)
+            self.assertEqual(rows[0]["route"], "https://www.canva.com/freeze")
+            self.assertEqual(rows[0]["chunk_url"], "https://www.canva.com/app.js")
 
     def test_max_html_bytes_bounds_document_parsing(self):
         flows = [

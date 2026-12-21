@@ -26,6 +26,7 @@ import csv
 import hashlib
 import json
 import os
+import re
 import sys
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
@@ -136,20 +137,35 @@ def _host_of_url(url: str) -> str:
 _SENSITIVE_QUERY_KEYS = frozenset({
     "code", "state", "token", "access_token", "refresh_token", "id_token",
     "auth", "authorization", "oauth_token", "oauth_verifier", "oauth_signature",
-    "api_key", "apikey", "key", "secret", "client_secret", "password",
-    "passwd", "pwd", "session", "sessionid", "sid", "sig", "signature",
-    "credential", "credentials", "ticket", "jwt", "assertion", "grant",
-    "sso", "csrf", "csrf_token", "nonce",
+    "code_verifier", "authcode", "auth_code", "accesskey", "access_key",
+    "authkey", "auth_key", "api_key", "apikey", "key", "secret", "client_secret",
+    "password", "passwd", "pwd", "session", "sessionid", "sid", "sig",
+    "signature", "credential", "credentials", "ticket", "jwt", "assertion",
+    "grant", "nonce", "sso", "csrf", "csrf_token", "verifier",
 })
 _SENSITIVE_QUERY_SUBSTRINGS = (
     "token", "secret", "password", "passwd", "credential", "session",
     "signature", "oauth", "jwt", "api_key", "api-key", "apikey",
-    "access_key", "private_key", "authorization", "auth_code",
+    "access_key", "accesskey", "private_key", "authorization", "auth_code",
+    "code_verifier", "authkey", "auth_key", "verifier",
 )
 
 
+def _normalize_query_key(name: str) -> str:
+    """Fold array suffixes, camelCase, and hyphens into snake_case."""
+    text = _clean(name)
+    while True:
+        stripped = re.sub(r"\[[^\]]*\]$", "", text)
+        if stripped == text:
+            break
+        text = stripped
+    text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", text)
+    text = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", text)
+    return text.replace("-", "_").lower()
+
+
 def _is_sensitive_query_key(name: str) -> bool:
-    lower = _clean(name).lower()
+    lower = _normalize_query_key(name)
     if not lower:
         return False
     if lower in _SENSITIVE_QUERY_KEYS:
@@ -174,7 +190,7 @@ def _sanitize_query(query: str) -> str:
     if not query:
         return ""
     kept: list[str] = []
-    for part in query.split("&"):
+    for part in re.split(r"[&;]", query):
         if not part:
             continue
         raw_name, _, raw_value = part.partition("=")
@@ -273,16 +289,18 @@ class _ScriptSrcParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.srcs: list[str] = []
         self.base_href: str | None = None
+        self.base_seen = False
 
     def handle_starttag(self, tag, attrs) -> None:
         tag_name = tag.lower()
         if tag_name == "base":
-            if self.base_href is None:
+            if not self.base_seen:
                 for name, value in attrs:
-                    if name.lower() == "href" and value is not None:
-                        cleaned = _clean(value)
-                        if cleaned:
-                            self.base_href = cleaned
+                    if name.lower() == "href":
+                        # The first <base href> wins even when empty; empty
+                        # freezes the document URL as the base.
+                        self.base_seen = True
+                        self.base_href = _clean(value) if value is not None else ""
                         break
             return
         if tag_name != "script":
@@ -520,14 +538,22 @@ class _FileExtractor:
             self.counts["html_scripts_found"] += len(srcs)
             script_base = page_url
             if base_href:
-                resolved_base = urljoin(page_url, base_href)
+                try:
+                    resolved_base = urljoin(page_url, base_href)
+                except (TypeError, ValueError):
+                    resolved_base = page_url
+                    self.counts["invalid_base_href"] += 1
                 if _parse_http_url(resolved_base) is not None:
                     script_base = resolved_base
             for raw_src in srcs:
                 src = _clean(raw_src)
                 if not src:
                     continue
-                joined = urljoin(script_base, src)
+                try:
+                    joined = urljoin(script_base, src)
+                except (TypeError, ValueError):
+                    self.counts["invalid_script_src"] += 1
+                    continue
                 joined_parts = _parse_http_url(joined)
                 if joined_parts is None:
                     self.counts["non_http_script_src"] += 1

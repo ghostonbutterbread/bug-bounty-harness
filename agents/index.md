@@ -52,7 +52,7 @@ is selected, the normal published scope and AI Policies gates below still apply.
    use its `csp` query for exact raw CSP header observations
    (`bbh scripts/surface_index.py csp --program <program> --lane <lane> --host '<host>' --json`),
    and `packet --seed '<url-or-path>'` for one joined view (including raw CSP and raw
-   control values). Inspect a control card's exact `raw_control` with
+   control values, plus `loads_js_chunk` edges between JS chunks and the routes/pages that load them). Inspect a control card's exact `raw_control` with
    `bbh agents/controls.py show --program <program> --id <control-id> --json`; write it with
    `record --raw-control` or `--raw-control-file`. The index is read-only and its candidates
    still need live validation. At a concrete URL, feature, or

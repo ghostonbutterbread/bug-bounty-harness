@@ -482,7 +482,7 @@ control described only in prose or a bare `defended` note drops out of every
 queue: when it stops you, log it in one call (rule: `general-security-testing-policy` *Control capture*; the Attempt's `control` field or `controls.py add` match before filing), give each canary
 Attempt its `control_id` and `verdict`, classify it on its card, add input -> outcome and bypass-family rows
 rather than rewriting, and link any `defended` observation of it (`write --behavior <control-id>`). Commands,
-triage, the store split and campaign use: `references/control-records.md`.
+triage, the store split and campaign use: `references/control-records.md`. Record the exact raw observed control value on the card with `--raw-control-file` or `--raw-control` (see that reference); inspect it with `controls.py show --json`, and append CSP header values to `recon/headers/header_observations.jsonl` for `/surface-index` `csp` queries.
 
 ## Promotion Requirement
 

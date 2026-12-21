@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Final
@@ -18,6 +19,11 @@ REPO_ROOT: Final = Path(__file__).resolve().parents[1]
 # setup.sh --install-python-deps writes the manifest's sha256 here after a
 # successful install, so the drift check can compare content instead of mtimes.
 REQUIREMENTS_STAMP: Final = ".bbh-requirements.sha256"
+REPAIR_ENV: Final = "BBH_AUTO_REPAIR"
+REPAIR_DISABLED: Final = {"0", "false", "no", "off"}
+REPAIR_TIMEOUT_SECONDS: Final = 600
+JS_RUNTIME_MODULES: Final = ("tree_sitter", "tree_sitter_javascript")
+CORE_RUNTIME_MODULES: Final = ("bounty_core", "tree_sitter", "tree_sitter_javascript")
 
 
 def sibling_candidates(value: str) -> list[str]:
@@ -173,29 +179,147 @@ def main_checkout() -> Path | None:
     return common.parent if common.name == ".git" else None
 
 
-def runtime_python() -> Path:
-    """Return this checkout's dependency interpreter or explain how to create it."""
+def auto_repair_enabled() -> bool:
+    """Return whether this invocation may repair its checkout venv automatically."""
+    if os.environ.get("BBH_SKIP_DEP_CHECK"):
+        return False
+    return os.environ.get(REPAIR_ENV, "1").strip().lower() not in REPAIR_DISABLED
+
+
+def installer_path() -> Path | None:
+    installer = REPO_ROOT / "setup.sh"
+    return installer if installer.is_file() else None
+
+
+def _tail(text: str, limit: int = 1600) -> str:
+    lines = [line for line in str(text or "").strip().splitlines() if line.strip()]
+    return "\n".join(lines[-12:])[-limit:]
+
+
+def repair_runtime(reason: str) -> bool:
+    """Run this checkout's installer once when its venv is missing or stale.
+
+    stdout stays untouched for the dispatched tool's JSON; progress and any
+    failure detail go to stderr. Linked shared environments are never written
+    through (setup.sh refuses too).
+    """
+    installer = installer_path()
+    if installer is None:
+        return False
+    print(f"bbh: repairing this checkout's virtual environment ({reason})", file=sys.stderr)
+    try:
+        completed = subprocess.run(
+            ["bash", str(installer), "--install-python-deps"],
+            cwd=str(REPO_ROOT),
+            text=True,
+            capture_output=True,
+            timeout=REPAIR_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"bbh: virtual-environment repair failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return False
+    if completed.returncode != 0:
+        print(f"bbh: virtual-environment repair failed (exit {completed.returncode})", file=sys.stderr)
+        detail = _tail(completed.stderr or completed.stdout)
+        if detail:
+            print(detail, file=sys.stderr)
+        return False
+    print("bbh: virtual environment repaired", file=sys.stderr)
+    return True
+
+
+def missing_modules(interpreter: Path, modules: tuple[str, ...]) -> list[str]:
+    """Probe modules without importing them; return any that find_spec cannot resolve."""
+    if not modules:
+        return []
+    code = (
+        "import importlib.util, sys\n"
+        "print(','.join(name for name in sys.argv[1:] if importlib.util.find_spec(name) is None))\n"
+    )
+    try:
+        completed = subprocess.run(
+            [str(interpreter), "-c", code, *modules],
+            text=True,
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return list(modules)
+    found_missing = [name for name in completed.stdout.strip().split(",") if name]
+    if completed.returncode != 0 and not found_missing:
+        return list(modules)
+    return found_missing
+
+
+def required_modules_for(target: Path | None, venv: Path | None = None) -> tuple[str, ...]:
+    if target is not None and target.name == "js_analyzer.py":
+        return JS_RUNTIME_MODULES
+    if venv is not None:
+        site_packages = venv_site_packages(venv)
+        try:
+            if site_packages is not None and any(site_packages.iterdir()):
+                return CORE_RUNTIME_MODULES
+        except OSError:
+            pass
+    return ()
+
+
+def runtime_python(target: Path | None = None) -> Path:
+    """Return this checkout's dependency interpreter, repairing a broken venv quickly."""
     interpreter = REPO_ROOT / ".venv" / "bin" / "python"
-    if not interpreter.is_file() or not os.access(interpreter, os.X_OK):
-        message = "BBH virtual environment is missing; run ./setup.sh --install-python-deps from this checkout"
-        main = main_checkout()
-        if main is not None and (main / ".venv" / "bin" / "python").is_file():
-            message += (
-                ". In this linked worktree you can instead reuse the main checkout's environment: "
-                f"ln -s {main / '.venv'} {REPO_ROOT / '.venv'} "
-                "(never install packages through that link; see AGENTS.md)"
-            )
-        raise RuntimeError(message)
+    venv = REPO_ROOT / ".venv"
+    linked = venv.is_symlink()
+    setup = installer_path()
+
+    def usable() -> bool:
+        return interpreter.is_file() and os.access(interpreter, os.X_OK)
+
+    def can_repair() -> bool:
+        return setup is not None and not linked and auto_repair_enabled()
+
+    if not usable():
+        if can_repair() and repair_runtime("virtual environment interpreter is missing or not executable"):
+            pass
+        if not usable():
+            message = "BBH virtual environment is missing; run ./setup.sh --install-python-deps from this checkout"
+            main = main_checkout()
+            if main is not None and (main / ".venv" / "bin" / "python").is_file():
+                message += (
+                    ". In this linked worktree you can instead reuse the main checkout's environment: "
+                    f"ln -s {main / '.venv'} {REPO_ROOT / '.venv'} "
+                    "(never install packages through that link; see AGENTS.md)"
+                )
+            raise RuntimeError(message)
+
     warning = dependency_drift_warning()
+    if warning and can_repair():
+        if repair_runtime("installed dependencies differ from requirements.txt"):
+            warning = dependency_drift_warning()
     if warning:
         # stderr only: these tools emit machine-readable JSON on stdout.
         print(warning, file=sys.stderr)
+
+    if not os.environ.get("BBH_SKIP_DEP_CHECK"):
+        needed = required_modules_for(target, venv)
+        missing = missing_modules(interpreter, needed)
+        if missing and can_repair():
+            if repair_runtime("missing runtime modules: " + ", ".join(missing)):
+                missing = missing_modules(interpreter, needed)
+        if missing:
+            print(
+                "bbh: warning: this checkout's .venv is missing runtime module(s) "
+                + ", ".join(missing)
+                + "; run (cd \"$(bbh --root)\" && ./setup.sh --install-python-deps)",
+                file=sys.stderr,
+            )
     return interpreter
 
 
 def command_for(path: Path, args: list[str]) -> list[str]:
     if path.suffix == ".py":
-        python = runtime_python()
+        python = runtime_python(path)
         return [str(python), str(path), *args]
     if os.access(path, os.X_OK):
         return [str(path), *args]

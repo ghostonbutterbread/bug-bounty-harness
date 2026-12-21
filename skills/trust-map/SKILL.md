@@ -62,7 +62,7 @@ record.
    several URLs per origin to measure routes separately (a CMS route can lack
    the app's CSP); the origin summary reports the weakest. `measure` refuses to
    run without a saved scope. Host classifications are seed lists, so verify a
-   candidate before relying on it.
+   candidate before relying on it. Record each exact raw CSP header value verbatim on its `/map-store` control card with `--raw-control-file` and append host-census raw values to `recon/headers/header_observations.jsonl` for `/surface-index` `csp` queries.
 3. **By hand, in the task browser as an owned account** (`browser-session-policy`):
    - **Where auth lives:** which session cookie and its scope, bearer tokens in
      storage, token or refresh endpoints.

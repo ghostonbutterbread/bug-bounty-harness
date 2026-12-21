@@ -35,6 +35,7 @@ SOURCE_SPECS = [
     ("maps.map", "recon/maps/map.jsonl", "jsonl", "map_rows"),
     ("maps.behaviors", "recon/maps/application_behaviors.jsonl", "jsonl", "behaviors"),
     ("headers.observations", "recon/headers/header_observations.jsonl", "jsonl", "header_observations"),
+    ("js.chunk_locations", "recon/js/chunk_locations.jsonl", "jsonl", "js_chunk_locations"),
     ("map.endpoint_map", "recon/map/endpoint_map.jsonl", "jsonl", "endpoint_map"),
     ("coverage", "ledgers/surface_coverage.sqlite", "sqlite", "coverage"),
 ]

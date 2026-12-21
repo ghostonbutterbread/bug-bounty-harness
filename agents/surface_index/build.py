@@ -20,6 +20,7 @@ from .schema import (
     field_hints,
     is_asset_path,
     jdump,
+    js_chunk_location_id,
     make_field_id,
     normalize_path,
     route_location_id,
@@ -146,6 +147,9 @@ class SurfaceBuilder:
         self.scope_skipped = 0
         self.header_skipped_invalid = 0
         self.header_skipped_scope = 0
+        self.js_chunk_skipped = 0
+        self.js_chunk_meta: dict[str, dict] = {}
+        self.js_chunk_route_meta: dict[str, dict] = {}
         self.unlinked_map_rows = 0
         self.api_probe_skipped = 0
         self.warnings: list[str] = []
@@ -447,6 +451,7 @@ class SurfaceBuilder:
         self._load_coverage(data.get("coverage"))
         self._link_flow_object_routes()
         self._load_headers(data.get("header_observations"))
+        self._load_js_chunk_locations(data.get("js_chunk_locations"))
         self._finalize_gaps()
 
     def _load_live_param_triage(self, rows):
@@ -1428,6 +1433,110 @@ class SurfaceBuilder:
                 "note": row.get("note"),
             }
 
+    def _load_js_chunk_locations(self, rows):
+        """Ingest bounded JS chunk -> route mappings as js_chunk locations and edges."""
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            route_url = str(row.get("route_url") or row.get("route") or "").strip()
+            chunk_url = str(row.get("chunk_url") or "").strip()
+            route_parts = url_parts(route_url)
+            chunk_parts = url_parts(chunk_url)
+            rhost, rpath = clean_host(route_parts.get("host")), route_parts.get("path") or "/"
+            chost, cpath = clean_host(chunk_parts.get("host")), chunk_parts.get("path") or "/"
+            cpath_key = chunk_parts.get("path_key") or normalize_path(cpath)
+            if (not route_url.lower().startswith(("http://", "https://"))
+                    or not chunk_url.lower().startswith(("http://", "https://"))
+                    or not valid_host(rhost) or not valid_host(chost)
+                    or not rpath.startswith("/") or not cpath.startswith("/")
+                    or any(ch.isspace() for ch in route_url + chunk_url)
+                    or not self.in_scope_host(rhost) or not self.in_scope_host(chost)):
+                self.js_chunk_skipped += 1
+                continue
+            rid, _ = self._ensure_route_location(
+                rhost, None, rpath, "js.chunk_locations",
+                confidence="high", confidence_basis="JS chunk route/page mapping",
+                details={"route_url": route_url},
+            )
+            if not rid:
+                self.js_chunk_skipped += 1
+                continue
+            cid = js_chunk_location_id(chost, cpath_key)
+            chunk_name = cpath.rstrip("/").rsplit("/", 1)[-1] or "chunk"
+            sha256 = str(row.get("chunk_sha256") or row.get("sha256") or "").strip()
+            build_id = str(row.get("build_id") or "").strip()
+            build_ids = _safe_json_list(row.get("build_ids"))
+            if build_id and build_id not in build_ids:
+                build_ids.append(build_id)
+            provenance_pages = _safe_json_list(row.get("provenance_pages"))
+            self.add_location(
+                cid, "js_chunk", "js.chunk_locations",
+                host=chost, operation="js_chunk", name=chunk_name,
+                path=cpath, path_key=cpath_key,
+                display_name=f"JS chunk {chost}{cpath}",
+                confidence="high", confidence_basis="JS chunk inventory/provenance mapping",
+                freshness=row.get("timestamp") or row.get("observed_at"),
+                details={
+                    "chunk_url": chunk_url,
+                    "sha256": sha256 or None,
+                    "chunk_id": row.get("chunk_id"),
+                    "bytes": row.get("bytes"),
+                    "closure_role": row.get("closure_role"),
+                    "sink_sites": row.get("sink_sites"),
+                    "source_sites": row.get("source_sites"),
+                    "sink_families": row.get("sink_families") or [],
+                    "source_families": row.get("source_families") or [],
+                    "evidence_kind": row.get("evidence_kind"),
+                    "source": row.get("source") or row.get("_source_path"),
+                },
+            )
+            self.add_edge(
+                "route", rid, "loads_js_chunk", "js_chunk", cid,
+                confidence="high",
+                evidence=[{
+                    "source": "js.chunk_locations",
+                    "line": row.get("_line"),
+                    "file": row.get("_source_path"),
+                    "evidence_kind": row.get("evidence_kind"),
+                }],
+            )
+            chunk_meta = self.js_chunk_meta.setdefault(cid, {
+                "sha256s": set(), "build_ids": set(), "chunk_ids": set(),
+                "routes": set(), "provenance_pages": set(), "sources": set(),
+            })
+            if sha256:
+                chunk_meta["sha256s"].add(sha256)
+            chunk_meta["build_ids"].update(str(item) for item in build_ids if item)
+            if row.get("chunk_id"):
+                chunk_meta["chunk_ids"].add(str(row.get("chunk_id")))
+            chunk_meta["routes"].add(f"{rhost}{normalize_path(rpath)}")
+            chunk_meta["provenance_pages"].update(str(item) for item in provenance_pages if item)
+            if row.get("source") or row.get("_source_path"):
+                chunk_meta["sources"].add(str(row.get("source") or row.get("_source_path")))
+            route_meta = self.js_chunk_route_meta.setdefault(rid, {"chunks": set(), "build_ids": set()})
+            route_meta["chunks"].add(cid)
+            route_meta["build_ids"].update(str(item) for item in build_ids if item)
+        for cid, meta in self.js_chunk_meta.items():
+            loc = self.locations.get(cid)
+            if loc is None:
+                continue
+            loc["details"].setdefault("js.chunk_locations", {}).update({
+                "sha256s": sorted(meta["sha256s"]),
+                "build_ids": sorted(meta["build_ids"]),
+                "chunk_ids": sorted(meta["chunk_ids"]),
+                "routes": sorted(meta["routes"]),
+                "provenance_pages": sorted(meta["provenance_pages"])[:50],
+                "sources": sorted(meta["sources"]),
+            })
+        for rid, meta in self.js_chunk_route_meta.items():
+            loc = self.locations.get(rid)
+            if loc is None:
+                continue
+            loc["details"].setdefault("js.chunk_locations", {}).update({
+                "chunk_count": len(meta["chunks"]),
+                "build_ids": sorted(meta["build_ids"]),
+            })
+
     def _load_coverage(self, data):
         if not isinstance(data, dict):
             return
@@ -1558,6 +1667,12 @@ class SurfaceBuilder:
                 "header_observations_out_of_scope",
                 "header observation rows on out-of-scope hosts were skipped",
                 source_id="headers.observations", details={"skipped": self.header_skipped_scope},
+            )
+        if self.js_chunk_skipped:
+            self.add_gap(
+                "js_chunk_locations_skipped",
+                "JS chunk mapping rows with invalid, static-host, or out-of-scope URLs were skipped",
+                source_id="js.chunk_locations", details={"skipped": self.js_chunk_skipped},
             )
         if not self.locations:
             self.add_gap("empty_locations", "no locations were normalized from loaded sources", source_id=None)

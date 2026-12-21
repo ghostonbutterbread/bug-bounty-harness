@@ -37,6 +37,8 @@ bbh scripts/surface_index.py packet --program <program> --lane <lane> \
   --seed '<url-or-path>' --json
 bbh scripts/surface_index.py csp --program <program> --lane <lane> \
   --host '<host>' --class strict --json
+bbh scripts/js_chunk_locations.py build --program <program> --lane <lane> \
+  --route-chunks <route-chunk-candidates.tsv> --output <lane>/recon/js/chunk_locations.jsonl
 ```
 
 `query`, `packet`, and `brief` auto-refresh `LATEST` when canonical sources
@@ -58,7 +60,7 @@ you need orientation; use a view or packet when you have a concrete question.
 exact raw `csp`/`csp_report_only` or `csp_ro`, `note`). Raw header values are
 stored byte-exact in `header_observations.raw_csp` and
  `raw_csp_report_only`; derived `csp_verdict`, `csp_class`, and posture JSON are
- separate columns. Schema version is `surface_index/2`.
+ separate columns. Schema version is `surface_index/3`.
 
 A capture producer appends one JSON object per line to
 `recon/headers/header_observations.jsonl` (never edit the derived snapshot):
@@ -68,6 +70,41 @@ To log the exact raw value of a control card, use `/map-store`
 (`controls.py record/add --raw-control` or `--raw-control-file`; inspect with
 `controls.py show --json`); the value appears as `behaviors.raw_control` and in
 packets.
+
+### Capture exact raw controls (required when a control stops you)
+
+When a CSP, WAF, sanitizer, validator, encoder, or auth control stops a probe,
+record the control's exact observed value in the same turn — never paraphrase
+it, normalize nonces/whitespace, or leave it only in a run note:
+
+```bash
+bbh agents/controls.py add --program <program> --lane <lane> \
+  --url '<url>' --stops '<what it blocked>' --name '<control>' \
+  --raw-control-file <exact-header-or-policy-file>
+# existing card: --raw-control-file with record (changing it needs --reason)
+bbh agents/controls.py record --program <program> --lane <lane> \
+  --name '<control>' --raw-control-file <exact-header-or-policy-file>
+bbh agents/controls.py show --program <program> --id <control-id> --json
+```
+
+Store the exact bytes captured from the response or runtime. For an HTTP CSP
+control include the exact header line (`Content-Security-Policy: ...`); for a
+multi-line value use `--raw-control-file` (or `--raw-control "<verbatim>"` for
+a short single-line control). `add` files or joins a card and fills
+`raw_control` only when it has none; `record` updates an existing card and
+requires `--reason` to change the value. The value appears as
+`behaviors.raw_control` in `controls.py show --json`, MapStore cards, and
+Surface Index packets.
+
+For host/route CSP measurements, also append one JSON object per line to
+`recon/headers/header_observations.jsonl` with the exact header **value**
+(no `Content-Security-Policy:` prefix) in `csp` / `csp_report_only` (or
+`csp_ro`): required `url`; optional `method`, `status`,
+`observed_at`/`captured_at`, `source`, `evidence_path`, `challenge`, `note`.
+Store only CSP/security-header values, never cookies or tokens. Do not edit the
+derived `recon/surface_index/` snapshot. When both apply, keep both: the header
+observation feeds host/class `csp` queries, and the control card carries the
+control identity, bypass families, and exact raw value on the control board.
 
 ## Read the result
 
@@ -87,6 +124,10 @@ packets.
   from their control card.
   `brief` reports the header count and `csp_class_counts`; exports include
   `header_observations.jsonl`.
+- `js_chunk` locations and `loads_js_chunk` edges: bounded JS chunk -> route
+  mappings ingested from `recon/js/chunk_locations.jsonl`. Seed `packet` with a
+  chunk URL or route URL to follow the edge between a chunk and the page that
+  loads it; `query --kind js_chunk --host <chunk-host>` lists chunks.
 - `hypotheses`: leads with route/object references; these are not proof.
 - `gaps`: missing or partial sources and index limitations. An empty packet or
   missing field means unknown, not safe.
@@ -103,10 +144,12 @@ The index is derived and read-only. Write durable facts, controls, observations,
  coverage, and attempts through their normal owners (`map-store`, `url-ingest`,
  `coverage`, Attempts, etc.). Raw CSP header rows are appended to
  `recon/headers/header_observations.jsonl` by the capture producer (schema
- above), and raw control values live on MapStore control cards. The next query or
- packet rebuilds `LATEST` when those sources change or the schema version
- differs; never edit its SQLite database or JSONL exports as if they were
- canonical.
+ above), raw control values live on MapStore control cards, and JS chunk -> route
+ mappings are written to `recon/js/chunk_locations.jsonl` by
+ `bbh scripts/js_chunk_locations.py build` (from JS inventory provenance or
+ route-chunk closure TSVs). The next query or packet rebuilds `LATEST` when
+ those sources change or the schema version differs; never edit its SQLite
+ database or JSONL exports as if they were canonical.
 
 If the map is thin or a gap identifies missing evidence, use
 `surface-expansion`, `recon`, or `focused-recon` to gather more surface. The

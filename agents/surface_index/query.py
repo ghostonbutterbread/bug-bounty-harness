@@ -484,12 +484,19 @@ def _packet_seed_matches(con: sqlite3.Connection, seed: str) -> list[dict]:
     row = con.execute("select * from locations where location_id = ?", (s,)).fetchone()
     if row:
         return [dict(row)]
-    # URL/path seed -> normalized route; prefer kind=route over DOM inputs
+    # URL/path seed -> normalized route or JS chunk; prefer kind=route over DOM inputs
     if "://" in s or s.startswith("/"):
         p = url_parts(s) if "://" in s else {"host": None, "path": s, "path_key": normalize_path(s)}
         if p.get("host") and p.get("path_key"):
             rows = [dict(r) for r in con.execute(
-                f"select * from locations l where l.kind='route' and l.host=? and l.path_key=? order by {_kind_order_sql()} limit 20",
+                f"select * from locations l where l.kind in ('route','js_chunk') and l.host=? and l.path_key=? "
+                f"order by {_kind_order_sql()} limit 20",
+                (p["host"], p["path_key"]),
+            )]
+            if rows:
+                return rows
+            rows = [dict(r) for r in con.execute(
+                f"select * from locations l where l.host=? and l.path_key=? order by {_kind_order_sql()} limit 20",
                 (p["host"], p["path_key"]),
             )]
             if rows:

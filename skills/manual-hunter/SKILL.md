@@ -26,13 +26,13 @@ logic, compare the observed behavior with the normal flow and a plausible
 benign explanation before asserting the claimed boundary. When the finding
 passes, apply `impact-fit-policy` to state the demonstrated capability, get a fresh verifier's *reproduced, boundary crossed* verdict (`ledger`, Verify before recording), and ingest it promptly. Then load `impact-escalation` and its available matching class overlay for material application-specific chains; this follow-up does not delay capture. Reconcile independently verified impact with the same FID and populate its create-only `EVIDENCE.md` scaffold with actual proof and references.
 
-When that evidence is populated, load `bunny-report-and-triage` directly. It is the submission writer and produces the one FID-named report; load it again before any later edit to that report. Any PoC, including an inline `curl`, also loads `triager-first-poc-authoring` and `poc-tooling-policy` in the same package; finish the report and PoC together, and keep inline proof in the report. A scaffold alone is not proof. If only the ledger entry can be produced now, note `evidence: pending` and reconcile the evidence before calling a report ready. Do not substitute `REPORT.md` or `SUBMISSION.md`; do not delete or replace those files in older packets. Register the reviewed Bunny report path through `agents/finding_report.py` only after the final file exists; registration never marks it submitted.
+When that evidence is populated, load `bunny-report-and-triage` directly before writing the packet's `STARTER.md` or the one FID-named report. It is the submission writer and produces the one FID-named report; load it again before any later edit to that report or its PoC text. Reports are independent: prove this FID's claims from its own packet and never cite another report or FID, another report's validation status, or a "not re-run here" note; compare reports only in chat or `EVIDENCE.md` duplicate analysis, and re-run a shared chain for this FID under separate live authorization before claiming it. Any PoC, including an inline `curl`, also loads `triager-first-poc-authoring` and `poc-tooling-policy` in the same package; finish the report and PoC together, and keep inline proof in the report. A scaffold alone is not proof. If only the ledger entry can be produced now, note `evidence: pending` and reconcile the evidence before calling a report ready. Do not substitute `REPORT.md` or `SUBMISSION.md`; do not delete or replace those files in older packets. Register the reviewed Bunny report path through `agents/finding_report.py` only after the final file exists; registration never marks it submitted.
 
 **Board starter before the final report.** Once the FID's `EVIDENCE.md` is
-populated and the ledger entry exists, write `<packet>/STARTER.md` (delegate to
-a bounded reporter subagent when one is available) so Bounty Board shows the
-packet now; keep impact escalation moving in parallel. The starter is not
-submission-ready and is never registered as the final report.
+populated and the ledger entry exists, write `<packet>/STARTER.md` using
+`bunny-report-and-triage` starter mode (delegate to a bounded reporter subagent
+when one is available) so Bounty Board shows the packet now; keep impact
+escalation moving in parallel. The starter follows the same independent-report rule, is not submission-ready and is never registered as the final report.
 
 `Attacker gets` and `Proof` also feed the `Severity Rationale`; a rationale
 without a demonstrated capability behind it does not pass the gate.

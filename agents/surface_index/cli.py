@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -42,6 +43,32 @@ def _print_json(obj):
     print(json.dumps(obj, indent=2, ensure_ascii=False, sort_keys=False))
 
 
+def _raw_block(text: str) -> str:
+    width = max([3, *(len(run) + 1 for run in re.findall(r"`+", text))])
+    fence = "`" * width
+    body = text if text.endswith("\n") else text + "\n"
+    return f"{fence}\n{body}{fence}"
+
+
+def _csp_md(data: dict) -> str:
+    lines = ["# Surface Index CSP headers", "",
+             f"Returned {data.get('returned', 0)} of {data.get('total', 0)} header observations", ""]
+    for h in data.get("results") or []:
+        lines.append(f"## `{h.get('url')}`")
+        lines.append(f"- host: `{h.get('host')}` path: `{h.get('path')}` method: `{h.get('method')}`"
+                     f" status: `{h.get('status')}`")
+        lines.append(f"- class: `{h.get('csp_class')}` verdict: `{h.get('csp_verdict')}`"
+                     f" challenge: `{h.get('challenge')}`")
+        lines.append(f"- observed_at: `{h.get('observed_at')}` source: `{h.get('source')}`"
+                     f" evidence: `{h.get('evidence_path')}`")
+        if h.get("raw_csp") is not None:
+            lines += ["", "Content-Security-Policy:", _raw_block(h["raw_csp"])]
+        if h.get("raw_csp_report_only") is not None:
+            lines += ["", "Content-Security-Policy-Report-Only:", _raw_block(h["raw_csp_report_only"])]
+        lines.append("")
+    return "\n".join(lines)
+
+
 def _packet_md(data: dict) -> str:
     loc = data.get("location", {})
     lines = [
@@ -72,6 +99,24 @@ def _packet_md(data: dict) -> str:
         lines += ["", f"## Coverage surfaces ({len(data['coverage_surfaces'])})"]
         for s in data["coverage_surfaces"][:20]:
             lines.append(f"- {s.get('surface_id')} {s.get('surface_key')} consumer={s.get('consumer')} assessments={[(a.get('class_name'), a.get('status')) for a in s.get('assessments') or []]}")
+    if data.get("behaviors"):
+        lines += ["", f"## Behaviors ({len(data['behaviors'])})"]
+        for b in data["behaviors"]:
+            lines.append(f"- `{b.get('behavior_id')}` {b.get('name')} kinds={b.get('kinds')} tags={b.get('tags')}")
+            if b.get("raw_control") is not None:
+                lines += ["", "Raw control:", _raw_block(b["raw_control"])]
+    if data.get("header_observations"):
+        lines += ["", f"## Header observations ({len(data['header_observations'])})"]
+        for h in data["header_observations"]:
+            lines.append(
+                f"- `{h.get('url')}` method=`{h.get('method')}` status=`{h.get('status')}`"
+                f" class=`{h.get('csp_class')}` verdict=`{h.get('csp_verdict')}`"
+                f" source=`{h.get('source')}` evidence=`{h.get('evidence_path')}`"
+            )
+            if h.get("raw_csp") is not None:
+                lines += ["", "Content-Security-Policy:", _raw_block(h["raw_csp"])]
+            if h.get("raw_csp_report_only") is not None:
+                lines += ["", "Content-Security-Policy-Report-Only:", _raw_block(h["raw_csp_report_only"])]
     if data.get("gaps"):
         lines += ["", "## Gaps"]
         for g in data["gaps"][:20]:
@@ -80,7 +125,10 @@ def _packet_md(data: dict) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="surface_index", description="Derived vulnerability-neutral Surface Index")
+    ap = argparse.ArgumentParser(
+        prog="surface_index",
+        description="Derived vulnerability-neutral Surface Index (surface, fields, raw headers/CSP, gaps)",
+    )
     sub = ap.add_subparsers(dest="command", required=True)
 
     b = sub.add_parser("build", help="Build the index from canonical stores")
@@ -121,6 +169,17 @@ def build_parser() -> argparse.ArgumentParser:
     bp.add_argument("--index")
     bp.add_argument("--no-refresh", action="store_true", help="use the current LATEST snapshot without rebuilding")
     bp.add_argument("--json", action="store_true")
+
+    cp = sub.add_parser("csp", help="Query raw CSP header observations with derived class")
+    _add_target_args(cp)
+    cp.add_argument("--index")
+    cp.add_argument("--host")
+    cp.add_argument("--url")
+    cp.add_argument("--class", dest="csp_class")
+    cp.add_argument("--limit", type=int, default=100)
+    cp.add_argument("--no-refresh", action="store_true", help="use the current LATEST snapshot without rebuilding")
+    cp.add_argument("--format", choices=["json", "md"], default="json")
+    cp.add_argument("--json", action="store_true", help="alias for --format json")
 
     sp = sub.add_parser("sources", help="List source statuses")
     _add_target_args(sp)
@@ -180,6 +239,16 @@ def main(argv=None) -> int:
                 _print_json(q.brief(index))
             else:
                 print(q.brief_markdown(index))
+            return 0
+        if args.command == "csp":
+            index = q.ensure_index(_resolve_root(args), args.index, refresh=not args.no_refresh)
+            data = q.query_csp_headers(
+                index, host=args.host, url=args.url, csp_class=args.csp_class, limit=args.limit,
+            )
+            if args.format == "md" and not args.json:
+                print(_csp_md(data))
+            else:
+                _print_json(data)
             return 0
         if args.command == "sources":
             root = _resolve_root(args)

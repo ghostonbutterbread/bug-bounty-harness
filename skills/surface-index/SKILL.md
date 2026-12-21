@@ -35,6 +35,8 @@ bbh scripts/surface_index.py query --program <program> --lane <lane> \
   --view xss --limit 50 --json
 bbh scripts/surface_index.py packet --program <program> --lane <lane> \
   --seed '<url-or-path>' --json
+bbh scripts/surface_index.py csp --program <program> --lane <lane> \
+  --host '<host>' --class strict --json
 ```
 
 `query`, `packet`, and `brief` auto-refresh `LATEST` when canonical sources
@@ -49,6 +51,15 @@ Useful query filters: `--view general|xss|idor|ssrf|csrf|redirect|injection`,
 Add `--details` only when the raw source shape is needed. Start with `brief` if
 you need orientation; use a view or packet when you have a concrete question.
 
+`csp` queries raw CSP header observations (`--host`, `--url`, `--class`,
+`--limit`; `--json` or `--format md`). It reads the canonical JSONL source
+`recon/headers/header_observations.jsonl` (required `url`; optional `method`,
+`status`, `observed_at`/`captured_at`, `source`, `evidence_path`, `challenge`,
+exact raw `csp`/`csp_report_only` or `csp_ro`, `note`). Raw header values are
+stored byte-exact in `header_observations.raw_csp` and
+`raw_csp_report_only`; derived `csp_verdict`, `csp_class`, and posture JSON are
+separate columns. Schema version is `surface_index/2`.
+
 ## Read the result
 
 - `locations`: routes, RPCs, DOM inputs, stream methods, and other entry points.
@@ -60,6 +71,11 @@ you need orientation; use a view or packet when you have a concrete question.
   detail.
 - `observations`, `behaviors`, `coverage`: prior facts, controls, and review
   state. Treat them as evidence pointers, not a queue of confirmed findings.
+- `header_observations` (and compact `csp_headers` on query location cards,
+  full rows in packets): exact raw CSP header values plus derived CSP class and
+  posture. Behaviors may carry exact `raw_control` from their control card.
+  `brief` reports the header count and `csp_class_counts`; exports include
+  `header_observations.jsonl`.
 - `hypotheses`: leads with route/object references; these are not proof.
 - `gaps`: missing or partial sources and index limitations. An empty packet or
   missing field means unknown, not safe.
@@ -75,8 +91,8 @@ any edge as true.
 The index is derived and read-only. Write durable facts, controls, observations,
 coverage, and attempts through their normal owners (`map-store`, `url-ingest`,
 `coverage`, Attempts, etc.). The next query or packet rebuilds `LATEST` when
-those sources change; never edit its SQLite database or JSONL exports as if
-they were canonical.
+those sources change or the schema version differs; never edit its SQLite
+database or JSONL exports as if they were canonical.
 
 If the map is thin or a gap identifies missing evidence, use
 `surface-expansion`, `recon`, or `focused-recon` to gather more surface. The

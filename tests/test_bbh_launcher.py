@@ -360,6 +360,97 @@ class BbhLauncherTests(unittest.TestCase):
         self.assertIn(f"{ROOT / '.venv' / 'bin' / 'python'} /tmp/scratch/helper.py", err)
         self.assertIn(f"PYTHONPATH={ROOT}", err)
 
+    def _repair_checkout(self, *, setup_body: str | None = None) -> Path:
+        import hashlib
+
+        root = Path(tempfile.mkdtemp())
+        (root / "scripts").mkdir()
+        shutil.copy2(ROOT / "scripts" / "bbh.py", root / "scripts" / "bbh.py")
+        (root / "tools").mkdir()
+        (root / "tools" / "dummy.py").write_text("# dummy dispatched tool\n", encoding="utf-8")
+        manifest = root / "requirements.txt"
+        manifest.write_text("requests\n", encoding="utf-8")
+        digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        if setup_body is None:
+            setup_body = f'''#!/usr/bin/env bash
+set -e
+DIR="$(cd "$(dirname "$0")" && pwd)"
+mkdir -p "$DIR/.venv/bin"
+printf '%s\\n' '{digest}' > "$DIR/.venv/.bbh-requirements.sha256"
+cat > "$DIR/.venv/bin/python" <<'PY'
+#!/bin/sh
+echo '{{"ok": true}}'
+exit 7
+PY
+chmod +x "$DIR/.venv/bin/python"
+echo repaired > "$DIR/repair.log"
+'''
+        setup = root / "setup.sh"
+        setup.write_text(setup_body, encoding="utf-8")
+        setup.chmod(0o755)
+        return root
+
+    def test_missing_venv_is_repaired_automatically(self) -> None:
+        root = self._repair_checkout()
+        completed = self._dispatch_dummy(root)
+        self.assertEqual(completed.returncode, 7, completed.stderr)
+        self.assertEqual(completed.stdout, '{"ok": true}\n')
+        self.assertIn("repairing this checkout's virtual environment", completed.stderr)
+        self.assertIn("virtual environment repaired", completed.stderr)
+        self.assertTrue((root / "repair.log").is_file())
+
+    def test_auto_repair_can_be_disabled(self) -> None:
+        root = self._repair_checkout()
+        completed = self._dispatch_dummy(root, extra_env={"BBH_AUTO_REPAIR": "0"})
+        self.assertEqual(completed.returncode, 2)
+        self.assertIn("--install-python-deps", completed.stderr)
+        self.assertFalse((root / "repair.log").exists())
+
+    def test_failed_repair_reports_installer_output(self) -> None:
+        root = self._repair_checkout(setup_body="#!/usr/bin/env bash\necho 'installer boom' >&2\nexit 3\n")
+        completed = self._dispatch_dummy(root)
+        self.assertEqual(completed.returncode, 2)
+        self.assertIn("virtual-environment repair failed (exit 3)", completed.stderr)
+        self.assertIn("installer boom", completed.stderr)
+        self.assertIn("--install-python-deps", completed.stderr)
+
+    def test_js_analyzer_missing_runtime_modules_are_repaired(self) -> None:
+        root = self._repair_checkout()
+        # The setup script marks the fake interpreter healthy and records a matching stamp.
+        import hashlib
+        digest = hashlib.sha256((root / "requirements.txt").read_bytes()).hexdigest()
+        root.joinpath("setup.sh").write_text(f'''#!/usr/bin/env bash
+set -e
+DIR="$(cd "$(dirname "$0")" && pwd)"
+mkdir -p "$DIR/.venv/bin"
+printf '%s\\n' '{digest}' > "$DIR/.venv/.bbh-requirements.sha256"
+touch "$DIR/.venv/repaired"
+echo pair-repaired > "$DIR/repair.log"
+''', encoding="utf-8")
+        root.joinpath("setup.sh").chmod(0o755)
+        (root / "agents").mkdir()
+        (root / "agents" / "js_analyzer.py").write_text("# dummy js analyzer\n", encoding="utf-8")
+        (root / ".venv" / "bin").mkdir(parents=True)
+        fake = root / ".venv" / "bin" / "python"
+        fake.write_text('''#!/bin/sh
+if [ "$1" = "-c" ]; then
+  if [ -f "$(dirname "$0")/../repaired" ]; then exit 0; fi
+  echo tree_sitter_javascript
+  exit 1
+fi
+echo '{"ok": true}'
+exit 7
+''', encoding="utf-8")
+        fake.chmod(0o755)
+        completed = subprocess.run(
+            [sys.executable, str(root / "scripts" / "bbh.py"), "agents/js_analyzer.py"],
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(completed.returncode, 7, completed.stderr)
+        self.assertEqual(completed.stdout, '{"ok": true}\n')
+        self.assertIn("missing runtime modules: tree_sitter_javascript", completed.stderr)
+        self.assertTrue((root / "repair.log").is_file())
+
     def test_missing_venv_in_a_linked_worktree_names_the_main_checkout_venv(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             main, worktree = Path(tmp) / "main", Path(tmp) / "wt"

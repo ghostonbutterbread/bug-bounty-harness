@@ -221,6 +221,18 @@ def _create_fixture(root: Path):
     _write_jsonl(root / "recon/map/endpoint_map.jsonl", [
         {"host": "app.example.test", "route": "/design/DAHdu1jToE0/edit", "lanes": ["web"], "source": "fixture"}
     ])
+    _write_jsonl(root / "recon/js/chunk_locations.jsonl", [
+        {"route_url": "https://app.example.test/design/DAHdu1jToE0/edit",
+         "chunk_url": "https://static.app.example.test/web/abc123.js",
+         "chunk_sha256": "a" * 64, "chunk_id": "42", "build_id": "build1",
+         "evidence_kind": "entry_closure", "sink_sites": 3, "source_sites": 1,
+         "source": "fixture"},
+        {"route_url": "https://app.example.test/design/DAHdu1jToE0/edit",
+         "chunk_url": "https://static.app.example.test/web/def456.js",
+         "chunk_sha256": "b" * 64, "chunk_id": "43", "build_id": "build1",
+         "evidence_kind": "entry_closure", "sink_sites": 0, "source_sites": 0,
+         "source": "fixture"},
+    ])
     # coverage source sqlite
     cov = root / "ledgers/surface_coverage.sqlite"
     cov.parent.mkdir(parents=True, exist_ok=True)
@@ -448,6 +460,37 @@ class BuildAndQueryTests(unittest.TestCase):
         pkt = query.packet(self.index, location_id="rpc:createsubmission")
         cov_ids = [s["surface_id"] for s in pkt["coverage_surfaces"]]
         self.assertIn("S1", cov_ids)
+
+    def test_js_chunk_locations_packet_and_query(self):
+        chunk_id = "js_chunk:static.app.example.test:/web/abc123.js"
+        route_id = "route:app.example.test:/design/*/edit"
+        con = sqlite3.connect(self.index)
+        con.row_factory = sqlite3.Row
+        chunk = con.execute("select * from locations where location_id=?", (chunk_id,)).fetchone()
+        self.assertEqual(chunk["kind"], "js_chunk")
+        edge = con.execute(
+            "select src_id, relation, dst_id from edges where src_id=? and relation='loads_js_chunk'",
+            (route_id,),
+        ).fetchall()
+        self.assertIn((route_id, "loads_js_chunk", chunk_id), [tuple(r) for r in edge])
+        details = json.loads(chunk["details_json"])
+        self.assertEqual(details["js.chunk_locations"]["sha256s"], ["a" * 64])
+        route_details = json.loads(con.execute(
+            "select details_json from locations where location_id=?", (route_id,)).fetchone()[0])
+        self.assertIn("chunk_count", route_details["js.chunk_locations"])
+        con.close()
+
+        pkt = query.packet(self.index, seed="https://static.app.example.test/web/abc123.js")
+        self.assertEqual(pkt["location"]["location_id"], chunk_id)
+        self.assertTrue(any(e["relation"] == "loads_js_chunk" and e["src_id"] == route_id
+                            for e in pkt["edges"]))
+        route_pkt = query.packet(self.index, seed="/design/DAHdu1jToE0/edit")
+        self.assertTrue(any(e["relation"] == "loads_js_chunk" and e["dst_id"] == chunk_id
+                            for e in route_pkt["edges"]))
+        data = query.query_locations(self.index, view="general", kind="js_chunk",
+                                     host="static.app.example.test", limit=10)
+        self.assertEqual({r["location_id"] for r in data["results"]}, {chunk_id,
+                         "js_chunk:static.app.example.test:/web/def456.js"})
 
     def test_hypotheses_filtered_to_related_locations(self):
         pkt = query.packet(self.index, seed="/design/DAHdu1jToE0/edit")
@@ -808,7 +851,8 @@ class BuildAndQueryTests(unittest.TestCase):
         brief = query.brief(old_db)
         self.assertIsNone(brief["counts"]["header_observations"])
         self.assertEqual(brief["csp_class_counts"], {})
-        self.assertIn("schema_version:surface_index/1->surface_index/2", query._stale_reasons(old_db, self.root))
+        self.assertIn(f"schema_version:surface_index/1->{schema.SCHEMA_VERSION}",
+                      query._stale_reasons(old_db, self.root))
         self.assertEqual(query.ensure_index(self.root, str(old_db), refresh=True), old_db)
 
     def test_behavior_raw_control_ingested_and_packet_markdown(self):

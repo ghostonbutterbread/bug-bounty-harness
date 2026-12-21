@@ -102,7 +102,9 @@ layer, a consumer and a payoff; `unknown` is a valid consumer or payoff.
    and the old/new values stay in `control_rows.jsonl`. `add` accepts the same
    flags and fills `raw_control` only when the card has none.
   `controls.py show --json` returns the exact `raw_control`; Surface Index
-  packets expose it as `behaviors.raw_control`.
+  packets expose it as `behaviors.raw_control`. For a CSP header control, also
+  append the exact header value to `recon/headers/header_observations.jsonl` so
+  Surface Index `csp` can query host/route observations.
 - **older cards** — a card with the old `impact` field reads it as
   `severity` and stores it that way on its next write; `--impact` still
   works as an alias for `--severity`. A card written before the shape axes

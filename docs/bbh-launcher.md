@@ -89,12 +89,27 @@ lanes.
 
 `HARNESS_SHARED_BASE` remains the resolver for external shared program data.
 
-## Dependency drift warning
+## Dependency check and automatic repair
+
+Before dispatching a Python tool, `bbh` checks for an executable
+`.venv/bin/python` and runs the dependency check below. If the interpreter is
+missing (and `setup.sh` is present in this checkout, with no linked `.venv`),
+`bbh` runs `./setup.sh --install-python-deps` once automatically, keeps tool
+stdout clean, prints short progress on stderr, and then dispatches. For
+`agents/js_analyzer.py` it also probes `tree_sitter` and
+`tree_sitter_javascript` first and repairs a missing parser module the same
+way; on a populated checkout venv it also probes `bounty_core` and
+`tree_sitter`. `BBH_AUTO_REPAIR=0` disables automatic repair;
+`BBH_SKIP_DEP_CHECK=1` skips both the drift and module checks. A linked shared
+`.venv` is never written through. If a missing interpreter cannot be repaired,
+the command exits 2 with the installer command; a failed repair of an existing
+environment prints the installer tail and warning on stderr.
 
 `./setup.sh --install-python-deps` records the sha256 of `requirements.txt` in
 `.venv/.bbh-requirements.sha256` after a successful install. When that record
 exists, the launcher compares hashes and warns only when the manifest content
-changed since the install; the fix is to rerun the installer.
+changed since the install; the fix is to rerun the installer (or let the
+automatic repair above do it for a local venv).
 
 A linked worktree whose `.venv` is a symlink to another checkout's environment
 shares that environment. The installer refuses to install through the link, and

@@ -343,6 +343,27 @@ checkout-local interpreter.
   selected program/family/lane stores.
 - **Last verified:** 2026-12-15.
 
+## `js_chunk_locations.py`
+
+- **Purpose:** Normalize JS route-chunk closure TSVs, chunk-origin TSVs, and/or
+  a `js_provenance` SQLite table into the canonical chunk -> route/page mapping
+  JSONL consumed by Surface Index (`js_chunk` locations and `loads_js_chunk`
+  edges).
+- **Inputs:** `build` with one or more `--route-chunks FILE`,
+  `--chunk-origin FILE`, or `--provenance-sqlite FILE`; optional
+  `--program/--family/--lane` or `--root`, `--output FILE` (default
+  `<lane>/recon/js/chunk_locations.jsonl`), `--default-host HOST`, and `--json`.
+- **Outputs:** Canonical JSONL with `route_url`, `route_host`, `route_path_key`,
+  `chunk_url`, `chunk_host`, `chunk_path_key`, `chunk_sha256`, build/chunk ids,
+  site counts, evidence kind, and provenance pages; summary counts on stdout.
+- **Mutates:** Writes only the output JSONL atomically; reads local artifacts
+  offline; no target traffic.
+- **Example:** `bbh scripts/js_chunk_locations.py build --program example --lane web --route-chunks route-chunk-candidates.tsv --chunk-origin chunk-origin.tsv --json`
+- **Verification:** `.venv/bin/python -m pytest tests/test_js_chunk_locations.py tests/test_surface_index.py -q`
+- **Owner/scope:** Bug Bounty Harness / JS chunk location normalization; Surface
+  Index reads `recon/js/chunk_locations.jsonl` and never writes it.
+- **Last verified:** 2026-12-21.
+
 ## `surface_index.py`
 
 - **Purpose:** Build and query a derived, read-only, vulnerability-neutral Surface
@@ -365,7 +386,8 @@ checkout-local interpreter.
   network calls, and no target traffic.
 - **Example:** `bbh scripts/surface_index.py brief --program example --lane web --json`
 - **Example (raw CSP):** `bbh scripts/surface_index.py csp --program example --lane web --host example.com --json`
-- **Verification:** `.venv/bin/python -m pytest tests/test_surface_index.py -q`
+- **Example (chunk -> route):** `bbh scripts/surface_index.py packet --program example --lane web --seed 'https://static.example.com/web/chunk.js' --json`
+- **Verification:** `.venv/bin/python -m pytest tests/test_surface_index.py tests/test_js_chunk_locations.py -q`
   (tmp_path lane fixtures for URL-index, API/RPC, live-map, MapStore, coverage,
   and CLI auto-refresh; no target traffic).
 - **Owner/scope:** Bug Bounty Harness / `agents/surface_index/` and

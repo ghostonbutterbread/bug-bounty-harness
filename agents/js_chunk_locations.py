@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Normalize JS chunk -> page/route mappings for Surface Index ingestion.
 
-Reads JS route-chunk closure TSVs and/or chunk-origin TSVs (and optionally an
+Reads JS route-chunk closure TSVs (including proxy-provenance TSVs from
+``agents/js_proxy_provenance.py``) and/or chunk-origin TSVs (and optionally an
 inventory provenance SQLite table) and writes the canonical JSONL source
 ``<lane>/recon/js/chunk_locations.jsonl``. Surface Index turns each row into a
 ``js_chunk`` location plus a ``route --loads_js_chunk--> js_chunk`` edge, so a
@@ -34,6 +35,18 @@ EVIDENCE_PRIORITY = {
     "chunk_origin_provenance": 3,
     "js_provenance": 2,
     "route_chunk_candidates": 1,
+    # Existing route-chunk TSVs emit these kinds; keep them at the baseline
+    # priority explicitly so proxy-only rows always rank below them.
+    "html_script": 1,
+    "next_routemap": 1,
+    # Offline mitmproxy provenance is supplementary: it fills missing
+    # route -> chunk mappings but never replaces richer closure/inventory rows
+    # regardless of --route-chunks input order. The relative order also picks
+    # the best proxy evidence deterministically: document HTML > full Referer
+    # > same-file sequence attribution.
+    "proxy_html_script": 0,
+    "proxy_referer": -1,
+    "proxy_sequence": -2,
 }
 
 
@@ -414,7 +427,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--family", default="web_bounty")
     b.add_argument("--lane", default="web")
     b.add_argument("--root", default=None)
-    b.add_argument("--route-chunks", action="append", default=[], help="route-chunk-candidates TSV (repeatable)")
+    b.add_argument("--route-chunks", action="append", default=[], help="route-chunk-candidates or proxy-provenance TSV (repeatable; merge is priority-based and order-independent)")
     b.add_argument("--chunk-origin", action="append", default=[], help="chunk-origin TSV (repeatable)")
     b.add_argument("--provenance-sqlite", action="append", default=[], help="js_provenance SQLite (repeatable)")
     b.add_argument("--output", default=None, help="Output JSONL path (default: <lane>/recon/js/chunk_locations.jsonl)")

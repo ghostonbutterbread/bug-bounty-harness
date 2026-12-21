@@ -350,18 +350,50 @@ checkout-local interpreter.
   JSONL consumed by Surface Index (`js_chunk` locations and `loads_js_chunk`
   edges).
 - **Inputs:** `build` with one or more `--route-chunks FILE`,
-  `--chunk-origin FILE`, or `--provenance-sqlite FILE`; optional
-  `--program/--family/--lane` or `--root`, `--output FILE` (default
+  `--chunk-origin FILE`, or `--provenance-sqlite FILE`; `--route-chunks`
+  accepts both route-chunk closure TSVs and proxy-provenance TSVs from
+  `js_proxy_provenance.py build` in any order (merge is priority-based);
+  optional `--program/--family/--lane` or `--root`, `--output FILE` (default
   `<lane>/recon/js/chunk_locations.jsonl`), `--default-host HOST`, and `--json`.
 - **Outputs:** Canonical JSONL with `route_url`, `route_host`, `route_path_key`,
   `chunk_url`, `chunk_host`, `chunk_path_key`, `chunk_sha256`, build/chunk ids,
   site counts, evidence kind, and provenance pages; summary counts on stdout.
 - **Mutates:** Writes only the output JSONL atomically; reads local artifacts
   offline; no target traffic.
-- **Example:** `bbh scripts/js_chunk_locations.py build --program example --lane web --route-chunks route-chunk-candidates.tsv --chunk-origin chunk-origin.tsv --json`
+- **Example:** `bbh scripts/js_chunk_locations.py build --program example --lane web --route-chunks route-chunk-candidates.tsv --route-chunks proxy-route-chunks.tsv --chunk-origin chunk-origin.tsv --json`
 - **Verification:** `.venv/bin/python -m pytest tests/test_js_chunk_locations.py tests/test_surface_index.py -q`
 - **Owner/scope:** Bug Bounty Harness / JS chunk location normalization; Surface
   Index reads `recon/js/chunk_locations.jsonl` and never writes it.
+- **Last verified:** 2026-12-21.
+
+## `js_proxy_provenance.py`
+
+- **Purpose:** Extract offline JS chunk -> page/route provenance from captured
+  mitmproxy `*.mitm` flow files and write a `route-chunk-candidates`-compatible
+  TSV for `js_chunk_locations.py build`.
+- **Inputs:** `build` with one or more `--flows FILE|DIR` (directories recurse
+  through sorted `*.mitm` files) and required `--output FILE`; optional
+  repeatable `--known-chunks JSONL` (fills `sha256` by `chunk_url` when the flow
+  response body is absent), repeatable `--page-host-suffix`/`--chunk-host-suffix`
+  (empty = all hosts), `--sequence-window SECONDS` (default 300), `--workers N`
+  (default 2, clamped 1-8), `--max-chunk-url BYTES` (default 2048),
+  `--max-html-bytes BYTES` (default 2097152), and `--json`.
+- **Outputs:** Deterministic TSV with the `route-chunk-candidates.tsv` columns
+  (`page_key`, `route`, `evidence_kind`, `build_id`, `runtime_file`, `chunk_id`,
+  `closure_role`, `chunk_url`, `sha256`, `bytes`, `sink_sites`, `source_sites`,
+  `sink_families`, `source_families`, `metadata_present`, `narrowed_from`) and
+  evidence kinds `proxy_html_script > proxy_referer > proxy_sequence`. Summary
+  JSON/text reports `status` (`completed` or `completed_with_failures`),
+  `failed_files`, counts, and evidence-kind totals; output contains no cookies,
+  tokens, raw headers, or bodies.
+- **Mutates:** Writes only `--output` atomically; reads flow files and optional
+  known-chunks JSONL read-only with no network calls or target traffic. Failed
+  flow files are listed in `failed_files` and force `completed_with_failures`.
+- **Example:** `bbh scripts/js_proxy_provenance.py build --flows <flows-dir> --page-host-suffix example.com --chunk-host-suffix example.com --known-chunks recon/js/chunk_locations.jsonl --output proxy-route-chunks.tsv --json`
+- **Verification:** `.venv/bin/python -m pytest tests/test_js_proxy_provenance.py tests/test_js_chunk_locations.py -q`
+- **Owner/scope:** Bug Bounty Harness / offline mitmproxy flow provenance
+  extraction; feeds `js_chunk_locations.py` into
+  `recon/js/chunk_locations.jsonl`.
 - **Last verified:** 2026-12-21.
 
 ## `surface_index.py`

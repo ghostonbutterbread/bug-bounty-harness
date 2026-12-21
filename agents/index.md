@@ -49,7 +49,13 @@ is selected, the normal published scope and AI Policies gates below still apply.
    controls, coverage, open leads, and Attempts. For the broader current known
    surface, the derived Surface Index is available through `/surface-index`
    (`bbh scripts/surface_index.py brief --program <program> --lane <lane> --json`);
-   it is read-only and its candidates still need live validation. At a concrete URL, feature, or
+   use its `csp` query for exact raw CSP header observations
+   (`bbh scripts/surface_index.py csp --program <program> --lane <lane> --host '<host>' --json`),
+   and `packet --seed '<url-or-path>'` for one joined view (including raw CSP and raw
+   control values). Inspect a control card's exact `raw_control` with
+   `bbh agents/controls.py show --program <program> --id <control-id> --json`; write it with
+   `record --raw-control` or `--raw-control-file`. The index is read-only and its candidates
+   still need live validation. At a concrete URL, feature, or
    component, also use a bounded MapStore Application Behavior query as an
    optional orientation map rather than rediscovering known input-to-consumer
    edges from scratch. Verify relevant edges live and

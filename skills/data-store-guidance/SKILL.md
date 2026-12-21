@@ -15,7 +15,7 @@ Commands, schemas and procedures belong to those owning skills.
 - **Runtime maps** — observed application routes, flows, objects and auth boundaries. Owner: `/live-map`.
 - **JavaScript** — retained bundles, source maps, provenance and analysis packets. Owners: `/js`, `/js-pull`, `/js-hunt`.
 - **Endpoint/API/parameter outputs** — endpoint contracts, API graphs and parameter inventories. Owners: `/analyze-endpoint`, `/api-surface-mapping`, `/parameter-mining`.
-- **MapStore** — reusable application facts, observations and named Application Behaviors. Owner: `/map-store`. **Derived Surface Index** — read-only, rebuildable view over known locations, fields, API/RPC operations, flows, observations, coverage, hypotheses, and gaps. Owner: `/surface-index`.
+- **MapStore** — reusable application facts, observations, named Application Behaviors, and control cards (including exact `raw_control` values). Owner: `/map-store`. **Derived Surface Index** — read-only, rebuildable view over known locations, fields, API/RPC operations, flows, observations, coverage, hypotheses, gaps, and raw CSP header observations (`recon/headers/header_observations.jsonl`; query with `surface_index.py csp`). Owner: `/surface-index`.
 - **Static AppMap** — source-code application maps and research campaigns. Owners: `/appmap`, `/appmap-research-librarian`.
 - **Controls** — one card per defense (filter, sanitizer, encoder, validator, WAF rule, CSP): its classification, input→outcome rows and bypass families walked and open, kept as MapStore Application Behaviors of kind `control`. Owner: `/map-store`.
 - **Public Leads** — evidence-backed cross-run leads stored in MapStore. Owner: `/leads`.

@@ -114,6 +114,165 @@ class JsChunkLocationsTests(unittest.TestCase):
             self.assertEqual(rows[0]["provenance_source"], "browser")
             self.assertEqual(summary["skipped"].get("invalid_provenance_row"), 1)
 
+    def test_empty_sha_proxy_row_merges_with_existing_rich_row_both_orders(self):
+        header = [
+            "page_key", "route", "evidence_kind", "build_id", "runtime_file", "chunk_id",
+            "closure_role", "chunk_url", "sha256", "bytes", "sink_sites", "source_sites",
+            "sink_families", "source_families", "metadata_present", "narrowed_from",
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            existing = root / "route.tsv"
+            proxy = root / "proxy.tsv"
+            self._write_tsv(existing, header, [{
+                "page_key": "wild:www.example.test",
+                "route": "https://www.example.test/design/play",
+                "evidence_kind": "entry_closure",
+                "build_id": "b1", "runtime_file": "r.js", "chunk_id": "c1",
+                "closure_role": "entry",
+                "chunk_url": "https://static.example.test/web/a.js",
+                "sha256": "a" * 64, "bytes": "100",
+                "sink_sites": "2", "source_sites": "1",
+                "sink_families": "dom_write", "source_families": "url_param",
+                "metadata_present": "yes", "narrowed_from": "existing",
+            }])
+            self._write_tsv(proxy, header, [{
+                "page_key": "proxy:www.example.test",
+                "route": "https://www.example.test/design/play",
+                "evidence_kind": "proxy_html_script",
+                "chunk_url": "https://static.example.test/web/a.js",
+                "sha256": "",
+                "narrowed_from": "flow=flows.mitm;evidence=proxy_html_script",
+            }])
+            forward, _ = js_chunk_locations.build_records(
+                route_chunks=[existing, proxy], chunk_origin=[], provenance_sqlite=[],
+            )
+            reverse, _ = js_chunk_locations.build_records(
+                route_chunks=[proxy, existing], chunk_origin=[], provenance_sqlite=[],
+            )
+            self.assertEqual(forward, reverse)
+            self.assertEqual(len(forward), 1)
+            row = forward[0]
+            self.assertEqual(row["evidence_kind"], "entry_closure")
+            self.assertEqual(row["chunk_sha256"], "a" * 64)
+            self.assertEqual(row["chunk_id"], "c1")
+            self.assertEqual(row["closure_role"], "entry")
+            self.assertEqual(row["build_id"], "b1")
+            self.assertEqual(row["runtime_file"], "r.js")
+            self.assertEqual(row["bytes"], 100)
+            self.assertEqual(row["sink_sites"], 2)
+            self.assertEqual(row["source_sites"], 1)
+            self.assertEqual(row["sink_families"], ["dom_write"])
+            self.assertEqual(row["source_families"], ["url_param"])
+            self.assertEqual(row["metadata_present"], "yes")
+            self.assertEqual(row["narrowed_from"], "existing")
+            self.assertEqual(row["page_key"], "wild:www.example.test")
+
+    def test_empty_sha_existing_row_filled_from_proxy_sha_both_orders(self):
+        header = [
+            "page_key", "route", "evidence_kind", "build_id", "runtime_file", "chunk_id",
+            "closure_role", "chunk_url", "sha256", "bytes", "sink_sites", "source_sites",
+            "sink_families", "source_families", "metadata_present", "narrowed_from",
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            existing = root / "route.tsv"
+            proxy = root / "proxy.tsv"
+            self._write_tsv(existing, header, [{
+                "page_key": "wild:www.example.test",
+                "route": "https://www.example.test/design/play",
+                "evidence_kind": "html_script",
+                "build_id": "b2", "runtime_file": "r2.js", "chunk_id": "c2",
+                "closure_role": "html_script",
+                "chunk_url": "https://static.example.test/web/b.js",
+                "sha256": "", "bytes": "55",
+                "sink_sites": "3", "source_sites": "4",
+                "sink_families": "eval", "source_families": "postmessage",
+                "metadata_present": "yes", "narrowed_from": "existing",
+            }])
+            self._write_tsv(proxy, header, [{
+                "page_key": "proxy:www.example.test",
+                "route": "https://www.example.test/design/play",
+                "evidence_kind": "proxy_html_script",
+                "chunk_url": "https://static.example.test/web/b.js",
+                "sha256": "b" * 64,
+                "narrowed_from": "flow=flows.mitm;evidence=proxy_html_script",
+            }])
+            forward, _ = js_chunk_locations.build_records(
+                route_chunks=[existing, proxy], chunk_origin=[], provenance_sqlite=[],
+            )
+            reverse, _ = js_chunk_locations.build_records(
+                route_chunks=[proxy, existing], chunk_origin=[], provenance_sqlite=[],
+            )
+            self.assertEqual(forward, reverse)
+            self.assertEqual(len(forward), 1)
+            row = forward[0]
+            self.assertEqual(row["evidence_kind"], "html_script")
+            self.assertEqual(row["chunk_sha256"], "b" * 64)
+            self.assertEqual(row["chunk_id"], "c2")
+            self.assertEqual(row["closure_role"], "html_script")
+            self.assertEqual(row["build_id"], "b2")
+            self.assertEqual(row["runtime_file"], "r2.js")
+            self.assertEqual(row["bytes"], 55)
+            self.assertEqual(row["sink_sites"], 3)
+            self.assertEqual(row["source_sites"], 4)
+            self.assertEqual(row["sink_families"], ["eval"])
+            self.assertEqual(row["source_families"], ["postmessage"])
+            self.assertEqual(row["metadata_present"], "yes")
+            self.assertEqual(row["narrowed_from"], "existing")
+
+    def test_higher_priority_record_preserves_existing_rich_fields(self):
+        header = [
+            "page_key", "route", "evidence_kind", "build_id", "runtime_file", "chunk_id",
+            "closure_role", "chunk_url", "sha256", "bytes", "sink_sites", "source_sites",
+            "sink_families", "source_families", "metadata_present", "narrowed_from",
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rich = root / "rich.tsv"
+            high = root / "high.tsv"
+            sha = "c" * 64
+            self._write_tsv(rich, header, [{
+                "page_key": "wild:www.example.test",
+                "route": "https://www.example.test/learn",
+                "evidence_kind": "html_script",
+                "build_id": "b3", "runtime_file": "r3.js", "chunk_id": "c3",
+                "closure_role": "html_script",
+                "chunk_url": "https://static.example.test/web/c.js",
+                "sha256": sha, "bytes": "77",
+                "sink_sites": "5", "source_sites": "6",
+                "sink_families": "dom_write", "source_families": "url_param",
+                "metadata_present": "yes", "narrowed_from": "rich",
+            }])
+            self._write_tsv(high, header, [{
+                "page_key": "proxy:www.example.test",
+                "route": "https://www.example.test/learn",
+                "evidence_kind": "entry_closure",
+                "chunk_url": "https://static.example.test/web/c.js",
+                "sha256": sha,
+            }])
+            forward, _ = js_chunk_locations.build_records(
+                route_chunks=[rich, high], chunk_origin=[], provenance_sqlite=[],
+            )
+            reverse, _ = js_chunk_locations.build_records(
+                route_chunks=[high, rich], chunk_origin=[], provenance_sqlite=[],
+            )
+            self.assertEqual(forward, reverse)
+            self.assertEqual(len(forward), 1)
+            row = forward[0]
+            self.assertEqual(row["evidence_kind"], "entry_closure")
+            self.assertEqual(row["chunk_id"], "c3")
+            self.assertEqual(row["closure_role"], "html_script")
+            self.assertEqual(row["build_id"], "b3")
+            self.assertEqual(row["runtime_file"], "r3.js")
+            self.assertEqual(row["bytes"], 77)
+            self.assertEqual(row["sink_sites"], 5)
+            self.assertEqual(row["source_sites"], 6)
+            self.assertEqual(row["sink_families"], ["dom_write"])
+            self.assertEqual(row["source_families"], ["url_param"])
+            self.assertEqual(row["metadata_present"], "yes")
+            self.assertEqual(row["narrowed_from"], "rich")
+
     def test_cli_writes_default_lane_output(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

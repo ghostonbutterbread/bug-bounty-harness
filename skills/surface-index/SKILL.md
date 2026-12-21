@@ -41,6 +41,27 @@ bbh scripts/js_chunk_locations.py build --program <program> --lane <lane> \
   --route-chunks <route-chunk-candidates.tsv> --output <lane>/recon/js/chunk_locations.jsonl
 ```
 
+To rebuild chunk -> route mappings offline from captured mitmproxy flows (no
+new live traffic), extract a supplementary proxy provenance TSV and pass it as
+an additional `--route-chunks` input in any order:
+
+```bash
+bbh scripts/js_proxy_provenance.py build --flows <flows-dir-or.mitm> \
+  --page-host-suffix <page-domain> --chunk-host-suffix <chunk-domain> \
+  --known-chunks <lane>/recon/js/chunk_locations.jsonl \
+  --output <proxy-route-chunks.tsv>
+bbh scripts/js_chunk_locations.py build --program <program> --lane <lane> \
+  --route-chunks <route-chunk-candidates.tsv> \
+  --route-chunks <proxy-route-chunks.tsv> \
+  --output <lane>/recon/js/chunk_locations.jsonl
+```
+
+Proxy provenance evidence kinds rank `proxy_html_script` > `proxy_referer` >
+`proxy_sequence`; all sit below closure/inventory rows so they fill missing
+route -> chunk mappings without overwriting richer existing metadata. Check the
+build summary `status`: `completed_with_failures` lists failed flow files in
+`failed_files` and is not an exhaustive rebuild.
+
 `query`, `packet`, and `brief` auto-refresh `LATEST` when canonical sources
 changed or no snapshot exists. Each refresh is a local rebuild under a build
 lock; it sends no target traffic. `--no-refresh` reads the current snapshot
@@ -127,7 +148,9 @@ control identity, bypass families, and exact raw value on the control board.
 - `js_chunk` locations and `loads_js_chunk` edges: bounded JS chunk -> route
   mappings ingested from `recon/js/chunk_locations.jsonl`. Seed `packet` with a
   chunk URL or route URL to follow the edge between a chunk and the page that
-  loads it; `query --kind js_chunk --host <chunk-host>` lists chunks.
+  loads it; `query --kind js_chunk --host <chunk-host>` lists chunks. Offline
+  proxy-derived mappings carry `proxy_html_script`, `proxy_referer`, or
+  `proxy_sequence` evidence kinds.
 - `hypotheses`: leads with route/object references; these are not proof.
 - `gaps`: missing or partial sources and index limitations. An empty packet or
   missing field means unknown, not safe.
@@ -146,8 +169,10 @@ The index is derived and read-only. Write durable facts, controls, observations,
  `recon/headers/header_observations.jsonl` by the capture producer (schema
  above), raw control values live on MapStore control cards, and JS chunk -> route
  mappings are written to `recon/js/chunk_locations.jsonl` by
- `bbh scripts/js_chunk_locations.py build` (from JS inventory provenance or
- route-chunk closure TSVs). The next query or packet rebuilds `LATEST` when
+ `bbh scripts/js_chunk_locations.py build` (from JS inventory provenance,
+ route-chunk closure TSVs, or offline mitmproxy provenance TSVs produced by
+ `bbh scripts/js_proxy_provenance.py build`). The next query or packet rebuilds
+ `LATEST` when
  those sources change or the schema version differs; never edit its SQLite
  database or JSONL exports as if they were canonical.
 

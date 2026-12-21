@@ -131,7 +131,7 @@ SCALAR_FIELDS = ("layer", "origin", "library", "visibility", "code_ref", "consum
                  "payoff", "severity", "research_card", "status", "vuln_class", "description",
                  "stops", "gives_reason", "victim_action", "difficulty", "approach", "difficulty_note",
                  "behind", "reach", "reach_evidence", "sink", "delivery", "feedback",
-                 "bypass", "next_hop", "next_control")
+                 "bypass", "next_hop", "next_control", "raw_control")
 LIST_FIELDS = ("mechanisms", "gives", "gates")
 CLOSED_STATUSES = ("bypassed", "retired")
 
@@ -207,6 +207,17 @@ def _one_line(value: str | None, field: str, *, required: bool = False) -> str |
     if required and not value.strip():
         raise ValueError(f"{field} must not be empty")
     return value.strip()
+
+
+def _raw_control(value: str | None) -> str | None:
+    """Validate an exact observed control value without altering a single byte."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("--raw-control must be a string")
+    if not value.strip():
+        raise ValueError("--raw-control must not be empty")
+    return value
 
 
 def _behavior_body(text: str) -> str:
@@ -546,7 +557,8 @@ class ControlStore:
 
     def check_add(self, *, url: str, stops: str, bypass: str = "unknown", name: str | None = None,
                   next_hop: str | None = None, next_control: str | None = None, layer: str | None = None,
-                  vuln_class: str | None = None, gives: str | None = None) -> dict:
+                  vuln_class: str | None = None, gives: str | None = None,
+                  raw_control: str | None = None) -> dict:
         """Validate and normalize what `add` would log, writing nothing.
 
         The URL keeps only scheme, host and path (the card needs where the control acted, not the
@@ -581,11 +593,13 @@ class ControlStore:
         elif next_control and not existing.get("next_control"):
             self._check_next_control(key, next_control)
         return {"url": where, "stops": stops, "bypass": bypass, "layer": layer or "", "vuln_class": label,
-                "gives": gives_terms, "next_hop": next_hop, "next_control": next_control, "name": name, "id": key}
+                "gives": gives_terms, "next_hop": next_hop, "next_control": next_control,
+                "raw_control": _raw_control(raw_control), "name": name, "id": key}
 
     def add(self, *, url: str, stops: str, bypass: str = "unknown", name: str | None = None,
             next_hop: str | None = None, next_control: str | None = None, unsure: bool = False,
             layer: str | None = None, vuln_class: str | None = None, gives: str | None = None,
+            raw_control: str | None = None,
             agent: str, run_id: str | None = None, model_id: str | None = None) -> dict:
         """Log a control in one call: join its card, or file a stub card with what is known.
 
@@ -597,7 +611,8 @@ class ControlStore:
         Everything is validated before anything is written.
         """
         want = self.check_add(url=url, stops=stops, bypass=bypass, name=name, next_hop=next_hop,
-                              next_control=next_control, layer=layer, vuln_class=vuln_class, gives=gives)
+                              next_control=next_control, layer=layer, vuln_class=vuln_class, gives=gives,
+                              raw_control=raw_control)
         key = want["id"]
         if self._read_record(key):
             return self._join(key, want, unsure=unsure, extra_paths=[], agent=agent, run_id=run_id,
@@ -619,6 +634,8 @@ class ControlStore:
                   "stops": want["stops"], "bypass": want["bypass"], "next_hop": want["next_hop"] or None,
                   "next_control": want["next_control"] or None, "vuln_class": want["vuln_class"] or None,
                   "gives": " + ".join(want["gives"]) or None, "unsure": True if unsure else None}
+        if want.get("raw_control") is not None:
+            fields["raw_control"] = want["raw_control"]
         def join() -> dict:
             return self._join(key, want, unsure=unsure, extra_paths=[relative], agent=agent, run_id=run_id,
                               model_id=model_id)
@@ -646,7 +663,7 @@ class ControlStore:
         """Fill the card's empty or unknown fields from ``want``; report values it already had."""
         record = self.require(key)
         filled, kept = {}, {}
-        for field in ("bypass", "next_hop", "next_control", "layer", "vuln_class"):
+        for field in ("bypass", "next_hop", "next_control", "layer", "vuln_class", "raw_control"):
             value = want[field]
             if not value or (field == "bypass" and value == "unknown"):
                 continue
@@ -764,6 +781,7 @@ class ControlStore:
         gates = fields.pop("gates", None)
         wanted_decides = fields.pop("decides_by", None)
         unsure = fields.pop("unsure", None)
+        raw_control = fields.pop("raw_control", None)
         unknown_fields = set(fields) - set(SCALAR_FIELDS)
         fields = {key: _one_line(value, key) if isinstance(value, str) else value for key, value in fields.items()}
         if unknown_fields:
@@ -775,6 +793,8 @@ class ControlStore:
                              ("delivery", DELIVERIES), ("feedback", FEEDBACKS), ("bypass", BYPASS_KINDS)):
             if key in values:
                 values[key] = _choice(values[key], allowed, key)
+        if raw_control is not None:
+            values["raw_control"] = _raw_control(raw_control)
         if unsure is not None:
             values["unsure"] = bool(unsure)
         if values.get("next_control"):  # an empty --next-control clears the link
@@ -1466,6 +1486,7 @@ class ControlStore:
             f"- payoff if bypassed: {record.get('payoff', 'unknown')}",
             f"- research card: {record.get('research_card') or 'none'}",
             f"- status: {record.get('status', 'open')}",
+            *(["", "Raw control:", _raw_fence(record["raw_control"])] if record.get("raw_control") is not None else []),
             "",
             "Shape (bypass-board.md, Shape and the gem gate; `controls.py show` adds the computed gate):",
             "- decides by: {} ({})".format(*decides_by(record)),
@@ -1501,8 +1522,12 @@ class ControlStore:
         revisions = [row for row in self._read_rows(key) if row.get("type") == "revision"]
         if revisions:
             lines += ["", "Revisions:"]
-            lines += [f"- {row['timestamp']} {row['field']}: {row['old']} -> {row['new']} ({row['reason']})"
-                      for row in revisions]
+            for row in revisions:
+                if row.get("field") == "raw_control":
+                    lines.append(f"- {row['timestamp']} raw_control: changed (raw values kept in control_rows.jsonl)"
+                                 f" ({row['reason']})")
+                else:
+                    lines.append(f"- {row['timestamp']} {row['field']}: {row['old']} -> {row['new']} ({row['reason']})")
         if record.get("background"):
             lines += ["", "Background (notes from the behavior this card adopted):", record["background"]]
         return "\n".join(lines) + "\n"
@@ -1523,6 +1548,14 @@ APPROACH_NEXT = {
              " turns dangerous",
     "go-around": "look for a later decode, a context mismatch, or another reader or writer of the value",
 }
+
+
+def _raw_fence(text: str) -> str:
+    """A markdown code fence longer than any backtick run in the raw value."""
+    width = max([3, *(len(run) + 1 for run in re.findall(r"`+", text))])
+    fence = "`" * width
+    body = text if text.endswith("\n") else text + "\n"
+    return f"{fence}\n{body}{fence}"
 
 
 def _host_matched(have: str, want: str) -> bool:
@@ -2613,6 +2646,21 @@ def reconcile_text(result: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _raw_control_from_args(args: argparse.Namespace) -> str | None:
+    if getattr(args, "raw_control", None) is not None:
+        return _raw_control(args.raw_control)
+    path = getattr(args, "raw_control_file", None)
+    if not path:
+        return None
+    try:
+        text = Path(path).read_bytes().decode("utf-8")
+    except OSError as exc:
+        raise ValueError(f"--raw-control-file could not be read: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"--raw-control-file is not UTF-8: {exc}") from exc
+    return _raw_control(text)
+
+
 def _store(args: argparse.Namespace, *, write: bool) -> ControlStore:
     store = MapStore(args.program, family=args.family, lane=args.lane, root=args.root, create=write)
     if write:
@@ -2704,6 +2752,11 @@ def parser() -> argparse.ArgumentParser:
     record.add_argument("--research-card", help="ResearchMap card ID for portable bypass knowledge")
     record.add_argument("--status", choices=STATUSES)
     record.add_argument("--summary", help="One-line card summary; generated when omitted")
+    raw = record.add_mutually_exclusive_group()
+    raw.add_argument("--raw-control", default=None,
+                     help="Exact observed control value (e.g. the raw CSP header); stored verbatim")
+    raw.add_argument("--raw-control-file", default=None,
+                     help="Read the exact observed control value verbatim from a UTF-8 file")
     record.add_argument("--reason", help="Required when changing a field that already has a value")
     record.add_argument("--adopt", action="store_true",
                         help="Turn an existing application behavior with this name into a control card")
@@ -2726,6 +2779,11 @@ def parser() -> argparse.ArgumentParser:
     add.add_argument("--gives", default=None, help="What getting past it gives, in chain words, when you know it")
     add.add_argument("--unsure", action="store_true",
                      help="Not sure this is a security control: logged and listed apart, never ranked")
+    raw = add.add_mutually_exclusive_group()
+    raw.add_argument("--raw-control", default=None,
+                     help="Exact observed control value (e.g. the raw CSP header); stored verbatim")
+    raw.add_argument("--raw-control-file", default=None,
+                     help="Read the exact observed control value verbatim from a UTF-8 file")
     add.add_argument("--json", action="store_true")
     bypass_fields(add)
     add.set_defaults(bypass="unknown")
@@ -2821,7 +2879,8 @@ def main(argv: list[str] | None = None) -> int:
                       "reach_evidence": _one_line(args.reach_evidence, "--reach-evidence"),
                       "sink": _one_line(args.sink, "--sink"), "delivery": args.delivery, "feedback": args.feedback,
                       "gates": args.gate, "bypass": args.bypass, "next_hop": _one_line(args.next_hop, "--next"),
-                      "next_control": _one_line(args.next_control, "--next-control"), "unsure": args.unsure}
+                      "next_control": _one_line(args.next_control, "--next-control"), "unsure": args.unsure,
+                      "raw_control": _raw_control_from_args(args)}
             path = controls.record(name=args.name, observation_paths=args.observation, anchors=args.anchor,
                                    fields=fields, mechanisms=args.mechanism,
                                    summary=_one_line(args.summary, "--summary"), reason=args.reason,
@@ -2862,6 +2921,7 @@ def main(argv: list[str] | None = None) -> int:
             result = controls.add(url=args.url, stops=args.stops, bypass=args.bypass, name=args.name,
                                   next_hop=args.next_hop, next_control=args.next_control, unsure=args.unsure,
                                   layer=args.layer, vuln_class=args.vuln_class, gives=_one_line(args.gives, "--gives"),
+                                  raw_control=_raw_control_from_args(args),
                                   agent=args.agent, run_id=args.run_id, model_id=args.model_id)
             if args.json:
                 print(json.dumps({**result, "path": str(result["path"]) if result["path"] else None}, indent=2))

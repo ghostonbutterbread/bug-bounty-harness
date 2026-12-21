@@ -12,6 +12,13 @@ from pathlib import Path
 
 from agents.surface_index import build, cli, query, schema, sources
 
+STRICT_CSP = (
+    "default-src 'self';\r\n"
+    "script-src 'nonce-AbC123+/=' 'strict-dynamic';\n"
+    "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+)
+STRICT_CSP_RO = "script-src 'self' 'unsafe-inline'; report-uri https://reports.example.test/csp"
+
 
 def _write_json(path: Path, obj):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -188,6 +195,29 @@ def _create_fixture(root: Path):
          "summary": "fixture renderer", "urls": ["https://app.example.test/design/DAHdu1jToE0/edit"],
          "tags": ["fixture"], "path": "_behaviors/fixture/index.md", "timestamp": "2026-12-19T00:00:00Z"}
     ])
+    _write_jsonl(root / "recon/headers/header_observations.jsonl", [
+        {"url": "https://app.example.test/design/DAHdu1jToE0/edit", "method": "GET", "status": 200,
+         "observed_at": "2026-12-20T01:02:03Z", "source": "csp-survey",
+         "evidence_path": "working/csp-survey.json", "challenge": False,
+         "csp": STRICT_CSP, "csp_report_only": STRICT_CSP_RO, "note": "exact header observed"},
+        {"url": "https://app.example.test/report-only", "method": "GET", "status": 200,
+         "captured_at": "2026-12-20T01:02:04Z", "source": "csp-survey",
+         "evidence_path": "working/csp-survey.json", "challenge": True,
+         "csp": None, "csp_ro": "script-src 'self' https://cdn.example.test"},
+        {"url": "https://app.example.test/inline", "method": "GET", "status": 200,
+         "csp": "script-src 'unsafe-inline' https:"},
+        {"url": "https://app.example.test/no-csp", "method": "GET", "status": 200,
+         "csp": None, "csp_report_only": None},
+        {"url": "https://app.example.test/allowlist", "method": "GET", "status": 200,
+         "csp": "script-src 'self' https://cdn.example.test"},
+        {"url": "https://app.example.test/bucket", "method": "GET", "status": 200,
+         "csp": "script-src 'self' https://bucket.s3.amazonaws.com"},
+        {"url": "https://app.example.test/scheme", "method": "GET", "status": 200,
+         "csp": "script-src https:"},
+        {"url": "https://app.example.test/nonce", "method": "GET", "status": 200,
+         "csp": "script-src 'nonce-XyZ+/=' 'self'"},
+        {"url": "not a url", "csp": "script-src 'self'"},
+    ])
     _write_jsonl(root / "recon/map/endpoint_map.jsonl", [
         {"host": "app.example.test", "route": "/design/DAHdu1jToE0/edit", "lanes": ["web"], "source": "fixture"}
     ])
@@ -326,8 +356,8 @@ class BuildAndQueryTests(unittest.TestCase):
         self.assertTrue((self.out / "manifest.json").exists())
         self.assertTrue((self.out / "SURFACE-BRIEF.md").exists())
         for name in ("locations.jsonl", "fields.jsonl", "urls.jsonl", "objects.jsonl", "flows.jsonl",
-                     "edges.jsonl", "behaviors.jsonl", "observations.jsonl", "coverage_surfaces.jsonl",
-                     "coverage_assessments.jsonl", "gaps.jsonl"):
+                     "edges.jsonl", "behaviors.jsonl", "header_observations.jsonl", "observations.jsonl",
+                     "coverage_surfaces.jsonl", "coverage_assessments.jsonl", "gaps.jsonl"):
             self.assertTrue((self.out / name).exists(), name)
         counts = self.result["counts"]
         self.assertGreaterEqual(counts["locations"], 3)
@@ -339,6 +369,9 @@ class BuildAndQueryTests(unittest.TestCase):
         self.assertEqual(counts["observations"], 2)
         self.assertEqual(counts["hypotheses"], 2)
         self.assertEqual(counts["global_params"], 5)
+        self.assertEqual(counts["header_observations"], 8)
+        manifest = json.loads((self.out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["counts"]["header_observations"], 8)
 
     def test_dom_sanitization_and_skip(self):
         con = sqlite3.connect(self.index)
@@ -566,11 +599,275 @@ class BuildAndQueryTests(unittest.TestCase):
         md = query.brief_markdown(self.index)
         self.assertIn("# Surface Index Brief", md)
 
+    def test_header_observations_raw_exact_and_derived_classes(self):
+        con = sqlite3.connect(self.index)
+        con.row_factory = sqlite3.Row
+        rows = {r["url"]: dict(r) for r in con.execute("select * from header_observations")}
+        con.close()
+        strict = rows["https://app.example.test/design/DAHdu1jToE0/edit"]
+        self.assertEqual(strict["raw_csp"], STRICT_CSP)
+        self.assertEqual(strict["raw_csp_report_only"], STRICT_CSP_RO)
+        self.assertEqual(strict["host"], "app.example.test")
+        self.assertEqual(strict["path_key"], "/design/*/edit")
+        self.assertEqual(strict["location_id"], "route:app.example.test:/design/*/edit")
+        self.assertEqual(strict["method"], "GET")
+        self.assertEqual(strict["status"], 200)
+        self.assertEqual(strict["observed_at"], "2026-12-20T01:02:03Z")
+        self.assertEqual(strict["source"], "csp-survey")
+        self.assertEqual(strict["evidence_path"], "working/csp-survey.json")
+        self.assertEqual(strict["challenge"], 0)
+        self.assertEqual(strict["csp_verdict"], "strict")
+        self.assertEqual(strict["csp_class"], "strict")
+        posture = json.loads(strict["csp_posture_json"])
+        self.assertEqual(posture["verdict"], "strict")
+        self.assertTrue(posture["enforced"][0]["flags"]["nonce"])
+        self.assertTrue(posture["enforced"][0]["flags"]["strict_dynamic"])
+        self.assertEqual(rows["https://app.example.test/report-only"]["raw_csp_report_only"],
+                         "script-src 'self' https://cdn.example.test")
+        self.assertEqual(rows["https://app.example.test/report-only"]["observed_at"],
+                         "2026-12-20T01:02:04Z")
+        self.assertEqual(rows["https://app.example.test/report-only"]["challenge"], 1)
+        self.assertEqual(rows["https://app.example.test/report-only"]["csp_class"], "report-only")
+        self.assertEqual(rows["https://app.example.test/inline"]["csp_class"], "weak-inline")
+        self.assertEqual(rows["https://app.example.test/no-csp"]["csp_class"], "none")
+        self.assertEqual(rows["https://app.example.test/allowlist"]["csp_class"], "host-allowlist")
+        self.assertEqual(rows["https://app.example.test/bucket"]["csp_class"], "weak-attacker-host")
+        self.assertEqual(rows["https://app.example.test/scheme"]["csp_class"], "weak-scheme-wildcard")
+        self.assertEqual(rows["https://app.example.test/nonce"]["csp_class"], "nonce-hash")
+        export = [json.loads(line) for line in
+                  (self.out / "header_observations.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+        exported = next(row for row in export if row["url"] == strict["url"])
+        self.assertEqual(exported["raw_csp"], STRICT_CSP)
+        self.assertEqual(exported["raw_csp_report_only"], STRICT_CSP_RO)
+        gaps = (self.out / "gaps.jsonl").read_text(encoding="utf-8")
+        self.assertIn("header_observations_invalid", gaps)
+        brief = query.brief(self.index)
+        self.assertEqual(brief["counts"]["header_observations"], 8)
+        self.assertEqual(brief["csp_headers"]["count"], 8)
+        self.assertEqual(brief["csp_class_counts"]["strict"], 1)
+        self.assertEqual(brief["csp_class_counts"]["none"], 1)
+        md = (self.out / "SURFACE-BRIEF.md").read_text(encoding="utf-8")
+        self.assertIn("| header_observations | 8 |", md)
+        self.assertIn("## CSP classes", md)
+
+    def test_query_csp_headers_filters_and_raw_values(self):
+        all_rows = query.query_csp_headers(self.index)
+        self.assertEqual(all_rows["schema_version"], schema.SCHEMA_VERSION)
+        self.assertEqual(all_rows["total"], 8)
+        self.assertEqual(all_rows["returned"], 8)
+        wildcard = query.query_csp_headers(self.index, host="*.app.example.test")
+        self.assertEqual(wildcard["total"], 8)
+        strict = query.query_csp_headers(self.index, host="app.example.test", csp_class="strict")
+        self.assertEqual(strict["total"], 1)
+        row = strict["results"][0]
+        self.assertEqual(row["raw_csp"], STRICT_CSP)
+        self.assertEqual(row["raw_csp_report_only"], STRICT_CSP_RO)
+        self.assertEqual(row["csp_verdict"], "strict")
+        self.assertEqual(row["csp_class"], "strict")
+        self.assertIsInstance(row["csp_posture"], dict)
+        self.assertEqual(row["csp_posture"]["verdict"], "strict")
+        by_url = query.query_csp_headers(self.index, url="https://app.example.test/design/DAHdu1jToE0/edit?x=1")
+        self.assertEqual(by_url["total"], 1)
+        self.assertEqual(by_url["results"][0]["raw_csp"], STRICT_CSP)
+        by_path = query.query_csp_headers(self.index, url="/design/DAHdu1jToE0/edit")
+        self.assertEqual(by_path["total"], 1)
+        self.assertEqual(by_path["results"][0]["raw_csp"], STRICT_CSP)
+        limited = query.query_csp_headers(self.index, limit=2)
+        self.assertEqual(limited["total"], 8)
+        self.assertEqual(limited["returned"], 2)
+        self.assertEqual(len(limited["results"]), 2)
+
+    def test_query_locations_and_packet_surface_raw_csp(self):
+        data = query.query_locations(self.index, view="general", host="app.example.test", limit=100)
+        card = next(r for r in data["results"] if r["location_id"] == "route:app.example.test:/design/*/edit")
+        [header] = card["csp_headers"]
+        self.assertEqual(header["raw_csp"], STRICT_CSP)
+        self.assertEqual(header["raw_csp_report_only"], STRICT_CSP_RO)
+        self.assertEqual(header["csp_verdict"], "strict")
+        self.assertEqual(header["csp_class"], "strict")
+        self.assertEqual(header["url"], "https://app.example.test/design/DAHdu1jToE0/edit")
+        self.assertEqual(header["observed_at"], "2026-12-20T01:02:03Z")
+        self.assertEqual(header["status"], 200)
+        self.assertEqual(header["source"], "csp-survey")
+        self.assertEqual(header["evidence_path"], "working/csp-survey.json")
+        self.assertEqual(header["challenge"], 0)
+        self.assertNotIn("csp_posture", header)
+        full = query.query_locations(self.index, view="general", host="app.example.test", limit=100,
+                                     include_details=True)
+        full_card = next(r for r in full["results"] if r["location_id"] == "route:app.example.test:/design/*/edit")
+        self.assertEqual(full_card["csp_headers"][0]["csp_posture"]["verdict"], "strict")
+        pkt = query.packet(self.index, location_id="route:app.example.test:/design/*/edit")
+        [pkt_header] = pkt["header_observations"]
+        self.assertEqual(pkt_header["raw_csp"], STRICT_CSP)
+        self.assertEqual(pkt_header["raw_csp_report_only"], STRICT_CSP_RO)
+        self.assertEqual(pkt_header["csp_class"], "strict")
+        self.assertEqual(pkt_header["csp_posture"]["verdict"], "strict")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["packet", "--root", str(self.root), "--index", str(self.index),
+                           "--location-id", "route:app.example.test:/design/*/edit", "--format", "md"])
+        self.assertEqual(rc, 0)
+        md = out.getvalue()
+        self.assertIn("## Header observations (1)", md)
+        self.assertIn("Content-Security-Policy:", md)
+        self.assertIn("class=`strict`", md)
+        self.assertIn(STRICT_CSP, md)
+        self.assertIn(STRICT_CSP_RO, md)
+
+    def test_csp_cli_json_and_markdown(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["csp", "--root", str(self.root), "--index", str(self.index),
+                           "--host", "app.example.test", "--class", "strict", "--json"])
+        self.assertEqual(rc, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["schema_version"], schema.SCHEMA_VERSION)
+        self.assertEqual(data["total"], 1)
+        self.assertEqual(data["returned"], 1)
+        self.assertEqual(data["results"][0]["raw_csp"], STRICT_CSP)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["csp", "--root", str(self.root), "--index", str(self.index),
+                           "--url", "/design/DAHdu1jToE0/edit", "--format", "md"])
+        self.assertEqual(rc, 0)
+        md = out.getvalue()
+        self.assertIn("# Surface Index CSP headers", md)
+        self.assertIn("class: `strict`", md)
+        self.assertIn(STRICT_CSP, md)
+
+    def test_header_missing_source_gap_and_scope_skip(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _create_fixture(root)
+            header_file = root / "recon/headers/header_observations.jsonl"
+            _write_jsonl(header_file, [
+                {"url": "https://app.example.test/design/DAHdu1jToE0/edit", "csp": STRICT_CSP},
+                {"url": "https://evil.invalid/x", "csp": "script-src 'self'"},
+            ])
+            (root / "context/in-scope.txt").write_text("https://*.example.test\n", encoding="utf-8")
+            result = build.build_index(root, root / "out", program="fixture", update_latest=False)
+            con = sqlite3.connect(result["sqlite"])
+            urls = [row[0] for row in con.execute("select url from header_observations")]
+            con.close()
+            self.assertEqual(urls, ["https://app.example.test/design/DAHdu1jToE0/edit"])
+            gaps = (root / "out/gaps.jsonl").read_text(encoding="utf-8")
+            self.assertIn("header_observations_out_of_scope", gaps)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            result = build.build_index(root, root / "out", program="fixture", update_latest=False)
+            gaps = [json.loads(line) for line in
+                    (root / "out/gaps.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertTrue(any(g["kind"] == "missing_or_unloaded_source"
+                                and g["source_id"] == "headers.observations" for g in gaps))
+            self.assertEqual(result["counts"]["header_observations"], 0)
+
+    def test_schema_version_staleness_and_old_snapshot_guard(self):
+        snap = self.root / "recon/surface_index/20261220T000000Z"
+        build.build_index(self.root, snap, program="fixture", update_latest=True)
+        first = query.ensure_index(self.root)
+        self.assertEqual(first, snap / "surface_index.sqlite")
+        con = sqlite3.connect(first)
+        con.execute("update meta set value='surface_index/1' where key='schema_version'")
+        con.commit()
+        con.close()
+        self.assertIn(f"schema_version:surface_index/1->{schema.SCHEMA_VERSION}",
+                      query._stale_reasons(first, self.root))
+        refreshed = query.ensure_index(self.root)
+        self.assertNotEqual(refreshed, first)
+        con = sqlite3.connect(refreshed)
+        self.assertEqual(con.execute("select value from meta where key='schema_version'").fetchone()[0],
+                         schema.SCHEMA_VERSION)
+        con.close()
+        old = self.root / "recon/surface_index/old-v1"
+        old.mkdir(parents=True, exist_ok=True)
+        old_db = old / "surface_index.sqlite"
+        old_db.write_bytes(refreshed.read_bytes())
+        con = sqlite3.connect(old_db)
+        con.executescript("""
+            DROP TABLE header_observations;
+            CREATE TABLE behaviors_old (
+                behavior_id TEXT PRIMARY KEY, name TEXT, kinds_json TEXT, summary TEXT,
+                urls_json TEXT, tags_json TEXT, anchors_json TEXT, path TEXT, timestamp TEXT,
+                agent TEXT, run_id TEXT
+            );
+            INSERT INTO behaviors_old SELECT behavior_id, name, kinds_json, summary, urls_json,
+                tags_json, anchors_json, path, timestamp, agent, run_id FROM behaviors;
+            DROP TABLE behaviors;
+            ALTER TABLE behaviors_old RENAME TO behaviors;
+            UPDATE meta SET value='surface_index/1' WHERE key='schema_version';
+            PRAGMA user_version = 1;
+        """)
+        con.commit()
+        con.close()
+        self.assertEqual(query.query_csp_headers(old_db)["results"], [])
+        locs = query.query_locations(old_db, view="general", limit=10)
+        self.assertFalse(any(r.get("csp_headers") for r in locs["results"]))
+        pkt = query.packet(old_db, seed="/design/DAHdu1jToE0/edit")
+        self.assertEqual(pkt["header_observations"], [])
+        self.assertIn("behaviors", pkt)
+        brief = query.brief(old_db)
+        self.assertIsNone(brief["counts"]["header_observations"])
+        self.assertEqual(brief["csp_class_counts"], {})
+        self.assertIn("schema_version:surface_index/1->surface_index/2", query._stale_reasons(old_db, self.root))
+        self.assertEqual(query.ensure_index(self.root, str(old_db), refresh=True), old_db)
+
+    def test_behavior_raw_control_ingested_and_packet_markdown(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _create_fixture(root)
+            raw = "script-src 'nonce-AbC+/=' 'strict-dynamic';\n```html\n<img src=x>\n"
+            card_dir = root / "recon/maps/_behaviors/csp-card"
+            card_dir.mkdir(parents=True, exist_ok=True)
+            (card_dir / "control.json").write_text(
+                json.dumps({"id": "csp-card", "name": "CSP card", "raw_control": raw}), encoding="utf-8")
+            broken = root / "recon/maps/_behaviors/broken-card"
+            broken.mkdir(parents=True, exist_ok=True)
+            (broken / "control.json").write_text("{not json", encoding="utf-8")
+            behaviors_file = root / "recon/maps/application_behaviors.jsonl"
+            existing = [json.loads(line) for line in behaviors_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+            existing.extend([
+                {"id": "csp-card", "name": "CSP card", "kinds": ["control", "csp"],
+                 "summary": "raw control card", "urls": ["https://app.example.test/design/DAHdu1jToE0/edit"],
+                 "tags": ["control", "csp"], "path": "_behaviors/csp-card/index.md",
+                 "timestamp": "2026-12-20T00:00:00Z"},
+                {"id": "broken-card", "name": "Broken card", "kinds": ["control"],
+                 "summary": "corrupt card", "urls": ["https://app.example.test/design/DAHdu1jToE0/edit"],
+                 "tags": ["control"], "path": "_behaviors/broken-card/index.md",
+                 "timestamp": "2026-12-20T00:00:00Z"},
+            ])
+            _write_jsonl(behaviors_file, existing)
+            result = build.build_index(root, root / "out", program="fixture", update_latest=False)
+            index = Path(result["sqlite"])
+            con = sqlite3.connect(index)
+            rows = {row[0]: row[1] for row in con.execute("select behavior_id, raw_control from behaviors")}
+            con.close()
+            self.assertEqual(rows["csp-card"], raw)
+            self.assertIsNone(rows["broken-card"])
+            self.assertIsNone(rows["fixture-behavior"])
+            export = [json.loads(line) for line in
+                      (root / "out/behaviors.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+            exported = next(row for row in export if row["behavior_id"] == "csp-card")
+            self.assertEqual(exported["raw_control"], raw)
+            pkt = query.packet(index, seed="/design/DAHdu1jToE0/edit")
+            pkt_behavior = next(b for b in pkt["behaviors"] if b["behavior_id"] == "csp-card")
+            self.assertEqual(pkt_behavior["raw_control"], raw)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = cli.main(["packet", "--root", str(root), "--index", str(index),
+                               "--seed", "/design/DAHdu1jToE0/edit", "--format", "md"])
+            self.assertEqual(rc, 0)
+            md = out.getvalue()
+            self.assertIn("Raw control:", md)
+            self.assertIn("````\n" + raw + "````", md)
+
     def test_source_loader_missing_sources_do_not_crash(self):
         with tempfile.TemporaryDirectory() as td:
             data, statuses = sources.load_all(Path(td))
             self.assertTrue(statuses)
             self.assertTrue(any(s["loaded"] == 0 for s in statuses))
+            header_status = next(s for s in statuses if s["source_id"] == "headers.observations")
+            self.assertEqual(header_status["loaded"], 0)
+            self.assertTrue(header_status["error"])
 
 
 if __name__ == "__main__":

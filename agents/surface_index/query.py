@@ -54,6 +54,17 @@ def _connect(path: Path) -> sqlite3.Connection:
     return con
 
 
+def _table_exists(con: sqlite3.Connection, name: str) -> bool:
+    row = con.execute("select 1 from sqlite_master where type='table' and name=?", (name,)).fetchone()
+    return row is not None
+
+
+def _column_exists(con: sqlite3.Connection, table: str, column: str) -> bool:
+    if not _table_exists(con, table):
+        return False
+    return any(row[1] == column for row in con.execute(f"pragma table_info({table})"))
+
+
 def _live_source(row: dict, root_path: Path) -> dict:
     """Add current filesystem evidence so callers can detect a stale build."""
     d = dict(row)
@@ -218,8 +229,97 @@ def _matches_host(host_filter: str, host: str | None) -> bool:
     if not host:
         return False
     h = host_filter.lower().rstrip(".")
+    if h.startswith("*."):
+        h = h[2:]
     x = str(host).lower().rstrip(".")
     return x == h or x.endswith("." + h)
+
+
+def _header_row(row) -> dict:
+    d = dict(row)
+    d["csp_posture"] = jload(d.pop("csp_posture_json", None), {})
+    return d
+
+
+def _compact_header_row(d: dict, *, include_details: bool = False) -> dict:
+    out = {
+        "header_observation_id": d.get("header_observation_id"),
+        "url": d.get("url"),
+        "observed_at": d.get("observed_at"),
+        "status": d.get("status"),
+        "source": d.get("source"),
+        "evidence_path": d.get("evidence_path"),
+        "challenge": d.get("challenge"),
+        "raw_csp": d.get("raw_csp"),
+        "raw_csp_report_only": d.get("raw_csp_report_only"),
+        "csp_verdict": d.get("csp_verdict"),
+        "csp_class": d.get("csp_class"),
+    }
+    if include_details:
+        out.update({
+            "host": d.get("host"),
+            "path": d.get("path"),
+            "path_key": d.get("path_key"),
+            "location_id": d.get("location_id"),
+            "method": d.get("method"),
+            "note": d.get("note"),
+            "csp_posture": d.get("csp_posture"),
+        })
+    return out
+
+
+def query_csp_headers(
+    index: Path,
+    *,
+    host: str | None = None,
+    url: str | None = None,
+    csp_class: str | None = None,
+    limit: int = 100,
+) -> dict:
+    """Raw CSP header observations with derived posture; old snapshots return an empty result."""
+    con = _connect(index)
+    try:
+        rows = []
+        if _table_exists(con, "header_observations"):
+            rows = [
+                _header_row(r)
+                for r in con.execute(
+                    "select * from header_observations order by host, path_key, observed_at, header_observation_id"
+                )
+            ]
+        url_filter = None
+        if url:
+            if url.startswith("/"):
+                url_filter = (None, normalize_path(url))
+            else:
+                parts = url_parts(url)
+                url_filter = (parts.get("host"), parts.get("path_key"))
+        wanted_class = csp_class.strip().lower() if csp_class else None
+        matched = []
+        for row in rows:
+            if host and not _matches_host(host, row.get("host")):
+                continue
+            if url_filter:
+                seed_host, seed_path_key = url_filter
+                if seed_host:
+                    if row.get("host") != seed_host or row.get("path_key") != seed_path_key:
+                        continue
+                elif row.get("path_key") != seed_path_key:
+                    continue
+            if wanted_class and str(row.get("csp_class") or "").lower() != wanted_class:
+                continue
+            matched.append(row)
+        total = len(matched)
+        cap = max(0, limit)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "filters": {"host": host, "url": url, "csp_class": csp_class, "limit": limit},
+            "total": total,
+            "returned": min(total, cap),
+            "results": matched[:cap],
+        }
+    finally:
+        con.close()
 
 
 def query_locations(
@@ -251,6 +351,21 @@ def query_locations(
                 bridged_hosts[e["dst_id"]].add(sh)
             if dh and not sh:
                 bridged_hosts[e["src_id"]].add(dh)
+        header_rows = []
+        if _table_exists(con, "header_observations"):
+            header_rows = [
+                _header_row(r)
+                for r in con.execute(
+                    "select * from header_observations order by host, path_key, observed_at, header_observation_id"
+                )
+            ]
+        headers_by_loc = defaultdict(list)
+        headers_by_hostpath = defaultdict(list)
+        for h in header_rows:
+            if h.get("location_id"):
+                headers_by_loc[h["location_id"]].append(h)
+            if h.get("host") and h.get("path_key"):
+                headers_by_hostpath[(h["host"], h["path_key"])].append(h)
         candidate_rows = []
         for raw in locs:
             loc = _loc_row_for_query(raw, fields_map.get(raw["location_id"], [])[:field_limit],
@@ -277,6 +392,19 @@ def query_locations(
             loc["candidate_reasons"] = reasons
             loc["fields"] = loc.get("fields") or []
             loc["field_count"] = len(all_fields)
+            matches = list(headers_by_loc.get(raw["location_id"], []))
+            if raw.get("host") and raw.get("path_key"):
+                matches.extend(headers_by_hostpath.get((raw["host"], raw["path_key"]), []))
+            if matches:
+                seen = set()
+                compact_headers = []
+                for h in matches:
+                    hid = h.get("header_observation_id")
+                    if hid in seen:
+                        continue
+                    seen.add(hid)
+                    compact_headers.append(_compact_header_row(h, include_details=include_details))
+                loc["csp_headers"] = compact_headers
             loc["_score"] = _score(view, raw, all_fields, reasons)
             candidate_rows.append(loc)
         candidate_rows.sort(key=lambda x: x.pop("_score"), reverse=True)
@@ -335,6 +463,8 @@ def _md_query(data: dict) -> str:
         lines.append(f"- operation: `{r.get('operation')}` path: `{r.get('path')}`")
         lines.append(f"- reasons: `{'; '.join(r.get('candidate_reasons') or [])}`")
         lines.append(f"- fields: {r.get('field_count')} (showing {len(r.get('fields') or [])})")
+        for h in r.get("csp_headers") or []:
+            lines.append(f"- csp: `{h.get('csp_class')}` ({h.get('csp_verdict')}) {h.get('url')}")
         for f in (r.get("fields") or [])[:8]:
             lines.append(f"  - `{f.get('name')}` ({f.get('location_kind')}, {f.get('value_shape') or 'unknown'})")
         lines.append("")
@@ -495,6 +625,16 @@ def packet(index: Path, *, location_id: str | None = None, seed: str | None = No
             e["evidence"] = jload(e.pop("evidence_json", "[]"), [])
             edges.append(e)
         related_ids, hostpaths, hosts, object_ids, flow_ids = _expand_related(con, loc_row, edges)
+        header_observations = []
+        if _table_exists(con, "header_observations"):
+            for r in con.execute(
+                "select * from header_observations order by host, path_key, observed_at, header_observation_id"
+            ):
+                h = _header_row(r)
+                if h.get("location_id") in related_ids or (h.get("host"), h.get("path_key")) in hostpaths:
+                    header_observations.append(h)
+                    if len(header_observations) >= max(1, limit):
+                        break
         q_ids = ",".join("?" for _ in related_ids)
         urls = [dict(r) for r in con.execute(
             f"select * from urls where location_id in ({q_ids}) order by last_seen desc limit ?",
@@ -534,6 +674,7 @@ def packet(index: Path, *, location_id: str | None = None, seed: str | None = No
                 if len(flows) >= limit:
                     break
         behaviors = []
+        has_raw_control = _column_exists(con, "behaviors", "raw_control")
         for r in con.execute("select * from behaviors order by behavior_id"):
             b = dict(r)
             urls_b = jload(b.pop("urls_json", "[]"), [])
@@ -541,6 +682,8 @@ def packet(index: Path, *, location_id: str | None = None, seed: str | None = No
                 b["kinds"] = jload(b.pop("kinds_json", "[]"), [])
                 b["tags"] = jload(b.pop("tags_json", "[]"), [])
                 b["urls"] = urls_b
+                if not has_raw_control:
+                    b["raw_control"] = None
                 behaviors.append(b)
                 if len(behaviors) >= limit:
                     break
@@ -627,6 +770,7 @@ def packet(index: Path, *, location_id: str | None = None, seed: str | None = No
             "flows": flows,
             "observations": observations,
             "behaviors": behaviors,
+            "header_observations": header_observations,
             "coverage_surfaces": cov_surfaces,
             "url_observations": url_obs,
             "url_test_runs": url_tests,
@@ -683,12 +827,19 @@ def brief(index: Path) -> dict:
     try:
         counts = {}
         for table in ("locations", "fields", "urls", "objects", "flows", "edges", "behaviors",
-                      "observations", "coverage_surfaces", "coverage_assessments", "auth_boundaries",
-                      "hypotheses", "global_params", "url_observations", "url_test_runs", "gaps", "sources"):
+                      "header_observations", "observations", "coverage_surfaces", "coverage_assessments",
+                      "auth_boundaries", "hypotheses", "global_params", "url_observations", "url_test_runs",
+                      "gaps", "sources"):
             try:
                 counts[table] = con.execute(f"select count(*) from {table}").fetchone()[0]
             except sqlite3.Error:
                 counts[table] = None
+        csp_class_counts = {}
+        if _table_exists(con, "header_observations"):
+            for r in con.execute(
+                "select csp_class, count(*) as n from header_observations group by csp_class order by csp_class"
+            ):
+                csp_class_counts[r["csp_class"] or "unknown"] = r["n"]
         meta = {r["key"]: r["value"] for r in con.execute("select key, value from meta")}
         root_path = Path(str(meta.get("root") or ".")).resolve()
         raw_sources = [dict(r) for r in con.execute("select * from sources order by source_id")]
@@ -704,6 +855,8 @@ def brief(index: Path) -> dict:
         for view in ("general", "xss", "idor", "ssrf", "csrf", "redirect", "injection"):
             view_counts[view] = query_locations(index, view=view, limit=1)["total_candidates"]
         return {"schema_version": SCHEMA_VERSION, "meta": meta, "counts": counts,
+                "csp_class_counts": csp_class_counts,
+                "csp_headers": {"count": counts.get("header_observations"), "by_class": csp_class_counts},
                 "sources": sources, "stale_sources": stale_sources, "stale_count": len(stale_sources),
                 "gaps": gaps, "view_counts": view_counts}
     finally:
@@ -753,6 +906,16 @@ def _stale_reasons(index: Path, root_path: Path) -> list[str]:
     reasons: list[str] = []
     if not rows:
         reasons.append("no sources recorded")
+    if str(meta.get("schema_version") or "") != SCHEMA_VERSION:
+        reasons.append(f"schema_version:{meta.get('schema_version') or 'unknown'}->{SCHEMA_VERSION}")
+    recorded_paths = {str(row.get("path") or "") for row in rows}
+    try:
+        from .sources import SOURCE_SPECS
+        for sid, rel, _parser, _key in SOURCE_SPECS:
+            if not any(ch in rel for ch in "*?[") and rel not in recorded_paths:
+                reasons.append(f"new_source:{sid}")
+    except ImportError:
+        pass
     built_root = str(meta.get("root") or "")
     if built_root:
         try:

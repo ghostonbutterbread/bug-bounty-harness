@@ -1132,3 +1132,122 @@ def test_match_finds_a_stub_by_its_place_when_given_a_full_url(controls: Control
     _add(controls, url="https://help.example.com/en/search?q=first")
     [found] = controls.match(url="https://help.example.com/en/search?q=other&lang=en")
     assert found["id"] == "help-answer-sanitizer" and "same URL" in found["reasons"]
+
+
+RAW_CSP = (
+    "default-src 'self';\r\n"
+    "script-src 'nonce-AbC123+/=' 'strict-dynamic';\n"
+    "object-src 'none'; ``` <img src=x> `tick`\n"
+)
+
+
+def test_raw_control_is_stored_verbatim_and_rendered_in_a_safe_fence(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    path = controls.record(
+        name="Document CSP", observation_paths=[obs], anchors=None,
+        fields={"layer": "csp", "consumer": "document", "payoff": "script execution",
+                "raw_control": RAW_CSP},
+        mechanisms=None, summary=None, reason=None, agent="t", run_id=None,
+    )
+    card = controls.require("document-csp")
+    assert card["raw_control"] == RAW_CSP
+    stored = json.loads((path.parent / "control.json").read_text(encoding="utf-8"))
+    assert stored["raw_control"] == RAW_CSP
+    assert controls.detail("document-csp")["raw_control"] == RAW_CSP
+    entry = store.query_behaviors(kind="control")[0]
+    assert entry["kinds"] == ["control", "csp"]
+    assert entry["tags"] == ["control", "csp"]
+    text = path.read_bytes().decode("utf-8")
+    assert "Raw control:" in text
+    assert "````\n" in text and RAW_CSP in text
+    assert "````\n```" not in text  # the inner triple backticks stay inside the longer fence
+
+
+def test_legacy_cards_without_raw_control_are_unchanged(controls: ControlStore, store: MapStore):
+    path = _callback_control(controls, store)
+    card = controls.require("widgets-callback-validator")
+    assert "raw_control" not in card
+    text = path.read_text(encoding="utf-8")
+    assert "Raw control:" not in text
+    assert "raw_control" not in text
+
+
+def test_updating_raw_control_needs_a_reason_and_revision_is_kept_exact(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    controls.record(
+        name="Document CSP", observation_paths=[obs], anchors=None,
+        fields={"layer": "csp", "consumer": "document", "payoff": "script execution",
+                "raw_control": RAW_CSP},
+        mechanisms=None, summary=None, reason=None, agent="t", run_id=None,
+    )
+    changed = "script-src 'self'; frame-ancestors 'none'"
+    with pytest.raises(ValueError, match="needs --reason"):
+        controls.record(name="Document CSP", observation_paths=[], anchors=None,
+                        fields={"raw_control": changed}, mechanisms=None, summary=None, reason=None,
+                        agent="t", run_id=None)
+    path = controls.record(name="Document CSP", observation_paths=[], anchors=None,
+                           fields={"raw_control": changed}, mechanisms=None, summary=None,
+                           reason="policy rotated after deploy", agent="t2", run_id="run-2")
+    card = controls.require("document-csp")
+    assert card["raw_control"] == changed
+    detail = controls.detail("document-csp")
+    revision = next(row for row in detail["revisions"] if row["field"] == "raw_control")
+    assert (revision["old"], revision["new"]) == (RAW_CSP, changed)
+    rows = [json.loads(line) for line in
+            (path.parent / "control_rows.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    raw_row = next(row for row in rows if row.get("type") == "revision" and row.get("field") == "raw_control")
+    assert (raw_row["old"], raw_row["new"]) == (RAW_CSP, changed)
+    text = path.read_bytes().decode("utf-8")
+    assert changed in text and RAW_CSP not in text
+    assert "raw_control: changed (raw values kept in control_rows.jsonl)" in text
+
+
+def test_add_fills_raw_control_only_when_absent_and_reports_differences(controls: ControlStore):
+    first = _add(controls, raw_control=RAW_CSP)
+    assert first["filed"] and controls.require("help-answer-sanitizer")["raw_control"] == RAW_CSP
+    again = _add(controls, raw_control="script-src 'none'")
+    assert not again["filed"] and again["kept"] == {"raw_control": RAW_CSP}
+    assert controls.require("help-answer-sanitizer")["raw_control"] == RAW_CSP
+    _add(controls, name="Other control", stops="other blocked input", bypass="immediate")
+    filled = _add(controls, name="Other control", stops="other blocked input", bypass="immediate",
+                  raw_control="X-Custom: exact; value")
+    assert "raw_control" in filled["filled"]
+    assert controls.require("other-control")["raw_control"] == "X-Custom: exact; value"
+    with pytest.raises(ValueError, match="must not be empty"):
+        _add(controls, name="Empty raw", raw_control="  \n")
+
+
+def test_cli_raw_control_and_file_are_exact(root: Path, store: MapStore, tmp_path: Path,
+                                            capsys: pytest.CaptureFixture[str]):
+    obs = _observation(store)
+    base = ["--program", "testprog", "--root", str(root)]
+    assert controls_cli.main([
+        "record", *base, "--name", "Inline CSP", "--observation", obs, "--layer", "csp",
+        "--consumer", "document", "--payoff", "script execution", "--raw-control", RAW_CSP,
+    ]) == 0
+    card_path = store.maps_root / "_behaviors" / "inline-csp" / "control.json"
+    assert json.loads(card_path.read_text(encoding="utf-8"))["raw_control"] == RAW_CSP
+    capsys.readouterr()
+    raw_file = tmp_path / "raw-control.txt"
+    file_text = "script-src 'self';\r\nreport-uri https://reports.example.test/csp\n"
+    raw_file.write_bytes(file_text.encode("utf-8"))
+    assert controls_cli.main([
+        "add", *base, "--url", HELP, "--stops", "blocked script tags", "--name", "File CSP",
+        "--raw-control-file", str(raw_file),
+    ]) == 0
+    add_card = store.maps_root / "_behaviors" / "file-csp" / "control.json"
+    assert json.loads(add_card.read_text(encoding="utf-8"))["raw_control"] == file_text
+    capsys.readouterr()
+    empty = tmp_path / "empty.txt"
+    empty.write_text("", encoding="utf-8")
+    assert controls_cli.main([
+        "add", *base, "--url", HELP, "--stops", "blocked script tags", "--name", "Empty file",
+        "--raw-control-file", str(empty),
+    ]) == 2
+    assert "must not be empty" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as exc:
+        controls_cli.main([
+            "add", *base, "--url", HELP, "--stops", "blocked script tags", "--name", "Both",
+            "--raw-control", "a", "--raw-control-file", str(raw_file),
+        ])
+    assert exc.value.code == 2

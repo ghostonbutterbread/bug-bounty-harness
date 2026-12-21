@@ -15,7 +15,7 @@ import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = "surface_index/1"
+SCHEMA_VERSION = "surface_index/2"
 
 DDL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -137,7 +137,29 @@ CREATE TABLE IF NOT EXISTS behaviors (
     path TEXT,
     timestamp TEXT,
     agent TEXT,
-    run_id TEXT
+    run_id TEXT,
+    raw_control TEXT
+);
+
+CREATE TABLE IF NOT EXISTS header_observations (
+    header_observation_id TEXT PRIMARY KEY,
+    url TEXT NOT NULL,
+    host TEXT,
+    path TEXT,
+    path_key TEXT,
+    location_id TEXT,
+    method TEXT,
+    status INTEGER,
+    observed_at TEXT,
+    source TEXT,
+    evidence_path TEXT,
+    challenge INTEGER,
+    raw_csp TEXT,
+    raw_csp_report_only TEXT,
+    csp_verdict TEXT,
+    csp_class TEXT,
+    csp_posture_json TEXT,
+    note TEXT
 );
 
 CREATE TABLE IF NOT EXISTS observations (
@@ -265,6 +287,10 @@ CREATE INDEX IF NOT EXISTS idx_edges_src ON edges(src_kind, src_id);
 CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst_kind, dst_id);
 CREATE INDEX IF NOT EXISTS idx_observations_location ON observations(location_id);
 CREATE INDEX IF NOT EXISTS idx_coverage_host ON coverage_surfaces(host);
+CREATE INDEX IF NOT EXISTS idx_header_observations_host ON header_observations(host);
+CREATE INDEX IF NOT EXISTS idx_header_observations_host_path ON header_observations(host, path_key);
+CREATE INDEX IF NOT EXISTS idx_header_observations_location ON header_observations(location_id);
+CREATE INDEX IF NOT EXISTS idx_header_observations_class ON header_observations(csp_class);
 """
 
 
@@ -461,4 +487,4 @@ def connect(path: Path) -> sqlite3.Connection:
 
 def init_db(con: sqlite3.Connection) -> None:
     con.executescript(DDL)
-    con.execute("PRAGMA user_version = 1")
+    con.execute("PRAGMA user_version = 2")

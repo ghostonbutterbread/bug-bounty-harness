@@ -94,6 +94,13 @@ layer, a consumer and a payoff; `unknown` is a valid consumer or payoff.
   MapStore path that proves it) or `--sink <gadget path>`, `--delivery`,
   `--feedback` and `--gate`. They drive the computed gem gate; their values and
   the gate's rules are in `bypass-board.md`, *Shape and the gem gate*.
+- **raw observed value** — `--raw-control "<exact value>"` or
+  `--raw-control-file <path>` stores the exact observed control value (for
+  example the raw CSP header) as `raw_control` in `control.json`. It is kept
+  verbatim (case, quotes, semicolons, nonces, whitespace, newlines) and
+  rendered in a fenced code block on the card; changing it needs `--reason`
+  and the old/new values stay in `control_rows.jsonl`. `add` accepts the same
+  flags and fills `raw_control` only when the card has none.
 - **older cards** — a card with the old `impact` field reads it as
   `severity` and stores it that way on its next write; `--impact` still
   works as an alias for `--severity`. A card written before the shape axes

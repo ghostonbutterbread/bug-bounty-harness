@@ -9,6 +9,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+from agents.csp_headers import analyze_csp_headers
 from agents.storage_resolver import default_scopes_base
 
 from . import schema
@@ -122,6 +123,7 @@ class SurfaceBuilder:
         self.flows: dict[str, dict] = {}
         self.edges: dict[str, dict] = {}
         self.behaviors: dict[str, dict] = {}
+        self.header_observations: dict[str, dict] = {}
         self.observations: list[dict] = []
         self.coverage_surfaces: dict[str, dict] = {}
         self.coverage_assessments: dict[tuple[str, str], dict] = {}
@@ -142,6 +144,8 @@ class SurfaceBuilder:
         self.dom_scope_skipped = 0
         self.url_skipped = 0
         self.scope_skipped = 0
+        self.header_skipped_invalid = 0
+        self.header_skipped_scope = 0
         self.unlinked_map_rows = 0
         self.api_probe_skipped = 0
         self.warnings: list[str] = []
@@ -442,6 +446,7 @@ class SurfaceBuilder:
         self._load_rpc(data)
         self._load_coverage(data.get("coverage"))
         self._link_flow_object_routes()
+        self._load_headers(data.get("header_observations"))
         self._finalize_gaps()
 
     def _load_live_param_triage(self, rows):
@@ -1309,10 +1314,12 @@ class SurfaceBuilder:
             })
         for row in data.get("behaviors") or []:
             bid = str(row.get("id") or ("behavior:" + short_hash(str(row))))
+            kinds = row.get("kinds") or []
+            raw_control = self._control_raw_value(row.get("path")) if "control" in kinds else None
             self.behaviors[bid] = {
                 "behavior_id": bid,
                 "name": row.get("name"),
-                "kinds_json": jdump(row.get("kinds") or []),
+                "kinds_json": jdump(kinds),
                 "summary": row.get("summary"),
                 "urls_json": jdump(row.get("urls") or []),
                 "tags_json": jdump(row.get("tags") or []),
@@ -1321,6 +1328,7 @@ class SurfaceBuilder:
                 "timestamp": row.get("timestamp"),
                 "agent": row.get("agent"),
                 "run_id": row.get("run_id"),
+                "raw_control": raw_control,
             }
         for row in data.get("endpoint_map") or []:
             host, route = row.get("host"), row.get("route")
@@ -1333,6 +1341,92 @@ class SurfaceBuilder:
                 confidence="low", confidence_basis="aggregated endpoint_map recon only",
                 details={"lanes": row.get("lanes") or [], "source": row.get("source"), "url": row.get("url")},
             )
+
+    def _control_raw_value(self, row_path) -> str | None:
+        """Exact raw_control from a control card's control.json beside its behavior index.md."""
+        raw = str(row_path or "").strip()
+        if not raw:
+            return None
+        p = Path(raw)
+        candidates = [p] if p.is_absolute() else [self.root / "recon/maps" / p, self.root / p]
+        card = None
+        for candidate in candidates:
+            try:
+                card = json.loads((candidate.parent / "control.json").read_text(encoding="utf-8"))
+                break
+            except Exception:
+                continue
+        if not isinstance(card, dict):
+            return None
+        value = card.get("raw_control")
+        return value if isinstance(value, str) else None
+
+    def _load_headers(self, rows):
+        """Ingest canonical raw CSP header observations; raw values stay byte-exact."""
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            url = str(row.get("url") or "").strip()
+            parts = url_parts(url)
+            host = clean_host(parts.get("host"))
+            path = parts.get("path") or "/"
+            path_key = parts.get("path_key")
+            if (not url.lower().startswith(("http://", "https://"))
+                    or not host or not valid_host(host) or not path_key
+                    or not path.startswith("/") or any(ch.isspace() for ch in url)):
+                self.header_skipped_invalid += 1
+                continue
+            if not self.in_scope_host(host):
+                self.header_skipped_scope += 1
+                continue
+            method = row.get("method")
+            method = str(method).strip().upper() if method else None
+            status = row.get("status")
+            if status is None or status == "":
+                status = None
+            else:
+                try:
+                    status = int(status)
+                except (TypeError, ValueError):
+                    status = None
+            observed_at = row.get("observed_at")
+            if observed_at is None:
+                observed_at = row.get("captured_at")
+            raw_csp = row.get("csp")
+            if not isinstance(raw_csp, str):
+                raw_csp = None
+            raw_ro = row.get("csp_report_only") if "csp_report_only" in row else row.get("csp_ro")
+            if not isinstance(raw_ro, str):
+                raw_ro = None
+            posture = analyze_csp_headers(raw_csp, raw_ro)
+            rid = route_location_id(host, method, path_key)
+            hid = "hdr:" + short_hash(
+                url, method or "", str(observed_at or ""), str(row.get("source") or ""),
+                str(row.get("evidence_path") or ""), str(row.get("_line") or ""),
+                str(row.get("_source_path") or ""),
+            )
+            if hid in self.header_observations:
+                continue
+            self.header_observations[hid] = {
+                "header_observation_id": hid,
+                "url": url,
+                "host": host,
+                "path": path,
+                "path_key": path_key,
+                "location_id": rid if rid in self.locations else None,
+                "method": method,
+                "status": status,
+                "observed_at": observed_at,
+                "source": row.get("source"),
+                "evidence_path": row.get("evidence_path"),
+                "challenge": 1 if row.get("challenge") else 0,
+                "raw_csp": raw_csp,
+                "raw_csp_report_only": raw_ro,
+                "csp_verdict": posture.get("verdict"),
+                "csp_class": posture.get("csp_class"),
+                "csp_posture_json": jdump(posture),
+                "note": row.get("note"),
+            }
 
     def _load_coverage(self, data):
         if not isinstance(data, dict):
@@ -1453,6 +1547,18 @@ class SurfaceBuilder:
                 "404/unrouted/ANY/oracle or malformed rows from api_surface_mapping were treated as probes, not locations",
                 source_id="api_surface_mapping", details={"skipped": self.api_probe_skipped},
             )
+        if self.header_skipped_invalid:
+            self.add_gap(
+                "header_observations_invalid",
+                "header observation rows without a valid HTTP(S) URL were skipped",
+                source_id="headers.observations", details={"skipped": self.header_skipped_invalid},
+            )
+        if self.header_skipped_scope:
+            self.add_gap(
+                "header_observations_out_of_scope",
+                "header observation rows on out-of-scope hosts were skipped",
+                source_id="headers.observations", details={"skipped": self.header_skipped_scope},
+            )
         if not self.locations:
             self.add_gap("empty_locations", "no locations were normalized from loaded sources", source_id=None)
         if not self.fields:
@@ -1529,6 +1635,7 @@ class SurfaceBuilder:
         behavior_rows = list(self.behaviors.values())
         behavior_rows.sort(key=lambda r: r["behavior_id"])
         observation_rows = list(self.observations)
+        header_rows = sorted(self.header_observations.values(), key=lambda r: r["header_observation_id"])
         coverage_surface_rows = list(self.coverage_surfaces.values())
         coverage_assessment_rows = list(self.coverage_assessments.values())
         auth_rows = []
@@ -1561,6 +1668,7 @@ class SurfaceBuilder:
             "flows": flow_rows,
             "edges": edge_rows,
             "behaviors": behavior_rows,
+            "header_observations": header_rows,
             "observations": observation_rows,
             "coverage_surfaces": coverage_surface_rows,
             "coverage_assessments": coverage_assessment_rows,
@@ -1628,7 +1736,12 @@ class SurfaceBuilder:
             ])
             insert_rows("behaviors", rows["behaviors"], [
                 "behavior_id", "name", "kinds_json", "summary", "urls_json", "tags_json", "anchors_json",
-                "path", "timestamp", "agent", "run_id",
+                "path", "timestamp", "agent", "run_id", "raw_control",
+            ])
+            insert_rows("header_observations", rows["header_observations"], [
+                "header_observation_id", "url", "host", "path", "path_key", "location_id", "method",
+                "status", "observed_at", "source", "evidence_path", "challenge", "raw_csp",
+                "raw_csp_report_only", "csp_verdict", "csp_class", "csp_posture_json", "note",
             ])
             insert_rows("observations", rows["observations"], [
                 "observation_id", "url", "host", "path_key", "surface", "scope", "title", "status", "tags_json",
@@ -1666,8 +1779,9 @@ class SurfaceBuilder:
 
     def _write_exports(self, out_dir: Path, rows: dict):
         for name in ("locations", "fields", "urls", "objects", "flows", "edges", "behaviors",
-                     "observations", "coverage_surfaces", "coverage_assessments", "auth_boundaries",
-                     "hypotheses", "global_params", "url_observations", "url_test_runs", "gaps"):
+                     "header_observations", "observations", "coverage_surfaces", "coverage_assessments",
+                     "auth_boundaries", "hypotheses", "global_params", "url_observations", "url_test_runs",
+                     "gaps"):
             p = out_dir / f"{name}.jsonl"
             with p.open("w", encoding="utf-8") as fh:
                 for row in rows.get(name) or []:
@@ -1700,9 +1814,15 @@ class SurfaceBuilder:
             "|---|---:|",
         ]
         for k in ("locations", "fields", "urls", "objects", "flows", "edges", "behaviors",
-                  "observations", "coverage_surfaces", "coverage_assessments", "auth_boundaries",
-                  "hypotheses", "global_params", "url_observations", "url_test_runs", "gaps"):
+                  "header_observations", "observations", "coverage_surfaces", "coverage_assessments",
+                  "auth_boundaries", "hypotheses", "global_params", "url_observations", "url_test_runs",
+                  "gaps"):
             lines.append(f"| {k} | {counts.get(k, 0)} |")
+        csp_classes = Counter(r.get("csp_class") or "unknown" for r in rows.get("header_observations") or [])
+        if csp_classes:
+            lines += ["", "## CSP classes", "", "| class | observations |", "|---|---:|"]
+            for k, v in csp_classes.most_common():
+                lines.append(f"| {k} | {v} |")
         lines += ["", "## View candidate counts (heuristic)", "", "| view | locations |", "|---|---:|"]
         try:
             from . import query as _q

@@ -202,7 +202,67 @@ def _base_key(record: dict) -> tuple:
     )
 
 
-def _put(records: dict[tuple, dict], record: dict, priority: int, skipped: Counter) -> None:
+class _RecordIndex:
+    """Per-route/chunk-path SHA index kept in sync with ``records``.
+
+    Empty-SHA matching is O(1): a base maps each SHA to its record key, and
+    ``best_nonempty`` caches the winning non-empty SHA by ``(-priority, sha)``
+    so ``_put`` never scans all records.
+    """
+
+    def __init__(self) -> None:
+        self.by_sha: dict[tuple, dict[str, tuple[tuple, int]]] = {}
+        self.best_nonempty: dict[tuple, tuple[int, str, tuple]] = {}
+
+    def _consider(self, base: tuple, sha: str, key: tuple, priority: int) -> None:
+        if not sha:
+            return
+        best = self.best_nonempty.get(base)
+        if (best is None or priority > best[0]
+                or (priority == best[0] and sha < best[1])):
+            self.best_nonempty[base] = (priority, sha, key)
+
+    def add(self, key: tuple, priority: int) -> None:
+        base, sha = key[:4], key[4]
+        self.by_sha.setdefault(base, {})[sha] = (key, priority)
+        self._consider(base, sha, key, priority)
+
+    def replace(self, key: tuple, priority: int) -> None:
+        base, sha = key[:4], key[4]
+        self.by_sha.setdefault(base, {})[sha] = (key, priority)
+        self._consider(base, sha, key, priority)
+
+    def remove(self, key: tuple) -> None:
+        base, sha = key[:4], key[4]
+        shas = self.by_sha.get(base)
+        if shas is None:
+            return
+        entry = shas.get(sha)
+        if entry is None or entry[0] != key:
+            return
+        shas.pop(sha, None)
+        if not shas:
+            self.by_sha.pop(base, None)
+        if sha:
+            best = self.best_nonempty.get(base)
+            if best is not None and best[2] == key:
+                self.best_nonempty.pop(base, None)
+                for other_sha, (other_key, other_priority) in shas.items():
+                    self._consider(base, other_sha, other_key, other_priority)
+
+    def related_key(self, base: tuple, sha: str) -> tuple | None:
+        shas = self.by_sha.get(base)
+        if not shas:
+            return None
+        if sha:
+            entry = shas.get("")
+            return entry[0] if entry is not None else None
+        best = self.best_nonempty.get(base)
+        return best[2] if best is not None else None
+
+
+def _put(records: dict[tuple, dict], record: dict, priority: int,
+         skipped: Counter, index: _RecordIndex) -> None:
     base = _base_key(record)
     sha = record.get("chunk_sha256") or ""
     key = (*base, sha)
@@ -220,26 +280,18 @@ def _put(records: dict[tuple, dict], record: dict, priority: int, skipped: Count
         _merge_missing_fields(merged, prior)
         merged["_priority"] = priority
         records[key] = merged
+        index.replace(key, priority)
         skipped["replaced_duplicate"] += 1
         return
 
     # When only one side has a SHA-256 (e.g. an HTML proxy row with no captured
-    # body vs. a known-SHA route row), match by route/chunk path and merge.
-    if not sha:
-        related = [
-            (existing_key, existing) for existing_key, existing in records.items()
-            if existing_key[:4] == base
-            and not _is_empty_value(existing.get("chunk_sha256"))
-        ]
-    else:
-        related = [
-            (existing_key, existing) for existing_key, existing in records.items()
-            if existing_key[:4] == base
-            and _is_empty_value(existing.get("chunk_sha256"))
-        ]
-    if related:
-        related.sort(key=lambda item: (-int(item[1].get("_priority", 0)), item[0][4]))
-        old_key, prior = related[0]
+    # body vs. a known-SHA route row), match by route/chunk path via the index.
+    old_key = index.related_key(base, sha)
+    prior = records.get(old_key) if old_key is not None else None
+    if old_key is not None and prior is None:
+        index.remove(old_key)
+        old_key = None
+    if old_key is not None and prior is not None:
         prior_priority = int(prior.get("_priority", 0))
         prior_sha = prior.get("chunk_sha256") or ""
         if not sha:
@@ -254,6 +306,7 @@ def _put(records: dict[tuple, dict], record: dict, priority: int, skipped: Count
                 _merge_missing_fields(merged, prior)
                 merged["_priority"] = priority
                 records[old_key] = merged
+                index.replace(old_key, priority)
                 skipped["replaced_duplicate"] += 1
                 return
         else:
@@ -264,6 +317,8 @@ def _put(records: dict[tuple, dict], record: dict, priority: int, skipped: Count
                 _merge_missing_fields(prior, record)
                 records.pop(old_key, None)
                 records[new_key] = prior
+                index.remove(old_key)
+                index.add(new_key, prior_priority)
                 skipped["duplicate"] += 1
                 return
             merged = dict(record)
@@ -272,12 +327,15 @@ def _put(records: dict[tuple, dict], record: dict, priority: int, skipped: Count
             merged["_priority"] = priority
             records.pop(old_key, None)
             records[new_key] = merged
+            index.remove(old_key)
+            index.add(new_key, priority)
             skipped["replaced_duplicate"] += 1
             return
 
     record = dict(record)
     record["_priority"] = priority
     records[key] = record
+    index.add(key, priority)
 
 
 def _load_origins(paths: list[Path], skipped: Counter) -> dict[tuple, dict]:
@@ -294,7 +352,7 @@ def _load_origins(paths: list[Path], skipped: Counter) -> dict[tuple, dict]:
 
 
 def _load_route_chunks(paths: list[Path], origins: dict[tuple, dict], default_host: str | None,
-                       records: dict[tuple, dict], skipped: Counter) -> None:
+                       records: dict[tuple, dict], skipped: Counter, index: _RecordIndex) -> None:
     loaded_rows: list[tuple[str, dict]] = []
     prefix_hosts: dict[str, set[str]] = {}
     for path in paths:
@@ -343,7 +401,7 @@ def _load_route_chunks(paths: list[Path], origins: dict[tuple, dict], default_ho
         if rec is None:
             skipped["invalid_route_or_chunk"] += 1
             continue
-        _put(records, rec, EVIDENCE_PRIORITY.get(evidence, 1), skipped)
+        _put(records, rec, EVIDENCE_PRIORITY.get(evidence, 1), skipped, index)
 
         # Chunk-origin captures also carry coarse page provenance (typically
         # home, login, templates). Add those mappings when they are not already
@@ -362,10 +420,11 @@ def _load_route_chunks(paths: list[Path], origins: dict[tuple, dict], default_ho
                 },
             )
             if page_rec is not None:
-                _put(records, page_rec, EVIDENCE_PRIORITY["chunk_origin_provenance"], skipped)
+                _put(records, page_rec, EVIDENCE_PRIORITY["chunk_origin_provenance"], skipped, index)
 
 
-def _load_origins_only(origins: dict[tuple, dict], records: dict[tuple, dict], skipped: Counter) -> None:
+def _load_origins_only(origins: dict[tuple, dict], records: dict[tuple, dict], skipped: Counter,
+                       index: _RecordIndex) -> None:
     """Add chunk-origin provenance for chunks that had no route-chunk row."""
     seen_chunks = {(r["chunk_url"], r["chunk_sha256"]) for r in records.values()}
     for key, rec in origins.items():
@@ -397,11 +456,11 @@ def _load_origins_only(origins: dict[tuple, dict], records: dict[tuple, dict], s
                 },
             )
             if page_rec is not None:
-                _put(records, page_rec, EVIDENCE_PRIORITY["chunk_origin_provenance"], skipped)
+                _put(records, page_rec, EVIDENCE_PRIORITY["chunk_origin_provenance"], skipped, index)
 
 
 def _load_provenance(paths: list[Path], max_chunk_url: int, records: dict[tuple, dict],
-                     skipped: Counter) -> None:
+                     skipped: Counter, index: _RecordIndex) -> None:
     for path in paths:
         uri = path.resolve().as_uri() + "?mode=ro"
         con = sqlite3.connect(uri, uri=True)
@@ -442,7 +501,7 @@ def _load_provenance(paths: list[Path], max_chunk_url: int, records: dict[tuple,
                     continue
                 # Preserve the provenance origin separately from the file source.
                 rec["provenance_source"] = _clean(row["source"])
-                _put(records, rec, EVIDENCE_PRIORITY["js_provenance"], skipped)
+                _put(records, rec, EVIDENCE_PRIORITY["js_provenance"], skipped, index)
         finally:
             con.close()
         skipped["provenance_files"] += 1
@@ -451,12 +510,13 @@ def _load_provenance(paths: list[Path], max_chunk_url: int, records: dict[tuple,
 def build_records(*, route_chunks: list[Path], chunk_origin: list[Path], provenance_sqlite: list[Path],
                   default_host: str | None = None, max_chunk_url: int = 2048) -> tuple[list[dict], dict]:
     records: dict[tuple, dict] = {}
+    index = _RecordIndex()
     skipped: Counter = Counter()
     origins = _load_origins(chunk_origin, skipped)
-    _load_route_chunks(route_chunks, origins, default_host, records, skipped)
+    _load_route_chunks(route_chunks, origins, default_host, records, skipped, index)
     if origins:
-        _load_origins_only(origins, records, skipped)
-    _load_provenance(provenance_sqlite, max_chunk_url, records, skipped)
+        _load_origins_only(origins, records, skipped, index)
+    _load_provenance(provenance_sqlite, max_chunk_url, records, skipped, index)
 
     rows = []
     for rec in records.values():

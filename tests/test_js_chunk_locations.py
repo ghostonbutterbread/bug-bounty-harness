@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -272,6 +273,39 @@ class JsChunkLocationsTests(unittest.TestCase):
             self.assertEqual(row["source_families"], ["url_param"])
             self.assertEqual(row["metadata_present"], "yes")
             self.assertEqual(row["narrowed_from"], "rich")
+
+    def test_empty_sha_merge_scales_with_many_rows(self):
+        count = 10_000
+        sha = "a" * 64
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tsv = root / "many-routes.tsv"
+            with tsv.open("w", encoding="utf-8", newline="") as fh:
+                fh.write("route\tevidence_kind\tchunk_url\tsha256\n")
+                for index in range(count):
+                    fh.write(
+                        f"https://www.example.test/page/{index}\t"
+                        f"entry_closure\thttps://static.example.test/chunk-{index}.js\t{sha}\n"
+                    )
+                for index in range(count):
+                    fh.write(
+                        f"https://www.example.test/page/{index}\t"
+                        f"proxy_html_script\thttps://static.example.test/chunk-{index}.js\t\n"
+                    )
+
+            started = time.monotonic()
+            rows, summary = js_chunk_locations.build_records(
+                route_chunks=[tsv], chunk_origin=[], provenance_sqlite=[],
+            )
+            elapsed = time.monotonic() - started
+            self.assertEqual(len(rows), count)
+            self.assertEqual(summary["rows"], count)
+            self.assertTrue(all(row["chunk_sha256"] == sha for row in rows))
+            self.assertTrue(all(row["evidence_kind"] == "entry_closure" for row in rows))
+            self.assertLess(
+                elapsed, 5.0,
+                f"empty-SHA merge took {elapsed:.2f}s for {count * 2} rows; likely quadratic",
+            )
 
     def test_cli_writes_default_lane_output(self):
         with tempfile.TemporaryDirectory() as td:

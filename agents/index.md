@@ -109,13 +109,14 @@ is selected, the normal published scope and AI Policies gates below still apply.
    policy chain, then reconcile verified effects into that same FID and
    evidence packet. A missing overlay does not invent impact or delay the
    initial capture. Load the standalone `bunny-report-and-triage` skill
-   directly for the one FID-named final report. If it is unavailable, stop
-   rather than using a deprecated BBH writer or inventing another final file.
+   directly before every report write or edit: the Board `STARTER.md`, the one
+   FID-named final report, and any later change to a report or its PoC text.
+   If it is unavailable, stop rather than using a deprecated BBH writer or
+   inventing another final file.
    After independent review, register the existing final path with `agents/finding_report.py`;
    registration does not submit. Do not generate a rough `REPORT.md` or a
    competing `SUBMISSION.md` for new findings. Do not delete or replace
-   older packet files. Any later edit to a report loads
-   `bunny-report-and-triage` first: a targeted revision keeps every proof
+   older packet files. A targeted report revision keeps every proof
    value, negative control and reproduction step, and that skill decides
    when to bring the structure up to the current template (archiving a copy
    first). Any PoC, including an inline `curl`, loads `poc-tooling-policy` and

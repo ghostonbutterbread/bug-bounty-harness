@@ -59,7 +59,8 @@ def test_report_edits_and_every_poc_route_to_owning_skills():
         assert "Any PoC, including an inline `curl`" in text
         assert "triager-first-poc-authoring" in text
         assert "standalone PoC, also load" not in text
-    assert "Any later edit to a report loads\n   `bunny-report-and-triage` first" in entry
+    assert "before every report write or edit" in entry
     assert "every unrequested region in a targeted revision" not in entry
-    assert "load it again before any later edit to that report" in capture
+    assert "before writing the packet's `STARTER.md` or the one FID-named report" in capture
+    assert "before any later report or PoC-text edit" in capture
     assert "preserve those files in older packets" not in capture

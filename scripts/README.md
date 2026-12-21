@@ -384,9 +384,10 @@ checkout-local interpreter.
   `sink_families`, `source_families`, `metadata_present`, `narrowed_from`) and
   evidence kinds `proxy_html_script > proxy_referer > proxy_sequence`. Summary
   JSON/text reports `status` (`completed` or `completed_with_failures`),
-  `failed_files`, counts, and evidence-kind totals; output strips URL userinfo
-  and sensitive query values (OAuth codes/tokens) and contains no cookies,
-  tokens, raw headers, or bodies.
+  `failed_files`, counts, and evidence-kind totals; output emits path-only
+  page/chunk URLs (userinfo, query, and fragment stripped), skips/counts
+  Cloudflare challenge documents and `/cdn-cgi/` scripts, and contains no
+  cookies, tokens, raw headers, or bodies.
 - **Mutates:** Writes only `--output` atomically; reads flow files and optional
   known-chunks JSONL read-only with no network calls or target traffic. Failed
   flow files are listed in `failed_files` and force `completed_with_failures`.

@@ -14,10 +14,11 @@ Evidence kinds, highest confidence first:
   most recent preceding document navigation for that origin in the same flow
   file, preferring the same ``client_conn`` id within ``--sequence-window``.
 
-Output carries only sanitized page/chunk URLs (URL userinfo and sensitive query
-values such as OAuth codes/tokens are stripped), evidence metadata, SHA-256/byte
-counts, and flow file names; cookies, tokens, raw headers, and bodies are never
-emitted.
+Output carries only path-only page/chunk URLs (URL userinfo, query parameters,
+and fragments are stripped), evidence metadata, SHA-256/byte counts, and flow
+file names; cookies, tokens, raw headers, and bodies are never emitted.
+Cloudflare challenge documents (``__cf_chl`` query or ``/cdn-cgi/`` path) and
+``/cdn-cgi/`` scripts are skipped and counted as noise.
 """
 from __future__ import annotations
 
@@ -26,7 +27,6 @@ import csv
 import hashlib
 import json
 import os
-import re
 import sys
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Iterable
-from urllib.parse import unquote_plus, urljoin, urlsplit, urlunsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from mitmproxy import http
 from mitmproxy.io import FlowReader
@@ -133,87 +133,34 @@ def _host_of_url(url: str) -> str:
     return _host_of_parts(parts)
 
 
-# Query parameter names that commonly carry OAuth/CSRF/session credentials.
-_SENSITIVE_QUERY_KEYS = frozenset({
-    "code", "state", "token", "access_token", "refresh_token", "id_token",
-    "auth", "authorization", "oauth_token", "oauth_verifier", "oauth_signature",
-    "code_verifier", "authcode", "auth_code", "accesskey", "access_key",
-    "authkey", "auth_key", "api_key", "apikey", "key", "secret", "client_secret",
-    "password", "passwd", "pwd", "session", "sessionid", "sid", "sig",
-    "signature", "credential", "credentials", "ticket", "jwt", "assertion",
-    "grant", "nonce", "sso", "csrf", "csrf_token", "verifier",
-})
-_SENSITIVE_QUERY_SUBSTRINGS = (
-    "token", "secret", "password", "passwd", "credential", "session",
-    "signature", "oauth", "jwt", "api_key", "api-key", "apikey",
-    "access_key", "accesskey", "private_key", "authorization", "auth_code",
-    "code_verifier", "authkey", "auth_key", "verifier",
-)
-
-
-def _normalize_query_key(name: str) -> str:
-    """Fold array suffixes, camelCase, and hyphens into snake_case."""
-    text = _clean(name)
-    while True:
-        stripped = re.sub(r"\[[^\]]*\]$", "", text)
-        if stripped == text:
-            break
-        text = stripped
-    text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", text)
-    text = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", text)
-    return text.replace("-", "_").lower()
-
-
-def _is_sensitive_query_key(name: str) -> bool:
-    lower = _normalize_query_key(name)
-    if not lower:
-        return False
-    if lower in _SENSITIVE_QUERY_KEYS:
-        return True
-    if lower.endswith(("_code", "_key", "_sig")):
-        return True
-    return any(part in lower for part in _SENSITIVE_QUERY_SUBSTRINGS)
-
-
-def _looks_like_secret_value(value: str) -> bool:
-    text = _clean(value)
-    if not text:
-        return False
-    lower = text.lower()
-    if lower.startswith(("bearer ", "basic ")):
-        return True
-    # Compact JWS/JWT shape: header.payload.signature.
-    return text.startswith("eyJ") and text.count(".") >= 2
-
-
-def _sanitize_query(query: str) -> str:
-    if not query:
-        return ""
-    kept: list[str] = []
-    for part in re.split(r"[&;]", query):
-        if not part:
-            continue
-        raw_name, _, raw_value = part.partition("=")
-        if _is_sensitive_query_key(unquote_plus(raw_name)):
-            continue
-        if raw_value and _looks_like_secret_value(unquote_plus(raw_value)):
-            continue
-        kept.append(part)
-    return "&".join(kept)
-
-
 def _strip_userinfo(netloc: str) -> str:
     return netloc.rsplit("@", 1)[1] if "@" in netloc else netloc
 
 
 def _sanitize_page_url(url: str) -> str:
+    """Return scheme/host/path only: drop userinfo, query, and fragment."""
     try:
         parts = urlsplit(url)
     except (TypeError, ValueError):
         return ""
     netloc = _strip_userinfo(parts.netloc)
-    query = _sanitize_query(parts.query)
-    return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+
+
+def _is_cdn_cgi_url(url: str) -> bool:
+    try:
+        path = urlsplit(url).path or ""
+    except (TypeError, ValueError):
+        return False
+    return "/cdn-cgi/" in path.lower()
+
+
+def _is_cf_challenge_url(parts) -> bool:
+    if parts is None:
+        return False
+    query = (parts.query or "").lower()
+    path = (parts.path or "").lower()
+    return "__cf_chl" in query or "/cdn-cgi/" in path
 
 
 def _canonical_chunk_url(url: str) -> str:
@@ -401,6 +348,9 @@ class _FileExtractor:
         chunk_url = _canonical_chunk_url(request_url)
         if not chunk_url:
             return
+        if _is_cdn_cgi_url(chunk_url):
+            self.counts["cdn_cgi_scripts"] += 1
+            return
         if len(chunk_url) > self.options.max_chunk_url:
             self.counts["chunk_url_too_long"] += 1
             return
@@ -433,6 +383,9 @@ class _FileExtractor:
         if referer_raw:
             referer_parts = _parse_http_url(referer_raw)
             if referer_parts is None:
+                return
+            if _is_cf_challenge_url(referer_parts):
+                self.counts["cf_challenge_references"] += 1
                 return
             if _is_full_page_url(referer_parts):
                 if not _host_matches(_host_of_parts(referer_parts),
@@ -516,6 +469,9 @@ class _FileExtractor:
         parts = _parse_http_url(request_url)
         if parts is None:
             return
+        if _is_cf_challenge_url(parts):
+            self.counts["cf_challenge_documents"] += 1
+            return
         page_url = _sanitize_page_url(request_url)
         if not page_url:
             return
@@ -561,6 +517,9 @@ class _FileExtractor:
                 chunk_url = _canonical_chunk_url(joined)
                 if not chunk_url:
                     continue
+                if _is_cdn_cgi_url(chunk_url):
+                    self.counts["cdn_cgi_scripts"] += 1
+                    continue
                 if len(chunk_url) > self.options.max_chunk_url:
                     self.counts["chunk_url_too_long"] += 1
                     continue
@@ -568,8 +527,11 @@ class _FileExtractor:
                 if not _host_matches(chunk_host, self.options.chunk_host_suffixes):
                     self.counts["chunk_host_filtered"] += 1
                     continue
+                known_sha = self.known_chunks.get(chunk_url, "")
+                if known_sha:
+                    self.counts["known_chunk_sha_fallbacks"] += 1
                 detail = _detail(self.flow_name, "proxy_html_script")
-                self._add(page_url, chunk_url, "proxy_html_script", "", None, detail)
+                self._add(page_url, chunk_url, "proxy_html_script", known_sha, None, detail)
         elif content == b"":
             self.counts["html_empty_body"] += 1
 

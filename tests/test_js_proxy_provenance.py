@@ -85,7 +85,7 @@ class ProxyProvenanceTests(unittest.TestCase):
                 "https://www.example.test/inline",
             })
             for row in rows:
-                self.assertEqual(row["route"], "https://www.example.test/design/abc?tab=1")
+                self.assertEqual(row["route"], "https://www.example.test/design/abc")
                 self.assertEqual(row["page_key"], "proxy:www.example.test")
                 self.assertEqual(row["evidence_kind"], "proxy_html_script")
                 self.assertEqual(row["sha256"], "")
@@ -135,7 +135,7 @@ class ProxyProvenanceTests(unittest.TestCase):
             )
             by_key = {(row["route"], row["chunk_url"]): row for row in rows}
             shared = by_key[(
-                "https://www.example.test/design/one?x=1",
+                "https://www.example.test/design/one",
                 "https://static.example.test/static/shared.js",
             )]
             self.assertEqual(shared["evidence_kind"], "proxy_html_script")
@@ -144,7 +144,7 @@ class ProxyProvenanceTests(unittest.TestCase):
             self.assertEqual(shared["bytes"], str(len(script_body)))
 
             learn = by_key[(
-                "https://www.example.test/learn/page?q=1",
+                "https://www.example.test/learn/page",
                 "https://static.example.test/learn.js",
             )]
             self.assertEqual(learn["evidence_kind"], "proxy_referer")
@@ -279,6 +279,9 @@ class ProxyProvenanceTests(unittest.TestCase):
     def test_sha_from_response_and_known_chunks_fallback(self):
         body = b"console.log('abc');"
         flows = [
+            _flow("https://www.example.test/page",
+                  body=b"<script src='https://static.example.test/d.js'></script>",
+                  response_headers=HTML, timestamp=999.0),
             _flow("https://static.example.test/a.js?cache=1", body=body,
                   request_headers={"Referer": "https://www.example.test/page"},
                   timestamp=1000.0),
@@ -294,6 +297,8 @@ class ProxyProvenanceTests(unittest.TestCase):
                         "chunk_sha256": "k" * 64}) + "\n"
             + json.dumps({"chunk_url": "https://static.example.test/c.js",
                           "chunk_sha256": "w" * 64}) + "\n"
+            + json.dumps({"chunk_url": "https://static.example.test/d.js",
+                          "chunk_sha256": "h" * 64}) + "\n"
         )
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -315,7 +320,11 @@ class ProxyProvenanceTests(unittest.TestCase):
             self.assertEqual(by_chunk["https://static.example.test/c.js"]["sha256"],
                              hashlib.sha256(b"fresh").hexdigest())
             self.assertEqual(by_chunk["https://static.example.test/c.js"]["bytes"], "5")
-            self.assertEqual(summary["counts"].get("known_chunk_sha_fallbacks"), 1)
+            html_row = by_chunk["https://static.example.test/d.js"]
+            self.assertEqual(html_row["evidence_kind"], "proxy_html_script")
+            self.assertEqual(html_row["sha256"], "h" * 64)
+            self.assertEqual(html_row["bytes"], "")
+            self.assertEqual(summary["counts"].get("known_chunk_sha_fallbacks"), 2)
 
     def test_sensitive_query_and_userinfo_are_not_emitted(self):
         html_flow = _flow(
@@ -361,15 +370,16 @@ class ProxyProvenanceTests(unittest.TestCase):
             )
             by_key = {(row["route"], row["chunk_url"]): row for row in rows}
             self.assertIn(
-                ("https://www.canva.com/design/play?x=1&foo=1",
+                ("https://www.canva.com/design/play",
                  "https://static.canva.com/a.js"),
                 by_key,
             )
             self.assertIn(
-                ("https://www.canva.com/learn/page?q=1",
+                ("https://www.canva.com/learn/page",
                  "https://static.canva.com/b.js"),
                 by_key,
             )
+            self.assertFalse(any("?" in row["route"] for row in rows))
             out = root / "proxy.tsv"
             js_proxy_provenance.write_tsv(out, rows)
             serialized = out.read_text(encoding="utf-8") + json.dumps(rows, sort_keys=True)
@@ -384,6 +394,61 @@ class ProxyProvenanceTests(unittest.TestCase):
             ):
                 self.assertNotIn(secret, serialized)
             self.assertEqual(summary["status"], "completed")
+
+    def test_cloudflare_challenge_documents_and_cdn_cgi_scripts_are_skipped(self):
+        flows = [
+            _flow(
+                "https://www.example.test/challenge?__cf_chl_rt_tk=TOKEN",
+                body=b"<script src='/challenge-page.js'></script>",
+                response_headers=HTML, timestamp=1000.0, client_id="client-1",
+            ),
+            _flow(
+                "https://www.example.test/page",
+                body=(
+                    b"<script src='https://static.example.test/cdn-cgi/scripts/challenge.js'></script>"
+                    b"<script src='https://static.example.test/app.js'></script>"
+                ),
+                response_headers=HTML, timestamp=1001.0, client_id="client-1",
+            ),
+            _flow(
+                "https://static.example.test/cdn-cgi/challenge-platform/h/g/scripts/jsd/main.js",
+                body=b"cf",
+                request_headers={
+                    "Referer": "https://www.example.test/page",
+                    "Sec-Fetch-Dest": "script",
+                },
+                timestamp=1002.0, client_id="client-1",
+            ),
+            _flow(
+                "https://static.example.test/ref.js", body=b"ref",
+                request_headers={
+                    "Referer": "https://www.example.test/challenge?__cf_chl_rt_tk=TOKEN",
+                    "Sec-Fetch-Dest": "script",
+                },
+                timestamp=1003.0, client_id="client-1",
+            ),
+            _flow(
+                "https://static.example.test/ref2.js", body=b"ref2",
+                request_headers={
+                    "Referer": "https://www.example.test/cdn-cgi/challenge-platform/h/g/orchestrate",
+                    "Sec-Fetch-Dest": "script",
+                },
+                timestamp=1004.0, client_id="client-1",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            flow_path = Path(td) / "flows.mitm"
+            _write_flows(flow_path, flows)
+            rows, summary = js_proxy_provenance.extract_provenance(
+                flows=[flow_path], workers=1,
+            )
+            self.assertEqual(summary["status"], "completed")
+            self.assertEqual(summary["rows"], 1)
+            self.assertEqual(rows[0]["route"], "https://www.example.test/page")
+            self.assertEqual(rows[0]["chunk_url"], "https://static.example.test/app.js")
+            self.assertEqual(summary["counts"].get("cf_challenge_documents"), 1)
+            self.assertEqual(summary["counts"].get("cdn_cgi_scripts"), 2)
+            self.assertEqual(summary["counts"].get("cf_challenge_references"), 2)
 
     def test_base_href_resolves_scripts_before_host_filter(self):
         flows = [
@@ -732,7 +797,7 @@ class ProxyProvenanceTests(unittest.TestCase):
             _write_text(
                 existing_tsv,
                 "\t".join(HEADER) + "\n" + "\t".join(str(value) for value in [
-                    "wild:www.example.test", "https://www.example.test/design/play?x=1",
+                    "wild:www.example.test", "https://www.example.test/design/play",
                     "entry_closure", "build-1", "runtime.js", "chunk-7",
                     "entry", "https://static.example.test/static/shared.js", sha,
                     "19", "2", "1", "dom_write", "url_param", "yes", "existing",
@@ -750,7 +815,7 @@ class ProxyProvenanceTests(unittest.TestCase):
             self.assertEqual(summary_a["rows"], summary_b["rows"])
             by_key = {(row["route_url"], row["chunk_url"]): row for row in rows_a}
             merged = by_key[(
-                "https://www.example.test/design/play?x=1",
+                "https://www.example.test/design/play",
                 "https://static.example.test/static/shared.js",
             )]
             self.assertEqual(merged["evidence_kind"], "entry_closure")

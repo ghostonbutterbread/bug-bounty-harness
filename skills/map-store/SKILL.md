@@ -436,10 +436,10 @@ Write every gadget with `--needs` and `--gives`; MapStore refuses a gadget
 without them. They index the Capability block in a fixed word list, so the board
 and `query --needs xss` (what XSS unlocks) or `--gives xss` (what gets us XSS)
 find it: `+` joins what is all needed, `|` separates alternatives, and `@host`
-names where a capability must exist. Title the gadget by what is broken, in
-plain words, at most 70 characters, with no FID prefix or path; the board shows
-needs → gives beside it. Words, hosts and examples:
-`references/map-store-reference.md` (Needs and gives).
+names where a capability must exist. `xss + one-click` needs both;
+`xss | one-click` says a click alone is enough. Title the gadget by what is
+broken, in plain words, at most 70 characters, no FID prefix or path; the board
+shows needs → gives beside it. Words, hosts, examples: `references/map-store-reference.md`.
 
 **Unlocked chains are worked out for you, from what we really have:** gadgets that
 stand alone (one `needs` group is only preconditions), live findings on a known
@@ -454,7 +454,7 @@ one hostless card is behind several, find its real host and set it with `chain`.
 **Say how a chain ended,** or the next run tests it again: `chain-result` takes
 `proven` end to end, or `dead` with `--wake`, what would make it worth another
 try. A dead pair leaves every list until either card's needs or gives change.
-`--supplier any`: nothing we have today feeds this; a newer supplier reopens it.
+`--supplier any`: nothing we have today feeds this; whatever we get later reopens it.
 
 **Default supplier query.** When you name a missing capability, ask MapStore
 before searching the app or parking: `query --gives <capability> --intent gadget

@@ -277,14 +277,18 @@ groups comes from something we really have:
   `needs` group holds only preconditions;
 - a finding (`finding:<FID>`): ledger status active or confirmed, a class that
   names the capability (XSS, SSRF, CSRF, RCE, LFI, open redirect) and a known
-  host. Other classes don't say what they hand over, so log a gadget for those;
+  host. Other classes don't say what they hand over, so log a gadget for those.
+  `unlocked` names live findings it can't count because the ledger has no host;
 - a bypassed control (`control:<id>`) whose reach is proven to its payoff with no
   next hop left;
 - a gadget any of those already feeds, so chains run several hops deep.
 
 A converter nothing feeds supplies nothing, and two gadgets that only feed each
 other unlock nothing. A chain that only gives back what it started with isn't
-shown. Preconditions are assumed true and listed apart; `other` never triggers an
+shown. `xss | device` stands alone the hard way and still shows as a door when
+something gives the XSS. `xss | anonymous` contradicts itself (who needs an XSS if
+an anonymous request is enough?) and nearly always meant `+`, so it counts only
+once fed; `write` warns about it and `unlocked` names the cards to correct. Preconditions are assumed true and listed apart; `other` never triggers an
 unlock. Word implications and host rules are the same as `query`:
 `xss@pras.example.com` supplies `xss@*.example.com`; a missing host on either
 side, anywhere in the chain, makes it **possible**, not **host-confirmed**. The
@@ -313,13 +317,15 @@ Bunny hunter packets, and is an **Unlocked chain** row on the bypass board.
 
 **How a chain ended.** `chain-result --supplier <path> --waiter <path> --result
 proven|dead|open --reason ... [--wake ...]` appends a verdict to
-`recon/maps/chain_results.jsonl`; the last one for a pair wins. `dead` needs
-`--wake`; `open` takes a verdict back. The needs and gives that were tested are
-stored with it, so when a card changes the pair returns, with the old reason
-beside it. `--supplier any` closes a gadget against everything we have today,
-until a supplier is written or changed after the verdict. `chain-results` lists
-what's closed and what reopens each: read it when an app change might be one of
-those conditions, since nothing checks the wake text for you.
+`recon/maps/chain_results.jsonl`; the newest one wins. `dead` needs `--wake`;
+`open` takes a verdict back. The needs and gives that were tested are stored with
+it and follow a card through a re-write, so the pair returns only when one of them
+changes, with the old reason beside it. `--supplier any` closes a gadget against
+everything we have today; anything we come to have later opens it again. A chain
+with two suppliers is proven once each of them is recorded as proven.
+`chain-results` lists what's closed and what reopens each: read it when an app
+change might be one of those conditions, since nothing checks the wake text for
+you.
 
 **Default query when something is missing.** Before searching the surface or
 reporting a blocker for a missing capability, run:
@@ -334,7 +340,9 @@ bbh agents/map_store.py query --program <program> --family web_bounty --lane web
 gadget statuses (`active`, `candidate`, `needs_recheck`) by default; pass
 `--status` to widen (for example `--status failed`). A `--gives` answer carries
 `supply`: `have` is what we have now, findings and bypassed controls included,
-and `converters` are gadgets that would give it once fed. Write the handoff line
+and `converters` are gadgets that would give it once fed. It answers for the term
+alone, so `--class` doesn't narrow it, and it's left out when you pass `--status`.
+Write the handoff line
 from `have` (`suppliers: <titles/paths>` or `suppliers: none`). One on the right
 host that completes a waiter's needs group means the chain is already unlocked —
 work it. A supplier

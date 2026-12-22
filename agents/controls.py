@@ -1005,7 +1005,12 @@ class ControlStore:
         too, and a chain card that names a next hop nobody filed is still open.
         """
         entries = {entry["id"]: entry for entry in self.store.query_behaviors(kind=CONTROL_KIND)}
-        records = {key: self._read_record(key) for key in entries}
+        records = {}
+        for key in entries:
+            try:
+                records[key] = self._read_record(key)
+            except (OSError, ValueError):  # one unreadable card must not hide every other chain
+                continue
         gadgets = {str(entry.get("path")): entry for entry in self.store.query(tags=["gadget"])}
         live = [entry for entry in gadgets.values() if _status(entry) in LIVE_GADGET_STATUSES and entry.get("gives")]
 

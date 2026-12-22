@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -19,6 +19,8 @@ from agents.vuln_classes import _class_key, class_labels
 # not what it hands over (an ATO-class finding may be a session that outlives a reset), so those need a gadget.
 FINDING_GIVES = {"xss": "xss", "ssrf": "ssrf", "csrf": "csrf", "rce": "rce", "lfi": "file-read",
                  "open-redirect": "redirect"}
+# Aliases of those classes that name a bug with other outcomes: an XXE may only read a file.
+NOT_THE_CAPABILITY = {"xxe", "deserialization", "null-byte"}
 # A finding in any other state was archived, patched, merged or never proven.
 LIVE_FINDING_STATUSES = ("active", "confirmed")
 _BARE_HOST = re.compile(r"^\W*((?:[a-z0-9-]+\.)+[a-z][a-z0-9-]+)(?=[/:\s?#]|$)", re.I)
@@ -48,37 +50,48 @@ def _finding_host(finding: dict, known_hosts: set[str]) -> str:
     return ""
 
 
-def finding_suppliers(ledger_file: Path, known_hosts: Iterable[str]) -> list[dict]:
-    """Live findings whose class names a capability, placed on their host.
-
-    A finding with no host is left out: it would match every host as a guess. A
-    dropped finding is left out too, unless it was dropped as a duplicate, which
-    still works. Log a gadget when a finding gives more than its class says.
-    """
+def _live_findings(ledger_file: Path, known_hosts: Iterable[str]) -> Iterator[tuple[dict, str, str, str]]:
+    """``(finding, class, capability, host)`` for each finding we still have; the host may be empty."""
     try:
-        findings = json.loads(ledger_file.read_text(encoding="utf-8")).get("findings") or []
+        findings = json.loads(ledger_file.read_text(encoding="utf-8")).get("findings")
     except (OSError, ValueError, AttributeError):
-        return []
-    labels, hosts, out = class_labels(), {host.lower() for host in known_hosts if host}, []
-    for finding in findings:
+        return
+    labels, hosts = class_labels(), {host.lower() for host in known_hosts if host}
+    for finding in findings if isinstance(findings, list) else []:
         if not isinstance(finding, dict) or not finding.get("fid"):
             continue
         key = _class_key(str(finding.get("class_name") or ""))
-        gives = FINDING_GIVES.get(labels.get(key, key))
+        gives = None if key in NOT_THE_CAPABILITY else FINDING_GIVES.get(labels.get(key, key))
         submission = finding.get("submission") if isinstance(finding.get("submission"), dict) else {}
-        dropped = submission.get("state") == "dropped" and submission.get("result") != "duplicate"
+        closed = submission.get("state") in ("dropped", "submitted-closed") and submission.get("result") != "duplicate"
         tier = str(finding.get("review_tier") or finding.get("tier") or "").upper()
-        if (not gives or dropped or tier.startswith("DORMANT")
+        if (not gives or closed or tier.startswith("DORMANT")
                 or str(finding.get("status") or "").lower() not in LIVE_FINDING_STATUSES):
             continue
-        host = _finding_host(finding, hosts)
-        if not host:
-            continue
-        title = " ".join(str(finding.get("title") or finding.get("type") or "finding").split())
-        out.append({
-            "path": f"finding:{finding['fid']}", "title": f"{finding['fid']} {title}", "source": "finding",
-            "confirmed": is_confirmed_finding(finding), "surface": labels.get(key, key), "tags": ["gadget"],
-            "status": "active", "url": f"https://{host}/", "needs": [], "gives": [f"{gives}@{host}"],
-            "timestamp": str(finding.get("first_seen") or ""),
-        })
-    return out
+        yield finding, labels.get(key, key), gives, _finding_host(finding, hosts)
+
+
+def _title(finding: dict) -> str:
+    return f"{finding['fid']} " + " ".join(str(finding.get("title") or finding.get("type") or "finding").split())
+
+
+def finding_suppliers(ledger_file: Path, known_hosts: Iterable[str]) -> list[dict]:
+    """Live findings whose class names a capability, placed on their host.
+
+    A finding with no host is left out, because it would match every host as a
+    guess; ``findings_without_host`` names those. A dropped or closed finding is
+    out too, unless it was a duplicate, which still works. Log a gadget when a
+    finding gives more than its class says.
+    """
+    return [{
+        "path": f"finding:{finding['fid']}", "title": _title(finding), "source": "finding",
+        "confirmed": is_confirmed_finding(finding), "surface": label, "tags": ["gadget"],
+        "status": "active", "url": f"https://{host}/", "needs": [], "gives": [f"{gives}@{host}"],
+        "timestamp": str(finding.get("first_seen") or ""),
+    } for finding, label, gives, host in _live_findings(ledger_file, known_hosts) if host]
+
+
+def findings_without_host(ledger_file: Path, known_hosts: Iterable[str]) -> list[dict]:
+    """Live findings that would supply a chain if the ledger said which host they are on."""
+    return [{"path": f"finding:{finding['fid']}", "title": _title(finding), "gives": gives}
+            for finding, _label, gives, host in _live_findings(ledger_file, known_hosts) if not host]

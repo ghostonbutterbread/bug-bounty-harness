@@ -290,14 +290,35 @@ def chain_on_host(chain: dict, host: str) -> bool:
     return False
 
 
+def _split_needs(entry: dict) -> tuple[list[list[str]], list[list[str]]]:
+    """Needs groups that are only preconditions, and groups that ask for a capability."""
+    alone = [group for group in entry.get("needs") or [] if all(term_word(term) in PRECONDITIONS for term in group)]
+    return alone, [group for group in entry.get("needs") or [] if group not in alone]
+
+
+def _hard(group: list[str]) -> bool:
+    return any(term_word(term) in ("role", "device") for term in group)
+
+
+def unclear_needs(entry: dict) -> bool:
+    """``xss | anonymous``: it names a capability it needs, or else nothing much, which contradicts itself.
+
+    Nobody needs an XSS when an anonymous request is enough, and on real cards
+    this nearly always meant ``xss + anonymous``. ``xss | device`` is a real choice.
+    """
+    alone, wanting = _split_needs(entry)
+    return bool(alone and wanting) and not any(_hard(group) for group in alone)
+
+
 def stands_alone(entry: dict) -> bool:
     """Usable as it is: it needs nothing, or one needs group asks only for preconditions.
 
     A gadget that still needs a capability is a converter: it turns that input
     into its ``gives``, but until something feeds it we do not have what it gives.
+    A card whose needs are unclear counts as a converter until it is corrected.
     """
-    needs = entry.get("needs") or []
-    return not needs or any(all(term_word(term) in PRECONDITIONS for term in group) for group in needs)
+    alone, wanting = _split_needs(entry)
+    return bool(alone or not wanting) and not unclear_needs(entry)
 
 
 def payoff_rank(terms: list[str]) -> int:
@@ -322,11 +343,20 @@ _DELIVERY_COST = {"one-click": 1, "victim-action": 2, "role": 3, "device": 4}
 
 
 def _delivery_cost(entry: dict) -> int:
-    """The easiest needs group's hardest precondition; an entry that lists no needs sits mid-way."""
+    """The easiest way to use it, by its hardest precondition; an entry that lists no needs sits mid-way."""
     groups = entry.get("needs") or []
     if not groups:
         return 1
-    return min(max((_DELIVERY_COST.get(term_word(term), 0) for term in group), default=0) for group in groups)
+    alone = _split_needs(entry)[0] if stands_alone(entry) else []
+    return min(max((_DELIVERY_COST.get(term_word(term), 0) for term in group), default=0) for group in alone or groups)
+
+
+def _wants_easier_way(entry: dict) -> bool:
+    """Usable alone, but only with a device or a role, and it names an easier input.
+
+    ``xss | device`` stands alone, yet an XSS is a real door to it.
+    """
+    return stands_alone(entry) and bool(_split_needs(entry)[1])
 
 
 def _when(value: object) -> datetime:
@@ -344,78 +374,87 @@ def _changed_at(entry: dict) -> datetime:
 
 
 class ChainResults:
-    """What testing a supplier -> waiter pair showed: the last row for a pair wins.
+    """What testing a supplier -> waiter pair showed; the newest verdict that still fits the cards wins.
 
-    A ``dead`` pair stops matching. It comes back by itself when what was tested
-    no longer matches the cards: either side's terms changed, or, for supplier
-    ``any`` ("nothing we have today feeds this"), a supplier was logged or changed
-    after the verdict.
+    A ``dead`` pair stops matching until either side's terms change. Supplier
+    ``any`` ("nothing we have today feeds this") closes exactly the suppliers we
+    had then (``had``), so anything we come to have later opens the gadget again.
+    Verdicts follow a card through a re-write: ``entries`` gives ``superseded_by``.
     """
 
-    def __init__(self, rows: list[dict] | None = None) -> None:
+    def __init__(self, rows: list[dict] | None = None, entries: list[dict] | None = None) -> None:
+        successor = {str(entry.get("path") or ""): str(entry["superseded_by"])
+                     for entry in entries or [] if entry.get("superseded_by")}
+
+        def current_path(path: object) -> str:
+            path, seen = str(path or ""), set()
+            while path in successor and path not in seen:
+                seen.add(path)
+                path = successor[path]
+            return path
+
         self._last: dict[tuple[str, str], dict] = {}
-        for row in rows or []:
-            self._last[(str(row.get("supplier") or ""), str(row.get("waiter") or ""))] = row
+        for order, row in enumerate(rows or []):
+            had = row.get("had") if isinstance(row.get("had"), dict) else {}
+            row = {**row, "supplier": current_path(row.get("supplier")), "waiter": current_path(row.get("waiter")),
+                   "order": order, "had": {current_path(path): gives for path, gives in had.items()}}
+            self._last[(row["supplier"], row["waiter"])] = row
+
+    def _verdicts(self, supplier: dict, waiter: dict) -> list[dict]:
+        waiter_path = str(waiter.get("path") or "")
+        rows = [self._last.get((str(supplier.get("path") or ""), waiter_path)),
+                self._last.get((ANY_SUPPLIER, waiter_path))]
+        return sorted((row for row in rows if row), key=lambda row: -row["order"])
+
+    @staticmethod
+    def _fits(row: dict, supplier: dict, waiter: dict) -> bool:
+        gives = (row["had"].get(str(supplier.get("path") or "")) if row["supplier"] == ANY_SUPPLIER
+                 else row.get("supplier_gives"))
+        return row.get("waiter_needs") == waiter.get("needs") and gives == supplier.get("gives")
 
     def _current(self, supplier: dict, waiter: dict) -> dict | None:
-        waiter_path = str(waiter.get("path") or "")
-        pair = self._last.get((str(supplier.get("path") or ""), waiter_path))
-        if pair and pair.get("supplier_gives") == supplier.get("gives") and pair.get("waiter_needs") == waiter.get("needs"):
-            return pair
-        blanket = self._last.get((ANY_SUPPLIER, waiter_path))
-        if (blanket and blanket.get("waiter_needs") == waiter.get("needs")
-                and _changed_at(supplier) <= _when(blanket.get("timestamp"))):
-            return blanket
-        return None
+        return next((row for row in self._verdicts(supplier, waiter) if self._fits(row, supplier, waiter)), None)
 
-    def dead(self, supplier: dict, waiter: dict) -> dict | None:
+    def dead(self, supplier: dict, waiter: dict) -> bool:
         row = self._current(supplier, waiter)
-        return row if row and row.get("result") == "dead" else None
+        return bool(row and row.get("result") == "dead")
 
     def proven(self, supplier: dict, waiter: dict) -> bool:
         row = self._current(supplier, waiter)
         return bool(row and row.get("result") == "proven")
 
     def reopened(self, supplier: dict, waiter: dict) -> dict | None:
-        """The dead verdict this pair had before its cards changed, so the retest starts from the old reason."""
-        waiter_path = str(waiter.get("path") or "")
-        for key in ((str(supplier.get("path") or ""), waiter_path), (ANY_SUPPLIER, waiter_path)):
-            row = self._last.get(key)
-            if row and row.get("result") == "dead" and row is not self._current(supplier, waiter):
-                return {name: row.get(name, "") for name in ("timestamp", "reason", "wake")}
-        return None
+        """The dead verdict this pair had before something changed, so the retest starts from the old reason."""
+        row = next(iter(self._verdicts(supplier, waiter)), None)
+        if row is None or row.get("result") != "dead" or self._fits(row, supplier, waiter):
+            return None
+        return {name: row.get(name, "") for name in ("timestamp", "reason", "wake")}
 
     def closed(self, entries: list[dict]) -> list[dict]:
-        """Pairs whose proven or dead verdict still holds against today's cards."""
+        """The proven and dead verdicts in force against today's cards."""
         by_path = {str(entry.get("path") or ""): entry for entry in entries}
         rows = []
         for (supplier, waiter), row in self._last.items():
             target = by_path.get(waiter)
             if row.get("result") not in ("proven", "dead") or target is None:
                 continue
-            if row.get("waiter_needs") != target.get("needs"):
+            tested = row["had"] if supplier == ANY_SUPPLIER else [supplier]
+            if not any(path in by_path and self._current(by_path[path], target) is row for path in tested):
                 continue
-            source = by_path.get(supplier)
-            if supplier != ANY_SUPPLIER and (source is None or row.get("supplier_gives") != source.get("gives")):
-                continue
-            rows.append({**row, "waiter_title": str(target.get("title") or waiter),
-                         "supplier_title": str((source or {}).get("title") or supplier)})
+            rows.append({**{key: value for key, value in row.items() if key != "order"},
+                         "waiter_title": str(target.get("title") or waiter),
+                         "supplier_title": str(by_path.get(supplier, {}).get("title") or supplier)})
         return rows
 
 
-def _steps_down(supplier: dict, waiter: dict) -> bool:
-    """XSS used as mere HTML injection to feed a gadget that turns HTML injection into the same XSS.
-
-    True when the supplier fits only through ``IMPLIES`` and the waiter hands back
-    the word the supplier already gives. Whatever else it gives, we reach from there.
-    """
-    gives = supplier.get("gives") or []
-    wants = [want for group in waiter.get("needs") or [] for want in group]
-    fits = [(have, want) for have in gives for want in wants if satisfies(have, want)]
-    if not fits or any(term_word(have) == term_word(want) for have, want in fits):
-        return False
-    return any(term_word(have) == term_word(term) and satisfies(have, term)
-               for have, _want in fits for term in waiter.get("gives") or [])
+def _placed(supplier: dict, waiter: dict) -> list[str]:
+    """What the supplier gives here: a term with no host is read as being on the host this gadget wants it on."""
+    wants = [want for group in waiter.get("needs") or [] for want in group if term_host(want)]
+    out: list[str] = []
+    for give in supplier.get("gives") or []:
+        hosts = [] if term_host(give) else [term_host(want) for want in wants if satisfies(give, want)]
+        out += [f"{term_word(give)}@{host}" for host in hosts] or [give]
+    return out
 
 
 def evaluate_chain(waiter: dict, suppliers: list[dict], *, results: ChainResults | None = None,
@@ -433,9 +472,9 @@ def evaluate_chain(waiter: dict, suppliers: list[dict], *, results: ChainResults
     Of several suppliers for a term, the best is the host match, then the one
     with the shortest path behind it, the strongest proof, the easiest delivery
     and the newest. ``prefer`` puts those paths first (what one gadget opens).
+    A pair already proven comes before both, and its host counts as confirmed.
     ``useful_only`` drops a supplier that already gives all this gadget gives:
-    XSS feeding an HTML-injection-to-XSS gadget is true and pointless, whatever
-    else that gadget goes on to reach.
+    XSS feeding an HTML-injection-to-XSS gadget is true and pointless.
     """
     results = results or ChainResults()
     resolved = resolved or {}
@@ -452,11 +491,9 @@ def evaluate_chain(waiter: dict, suppliers: list[dict], *, results: ChainResults
         steps = (resolved.get(path) or {}).get("steps", [])
         if any(step["path"] == waiter_path for step in steps):
             return False  # it rests on this very gadget
-        if useful_only and _steps_down(entry, waiter):
-            return False
         if not useful_only or len(adds) != len(waiter.get("gives") or []):
             return True
-        held = [*entry["gives"], *(term for step in steps for term in step["gives"])]
+        held = [*_placed(entry, waiter), *(term for step in steps for term in step["held"])]
         return any(not any(satisfies(have, term) for have in held) for term in adds)
 
     supplier_pool = [entry for entry in suppliers if usable(entry)]
@@ -464,7 +501,7 @@ def evaluate_chain(waiter: dict, suppliers: list[dict], *, results: ChainResults
     def rank(supplier: dict, matched_host: bool) -> tuple:
         path = str(supplier.get("path") or "")
         behind = resolved.get(path) or {}
-        return (path not in prefer, not matched_host, not behind.get("host_confirmed", True), behind.get("depth", 0),
+        return (path not in prefer, not results.proven(supplier, waiter), not matched_host, not behind.get("host_confirmed", True), behind.get("depth", 0),
                 _PROOF_RANK.get(supplier_proof(supplier), 1), _delivery_cost(supplier),
                 -_changed_at(supplier).timestamp() if _changed_at(supplier).year > 1 else 0.0, path)
 
@@ -488,7 +525,7 @@ def evaluate_chain(waiter: dict, suppliers: list[dict], *, results: ChainResults
                 for have in supplier.get("gives") or []:
                     if term_word(have) == "other" or not satisfies(have, want):
                         continue
-                    matched_host = _host_matched(have, want)
+                    matched_host = _host_matched(have, want) or results.proven(supplier, waiter)
                     if confirmed_only and not matched_host:
                         continue
                     candidates.append((rank(supplier, matched_host), have, supplier))
@@ -496,13 +533,14 @@ def evaluate_chain(waiter: dict, suppliers: list[dict], *, results: ChainResults
                 missing.append(want)
                 continue
             _, have, supplier = min(candidates, key=lambda item: (item[0], item[1]))
+            proven = results.proven(supplier, waiter)
             matched.append({
                 "have": have,
                 "want": want,
                 "supplier": str(supplier.get("path") or ""),
                 "supplier_title": str(supplier.get("title") or supplier.get("headline") or supplier.get("path") or ""),
-                "host_confirmed": _host_matched(have, want),
-                "proven": results.proven(supplier, waiter),
+                "host_confirmed": _host_matched(have, want) or proven,
+                "proven": proven,
             })
         complete = bool(has_capability and not missing)
         host_confirmed = bool(matched) and all(item["host_confirmed"] for item in matched)
@@ -591,17 +629,25 @@ def _land(row: dict, resolved: dict[str, dict], by_path: dict[str, dict], result
         behind = resolved.get(supplier["path"]) or {}
         depth = max(depth, behind.get("depth", 0))
         confirmed = confirmed and behind.get("host_confirmed", True)
-        for step in [*behind.get("steps", []), _card(by_path[supplier["path"]])]:
+        last = {**_card(by_path[supplier["path"]]), "held": _placed(by_path[supplier["path"]], by_path[row["path"]])}
+        for step in [*behind.get("steps", []), last]:
             if all(step["path"] != seen["path"] for seen in steps):
                 steps.append(step)
                 classes |= entry_classes(by_path[step["path"]])
-    held = [term for step in steps for term in step["gives"]]
+    held = [term for step in steps for term in step["held"]]
     gain = [term for term in row["gives"]
             if term_word(term) == "other" or not any(satisfies(have, term) for have in held)]
+    guesses = {(card["path"], card["term"]): card for supplier in row["suppliers"]
+               for card in (resolved.get(supplier["path"]) or {}).get("guesses", [])}
+    for item in row["best_group"]["matched"]:
+        if not item["host_confirmed"]:
+            blame, side = (row, "needs") if term_host(item["have"]) else (_card(by_path[item["supplier"]]), "gives")
+            term = item["want"] if side == "needs" else item["have"]
+            guesses[(blame["path"], term)] = {"path": blame["path"], "title": blame["title"], "side": side, "term": term}
     before = next((old for supplier in row["suppliers"]
                    if (old := results.reopened(by_path[supplier["path"]], by_path[row["path"]]))), None)
     return {**row, "steps": steps, "depth": depth + 1, "host_confirmed": confirmed, "gain": gain,
-            "classes": sorted(classes), **({"ruled_out_before": before} if before else {})}
+            "guesses": list(guesses.values()), "classes": sorted(classes), **({"ruled_out_before": before} if before else {})}
 
 
 def _landings(waiting: list[dict], pool: dict[str, dict], resolved: dict[str, dict], *,
@@ -654,23 +700,35 @@ def resolve_chains(entries: list[dict], results: ChainResults | None = None) -> 
     return resolved
 
 
+def _easier_way(entry: dict, have: list[dict], resolved: dict[str, dict], by_path: dict[str, dict],
+                results: ChainResults) -> dict | None:
+    """The chain that reaches a gadget usable alone only the hard way, or None when nothing feeds it."""
+    for confirmed_only in (True, False):
+        row = evaluate_chain(entry, have, results=results, resolved=resolved, confirmed_only=confirmed_only,
+                             useful_only=True)
+        if row["state"] == "unlocked":
+            return _land(row, resolved, by_path, results)
+    return None
+
+
 def chain_states(entries: list[dict], results: ChainResults | None = None) -> list[dict]:
     """Every live gadget that needs a capability, with what we have that feeds it.
 
     ``state`` is ``unlocked`` (fed, and it adds something), ``redundant`` (all that
     feeds it already gives what it gives), ``partial`` or ``waiting``.
-    ``converters`` names gadgets that would supply a missing term once fed.
+    ``converters`` names gadgets that would supply a missing term once fed. A
+    gadget that stands alone the hard way is here too, for the easier way in.
     """
     results = results or ChainResults()
     resolved = resolve_chains(entries, results)
     live = [entry for entry in entries if entry_live(entry)]
-    have = [entry for entry in live if str(entry.get("path") or "") in resolved]
+    by_path = {str(entry.get("path") or ""): entry for entry in live}
+    have = [entry for path, entry in by_path.items() if path in resolved]
     rows = []
-    for entry in live:
-        path = str(entry.get("path") or "")
-        if stands_alone(entry):
+    for path, entry in by_path.items():
+        if stands_alone(entry) and not _wants_easier_way(entry):
             continue
-        row = resolved.get(path)
+        row = _easier_way(entry, have, resolved, by_path, results) if stands_alone(entry) else resolved.get(path)
         if row is None:
             row = {**evaluate_chain(entry, have, results=results, resolved=resolved),
                    "steps": [], "depth": 0, "gain": []}
@@ -716,24 +774,16 @@ def unlocked_chains(entries: list[dict], *, vulnerability_class: str | None = No
 
 
 def missing_hosts(rows: list[dict]) -> list[dict]:
-    """Cards whose missing host is all that keeps chains a guess, the one behind most chains first.
+    """Cards whose missing host is what keeps chains a guess, the one behind most chains first.
 
     One supplier logged as plain ``html-injection`` can match every host in the
-    program. Putting the real host on that one card settles all its chains.
+    program, and everything it feeds is a guess too. Putting the real host on that
+    one card settles all of them.
     """
-    cards: dict[str, dict] = {}
+    cards: dict[tuple[str, str], dict] = {}
     for row in rows:
-        suppliers = {supplier["path"]: supplier for supplier in row["suppliers"]}
-        for item in (row.get("best_group") or {}).get("matched") or []:
-            if item["host_confirmed"]:
-                continue
-            on_supplier = not term_host(item["have"])
-            card = suppliers.get(item["supplier"], {}) if on_supplier else row
-            out = cards.setdefault(card.get("path", ""), {
-                "path": card.get("path", ""), "title": card.get("title", ""), "side": "gives" if on_supplier else "needs",
-                "term": item["have"] if on_supplier else item["want"], "chains": []})
-            if row["path"] not in out["chains"]:
-                out["chains"].append(row["path"])
+        for guess in row.get("guesses") or []:
+            cards.setdefault((guess["path"], guess["term"]), {**guess, "chains": []})["chains"].append(row["path"])
     return sorted(cards.values(), key=lambda card: (-len(card["chains"]), card["path"]))
 
 
@@ -771,9 +821,19 @@ def opened_by(entries: list[dict], path: str, results: ChainResults | None = Non
     base = resolve_chains(others, results)
     start = {**(resolve_chains(entries, results).get(path) or _start(entry)), "through": True}
     pool = {key: row for row in others if (key := str(row.get("path") or "")) in base}
-    doors = _landings([row for row in others if not stands_alone(row)], {**pool, path: entry},
-                      {**base, path: start}, results=results, prefer=True)
-    return _by_payoff([{**row, "new": key not in base} for key, row in doors.items() if row["gain"]])
+    doors = _landings([row for row in others if not stands_alone(row) or _wants_easier_way(row)],
+                      {**pool, path: entry}, {**base, path: start}, results=results, prefer=True)
+    already = {row["path"] for row in chain_states(others, results) if row["state"] == "unlocked"}
+    return _by_payoff([{**row, "new": key not in already} for key, row in doors.items() if row["gain"]])
+
+
+def feeding(entries: list[dict], waiter: dict, results: ChainResults | None = None) -> dict[str, list[str]]:
+    """Everything we have now that gives something this gadget needs: path -> gives."""
+    resolved = resolve_chains(entries, results)
+    wants = [want for group in waiter.get("needs") or [] for want in group]
+    return {path: list(entry["gives"]) for entry in entries
+            if (path := str(entry.get("path") or "")) in resolved and entry is not waiter
+            and any(satisfies(have, want) for have in entry.get("gives") or [] for want in wants)}
 
 
 def _group_missing_counts(row: dict) -> list[int]:

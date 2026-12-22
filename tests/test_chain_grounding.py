@@ -9,12 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from agents.chain_suppliers import finding_suppliers
+from agents.chain_suppliers import finding_suppliers, findings_without_host
 from agents.controls import ControlStore
 from agents.gadget_chain import (
-    ChainResults, chain_states, missing_hosts, opened_by, resolve_chains, suppliers_for, unlocked_chains,
-    write_chain_summary,
+    ChainResults, chain_states, missing_hosts, opened_by, resolve_chains, suppliers_for, unclear_needs,
+    unlocked_chains, write_chain_summary,
 )
+from agents import map_store
 from agents.map_store import MapStore
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,10 +63,36 @@ def test_two_gadgets_that_only_feed_each_other_unlock_nothing() -> None:
 
 def test_a_chain_that_only_gives_back_what_it_started_with_is_not_shown() -> None:
     have_xss = _g("have-xss", [["one-click"]], [f"xss@{WWW}"])
-    back_up = _g("back-up", [[f"html-injection@{WWW}"]], [f"xss@{WWW}", "ato"])
-    assert unlocked_chains([have_xss, CONVERTER, back_up]) == []
-    # Real HTML injection still opens both.
-    assert set(_paths(unlocked_chains([SOURCE, CONVERTER, back_up]))) == {"converter", "back-up"}
+    assert unlocked_chains([have_xss, CONVERTER]) == []
+    # The same step down is a door once it also reaches something new.
+    further = _g("further", [[f"html-injection@{WWW}"]], [f"xss@{WWW}", "ato"])
+    rows = unlocked_chains([have_xss, CONVERTER, further])
+    assert [(row["path"], row["gain"]) for row in rows] == [("further", ["ato"])]
+
+
+def test_an_easier_way_into_a_gadget_that_stands_alone_the_hard_way_is_a_door() -> None:
+    bridge = _g("bridge", [[f"xss@{WWW}"], ["device"]], ["ato"])
+    have_xss = _g("have-xss", [["one-click"]], [f"xss@{WWW}"])
+    session = _g("session", [["ato"]], ["data-leak"])
+    assert _paths(unlocked_chains([bridge, session])) == ["session"]  # the device route is enough to supply
+    assert _paths(unlocked_chains([bridge, have_xss])) == ["bridge"]
+    door = write_chain_summary([bridge, have_xss], "have-xss")["opens"][0]
+    assert (door["path"], door["new"]) == ("bridge", True)
+
+
+def test_needing_a_capability_or_almost_nothing_does_not_stand_alone() -> None:
+    mixed = _g("mixed", [[f"prototype-pollution@{WWW}"], ["anonymous"]], [f"xss@{WWW}"])
+    assert unclear_needs(mixed) and not unclear_needs(CONVERTER) and not unclear_needs(SOURCE)
+    assert unlocked_chains([mixed, SINK]) == []
+    pollution = _g("pollution", [["one-click"]], [f"prototype-pollution@{WWW}"])
+    assert set(_paths(unlocked_chains([mixed, SINK, pollution]))) == {"mixed", "sink"}
+
+
+def test_a_hostless_supplier_does_not_hide_a_door_to_another_host() -> None:
+    guess = _g("guess", [["one-click"]], ["xss"])
+    across = _g("across", [[f"xss@{WWW}"]], ["xss@admin.example.test"])
+    assert _paths(unlocked_chains([guess, across])) == ["across"]
+    assert unlocked_chains([guess, CONVERTER]) == []  # still just XSS on the same host
 
 
 def test_a_host_matched_supplier_beats_a_hostless_one_whatever_their_paths() -> None:
@@ -80,7 +107,7 @@ def test_a_guess_early_in_the_chain_keeps_the_whole_chain_a_guess() -> None:
     rows = {row["path"]: row for row in unlocked_chains([hostless, CONVERTER, SINK])}
     assert rows["converter"]["host_confirmed"] is False and rows["sink"]["host_confirmed"] is False
     card = missing_hosts(list(rows.values()))[0]
-    assert (card["path"], card["side"], card["chains"]) == ("hostless", "gives", ["converter"])
+    assert (card["path"], card["side"], sorted(card["chains"])) == ("hostless", "gives", ["converter", "sink"])
 
 
 # --- fix 2: every door, best payoff first -------------------------------------------------
@@ -129,12 +156,17 @@ def test_live_findings_supply_what_their_class_names(tmp_path: Path) -> None:
         {**base, "fid": "D5", "submission": {"state": "dropped", "result": "informative"}},
         {**base, "fid": "D6", "submission": {"state": "dropped", "result": "duplicate"}},
         {**base, "fid": "D7", "url": "", "asset": WWW}, {**base, "fid": "D8", "review_tier": "DORMANT_REAL"},
+        {**base, "fid": "D9", "submission": {"state": "submitted-closed", "outcome": "out-of-scope"}},
+        {**base, "fid": "D10", "class_name": "xxe"},
     )
     rows = {row["path"]: row for row in finding_suppliers(path, [WWW])}
     assert set(rows) == {"finding:D1", "finding:D6", "finding:D7"}
     assert rows["finding:D1"]["gives"] == [f"xss@{WWW}"]
     assert unlocked_chains([rows["finding:D1"], SINK])[0]["suppliers"][0]["source"] == "finding"
+    assert _paths(findings_without_host(path, [WWW])) == ["finding:D4"]  # named, not silently dropped
     assert finding_suppliers(tmp_path / "absent.json", [WWW]) == []
+    path.write_text('{"findings": 3}', encoding="utf-8")
+    assert finding_suppliers(path, [WWW]) == []
 
 
 def _store(root: Path) -> MapStore:
@@ -172,10 +204,10 @@ def test_only_a_control_bypassed_through_to_its_payoff_supplies(tmp_path: Path) 
 # --- fix 4: proven and dead pairs ------------------------------------------------------------
 
 
-def _verdict(result: str, supplier: dict | None, waiter: dict, when: str = "2026-12-21T00:00:00Z") -> dict:
-    return {"timestamp": when, "supplier": supplier["path"] if supplier else "any", "waiter": waiter["path"],
+def _verdict(result: str, supplier: dict | None, waiter: dict, had: dict | None = None) -> dict:
+    return {"timestamp": "2026-12-21T00:00:00Z", "supplier": supplier["path"] if supplier else "any", "waiter": waiter["path"],
             "result": result, "reason": "markup is escaped there", "wake": "a raw sink",
-            "waiter_needs": waiter["needs"], **({"supplier_gives": supplier["gives"]} if supplier else {})}
+            "waiter_needs": waiter["needs"], **({"supplier_gives": supplier["gives"]} if supplier else {"had": had or {}})}
 
 
 def test_a_dead_pair_leaves_and_another_supplier_still_counts() -> None:
@@ -194,11 +226,42 @@ def test_a_dead_pair_returns_with_its_old_reason_when_a_card_changes() -> None:
     assert results.closed([SOURCE, CONVERTER])[0]["result"] == "dead" and results.closed([changed, CONVERTER]) == []
 
 
-def test_nothing_feeds_this_holds_until_a_newer_supplier_arrives() -> None:
-    results = ChainResults([_verdict("dead", None, CONVERTER)])
-    assert unlocked_chains([SOURCE, CONVERTER], results=results) == []
-    newer = _g("newer", [["one-click"]], [f"html-injection@{WWW}"], timestamp="2026-12-22T00:00:00Z")
-    assert _paths(unlocked_chains([SOURCE, newer, CONVERTER], results=results)[0]["suppliers"]) == ["newer"]
+def test_nothing_feeds_this_closes_only_what_we_had_then() -> None:
+    results = ChainResults([_verdict("dead", None, SINK, had={"weak": [f"xss@{WWW}"]})])
+    weak = _g("weak", [["victim-action"]], [f"xss@{WWW}"])
+    assert unlocked_chains([weak, SINK], results=results) == []
+    # The converter was already logged, but nothing fed it: once something does, we have a new way in.
+    rows = {row["path"]: row for row in unlocked_chains([weak, SOURCE, CONVERTER, SINK], results=results)}
+    assert _paths(rows["sink"]["suppliers"]) == ["converter"]
+    assert rows["sink"]["ruled_out_before"]["wake"] == "a raw sink"
+
+
+def test_the_newest_verdict_wins_between_a_pair_and_anything_we_had() -> None:
+    blanket = _verdict("dead", None, SINK, had={"xss": [f"xss@{WWW}"]})
+    xss = _g("xss", [["one-click"]], [f"xss@{WWW}"])
+    pair = _verdict("open", xss, SINK)
+    assert unlocked_chains([xss, SINK], results=ChainResults([pair, blanket])) == []
+    assert _paths(unlocked_chains([xss, SINK], results=ChainResults([blanket, pair]))) == ["sink"]
+
+
+def test_a_verdict_follows_a_card_that_is_written_again(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    supplier = _write(store, "Real XSS", "one-click", f"xss@{WWW}")
+    waiter = _write(store, "Session action", f"xss@{WWW}", "ato")
+    store.record_chain_result(waiter=waiter, supplier=supplier, result="dead", reason="no", wake="CSP drops")
+    again = _write(store, "Session action", f"xss@{WWW}", "ato")
+    assert again != waiter and store.unlocked_chains() == []
+    changed = _write(store, "Session action", f"xss@{WWW} | csrf@{WWW}", "ato")
+    row = store.unlocked_chains()[0]
+    assert row["path"] == changed and row["ruled_out_before"]["reason"] == "no"
+
+
+def test_a_newer_equal_supplier_does_not_bring_a_proven_chain_back() -> None:
+    first = _g("first", [["victim-action"]], ["xss"])
+    second = _g("second", [["one-click"]], [f"xss@{WWW}"], timestamp="2026-12-22T00:00:00Z")
+    results = ChainResults([_verdict("proven", first, SINK)])
+    assert unlocked_chains([first, second, SINK], results=results) == []
+    assert _paths(write_chain_summary([first, second, SINK], "second", results=results)["opens"]) == ["sink"]
 
 
 def test_a_proven_chain_is_finished_work_but_still_carries_the_next_one() -> None:
@@ -219,11 +282,18 @@ def test_a_verdict_can_be_taken_back_and_bad_ones_are_refused(tmp_path: Path) ->
         store.record_chain_result(waiter=waiter, supplier=waiter, result="dead", reason="no", wake="x")
     with pytest.raises(ValueError, match="No gadget"):
         store.record_chain_result(waiter=waiter, supplier="missing", result="dead", reason="no", wake="x")
+    lonely = _write(store, "Needs a cookie write", f"cookie-write@{WWW}", "ato")
+    with pytest.raises(ValueError, match="nothing to close"):
+        store.record_chain_result(waiter=lonely, supplier="any", result="dead", reason="no", wake="x")
     with pytest.raises(ValueError, match="name the supplier"):
         store.record_chain_result(waiter=waiter, supplier="any", result="proven", reason="yes")
     store.record_chain_result(**pair, result="dead", reason="blocked by CSP", wake="CSP drops")
     assert store.unlocked_chains() == []
     store.record_chain_result(**pair, result="open", reason="wrong page tested")
+    assert _paths(store.unlocked_chains()) == [waiter]
+    store.record_chain_result(waiter=waiter, supplier="any", result="dead", reason="CSP again", wake="CSP drops")
+    assert store.unlocked_chains() == []
+    _write(store, "Second XSS", "one-click", f"xss@{WWW}")  # written in the same second as the verdict
     assert _paths(store.unlocked_chains()) == [waiter]
 
 
@@ -276,3 +346,29 @@ def test_chain_result_commands_round_trip(tmp_path: Path) -> None:
     assert json.loads(_cmd(tmp_path, "unlocked", "--json").stdout)["total"] == 0
     listed = _cmd(tmp_path, "chain-results").stdout
     assert "dead: Real XSS -> Session action" in listed and "Reopens when: CSP drops" in listed
+
+
+def test_a_broken_summary_never_fails_a_saved_write(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    _control(store, "Broken card", status="open")
+    next(store.maps_root.rglob("control.json")).write_text("{", encoding="utf-8")
+    (store.maps_root / "chain_results.jsonl").write_bytes(b"\xff\n")
+    args = ("write", "--url", f"https://{WWW}/x", "--surface", "xss", "--title", "Real XSS", "--tags", "gadget",
+            "--body", "Capability: x.", "--needs", "one-click", "--gives", f"xss@{WWW}")
+    saved = _cmd(tmp_path, *args)
+    assert saved.returncode == 0 and "Unlocked by this write: 0" in saved.stderr, saved.stderr
+
+
+def test_a_summary_that_raises_is_a_warning(tmp_path: Path, monkeypatch, capsys) -> None:
+    store = _store(tmp_path)
+    monkeypatch.setattr(MapStore, "chain_summary", lambda *a, **k: 1 / 0)
+    map_store._show_chain_summary(store, "x", program="example", cls=None)
+    assert "the entry is saved" in capsys.readouterr().err
+
+
+def test_unclear_needs_are_flagged_on_write_and_in_the_list(tmp_path: Path) -> None:
+    saved = _cmd(tmp_path, "write", "--url", f"https://{WWW}/x", "--surface", "xss", "--title", "Pollution to XSS",
+                 "--tags", "gadget", "--body", "Capability: x.", "--needs", f"prototype-pollution@{WWW} | anonymous",
+                 "--gives", f"xss@{WWW}")
+    assert saved.returncode == 0 and "CHECK the needs" in saved.stderr and "join them with +" in saved.stderr
+    assert "their needs say a capability or almost nothing" in _cmd(tmp_path, "unlocked").stdout

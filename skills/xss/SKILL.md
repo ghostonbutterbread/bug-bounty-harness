@@ -287,6 +287,13 @@ question, not an automatic negative:
 | A source exists but the server constrains its value space | `injection-testing-policy` or `waf-live-policy`; characterize the actual server boundary |
 | No attacker-controlled source reaches this consumer | Check the writer inventory in `references/source-acquisition.md`, then prove the absent link with a live observation or reproducible artifact; send a permitted live writer test first, and reconsider if evidence changes |
 
+When the missing link is a live-only writer, DOM state/control or route/chunk
+trigger that this agent cannot obtain without leaving its current work, queue
+or join a durable live need with `bbh agents/live_needs.py` (target, question,
+`done_when`, clues and evidence pointers) so a looker or later run can capture
+it into `live-map`/Surface Index. Do not mark the surface closed while that
+concrete observation is queued; a need is not test permission.
+
 The first two are open work, not `exhausted`, and a client-only regex isn't a
 server constraint. Load `attempt-recording-policy` for each deliberate probe,
 comparison and retest; it owns the writer, fields, redaction and MapStore

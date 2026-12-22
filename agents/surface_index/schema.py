@@ -15,7 +15,7 @@ import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = "surface_index/3"
+SCHEMA_VERSION = "surface_index/4"
 
 DDL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -426,6 +426,14 @@ def stream_location_id(service: str, method: str) -> str:
 
 def dom_location_id(host: str | None, path_key: str | None, key: str) -> str:
     return f"dom:{clean_host(host) or '*'}:{path_key or '/'}:{key}"
+
+
+def surface_location_id(node_id: str) -> str:
+    return f"surface:{node_id}"
+
+
+def dom_control_location_id(control_id: str) -> str:
+    return f"dom_control:{control_id}"
 
 
 def js_chunk_location_id(host: str | None, path_key: str | None) -> str:

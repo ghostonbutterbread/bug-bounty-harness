@@ -10,7 +10,16 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .schema import SCHEMA_VERSION, clean_host, jload, normalize_path, route_location_id, url_parts
+from .schema import (
+    SCHEMA_VERSION,
+    clean_host,
+    dom_control_location_id,
+    jload,
+    normalize_path,
+    route_location_id,
+    surface_location_id,
+    url_parts,
+)
 
 
 def _resolve_pointer(p: Path, root_path: Path) -> Path:
@@ -144,6 +153,10 @@ def _view_reasons(view: str, loc: dict, fields: list[dict]) -> list[str]:
     if view == "xss":
         if loc.get("kind") == "dom_input":
             reasons.append("dom_input_location")
+        elif loc.get("kind") == "dom_control":
+            reasons.append("dom_control_location")
+        elif loc.get("kind") == "surface":
+            reasons.append("surface_location")
         for f in fields:
             h = f.get("hints") or {}
             if h.get("html_or_text_like"):
@@ -208,7 +221,10 @@ def _score(view: str, loc: dict, fields: list[dict], reasons: list[str]) -> tupl
     conf = {"high": 3, "medium": 2, "low": 1}.get(str(loc.get("confidence") or "").lower(), 0)
     field_bonus = min(len(fields), 20)
     hint_bonus = sum(1 for f in fields if (f.get("hints") or {}).get("any"))
-    kind_bonus = {"rpc": 5, "route": 4, "stream": 3, "dom_input": 2}.get(str(loc.get("kind") or ""), 1)
+    kind_bonus = {
+        "rpc": 5, "route": 4, "stream": 3,
+        "dom_input": 2, "dom_control": 2, "surface": 2,
+    }.get(str(loc.get("kind") or ""), 1)
     if view == "xss":
         return (hint_bonus * 5 + field_bonus + kind_bonus + len(reasons), conf, str(loc.get("location_id")))
     return (len(reasons) * 3 + hint_bonus * 2 + field_bonus + kind_bonus, conf, str(loc.get("location_id")))
@@ -474,7 +490,7 @@ def _md_query(data: dict) -> str:
 
 def _kind_order_sql(alias: str = "l") -> str:
     return (f"CASE {alias}.kind WHEN 'route' THEN 0 WHEN 'rpc' THEN 1 WHEN 'stream' THEN 2 "
-            f"WHEN 'dom_input' THEN 3 ELSE 4 END")
+            f"WHEN 'surface' THEN 3 WHEN 'dom_input' THEN 3 WHEN 'dom_control' THEN 4 ELSE 5 END")
 
 
 def _packet_seed_matches(con: sqlite3.Connection, seed: str) -> list[dict]:
@@ -485,6 +501,18 @@ def _packet_seed_matches(con: sqlite3.Connection, seed: str) -> list[dict]:
     row = con.execute("select * from locations where location_id = ?", (s,)).fetchone()
     if row:
         return [dict(row)]
+    if s.startswith("SN-"):
+        row = con.execute(
+            "select * from locations where location_id = ?", (surface_location_id(s),)
+        ).fetchone()
+        if row:
+            return [dict(row)]
+    if s.startswith("DC-"):
+        row = con.execute(
+            "select * from locations where location_id = ?", (dom_control_location_id(s),)
+        ).fetchone()
+        if row:
+            return [dict(row)]
     # URL/path seed -> normalized route or JS chunk; prefer kind=route over DOM inputs
     if "://" in s or s.startswith("/"):
         p = url_parts(s) if "://" in s else {"host": None, "path": s, "path_key": normalize_path(s)}
@@ -497,14 +525,16 @@ def _packet_seed_matches(con: sqlite3.Connection, seed: str) -> list[dict]:
             if rows:
                 return rows
             rows = [dict(r) for r in con.execute(
-                f"select * from locations l where l.host=? and l.path_key=? order by {_kind_order_sql()} limit 20",
+                f"select * from locations l where l.host=? and l.path_key=? "
+                f"order by {_kind_order_sql()}, l.location_id limit 20",
                 (p["host"], p["path_key"]),
             )]
             if rows:
                 return rows
         if p.get("path_key"):
             rows = [dict(r) for r in con.execute(
-                f"select * from locations l where l.path_key=? order by {_kind_order_sql()}, l.host limit 20",
+                f"select * from locations l where l.path_key=? "
+                f"order by {_kind_order_sql()}, l.host, l.location_id limit 20",
                 (p["path_key"],),
             )]
             if rows:
@@ -573,26 +603,92 @@ def _coverage_key_matches(surface_key, input_key, path_key: str | None) -> bool:
     return False
 
 
-def _expand_related(con: sqlite3.Connection, loc_row: dict, base_edges: list[dict]) -> tuple[set[str], set[tuple[str, str]], set[str], set[str], set[str]]:
+def _expand_related(
+    con: sqlite3.Connection,
+    loc_row: dict,
+    base_edges: list[dict],
+    limit: int = 100,
+) -> tuple[set[str], set[tuple[str, str]], set[str], set[str], set[str]]:
     loc_id = loc_row["location_id"]
     related_ids = {loc_id}
     object_ids = set()
     flow_ids = set()
-    for e in base_edges:
+    seen_edges = set()
+
+    def _add_endpoint(edge: dict, *, collect_new: list | None = None):
         for kind_key, id_key in (("src_kind", "src_id"), ("dst_kind", "dst_id")):
-            other = e.get(id_key)
+            other = edge.get(id_key)
             if not other or other == loc_id:
                 continue
-            if e.get(kind_key) == "object":
+            if edge.get(kind_key) == "object":
                 object_ids.add(other)
-            elif e.get(kind_key) == "flow":
+            elif edge.get(kind_key) == "flow":
                 flow_ids.add(other)
             else:
                 related_ids.add(other)
+                if collect_new is not None:
+                    collect_new.append(other)
+
+    for e in base_edges:
+        if e.get("edge_id"):
+            seen_edges.add(e["edge_id"])
+        _add_endpoint(e)
     if related_ids:
         q = ",".join("?" for _ in related_ids)
         for row in con.execute(f"select location_id, host, path_key from locations where location_id in ({q})", tuple(related_ids)):
             related_ids.add(row["location_id"])
+
+    # Surface/control packets expand through surface edges: route -> surface ->
+    # child surfaces, loaded chunks, and DOM controls.
+    max_edges = max(1, int(limit))
+    if len(base_edges) < max_edges:
+        kind_cache: dict[str, str | None] = {}
+        queue: list[str] = []
+        expanded_surfaces: set[str] = set()
+
+        def _load_kinds(ids):
+            missing = [i for i in ids if i and i not in kind_cache]
+            if not missing:
+                return
+            placeholders = ",".join("?" for _ in missing)
+            for row in con.execute(
+                f"select location_id, kind from locations where location_id in ({placeholders})",
+                tuple(missing),
+            ):
+                kind_cache[row["location_id"]] = row["kind"]
+            for i in missing:
+                kind_cache.setdefault(i, None)
+
+        def _queue_surfaces(ids):
+            ids = [i for i in ids if i]
+            _load_kinds(ids)
+            for i in ids:
+                if kind_cache.get(i) == "surface" and i not in expanded_surfaces:
+                    expanded_surfaces.add(i)
+                    queue.append(i)
+
+        _queue_surfaces([loc_id] + sorted(related_ids))
+        while queue and len(base_edges) < max_edges:
+            sid = queue.pop(0)
+            remaining = max(1, max_edges - len(base_edges))
+            rows = [dict(r) for r in con.execute(
+                "select * from edges where (src_kind='surface' and src_id=?) "
+                "or (dst_kind='surface' and dst_id=?) order by edge_id limit ?",
+                (sid, sid, remaining),
+            )]
+            new_ids = []
+            for e in rows:
+                if e.get("edge_id") in seen_edges:
+                    continue
+                if e.get("edge_id"):
+                    seen_edges.add(e["edge_id"])
+                e["evidence"] = jload(e.pop("evidence_json", "[]"), [])
+                base_edges.append(e)
+                _add_endpoint(e, collect_new=new_ids)
+                if len(base_edges) >= max_edges:
+                    break
+            _queue_surfaces(sorted(set(new_ids)))
+
     hostpaths = set()
     hosts = set()
     q = ",".join("?" for _ in related_ids)
@@ -632,7 +728,7 @@ def packet(index: Path, *, location_id: str | None = None, seed: str | None = No
             e = dict(r)
             e["evidence"] = jload(e.pop("evidence_json", "[]"), [])
             edges.append(e)
-        related_ids, hostpaths, hosts, object_ids, flow_ids = _expand_related(con, loc_row, edges)
+        related_ids, hostpaths, hosts, object_ids, flow_ids = _expand_related(con, loc_row, edges, limit=limit)
         header_observations = []
         if _table_exists(con, "header_observations"):
             for r in con.execute(

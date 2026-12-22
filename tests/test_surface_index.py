@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import sqlite3
@@ -261,6 +262,222 @@ def _create_fixture(root: Path):
                 ("S1", "xss", "no_assessment", "", "fixture", "", "[]", "", "", "", "2026-12-19T00:00:00Z"))
     con.commit()
     con.close()
+
+
+def _surface_id(host: str, path_key: str, state_key: str, auth_state: str) -> str:
+    raw = f"{host}|{path_key}|{state_key}|{auth_state}".encode("utf-8")
+    return "SN-" + hashlib.sha1(raw).hexdigest()[:12]
+
+
+def _control_id(parent_id: str, tag: str, input_type: str, role: str,
+                name: str | None, ordinal: int, selector: str | None) -> str:
+    raw = "|".join(str(x if x is not None else "") for x in (
+        parent_id, tag, input_type, role, name, ordinal, selector,
+    )).encode("utf-8")
+    return "DC-" + hashlib.sha1(raw).hexdigest()[:12]
+
+
+def _create_surface_fixture(root: Path) -> dict:
+    _create_fixture(root)
+    route_url = "https://app.example.test/design/DAHdu1jToE0/edit"
+    route_path = "/design/DAHdu1jToE0/edit"
+    route_path_key = "/design/*/edit"
+    root_id = _surface_id("app.example.test", route_path_key, "root", "user:blue")
+    sub_id = _surface_id("app.example.test", route_path_key, "invite-dialog", "user:admin")
+    billing_id = _surface_id("app.example.test", "/settings/billing", "root", "user:blue")
+    orphan_node_id = _surface_id("app.example.test", "/settings/team", "team", "user:blue")
+    outside_id = _surface_id("evil.invalid", route_path_key, "root", "user:blue")
+    missing_parent = "SN-0123456789ab"
+    base_node = {
+        "schema": "bbh.surface-node/1",
+        "type": "surface-node",
+        "parent_id": None,
+        "host": "app.example.test",
+        "method": "GET",
+        "route_id": "R1",
+        "route_identity": f"GET app.example.test{route_path_key}",
+        "trigger": [],
+        "role": "owner",
+        "observed_by": {"agent_id": "coord", "run_id": "run-1"},
+        "source_need_id": "LN-1",
+        "frame_gaps": [],
+        "snapshot_path": None,
+        "evidence": [{"kind": "snapshot", "path": "working/surface/root.json"}],
+    }
+    root_old = {
+        **base_node, "id": root_id, "kind": "route-root", "name": "Editor page old",
+        "state_key": "root", "state_path": [route_path],
+        "url": route_url, "path": route_path, "path_key": route_path_key,
+        "auth_state": "user:blue", "build": "build-old",
+        "observed_at": "2026-12-21T10:00:00Z", "notes": "old root",
+        "loaded_js_chunks": [
+            "https://static.app.example.test/web/abc123.js",
+            "https://static.app.example.test/web/def456.js",
+        ],
+    }
+    root_mid = {
+        **base_node, "id": root_id, "kind": "route-root", "name": "Editor page",
+        "state_key": "root", "state_path": [route_path],
+        "url": route_url, "path": route_path, "path_key": route_path_key,
+        "auth_state": "user:blue", "build": "build-mid",
+        "observed_at": "2026-12-22T12:00:00Z", "notes": "mid root",
+        "loaded_js_chunks": ["https://static.app.example.test/web/abc123.js"],
+    }
+    root_latest = {
+        **root_mid, "name": "Editor page latest", "build": "build-latest",
+        "notes": "latest root", "observed_by": {"agent_id": "coord", "run_id": "run-2"},
+        "evidence": [{"kind": "snapshot", "path": "working/surface/root-latest.json"}],
+    }
+    subsurface = {
+        **base_node, "id": sub_id, "kind": "subsurface", "parent_id": root_id,
+        "name": "Invite people dialog", "state_key": "invite-dialog",
+        "state_path": [route_path, "invite-dialog"],
+        "url": route_url, "path": route_path, "path_key": route_path_key,
+        "auth_state": "user:admin", "build": "build-latest",
+        "observed_at": "2026-12-22T12:01:00Z", "notes": "invite dialog",
+        "trigger": ["click Invite people"],
+        "loaded_js_chunks": ["https://static.app.example.test/web/def456.js"],
+        "observed_by": {"agent_id": "coord", "run_id": "run-2"},
+        "snapshot_path": "recon/maps/_app/snapshots/invite.json",
+    }
+    billing = {
+        **base_node, "id": billing_id, "kind": "route-root", "name": "Billing settings",
+        "state_key": "root", "state_path": ["/settings/billing"],
+        "url": "https://app.example.test/settings/billing",
+        "path": "/settings/billing", "path_key": "/settings/billing",
+        "auth_state": "user:blue", "build": "build-latest",
+        "observed_at": "2026-12-22T12:02:00Z",
+        "route_id": None, "route_identity": None,
+        "loaded_js_chunks": [
+            "https://static.app.example.test/web/billing.js",
+            "not a url",
+        ],
+        "evidence": [],
+    }
+    orphan_node = {
+        **base_node, "id": orphan_node_id, "kind": "subsurface", "parent_id": missing_parent,
+        "name": "Team settings", "state_key": "team",
+        "state_path": ["/settings/team", "team"],
+        "url": "https://app.example.test/settings/team",
+        "path": "/settings/team", "path_key": "/settings/team",
+        "auth_state": "user:blue", "build": "build-latest",
+        "observed_at": "2026-12-22T12:03:00Z", "loaded_js_chunks": [],
+        "route_id": None, "route_identity": None, "evidence": [],
+    }
+    outside = {
+        **base_node, "id": outside_id, "kind": "route-root", "name": "Outside page",
+        "state_key": "root", "state_path": [route_path],
+        "url": "https://evil.invalid/design/DAHdu1jToE0/edit",
+        "host": "evil.invalid", "path": route_path, "path_key": route_path_key,
+        "auth_state": "user:blue", "build": "build-latest",
+        "observed_at": "2026-12-22T12:04:00Z", "loaded_js_chunks": [],
+        "evidence": [],
+    }
+    invalid_node = {
+        "schema": "bbh.surface-node/1", "type": "surface-node",
+        "id": "SN-invalid", "kind": "route-root", "name": "Invalid row",
+        "state_key": "root", "url": "https://app.example.test/ignored",
+        "host": "app.example.test", "path": "/ignored", "path_key": "/ignored",
+        "observed_at": "2026-12-22T12:05:00Z",
+    }
+    surface_rows = [
+        root_old, root_mid, root_latest, subsurface, billing,
+        orphan_node, outside, invalid_node,
+    ]
+    _write_jsonl(root / "recon/maps/_app/surface-nodes.jsonl", surface_rows)
+
+    email_old = {
+        "schema": "bbh.dom-control/1", "type": "dom-control",
+        "id": _control_id(sub_id, "input", "email", "textbox", "email", 0,
+                          'form > input[name="email"]'),
+        "surface_node_id": sub_id, "kind": "input", "tag": "input",
+        "input_type": "email", "role": "textbox", "name": "email",
+        "dom_id": None, "data_testid": "invite-email",
+        "label": "Invite people via email", "placeholder": "name@example.com",
+        "selector": 'form > input[name="email"]', "frame": "top",
+        "shadow_path": [], "visible": True, "ordinal": 0,
+        "constraints": {
+            "required": True, "readonly": False, "disabled": False,
+            "maxlength": 254, "pattern": None, "autocomplete": "email",
+            "inputmode": None, "min": None, "max": None, "step": None,
+        },
+        "observed_at": "2026-12-22T12:01:01Z",
+        "observed_by": {"agent_id": "coord", "run_id": "run-1"},
+        "source_need_id": "LN-1",
+    }
+    email_latest = {
+        **email_old,
+        "label": "Invite by email (latest)", "visible": False,
+        "constraints": {
+            "required": True, "readonly": False, "disabled": False,
+            "maxlength": 320, "pattern": None, "autocomplete": "email",
+            "inputmode": "email", "min": None, "max": None, "step": None,
+        },
+        "observed_at": "2026-12-22T12:01:30Z",
+        "observed_by": {"agent_id": "coord", "run_id": "run-2"},
+    }
+    label_control = {
+        "schema": "bbh.dom-control/1", "type": "dom-control",
+        "id": _control_id(root_id, "button", None, None, None, 1,
+                          'button[data-testid="invite"]'),
+        "surface_node_id": root_id, "kind": "button", "tag": "button",
+        "input_type": None, "role": None, "name": None,
+        "dom_id": None, "data_testid": "invite",
+        "label": "Open invite dialog", "placeholder": None,
+        "selector": 'button[data-testid="invite"]', "frame": "top",
+        "shadow_path": [], "visible": True, "ordinal": 1,
+        "constraints": {"disabled": False},
+        "observed_at": "2026-12-22T12:00:10Z",
+        "observed_by": {"agent_id": "coord", "run_id": "run-2"},
+        "source_need_id": "LN-1",
+    }
+    selector_control = {
+        "schema": "bbh.dom-control/1", "type": "dom-control",
+        "id": _control_id(root_id, "div", None, "textbox", None, 2,
+                          'div[role="textbox"]'),
+        "surface_node_id": root_id, "kind": "contenteditable", "tag": "div",
+        "input_type": None, "role": "textbox", "name": None,
+        "dom_id": None, "data_testid": None, "label": None,
+        "placeholder": None, "selector": 'div[role="textbox"]',
+        "frame": "https://app.example.test/embed",
+        "shadow_path": ["open", "shadow-root"], "visible": True, "ordinal": 2,
+        "aria_label": "Message body", "constraints": {},
+        "observed_at": "2026-12-22T12:00:11Z",
+        "observed_by": {"agent_id": "coord", "run_id": "run-2"},
+        "source_need_id": "LN-1",
+    }
+    orphan_control = {
+        "schema": "bbh.dom-control/1", "type": "dom-control",
+        "id": _control_id(missing_parent, "button", None, None, None, 0, "button.orphan"),
+        "surface_node_id": missing_parent, "kind": "button", "tag": "button",
+        "name": None, "label": None, "selector": "button.orphan",
+        "ordinal": 0, "observed_at": "2026-12-22T12:06:00Z",
+    }
+    invalid_control = {
+        "schema": "bbh.dom-control/1", "type": "dom-control",
+        "id": "DC-nope", "surface_node_id": root_id, "kind": "button",
+        "tag": "button", "selector": "button.bad", "observed_at": "2026-12-22T12:06:01Z",
+    }
+    control_rows = [
+        email_old, email_latest, label_control, selector_control,
+        orphan_control, invalid_control,
+    ]
+    _write_jsonl(root / "recon/maps/_app/dom-controls.jsonl", control_rows)
+
+    return {
+        "root_id": root_id,
+        "sub_id": sub_id,
+        "billing_id": billing_id,
+        "orphan_node_id": orphan_node_id,
+        "outside_id": outside_id,
+        "missing_parent": missing_parent,
+        "ctrl_email_id": email_old["id"],
+        "ctrl_label_id": label_control["id"],
+        "ctrl_selector_id": selector_control["id"],
+        "orphan_control_id": orphan_control["id"],
+        "surface_rows": len(surface_rows),
+        "control_rows": len(control_rows),
+    }
 
 
 class SchemaHelperTests(unittest.TestCase):
@@ -951,6 +1168,275 @@ class BuildAndQueryTests(unittest.TestCase):
             header_status = next(s for s in statuses if s["source_id"] == "headers.observations")
             self.assertEqual(header_status["loaded"], 0)
             self.assertTrue(header_status["error"])
+
+
+class SurfaceIngestTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.ids = _create_surface_fixture(self.root)
+        self.out = self.root / "out"
+        self.result = build.build_index(self.root, self.out, program="fixture", update_latest=False)
+        self.index = self.out / "surface_index.sqlite"
+        self.route_lid = "route:app.example.test:/design/*/edit"
+        self.root_lid = f"surface:{self.ids['root_id']}"
+        self.sub_lid = f"surface:{self.ids['sub_id']}"
+        self.billing_lid = f"surface:{self.ids['billing_id']}"
+        self.email_lid = f"dom_control:{self.ids['ctrl_email_id']}"
+        self.label_lid = f"dom_control:{self.ids['ctrl_label_id']}"
+        self.selector_lid = f"dom_control:{self.ids['ctrl_selector_id']}"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_sources_loaded_with_counts(self):
+        data, statuses = sources.load_all(self.root)
+        self.assertEqual(len(data["app_surface_nodes"]), self.ids["surface_rows"])
+        self.assertEqual(len(data["app_dom_controls"]), self.ids["control_rows"])
+        node_status = next(s for s in statuses if s["source_id"] == "app.surface_nodes")
+        ctrl_status = next(s for s in statuses if s["source_id"] == "app.dom_controls")
+        self.assertEqual(node_status["exists_flag"], 1)
+        self.assertEqual(node_status["loaded"], 1)
+        self.assertEqual(node_status["records"], self.ids["surface_rows"])
+        self.assertEqual(ctrl_status["exists_flag"], 1)
+        self.assertEqual(ctrl_status["loaded"], 1)
+        self.assertEqual(ctrl_status["records"], self.ids["control_rows"])
+
+    def test_surface_and_control_locations_fields_dedupe(self):
+        con = sqlite3.connect(self.index)
+        con.row_factory = sqlite3.Row
+        try:
+            root = con.execute("select * from locations where location_id=?", (self.root_lid,)).fetchone()
+            self.assertIsNotNone(root)
+            self.assertEqual(root["kind"], "surface")
+            self.assertEqual(root["host"], "app.example.test")
+            self.assertEqual(root["path"], "/design/DAHdu1jToE0/edit")
+            self.assertEqual(root["path_key"], "/design/*/edit")
+            self.assertEqual(root["operation"], "root")
+            self.assertEqual(root["auth_state"], "user:blue")
+            self.assertEqual(root["name"], "Editor page latest")
+            self.assertEqual(root["freshness"], "2026-12-22T12:00:00Z")
+            root_details = json.loads(root["details_json"])["app.surface_nodes"]
+            self.assertEqual(root_details["build"], "build-latest")
+            self.assertEqual(root_details["notes"], "latest root")
+            self.assertEqual(root_details["observed_by"], {"agent_id": "coord", "run_id": "run-2"})
+            self.assertEqual(root_details["state_key"], "root")
+            self.assertEqual(root_details["loaded_js_chunks"],
+                             ["https://static.app.example.test/web/abc123.js"])
+            self.assertEqual(root_details["route_id"], "R1")
+            self.assertEqual(
+                con.execute("select count(*) from locations where location_id=?",
+                            (self.root_lid,)).fetchone()[0],
+                1,
+            )
+
+            sub = con.execute("select * from locations where location_id=?", (self.sub_lid,)).fetchone()
+            self.assertEqual(sub["operation"], "invite-dialog")
+            self.assertEqual(sub["auth_state"], "user:admin")
+            self.assertEqual(sub["path_key"], "/design/*/edit")
+            sub_details = json.loads(sub["details_json"])["app.surface_nodes"]
+            self.assertEqual(sub_details["parent_id"], self.ids["root_id"])
+            self.assertEqual(sub_details["trigger"], ["click Invite people"])
+            self.assertEqual(sub_details["snapshot_path"], "recon/maps/_app/snapshots/invite.json")
+
+            self.assertIsNotNone(
+                con.execute("select 1 from locations where location_id=?", (self.billing_lid,)).fetchone()
+            )
+            self.assertIsNotNone(
+                con.execute(
+                    "select 1 from locations where location_id=?",
+                    (f"surface:{self.ids['orphan_node_id']}",),
+                ).fetchone()
+            )
+            outside = con.execute(
+                "select count(*) from locations where host='evil.invalid' or location_id like 'surface:SN-invalid%'"
+            ).fetchone()[0]
+            self.assertEqual(outside, 0)
+
+            email = con.execute("select * from locations where location_id=?", (self.email_lid,)).fetchone()
+            self.assertIsNotNone(email)
+            self.assertEqual(email["kind"], "dom_control")
+            self.assertEqual(email["host"], "app.example.test")
+            self.assertEqual(email["path"], "/design/DAHdu1jToE0/edit")
+            self.assertEqual(email["path_key"], "/design/*/edit")
+            self.assertEqual(email["auth_state"], "user:admin")
+            self.assertEqual(email["operation"], "dom_control")
+            self.assertEqual(email["name"], "email")
+            self.assertEqual(email["freshness"], "2026-12-22T12:01:30Z")
+            email_details = json.loads(email["details_json"])["app.dom_controls"]
+            self.assertEqual(email_details["label"], "Invite by email (latest)")
+            self.assertFalse(email_details["visible"])
+            self.assertEqual(email_details["selector"], 'form > input[name="email"]')
+            self.assertEqual(email_details["frame"], "top")
+            self.assertEqual(email_details["shadow_path"], [])
+            self.assertEqual(email_details["input_type"], "email")
+            self.assertEqual(email_details["role"], "textbox")
+            self.assertEqual(email_details["constraints"]["maxlength"], 320)
+            self.assertEqual(email_details["surface_node_id"], self.ids["sub_id"])
+            self.assertEqual(
+                con.execute("select count(*) from locations where location_id=?",
+                            (self.email_lid,)).fetchone()[0],
+                1,
+            )
+
+            fields = con.execute(
+                "select * from fields where location_id=? order by name", (self.email_lid,)
+            ).fetchall()
+            self.assertEqual(len(fields), 1)
+            field = fields[0]
+            self.assertEqual(field["name"], "email")
+            self.assertEqual(field["location_kind"], "dom")
+            self.assertEqual(field["attacker_controlled"], 1)
+            constraints = json.loads(field["constraints_json"])
+            self.assertIn({"name": "required", "value": True}, constraints)
+            self.assertIn({"name": "maxlength", "value": 320}, constraints)
+            self.assertTrue(json.loads(field["hints_json"])["dom_input"])
+
+            label = con.execute(
+                "select l.*, f.name as field_name from locations l join fields f on f.location_id=l.location_id "
+                "where l.location_id=?", (self.label_lid,)
+            ).fetchone()
+            self.assertEqual(label["auth_state"], "user:blue")
+            self.assertEqual(label["field_name"], "Open invite dialog")
+            selector = con.execute(
+                "select l.*, f.name as field_name from locations l join fields f on f.location_id=l.location_id "
+                "where l.location_id=?", (self.selector_lid,)
+            ).fetchone()
+            self.assertEqual(selector["field_name"], 'div[role="textbox"]')
+            selector_details = json.loads(selector["details_json"])["app.dom_controls"]
+            self.assertEqual(selector_details["aria"]["aria_label"], "Message body")
+            self.assertEqual(selector_details["frame"], "https://app.example.test/embed")
+            self.assertEqual(selector_details["shadow_path"], ["open", "shadow-root"])
+
+            orphan_lid = f"dom_control:{self.ids['orphan_control_id']}"
+            self.assertIsNone(
+                con.execute("select 1 from locations where location_id=?", (orphan_lid,)).fetchone()
+            )
+            self.assertEqual(
+                con.execute("select count(*) from locations where location_id like 'dom_control:DC-nope%'").fetchone()[0],
+                0,
+            )
+        finally:
+            con.close()
+
+    def test_edges_chunks_and_gaps(self):
+        con = sqlite3.connect(self.index)
+        try:
+            edges = set(con.execute(
+                "select src_kind, src_id, relation, dst_kind, dst_id from edges"
+            ).fetchall())
+            self.assertIn(("route", self.route_lid, "has_surface", "surface", self.root_lid), edges)
+            self.assertIn(("route", self.route_lid, "has_surface", "surface", self.sub_lid), edges)
+            self.assertIn(("surface", self.root_lid, "parent_of", "surface", self.sub_lid), edges)
+            abc = "js_chunk:static.app.example.test:/web/abc123.js"
+            def456 = "js_chunk:static.app.example.test:/web/def456.js"
+            billing_chunk = "js_chunk:static.app.example.test:/web/billing.js"
+            self.assertIn(("surface", self.root_lid, "loads_js_chunk", "js_chunk", abc), edges)
+            self.assertNotIn(("surface", self.root_lid, "loads_js_chunk", "js_chunk", def456), edges)
+            self.assertIn(("surface", self.sub_lid, "loads_js_chunk", "js_chunk", def456), edges)
+            self.assertIn(("surface", self.billing_lid, "loads_js_chunk", "js_chunk", billing_chunk), edges)
+            self.assertIn(("surface", self.sub_lid, "contains_control", "dom_control", self.email_lid), edges)
+            self.assertIn(("surface", self.root_lid, "contains_control", "dom_control", self.label_lid), edges)
+            self.assertIn(("surface", self.root_lid, "contains_control", "dom_control", self.selector_lid), edges)
+
+            created_chunk = con.execute(
+                "select kind, host, path_key, details_json from locations where location_id=?",
+                (billing_chunk,),
+            ).fetchone()
+            self.assertEqual(created_chunk[0], "js_chunk")
+            self.assertEqual(created_chunk[1], "static.app.example.test")
+            self.assertEqual(created_chunk[2], "/web/billing.js")
+            self.assertIn("app.surface_nodes", json.loads(created_chunk[3]))
+        finally:
+            con.close()
+
+        gaps = [json.loads(line) for line in
+                (self.out / "gaps.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+        by_kind = {g["kind"]: g for g in gaps}
+        for kind in (
+            "surface_nodes_invalid", "surface_nodes_out_of_scope",
+            "surface_nodes_missing_parent", "surface_nodes_without_route",
+            "surface_chunks_invalid", "dom_controls_invalid", "dom_controls_orphaned",
+        ):
+            self.assertIn(kind, by_kind)
+        def gap_details(kind):
+            return json.loads(by_kind[kind]["details_json"])
+        self.assertEqual(gap_details("surface_nodes_invalid")["skipped"], 1)
+        self.assertEqual(gap_details("surface_nodes_out_of_scope")["skipped"], 1)
+        self.assertEqual(gap_details("surface_nodes_missing_parent")["rows"], 1)
+        self.assertEqual(gap_details("dom_controls_invalid")["skipped"], 1)
+        self.assertEqual(gap_details("dom_controls_orphaned")["skipped"], 1)
+
+    def test_xss_query_includes_surfaces_and_controls(self):
+        data = query.query_locations(self.index, view="xss", limit=100)
+        by_id = {r["location_id"]: r for r in data["results"]}
+        for lid in (self.root_lid, self.sub_lid, self.billing_lid,
+                    self.email_lid, self.label_lid, self.selector_lid):
+            self.assertIn(lid, by_id)
+        self.assertIn("surface_location", by_id[self.root_lid]["candidate_reasons"])
+        self.assertIn("dom_control_location", by_id[self.email_lid]["candidate_reasons"])
+
+        dom_input_lid = "dom:app.example.test:/design/*/edit:search-input"
+        self.assertIn(dom_input_lid, by_id)
+        self.assertIn("dom_input_location", by_id[dom_input_lid]["candidate_reasons"])
+
+        if self.route_lid in by_id:
+            ids = [r["location_id"] for r in data["results"]]
+            self.assertLess(ids.index(self.route_lid), ids.index(self.root_lid))
+
+        controls = query.query_locations(self.index, view="xss", kind="dom_control", limit=50)
+        self.assertEqual({r["location_id"] for r in controls["results"]},
+                         {self.email_lid, self.label_lid, self.selector_lid})
+        surfaces = query.query_locations(self.index, view="general", kind="surface", limit=50)
+        self.assertTrue({self.root_lid, self.sub_lid, self.billing_lid} <=
+                        {r["location_id"] for r in surfaces["results"]})
+
+    def test_packet_seed_by_surface_control_and_url(self):
+        pkt = query.packet(self.index, seed=self.ids["root_id"])
+        self.assertEqual(pkt["location"]["location_id"], self.root_lid)
+        related = set(pkt["related_location_ids"])
+        for lid in (self.sub_lid, self.route_lid, self.email_lid, self.label_lid,
+                    self.selector_lid,
+                    "js_chunk:static.app.example.test:/web/abc123.js",
+                    "js_chunk:static.app.example.test:/web/def456.js"):
+            self.assertIn(lid, related)
+        relations = {e["relation"] for e in pkt["edges"]}
+        self.assertTrue({"has_surface", "parent_of", "loads_js_chunk", "contains_control"} <= relations)
+
+        prefixed = query.packet(self.index, seed=f"surface:{self.ids['root_id']}")
+        self.assertEqual(prefixed["location"]["location_id"], self.root_lid)
+
+        ctrl_pkt = query.packet(self.index, seed=self.ids["ctrl_email_id"])
+        self.assertEqual(ctrl_pkt["location"]["location_id"], self.email_lid)
+        self.assertEqual([f["name"] for f in ctrl_pkt["fields"]], ["email"])
+        self.assertEqual(ctrl_pkt["fields"][0]["attacker_controlled"], 1)
+        self.assertIn(self.sub_lid, set(ctrl_pkt["related_location_ids"]))
+        self.assertIn(self.root_lid, set(ctrl_pkt["related_location_ids"]))
+        self.assertIn(self.route_lid, set(ctrl_pkt["related_location_ids"]))
+        self.assertTrue(any(
+            e["src_id"] == self.sub_lid and e["relation"] == "contains_control"
+            and e["dst_id"] == self.email_lid
+            for e in ctrl_pkt["edges"]
+        ))
+
+        url_pkt = query.packet(self.index, seed="https://app.example.test/design/DAHdu1jToE0/edit")
+        self.assertEqual(url_pkt["location"]["location_id"], self.route_lid)
+        url_related = set(url_pkt["related_location_ids"])
+        for lid in (self.root_lid, self.sub_lid, self.email_lid, self.label_lid):
+            self.assertIn(lid, url_related)
+        self.assertTrue(any(
+            e["relation"] == "contains_control" and e["dst_id"] == self.email_lid
+            for e in url_pkt["edges"]
+        ))
+
+        billing_pkt = query.packet(self.index, seed="https://app.example.test/settings/billing")
+        self.assertEqual(billing_pkt["location"]["location_id"], self.billing_lid)
+
+        path_pkt = query.packet(self.index, seed="/design/DAHdu1jToE0/edit")
+        self.assertEqual(path_pkt["location"]["location_id"], self.route_lid)
+        self.assertIn(self.root_lid, set(path_pkt["related_location_ids"]))
+        billing_path_pkt = query.packet(self.index, seed="/settings/billing")
+        self.assertEqual(billing_path_pkt["location"]["location_id"], self.billing_lid)
 
 
 if __name__ == "__main__":

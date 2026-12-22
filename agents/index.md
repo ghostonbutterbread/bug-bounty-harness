@@ -70,7 +70,13 @@ is selected, the normal published scope and AI Policies gates below still apply.
    route map is distinct from MapStore's named, factual
    Application Behaviors; create/update a Behavior only from concrete URL
    observations through `/map-store`. Keep class-specific testing and lineage
-   with the specialist lane.
+   with the specialist lane. When a current lead is blocked on a concrete
+   missing live observation (writer/source, DOM state/control, route trigger or
+   chunk surface) you cannot obtain now, record or join a live need with
+   `bbh agents/live_needs.py` for a coordinator-assigned looker or a later run
+   instead of treating the surface as closed. Capture returned states with
+   `bbh agents/dom_surface.py capture` or query them through `/surface-index`
+   after ingestion.
 4. Use `/hunter-loop` only for bounded orchestration; route each plausible
    selected surface to one specialist lane. When no signal exists, run an
    adaptive, class-appropriate live discovery sequence to establish or reject

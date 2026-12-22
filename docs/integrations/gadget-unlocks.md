@@ -7,8 +7,8 @@
 - **Base commit:** `679f3ad2` (beta)
 - **Intended integration target:** `beta`
 - **Last updated:** 2026-12-21
-- **Latest immutable recovery checkpoint:** implementation commit on `feat/gadget-unlocks`
-- **Feature implementation commit(s):** implementation commit on `feat/gadget-unlocks`
+- **Latest immutable recovery checkpoint:** `5dec6cf4` (implementation; this dossier update is the final docs commit)
+- **Feature implementation commit(s):** `5dec6cf4`
 - **Inspiration / canonical references:** MapStore `needs`/`gives` chain words (`agents/gadget_chain.py`); existing `chain_hints` and `_sink_rows` in `agents/controls.py`; goal-plan close-gadget ordering (`scripts/goal_router.py`); Bunny worker packet (`skills/bunny/references/dispatch.md`).
 
 ## Intent
@@ -142,11 +142,11 @@ None preventing integration. Residual limits:
 ## Interruption / resume handoff
 
 - **Owning feature branch/ref:** `feat/gadget-unlocks`
-- **Latest immutable recovery checkpoint:** implementation commit on this branch
-- **Feature implementation commit(s):** implementation commit on this branch
+- **Latest immutable recovery checkpoint:** `5dec6cf4`
+- **Feature implementation commit(s):** `5dec6cf4`
 - **Exact resume point:** integrate into `beta`, delete this dossier from the
   integration target in the merge, rebudget already recorded.
-- **Working-tree state at handoff:** clean after commit (see git status).
+- **Working-tree state at handoff:** clean after commit; only the feature branch's temporary dossier differs from beta.
 
 ## Decision gates
 

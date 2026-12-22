@@ -59,6 +59,7 @@ import fcntl
 import hashlib
 import json
 import re
+import shlex
 import shutil
 import sys
 from contextlib import contextmanager
@@ -1844,8 +1845,10 @@ class MapStore:
         if target is None or not target.get("needs"):
             raise ValueError(f"No gadget with needs at path: {waiter}")
         source = entries.get(supplier)
-        had = feeding(have, target, self.chain_results()) if supplier == ANY_SUPPLIER else {}
-        if supplier == ANY_SUPPLIER and not had:
+        results, had = self.chain_results(), {}
+        if supplier == ANY_SUPPLIER and result == "dead":  # what an earlier `any` ruled out stays ruled out
+            had = {**results.ruled_out(target), **feeding(have, target, results)}
+        if supplier == ANY_SUPPLIER and result == "dead" and not had:
             raise ValueError(f"nothing we have gives what {waiter} needs, so no list shows it and there is"
                              " nothing to close")
         if supplier != ANY_SUPPLIER:
@@ -2634,10 +2637,13 @@ def _run_unlocked(store: MapStore, args: argparse.Namespace) -> int:
     titles = {row["path"]: row["title"] for row in rows}
     for card in grouped:
         print(f"- {len(card['chains'])} possible chains hang on one card with no host: {card['title']}"
-              f" ({card['side']} {card['term']}) [{card['path']}]")
-        fix = (f"controls.py record --name '{card['title'].removeprefix('Bypassed control: ')}' --gives ..."
-               if card["path"].startswith("control:") else
-               f"map_store.py chain --path '{card['path']}' --{card['side']} ... --reason ...")
+              f" ({'; '.join(f'{side} ' + ' + '.join(terms) for side, terms in card['terms'].items())}) [{card['path']}]")
+        if card["path"].startswith("control:"):
+            name = shlex.quote(card["title"].removeprefix("Bypassed control: "))
+            fix = f"controls.py record --name {name} --gives ... --reason ..."
+        else:
+            sides = " ".join(f"--{side} ..." for side in card["terms"])
+            fix = f"map_store.py chain --path {shlex.quote(card['path'])} {sides} --reason ..."
         print(f"  Put its real host on it to settle them: {fix}")
         for path in card["chains"][:5]:
             print(f"    {titles[path]} [{path}]")

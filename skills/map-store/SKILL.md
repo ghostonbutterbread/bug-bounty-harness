@@ -436,8 +436,8 @@ Write every gadget with `--needs` and `--gives`; MapStore refuses a gadget
 without them. They index the Capability block in a fixed word list, so the board
 and `query --needs xss` (what XSS unlocks) or `--gives xss` (what gets us XSS)
 find it: `+` joins what is all needed, `|` separates alternatives, and `@host`
-names where a capability must exist. `xss + one-click` needs both;
-`xss | one-click` says a click alone is enough. Title the gadget by what is
+names where a capability must exist. `xss + one-click` needs both; if a click
+alone is enough, write just `one-click`. Title the gadget by what is
 broken, in plain words, at most 70 characters, no FID prefix or path; the board
 shows needs → gives beside it. Words, hosts, examples: `references/map-store-reference.md`.
 

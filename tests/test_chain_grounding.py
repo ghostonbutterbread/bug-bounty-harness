@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -82,6 +83,7 @@ def test_an_easier_way_into_a_gadget_that_stands_alone_the_hard_way_is_a_door() 
 
 def test_needing_a_capability_or_almost_nothing_does_not_stand_alone() -> None:
     mixed = _g("mixed", [[f"prototype-pollution@{WWW}"], ["anonymous"]], [f"xss@{WWW}"])
+    assert unclear_needs({**mixed, "needs": [["xss"], ["role"], ["anonymous"]]})
     assert unclear_needs(mixed) and not unclear_needs(CONVERTER) and not unclear_needs(SOURCE)
     assert unlocked_chains([mixed, SINK]) == []
     pollution = _g("pollution", [["one-click"]], [f"prototype-pollution@{WWW}"])
@@ -92,6 +94,10 @@ def test_a_hostless_supplier_does_not_hide_a_door_to_another_host() -> None:
     guess = _g("guess", [["one-click"]], ["xss"])
     across = _g("across", [[f"xss@{WWW}"]], ["xss@admin.example.test"])
     assert _paths(unlocked_chains([guess, across])) == ["across"]
+    for need in ("xss", "xss@*.example.test"):
+        assert _paths(unlocked_chains([guess, {**across, "needs": [[need]]}])) == ["across"]
+    both = {**across, "needs": [[f"xss@{WWW}"], ["html-injection@admin.example.test", "file-read"]]}
+    assert _paths(unlocked_chains([guess, both])) == ["across"]
     assert unlocked_chains([guess, CONVERTER]) == []  # still just XSS on the same host
 
 
@@ -107,7 +113,16 @@ def test_a_guess_early_in_the_chain_keeps_the_whole_chain_a_guess() -> None:
     rows = {row["path"]: row for row in unlocked_chains([hostless, CONVERTER, SINK])}
     assert rows["converter"]["host_confirmed"] is False and rows["sink"]["host_confirmed"] is False
     card = missing_hosts(list(rows.values()))[0]
-    assert (card["path"], card["side"], sorted(card["chains"])) == ("hostless", "gives", ["converter", "sink"])
+    assert (card["path"], card["terms"]) == ("hostless", {"gives": ["html-injection"]})
+    assert sorted(card["chains"]) == ["converter", "sink"]
+
+
+def test_one_card_missing_two_hosts_is_named_once() -> None:
+    both = _g("both", [["one-click"]], ["xss", "file-write"])
+    other = _g("other", [[f"file-write@{WWW}"]], ["rce"])
+    cards = missing_hosts(unlocked_chains([both, SINK, other]))
+    assert [(card["path"], len(card["chains"])) for card in cards] == [("both", 2)]
+    assert sorted(cards[0]["terms"]["gives"]) == ["file-write", "xss"]
 
 
 # --- fix 2: every door, best payoff first -------------------------------------------------
@@ -262,6 +277,11 @@ def test_a_newer_equal_supplier_does_not_bring_a_proven_chain_back() -> None:
     results = ChainResults([_verdict("proven", first, SINK)])
     assert unlocked_chains([first, second, SINK], results=results) == []
     assert _paths(write_chain_summary([first, second, SINK], "second", results=results)["opens"]) == ["sink"]
+    # Nor does a supplier for another way in.
+    either = {**SINK, "needs": [[f"token-theft@{WWW}"], [f"xss@{WWW}"]]}
+    token = _g("token", [["one-click"]], [f"token-theft@{WWW}"])
+    results = ChainResults([_verdict("proven", second, either)])
+    assert unlocked_chains([second, token, either], results=results) == []
 
 
 def test_a_proven_chain_is_finished_work_but_still_carries_the_next_one() -> None:
@@ -293,7 +313,19 @@ def test_a_verdict_can_be_taken_back_and_bad_ones_are_refused(tmp_path: Path) ->
     assert _paths(store.unlocked_chains()) == [waiter]
     store.record_chain_result(waiter=waiter, supplier="any", result="dead", reason="CSP again", wake="CSP drops")
     assert store.unlocked_chains() == []
-    _write(store, "Second XSS", "one-click", f"xss@{WWW}")  # written in the same second as the verdict
+    second = _write(store, "Second XSS", "one-click", f"xss@{WWW}")  # written in the same second as the verdict
+    assert _paths(store.unlocked_chains()) == [waiter]
+
+    # Ruling out everything again keeps what was ruled out before, even if it was away at the time.
+    store.update_status(path=supplier, status="failed", reason="patched")
+    store.record_chain_result(waiter=waiter, supplier="any", result="dead", reason="still no", wake="CSP drops")
+    store.update_status(path=supplier, status="active", reason="back")
+    assert store.unlocked_chains() == []
+    # And it can be taken back while nothing feeds the gadget.
+    for path in (supplier, second):
+        store.update_status(path=path, status="failed", reason="patched")
+    store.record_chain_result(waiter=waiter, supplier="any", result="open", reason="wrong page tested")
+    store.update_status(path=second, status="active", reason="back")
     assert _paths(store.unlocked_chains()) == [waiter]
 
 
@@ -372,3 +404,19 @@ def test_unclear_needs_are_flagged_on_write_and_in_the_list(tmp_path: Path) -> N
                  "--gives", f"xss@{WWW}")
     assert saved.returncode == 0 and "CHECK the needs" in saved.stderr and "join them with +" in saved.stderr
     assert "their needs say a capability or almost nothing" in _cmd(tmp_path, "unlocked").stdout
+
+
+def test_the_printed_fix_for_a_hostless_control_runs(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    _control(store, "Reader's filter", status="bypassed", bypass="immediate", reach="reach-proven",
+             reach_evidence="A-1", gives="xss")
+    for number in range(3):
+        _write(store, f"Sink {number}", f"xss@{WWW}", "ato")
+    line = next(line for line in _cmd(tmp_path, "unlocked").stdout.splitlines() if "Put its real host" in line)
+    tool, *args = shlex.split(line.split(": ", 1)[1])
+    args = [f"xss@{WWW}" if args[i - 1] == "--gives" else "seen there" if args[i - 1] == "--reason" else arg
+            for i, arg in enumerate(args)]
+    done = subprocess.run([sys.executable, f"agents/{tool}", *args, "--program", "example", "--root", str(tmp_path)],
+                          cwd=ROOT, text=True, capture_output=True)
+    assert done.returncode == 0, done.stderr
+    assert "3 host-confirmed, 0 possible" in _cmd(tmp_path, "unlocked").stdout

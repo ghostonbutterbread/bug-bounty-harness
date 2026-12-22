@@ -34,7 +34,8 @@ branch they start from D06 on Vimeo and D28 on Canva. A simulated one-click XSS 
 Vimeo, 17 on Canva, 13 on Pinterest and 9 on Playtika; beta printed "Unlocked: 0" for each.
 
 Independent review of `f0347e5e` proved ten defects (hidden doors, verdicts too sticky or lost on a re-write, a
-failed summary failing the write); all ten are fixed with regression tests in `tests/test_chain_grounding.py`.
+failed summary failing the write). A re-check of the fixes at `dcbea6a1` found no blockers and eight small leftovers.
+All eighteen are fixed with regression tests in `tests/test_chain_grounding.py`.
 The seven failures in the related suites also fail on a clean export of the base.
 
 ## Open

@@ -346,7 +346,7 @@ def collect_unlocked_gadgets(*, program: str, vulnerability_class: str | None = 
         "scope": {"class": class_filter_value(vuln_class) or "", "host": host or "all",
                   "family": family, "lane": lane},
         "shown": compact[:limit],
-        "needs_host": [{**{key: card[key] for key in ("path", "title", "side", "term")}, "chains": len(card["chains"])}
+        "needs_host": [{**{key: card[key] for key in ("path", "title", "terms")}, "chains": len(card["chains"])}
                        for card in missing_hosts(rows)[:3]],
         "order": "host-confirmed first, then best payoff, shortest chain, newest supplier",
         "how_to_work": UNLOCKED_GADGET_STEP,

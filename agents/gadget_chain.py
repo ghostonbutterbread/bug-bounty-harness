@@ -307,7 +307,7 @@ def unclear_needs(entry: dict) -> bool:
     this nearly always meant ``xss + anonymous``. ``xss | device`` is a real choice.
     """
     alone, wanting = _split_needs(entry)
-    return bool(alone and wanting) and not any(_hard(group) for group in alone)
+    return bool(wanting) and any(not _hard(group) for group in alone)
 
 
 def stands_alone(entry: dict) -> bool:
@@ -430,6 +430,12 @@ class ChainResults:
             return None
         return {name: row.get(name, "") for name in ("timestamp", "reason", "wake")}
 
+    def ruled_out(self, waiter: dict) -> dict[str, list[str]]:
+        """The suppliers an ``any`` verdict in force already closed for this gadget: path -> gives."""
+        row = self._last.get((ANY_SUPPLIER, str(waiter.get("path") or "")))
+        in_force = row and row.get("result") == "dead" and row.get("waiter_needs") == waiter.get("needs")
+        return dict(row["had"]) if in_force else {}
+
     def closed(self, entries: list[dict]) -> list[dict]:
         """The proven and dead verdicts in force against today's cards."""
         by_path = {str(entry.get("path") or ""): entry for entry in entries}
@@ -447,14 +453,30 @@ class ChainResults:
         return rows
 
 
-def _placed(supplier: dict, waiter: dict) -> list[str]:
-    """What the supplier gives here: a term with no host is read as being on the host this gadget wants it on."""
-    wants = [want for group in waiter.get("needs") or [] for want in group if term_host(want)]
+def _placed(supplier: dict, waiter: dict, group: list[str]) -> list[str]:
+    """What the supplier gives here, its hostless terms read as being where this needs group wants them.
+
+    That is the host the group names, else the waiting gadget's own page.
+    """
+    own = (urlsplit(str(waiter.get("url") or "")).hostname or "").lower()
+    hosts: list[str] = []
+    for want in group:
+        if not any(satisfies(give, want) for give in supplier.get("gives") or []):
+            continue
+        host = term_host(want)
+        if not host or host.startswith("*."):
+            host = own if own and hosts_compatible(own, host) else ""
+        if host and host not in hosts:
+            hosts.append(host)
     out: list[str] = []
     for give in supplier.get("gives") or []:
-        hosts = [] if term_host(give) else [term_host(want) for want in wants if satisfies(give, want)]
-        out += [f"{term_word(give)}@{host}" for host in hosts] or [give]
+        out += [give] if term_host(give) or not hosts else [f"{term_word(give)}@{host}" for host in hosts]
     return out
+
+
+def _held(have: str, term: str) -> bool:
+    """We already have this term. One with no host never covers a named host: that would hide a real door."""
+    return satisfies(have, term) and bool(term_host(have) or not term_host(term))
 
 
 def evaluate_chain(waiter: dict, suppliers: list[dict], *, results: ChainResults | None = None,
@@ -488,13 +510,15 @@ def evaluate_chain(waiter: dict, suppliers: list[dict], *, results: ChainResults
                 or str(entry.get("status") or "active").strip().lower() not in LIVE_STATUSES
                 or results.dead(entry, waiter)):
             return False
-        steps = (resolved.get(path) or {}).get("steps", [])
-        if any(step["path"] == waiter_path for step in steps):
-            return False  # it rests on this very gadget
+        # A chain that rests on this very gadget cannot feed it.
+        return all(step["path"] != waiter_path for step in (resolved.get(path) or {}).get("steps", []))
+
+    def useful(entry: dict, group: list[str]) -> bool:
         if not useful_only or len(adds) != len(waiter.get("gives") or []):
             return True
-        held = [*_placed(entry, waiter), *(term for step in steps for term in step["held"])]
-        return any(not any(satisfies(have, term) for have in held) for term in adds)
+        steps = (resolved.get(str(entry.get("path") or "")) or {}).get("steps", [])
+        held = [*_placed(entry, waiter, group), *(term for step in steps for term in step["held"])]
+        return any(not any(_held(have, term) for have in held) for term in adds)
 
     supplier_pool = [entry for entry in suppliers if usable(entry)]
 
@@ -522,6 +546,8 @@ def evaluate_chain(waiter: dict, suppliers: list[dict], *, results: ChainResults
             has_capability = True
             candidates = []
             for supplier in supplier_pool:
+                if not any(satisfies(have, want) for have in supplier["gives"]) or not useful(supplier, group):
+                    continue
                 for have in supplier.get("gives") or []:
                     if term_word(have) == "other" or not satisfies(have, want):
                         continue
@@ -554,6 +580,7 @@ def evaluate_chain(waiter: dict, suppliers: list[dict], *, results: ChainResults
             "complete": complete,
             "host_confirmed": host_confirmed,
             "preferred": any(item["supplier"] in prefer for item in matched),
+            "proven": bool(matched) and all(item["proven"] for item in matched),
         })
 
     valid_groups = [group for group in groups if group["has_capability"] or group["missing"]]
@@ -561,8 +588,8 @@ def evaluate_chain(waiter: dict, suppliers: list[dict], *, results: ChainResults
     partial_groups = [group for group in groups if group.get("matched") and not group["complete"]]
     if complete_groups:
         state = "unlocked"
-        best = min(complete_groups, key=lambda g: (not g["preferred"], not g["host_confirmed"], len(g["terms"]),
-                                                   g["index"]))
+        best = min(complete_groups, key=lambda g: (not g["preferred"], not g["proven"], not g["host_confirmed"],
+                                                   len(g["terms"]), g["index"]))
     elif partial_groups:
         state = "partial"
         best = min(partial_groups, key=lambda g: (len(g["missing"]), not g["host_confirmed"], g["index"]))
@@ -600,7 +627,7 @@ def evaluate_chain(waiter: dict, suppliers: list[dict], *, results: ChainResults
         "best_group": best,
         "suppliers": list(suppliers_by_path.values()),
         "host_confirmed": bool(best["host_confirmed"]) if best else False,
-        "proven": bool(best and best["matched"]) and all(item["proven"] for item in best["matched"]),
+        "proven": bool(best and best["proven"]),
         "latest_supplier_timestamp": latest_timestamp,
     }
 
@@ -629,14 +656,15 @@ def _land(row: dict, resolved: dict[str, dict], by_path: dict[str, dict], result
         behind = resolved.get(supplier["path"]) or {}
         depth = max(depth, behind.get("depth", 0))
         confirmed = confirmed and behind.get("host_confirmed", True)
-        last = {**_card(by_path[supplier["path"]]), "held": _placed(by_path[supplier["path"]], by_path[row["path"]])}
+        last = {**_card(by_path[supplier["path"]]),
+                "held": _placed(by_path[supplier["path"]], by_path[row["path"]], row["best_group"]["terms"])}
         for step in [*behind.get("steps", []), last]:
             if all(step["path"] != seen["path"] for seen in steps):
                 steps.append(step)
                 classes |= entry_classes(by_path[step["path"]])
     held = [term for step in steps for term in step["held"]]
     gain = [term for term in row["gives"]
-            if term_word(term) == "other" or not any(satisfies(have, term) for have in held)]
+            if term_word(term) == "other" or not any(_held(have, term) for have in held)]
     guesses = {(card["path"], card["term"]): card for supplier in row["suppliers"]
                for card in (resolved.get(supplier["path"]) or {}).get("guesses", [])}
     for item in row["best_group"]["matched"]:
@@ -780,10 +808,15 @@ def missing_hosts(rows: list[dict]) -> list[dict]:
     program, and everything it feeds is a guess too. Putting the real host on that
     one card settles all of them.
     """
-    cards: dict[tuple[str, str], dict] = {}
+    cards: dict[str, dict] = {}
     for row in rows:
         for guess in row.get("guesses") or []:
-            cards.setdefault((guess["path"], guess["term"]), {**guess, "chains": []})["chains"].append(row["path"])
+            card = cards.setdefault(guess["path"], {"path": guess["path"], "title": guess["title"],
+                                                    "terms": {}, "chains": []})
+            card["terms"].setdefault(guess["side"], [])
+            for values, value in ((card["terms"][guess["side"]], guess["term"]), (card["chains"], row["path"])):
+                if value not in values:
+                    values.append(value)
     return sorted(cards.values(), key=lambda card: (-len(card["chains"]), card["path"]))
 
 

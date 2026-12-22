@@ -33,6 +33,8 @@ if str(ROOT) not in sys.path:
 from bounty_core.evidence import redact_event_value  # noqa: E402
 from bounty_core.storage import resolve_storage  # noqa: E402
 
+from agents.storage_resolver import resolve as resolve_lane_storage  # noqa: E402
+
 SCHEMA_VERSION = 1
 
 STATUS_QUEUED = "queued"
@@ -440,13 +442,16 @@ class LiveNeedStore:
         lane: str = "web",
         root_override: str | Path | None = None,
     ) -> None:
-        self.layout = resolve_storage(
-            program,
-            family=family,
-            lane=lane,
-            root_override=root_override,
-            create=False,
-        )
+        if root_override is None:
+            self.layout = resolve_lane_storage(program, family=family, lane=lane, create=False)
+        else:
+            self.layout = resolve_storage(
+                program,
+                family=family,
+                lane=lane,
+                root_override=root_override,
+                create=False,
+            )
         self.program = self.layout.program
         self.family = self.layout.family
         self.lane = self.layout.lane
@@ -1001,7 +1006,7 @@ class LiveNeedStore:
         agent_clean = _required(agent_id, "agent-id")
         run_clean = _required(run_id, "run-id")
         ttl = _validate_ttl(ttl_seconds)
-        token = secrets.token_urlsafe(32)
+        token = "lnt_" + secrets.token_urlsafe(32)
         token_hash = _token_hash(token)
         now_dt = _utc_now_dt()
         now = _format_utc(now_dt)

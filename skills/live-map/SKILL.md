@@ -89,7 +89,7 @@ contract remain with `/map-store` and `prompts/live-map-playbook.md`.
 3. Initialize or load the program's runtime map; `bbh agents/live_map.py init
    <program>` prints the resolved root (`web/recon/maps/_app` under
    `$HARNESS_SHARED_BASE`). Do not hardcode a second location.
-4. Capture or ingest one small exploration slice at a time.
+4. Capture or ingest one small exploration slice at a time (DOM surfaces/live needs: [dom-surface-capture](references/dom-surface-capture.md)).
 5. Build bounded handoff packets before spawning child agents.
 
 ## Commands
@@ -117,7 +117,7 @@ Primary artifacts:
 - `objects.jsonl`
 - `auth-boundaries.jsonl`
 - `state-actions.jsonl`
-- `hypotheses.jsonl`
+- `hypotheses.jsonl`, `surface-nodes.jsonl`, `dom-controls.jsonl`
 - `handoffs/*.json`
 - `summary.md`
 

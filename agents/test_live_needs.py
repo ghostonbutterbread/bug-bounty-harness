@@ -22,6 +22,40 @@ def _env() -> dict[str, str]:
     return env
 
 
+def test_live_needs_honors_harness_shared_base_when_root_is_omitted(tmp_path: Path) -> None:
+    shared_base = tmp_path / "shared" / "web_bounty"
+    env = {**_env(), "HARNESS_SHARED_BASE": str(shared_base)}
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(CLI),
+            "create",
+            "--program",
+            PROGRAM,
+            "--kind",
+            "dom-state",
+            "--title",
+            "Shared base smoke",
+            "--question",
+            "Does the lane resolve through HARNESS_SHARED_BASE?",
+            "--done-when",
+            "A need is stored under the configured shared base.",
+            "--target-json",
+            '{"host":"app.example.test"}',
+            "--created-by",
+            "agent-a",
+            "--run-id",
+            "run-1",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (shared_base / PROGRAM / "web" / "live_needs" / "live_needs.sqlite").exists()
+
+
 def _run(
     tmp_path: Path,
     *args: str,
@@ -464,6 +498,7 @@ def test_fulfill_partial_and_blocked_outcomes_accept_gaps_and_wake_condition(tmp
         title="Partial DOM capture",
     )
     partial_claim = claim_need(tmp_path, partial_need["need_id"])
+    assert partial_claim["claim_token"].startswith("lnt_")
     partial = run_cli(
         tmp_path,
         "fulfill",

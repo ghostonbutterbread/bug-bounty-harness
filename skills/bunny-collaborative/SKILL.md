@@ -271,4 +271,4 @@ allocate workers). Never pull a hot chain off its vector to do it.
 ## Related skills
 
 - If the next action would comment, follow, react, message, or post on a resource, load `account-testing-policy`.
-- If the next work is URL-fetch / SSRF / preview / ingest / webhook / oembed / upload-from-url, follow [Fetcher-family stewardship](references/fetcher-family.md).
+- If the next work is URL-fetch / SSRF / preview / ingest / webhook / oembed / upload-from-url, follow [Fetcher-family stewardship](references/fetcher-family.md). For a missing live observation, follow the [live-needs queue](references/live-needs.md) and report its `LN-...` ID as `need_surface`.

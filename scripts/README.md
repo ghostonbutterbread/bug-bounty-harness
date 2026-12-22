@@ -438,8 +438,8 @@ checkout-local interpreter.
 - **Purpose:** Build and query a derived, read-only, vulnerability-neutral Surface
   Index over a lane's canonical stores. It joins locations, fields, API/RPC
   operations, flows, objects, edges, MapStore observations/behaviors, coverage,
-  hypotheses, tested-state detail, and source gaps into a SQLite snapshot plus
-  JSONL exports.
+  hypotheses, live-map surface nodes and DOM controls, tested-state detail, and
+  source gaps into a SQLite snapshot plus JSONL exports.
 - **Inputs:** `build`, `query`, `packet`, `brief`, `csp`, or `sources`; `--program`
   with `--lane`/`--family`, or an explicit `--root` lane path; optional
   `--index`, `--view`, filters, `--no-refresh`, and `--json`; `csp` accepts
@@ -462,13 +462,14 @@ checkout-local interpreter.
 - **Example:** `bbh scripts/surface_index.py brief --program example --lane web --json`
 - **Example (raw CSP):** `bbh scripts/surface_index.py csp --program example --lane web --host example.com --json`
 - **Example (chunk -> route):** `bbh scripts/surface_index.py packet --program example --lane web --seed 'https://static.example.com/web/chunk.js' --json`
+- **Example (surface -> controls):** `bbh scripts/surface_index.py packet --program example --lane web --seed SN-1234567890ab --json`
 - **Verification:** `.venv/bin/python -m pytest tests/test_surface_index.py tests/test_js_chunk_locations.py tests/test_inventory_refresh.py -q`
   (tmp_path lane fixtures for URL-index, API/RPC, live-map, MapStore, coverage,
   and CLI auto-refresh/inventory refresh; no target traffic).
 - **Owner/scope:** Bug Bounty Harness / `agents/surface_index/` and
   `scripts/surface_index.py`; derived view over selected program/family/lane
   stores. Source specs use generic globs; missing optional stores appear as gaps.
-- **Last verified:** 2026-12-21.
+- **Last verified:** 2026-12-22 (updated surface/dom_control ingestion; focused tests).
 
 ## `state_diff.py`
 

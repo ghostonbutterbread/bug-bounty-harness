@@ -98,6 +98,15 @@ Useful query filters: `--view general|xss|idor|ssrf|csrf|redirect|injection`,
 Add `--details` only when the raw source shape is needed. Start with `brief` if
 you need orientation; use a view or packet when you have a concrete question.
 
+Live-map surface captures are canonical JSONL sources, not derived edits:
+`recon/maps/_app/surface-nodes.jsonl` and `dom-controls.jsonl`. The index emits
+`surface` locations (route roots and UI state/subsurfaces with `parent_of`
+relations) and `dom_control` locations (state-scoped controls with `dom` fields
+and `contains_control` edges). Use `packet --seed SN-...` or `--seed DC-...` to
+expand the route, parent/child surfaces, controls and `loads_js_chunk` edges;
+old flat `dom_input` locations from `apimap` remain supported. Rebuild or
+normal query refresh after new captures.
+
 `csp` queries raw CSP header observations (`--host`, `--url`, `--class`,
 `--limit`; `--json` or `--format md`). It reads the canonical JSONL source
 `recon/headers/header_observations.jsonl` (required `url`; optional `method`,
@@ -105,7 +114,7 @@ you need orientation; use a view or packet when you have a concrete question.
 exact raw `csp`/`csp_report_only` or `csp_ro`, `note`). Raw header values are
 stored byte-exact in `header_observations.raw_csp` and
  `raw_csp_report_only`; derived `csp_verdict`, `csp_class`, and posture JSON are
- separate columns. Schema version is `surface_index/3`.
+ separate columns. Schema version is `surface_index/4`.
 
 A capture producer appends one JSON object per line to
 `recon/headers/header_observations.jsonl` (never edit the derived snapshot):

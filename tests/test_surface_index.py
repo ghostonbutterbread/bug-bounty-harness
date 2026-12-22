@@ -100,6 +100,7 @@ def _create_source_url_index(root: Path):
 
 def _create_fixture(root: Path):
     _write_json(root / "context/target_profile.json", {"program": "fixture"})
+    (root / "context/in-scope.txt").write_text("https://*.example.test\n", encoding="utf-8")
     _create_source_url_index(root)
     ap = root / "recon/maps/api/apimap-20261023T215705Z"
     _write_jsonl(ap / "endpoints.jsonl", [
@@ -231,6 +232,16 @@ def _create_fixture(root: Path):
          "chunk_url": "https://static.app.example.test/web/def456.js",
          "chunk_sha256": "b" * 64, "chunk_id": "43", "build_id": "build1",
          "evidence_kind": "entry_closure", "sink_sites": 0, "source_sites": 0,
+         "source": "fixture"},
+        {"route_url": "https://app.example.test/design/DAHdu1jToE0/edit",
+         "chunk_url": "https://cdn.outside.example.net/web/outside.js",
+         "chunk_sha256": "c" * 64, "chunk_id": "44", "build_id": "build1",
+         "evidence_kind": "proxy_html_script", "sink_sites": 0, "source_sites": 0,
+         "source": "fixture"},
+        {"route_url": "https://outside.example.net/page",
+         "chunk_url": "https://static.app.example.test/web/skip.js",
+         "chunk_sha256": "d" * 64, "chunk_id": "45", "build_id": "build1",
+         "evidence_kind": "proxy_html_script", "sink_sites": 0, "source_sites": 0,
          "source": "fixture"},
     ])
     # coverage source sqlite
@@ -491,6 +502,34 @@ class BuildAndQueryTests(unittest.TestCase):
                                      host="static.app.example.test", limit=10)
         self.assertEqual({r["location_id"] for r in data["results"]}, {chunk_id,
                          "js_chunk:static.app.example.test:/web/def456.js"})
+
+    def test_js_chunk_out_of_scope_chunk_host_is_supporting_evidence(self):
+        chunk_id = "js_chunk:cdn.outside.example.net:/web/outside.js"
+        route_id = "route:app.example.test:/design/*/edit"
+        con = sqlite3.connect(self.index)
+        con.row_factory = sqlite3.Row
+        chunk = con.execute("select * from locations where location_id=?", (chunk_id,)).fetchone()
+        self.assertIsNotNone(chunk)
+        details = json.loads(chunk["details_json"])
+        self.assertFalse(details["js.chunk_locations"]["chunk_host_in_scope"])
+        edge = con.execute(
+            "select src_id from edges where dst_id=? and relation='loads_js_chunk'",
+            (chunk_id,),
+        ).fetchall()
+        self.assertIn(route_id, {row["src_id"] for row in edge})
+        skipped = con.execute(
+            "select * from locations where location_id=?",
+            ("js_chunk:static.app.example.test:/web/skip.js",),
+        ).fetchone()
+        self.assertIsNone(skipped)
+        con.close()
+        gaps = (self.out / "gaps.jsonl").read_text(encoding="utf-8")
+        self.assertIn("js_chunk_out_of_scope_chunk_hosts", gaps)
+        self.assertIn("js_chunk_locations_skipped", gaps)
+        pkt = query.packet(self.index, seed="https://cdn.outside.example.net/web/outside.js")
+        self.assertEqual(pkt["location"]["location_id"], chunk_id)
+        self.assertTrue(any(e["relation"] == "loads_js_chunk" and e["src_id"] == route_id
+                            for e in pkt["edges"]))
 
     def test_hypotheses_filtered_to_related_locations(self):
         pkt = query.packet(self.index, seed="/design/DAHdu1jToE0/edit")

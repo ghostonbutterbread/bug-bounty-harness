@@ -1,6 +1,6 @@
 ---
 name: xss
-description: "Use for any XSS hunt: map the surface, test controls, prove execution."
+description: "Use for any XSS hunt: map the surface, chain controls and gadgets, prove execution."
 ---
 
 # XSS: surface and depth
@@ -70,6 +70,45 @@ still be a useful gadget. Keep self-only execution and
 source-starved sinks as chain leads, with the missing link and what reopens
 them. `references/xss-value.md` holds the widen-reach levers; `xss-escalation`
 holds impact ideas.
+
+**Ask the chain question on every gadget, bypass or surviving representation.**
+Answer it before you log the entry or move on: *what does it give, what does it
+open, what does it still need, and who can supply that missing link?* Check
+recorded gadgets (`map-store` query `--needs`/`--gives`) and name the next link
+in data-flow order. XSS chains usually stack controls:
+
+- **carrier → control stack → execution.** A sanitizer, encoder, WAF or
+  validator bypass is carrier progress (`html-injection`), not the end. Re-trace
+  the surviving representation through the next control — CSP/Trusted Types, a
+  second parser or renderer, framework escaping, an attribute, JS or URL context
+  — with `references/defense-chain.md`; load `csp-bypass` when CSP is that layer.
+- **Markup or feeder → trusted execution or a real endpoint.** A CSP-allowed
+  origin's executable resource (JSONP, uploaded or published JS, script gadget,
+  trusted loader), a permissive source or keyword, nonce reuse, or missing
+  `base-uri`; a client-side path-traversal (CSPT) feeder or open redirect that
+  needs a same-origin endpoint returning attacker-usable JSON, HTML, a script or
+  a redirect; a `postMessage`/CORS/OAuth trust edge.
+- **Gadget composition.** `host-control` on a trusted/CDN host, `cookie-write`
+  or cookie tossing, a CSRF/login-CSRF carrier for self-XSS, `token-theft` or
+  `known-id` from another class, SSRF → self-XSS, prototype pollution → a client
+  interpreter, or a cache/header/upload capability feeding a raw render.
+- **Writer → consumer.** Another producer for the same field (API, import, bulk,
+  mobile, integration, AI output, another role) or a later consumer (recipient
+  view, email, notification, export/PDF, admin/CRM, embed, WebView).
+- **Delivery → impact.** A share link, invite/membership, public visibility or
+  stored object another user opens is the delivery link; after execution,
+  `impact-escalation` and `xss-escalation` own the victim-action chain.
+
+**A missing link is the next task, not a stop.** When the chain names a
+precondition nobody has yet — an endpoint on a CSP-allowed host or for a CSPT
+feeder, a JSONP/file-upload/redirect/script gadget, a writer for the raw sink,
+another renderer, a delivery path, a `postMessage` receiver — do not write "we
+don't have that" and move on. Look for it now, or dispatch a bounded
+mapper/knowledge sidecar for that exact artifact under
+`hunt-orchestration-policy` while you keep the live chain. Record the search and
+its result; park the link only after that search ran and the artifact is
+external or unfindable, naming the wake condition. A logged gadget with an
+unsearched supplier is open work.
 
 ## Control first
 

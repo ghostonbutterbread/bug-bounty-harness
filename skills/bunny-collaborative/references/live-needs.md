@@ -20,9 +20,9 @@ that ID in the campaign record and may assign a bounded looker — an ordinary
 service it now; otherwise it stays `queued` for a later run.
 
 ```bash
-bbh agents/live_needs.py list --program <program> --status queued --claimable
+bbh agents/live_needs.py list --program <program> --claimable
 bbh agents/live_needs.py claim --program <program> --need-id LN-... --agent-id <looker> --run-id <run-id>
-bbh agents/dom_surface.py capture <program> --cdp-url-file <cdp-path> \
+bbh agents/dom_surface.py capture --program <program> --cdp-url-file <cdp-path> \
   --url <url> --name "<state>" --kind subsurface --parent-id SN-... \
   --source-need-id LN-... --agent-id <looker> --run-id <run-id>
 bbh agents/live_needs.py fulfill --program <program> --need-id LN-... --claim-token <token> \

@@ -515,9 +515,12 @@ class LiveNeedStore:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=30000")
         conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("BEGIN")
         try:
             yield conn
         finally:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
             conn.close()
 
     # -- row helpers -----------------------------------------------------
@@ -1379,6 +1382,21 @@ class LiveNeedStore:
             elif row["status"] not in REOPENABLE_STATUSES:
                 error = f"cannot reopen need {need_id_clean} from status '{row['status']}'"
             else:
+                placeholders = ",".join("?" for _ in ACTIVE_DEDUPE_STATUSES)
+                active = conn.execute(
+                    f"""
+                    SELECT need_id FROM needs
+                    WHERE dedupe_key = ? AND need_id <> ? AND status IN ({placeholders})
+                    ORDER BY rowid ASC LIMIT 1
+                    """,
+                    (row["dedupe_key"], need_id_clean, *ACTIVE_DEDUPE_STATUSES),
+                ).fetchone()
+                if active is not None:
+                    error = (
+                        f"cannot reopen need {need_id_clean}: active need "
+                        f"{active['need_id']} already uses dedupe key"
+                    )
+            if error is None and row["status"] in REOPENABLE_STATUSES:
                 previous_status = row["status"]
                 previous_receipt = _load_json(row["receipt_json"], None)
                 previous_claim = self._claim_view(row, now)
@@ -1504,7 +1522,7 @@ class LiveNeedStore:
                             "blocker_key": blocker_key_clean,
                             "wake_when": effective_wake,
                             "previous_status": previous_status,
-                            "claim_token_expired": expired_during,
+                            "claim_expired": expired_during,
                             "previous_claim": previous_claim,
                         },
                     )

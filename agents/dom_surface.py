@@ -636,7 +636,9 @@ def normalize_capture(
     parsed = urlparse(url)
     if not parsed.scheme or not parsed.netloc:
         raise ValueError(f"capture url must be absolute: {url}")
-    host = parsed.netloc.lower()
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise ValueError(f"capture url has no hostname: {url}")
     path = parsed.path or "/"
     if kind not in SURFACE_NODE_KINDS:
         raise ValueError(f"invalid surface-node kind: {kind}")

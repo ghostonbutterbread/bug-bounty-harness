@@ -564,3 +564,120 @@ def test_write_surface_bundle_locks_concurrent_appends(tmp_path: Path) -> None:
     summary = paths.summary.read_text(encoding="utf-8")
     assert "- surface_nodes: 13" in summary
     assert "- dom_controls: 25" in summary
+
+
+def test_live_map_blind_mode_redacts_surface_and_dom_control_hints(tmp_path: Path) -> None:
+    node_id = surface_node_id("www.example.com", "/settings/people", "root", "user:blue")
+    node = {
+        "type": "surface-node",
+        "host": "www.example.com",
+        "path": "/settings/people",
+        "url": "https://www.example.com/settings/people",
+        "kind": "route-root",
+        "name": "Lab: Secret Lab Title",
+        "notes": "lab hint solution",
+        "state_key": "root",
+        "trigger": ["click Lab solution"],
+        "auth_state": "user:blue",
+        "observed_at": "2026-12-22T12:00:00Z",
+    }
+    control = {
+        "type": "dom-control",
+        "surface_node_id": node_id,
+        "kind": "input",
+        "tag": "input",
+        "label": "Submit lab answer",
+        "placeholder": "lab hint",
+        "selector": "form > input",
+    }
+    ingest_observations(
+        "demo",
+        [node, control],
+        source="browser",
+        shared_base=tmp_path,
+        blind_mode=True,
+    )
+
+    paths = map_paths("demo", shared_base=tmp_path)
+    stored_node = read_jsonl(paths.surface_nodes)[0]
+    stored_control = read_jsonl(paths.dom_controls)[0]
+    assert stored_node["blind_mode_redacted"] is True
+    assert stored_node["name"] == "root"
+    assert stored_node["notes"] is None
+    assert stored_node["trigger"] == []
+    assert stored_control["blind_mode_redacted"] is True
+    assert stored_control["label"] is None
+    assert stored_control["placeholder"] is None
+    assert "Secret Lab" not in json.dumps([stored_node, stored_control])
+    assert "Secret Lab" not in read_jsonl(paths.routes)[0].get("title", "")
+
+
+def test_live_map_ingest_rejects_orphan_dom_control(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="surface_node_id not found"):
+        ingest_observations(
+            "demo",
+            [
+                {
+                    "type": "dom-control",
+                    "surface_node_id": "SN-000000000000",
+                    "kind": "input",
+                    "tag": "input",
+                }
+            ],
+            source="browser",
+            shared_base=tmp_path,
+        )
+
+
+def test_live_map_recovers_from_corrupt_or_non_object_manifest(tmp_path: Path) -> None:
+    paths = ensure_map("demo", shared_base=tmp_path)
+    for corrupt in ("{truncated", "[]", "null"):
+        paths.manifest.write_text(corrupt, encoding="utf-8")
+        recovered = ensure_map("demo", shared_base=tmp_path)
+        manifest = json.loads(recovered.manifest.read_text(encoding="utf-8"))
+        assert isinstance(manifest, dict)
+        assert manifest["version"] == 2
+        assert manifest["artifacts"]["surface_nodes"] == "surface-nodes.jsonl"
+
+
+def test_live_map_normalizes_explicit_port_route_host() -> None:
+    from agents.live_map import route_record
+
+    route = route_record(
+        route_id="R0001",
+        url="http://127.0.0.1:8080/settings/people",
+        auth_state="user:blue",
+    )
+    assert route["host"] == "127.0.0.1"
+    assert route["identity"] == "GET 127.0.0.1:8080/settings/people?"
+
+
+def test_write_surface_bundle_concurrent_distinct_routes_keep_unique_ids(tmp_path: Path) -> None:
+    def write_route(index: int) -> dict:
+        node = {
+            "type": "surface-node",
+            "host": "www.example.com",
+            "path": f"/area-{index}",
+            "url": f"https://www.example.com/area-{index}",
+            "kind": "route-root",
+            "state_key": "root",
+            "auth_state": "user:blue",
+            "observed_at": f"2026-12-22T12:0{index}:00Z",
+        }
+        return write_surface_bundle(
+            "demo",
+            node,
+            [],
+            shared_base=tmp_path / "shared",
+            run_id=f"run-{index}",
+        )
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(write_route, range(4)))
+
+    paths = map_paths("demo", shared_base=tmp_path / "shared")
+    assert len(results) == 4
+    assert len({result["route_id"] for result in results}) == 4
+    routes = read_jsonl(paths.routes)
+    assert len(routes) == 4
+    assert len({route["id"] for route in routes}) == 4

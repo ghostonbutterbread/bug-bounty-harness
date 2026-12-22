@@ -271,6 +271,8 @@ def _manifest_is_current(paths: LiveMapPaths) -> bool:
         manifest = json.loads(paths.manifest.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return False
+    if not isinstance(manifest, dict):
+        return False
     return manifest.get("version") == MAP_VERSION and manifest.get("artifacts") == _manifest_artifacts(paths)
 
 
@@ -289,7 +291,14 @@ def write_manifest(paths: LiveMapPaths, *, program: str, created_at: str) -> Non
 def touch_manifest(paths: LiveMapPaths) -> None:
     if not paths.manifest.exists():
         return
-    manifest = json.loads(paths.manifest.read_text(encoding="utf-8"))
+    try:
+        manifest = json.loads(paths.manifest.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        manifest = None
+    if not isinstance(manifest, dict):
+        program = paths.root.parents[3].name if len(paths.root.parents) > 3 else "unknown"
+        write_manifest(paths, program=program, created_at=utc_now())
+        return
     manifest["updated_at"] = utc_now()
     manifest["version"] = MAP_VERSION
     manifest["artifacts"] = _manifest_artifacts(paths)
@@ -416,7 +425,7 @@ def route_record(
         "method": method,
         "url": url,
         "scheme": parsed.scheme,
-        "host": parsed.netloc.lower(),
+        "host": (parsed.hostname or parsed.netloc).lower(),
         "path": parsed.path or "/",
         "query_keys": query_keys,
         "status": status,
@@ -943,6 +952,16 @@ def link_surface_route(
     *,
     source: str = "browser",
 ) -> tuple[str, dict[str, list[dict[str, Any]]], bool]:
+    with _exclusive_file_lock(paths.root / ".map-write.lock"):
+        return _link_surface_route_locked(paths, node, source=source)
+
+
+def _link_surface_route_locked(
+    paths: LiveMapPaths,
+    node: dict[str, Any],
+    *,
+    source: str = "browser",
+) -> tuple[str, dict[str, list[dict[str, Any]]], bool]:
     validate_observation_source(source)
     routes = read_jsonl(paths.routes)
     identity = str(node.get("route_identity") or route_identity(str(node.get("method") or "GET"), str(node["url"])))
@@ -959,14 +978,17 @@ def link_surface_route(
         title=str(node.get("name") or "") or None,
         observed_at=str(node.get("observed_at") or utc_now()),
     )
-    result = ingest_route(paths, route)
-    return route["id"], result, True
+    result = _ingest_route_locked(paths, route)
+    return str(result["routes"][0]["id"]), result, True
 
 
-def ingest_route(paths: LiveMapPaths, route: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+def _ingest_route_locked(paths: LiveMapPaths, route: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     existing_routes = read_jsonl(paths.routes)
     if any(row.get("identity") == route["identity"] and row.get("auth_state") == route["auth_state"] for row in existing_routes):
         return {"routes": [], "objects": [], "state_actions": [], "hypotheses": []}
+    route = dict(route)
+    if any(str(row.get("id") or "") == str(route.get("id") or "") for row in existing_routes):
+        route["id"] = next_id(existing_routes, "R")
     append_jsonl(paths.routes, [route])
     existing_objects = read_jsonl(paths.objects)
     objects = derive_objects(route, existing_objects)
@@ -981,6 +1003,11 @@ def ingest_route(paths: LiveMapPaths, route: dict[str, Any]) -> dict[str, list[d
     touch_manifest(paths)
     write_summary(paths, program=paths.root.parents[1].name)
     return {"routes": [route], "objects": objects, "state_actions": actions, "hypotheses": hypotheses}
+
+
+def ingest_route(paths: LiveMapPaths, route: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    with _exclusive_file_lock(paths.root / ".map-write.lock"):
+        return _ingest_route_locked(paths, route)
 
 
 def ingest_observations(
@@ -1049,6 +1076,8 @@ def ingest_observations(
                 existing_surface_ids=known_surface_ids,
                 run_id=run_id,
             )
+            if blind_mode:
+                node = _redact_surface_node_blind_mode(node)
             route_id, route_result, route_created = link_surface_route(paths, node, source=source)
             node["route_id"] = route_id
             node["route_identity"] = route_identity(node["method"], node["url"])
@@ -1063,9 +1092,12 @@ def ingest_observations(
             control = normalize_dom_control(
                 observation,
                 source=source,
+                existing_surface_ids=known_surface_ids,
                 run_id=run_id,
                 default_observed_at=observed_at,
             )
+            if blind_mode:
+                control = _redact_dom_control_blind_mode(control)
             append_jsonl(paths.dom_controls, [control])
             counts["dom_controls"] += 1
             continue
@@ -1119,7 +1151,7 @@ def write_surface_bundle(
     validate_observation_source(source)
     paths = ensure_map(program, shared_base=shared_base)
     basic_controls = list(controls or [])
-    with _exclusive_file_lock(paths.root / ".surface-bundle.lock"):
+    with _exclusive_file_lock(paths.root / ".map-write.lock"):
         known_surface_ids = {
             str(row.get("id"))
             for row in read_jsonl(paths.surface_nodes)
@@ -1142,7 +1174,7 @@ def write_surface_bundle(
             )
             for control in basic_controls
         ]
-        route_id, route_result, route_created = link_surface_route(paths, node, source=source)
+        route_id, route_result, route_created = _link_surface_route_locked(paths, node, source=source)
         node["route_id"] = route_id
         node["route_identity"] = route_identity(node["method"], node["url"])
         append_jsonl(paths.surface_nodes, [node])
@@ -1269,6 +1301,23 @@ def blind_route_record(route: dict[str, Any]) -> dict[str, Any]:
     strip_blind_hint_fields(sanitized)
     sanitized["blind_mode_redacted"] = True
     return sanitized
+
+
+def _redact_surface_node_blind_mode(node: dict[str, Any]) -> dict[str, Any]:
+    redacted = dict(node)
+    redacted["name"] = str(redacted.get("state_key") or "surface")
+    redacted["notes"] = None
+    redacted["trigger"] = []
+    redacted["blind_mode_redacted"] = True
+    return redacted
+
+
+def _redact_dom_control_blind_mode(control: dict[str, Any]) -> dict[str, Any]:
+    redacted = dict(control)
+    redacted["label"] = None
+    redacted["placeholder"] = None
+    redacted["blind_mode_redacted"] = True
+    return redacted
 
 
 def load_observation_file(path: Path) -> list[dict[str, Any]]:

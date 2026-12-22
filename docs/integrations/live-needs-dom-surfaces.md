@@ -46,7 +46,12 @@ and are queryable through Surface Index.
   tests/test_surface_index.py tests/test_live_surface_flow.py
   tests/test_inventory_refresh.py tests/test_skill_command_lane_safety.py
   tests/test_migrated_skill_commands.py tests/test_script_policy.py
-  tests/test_bunny_skill.py` — **143 passed, 86 subtests passed**.
+  `tests/test_bunny_skill.py` — **151 passed, 86 subtests passed** after review fixes.
+- Independent review findings fixed with regressions: blind-mode DOM row
+  redaction, explicit-port host normalization/indexing, orphan DOM-control
+  rejection, reopen dedupe collision, corrupt manifest recovery, read-snapshot
+  transactions, map-wide route write locking, and documented CLI/claimable
+  examples.
 - Local synthetic CDP capture smoke (Chrome 159 headless against a local HTTP
   fixture; no target traffic) captured native input, unnamed checkbox, button,
   open-shadow input/contenteditable/ARIA widget, same-origin srcdoc frame

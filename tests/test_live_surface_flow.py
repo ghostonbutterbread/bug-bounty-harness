@@ -96,6 +96,46 @@ def test_capture_surface_need_fulfill_and_surface_index(tmp_path: Path) -> None:
     assert root_capture["counts"]["surface_nodes"] == 1
     assert root_capture["counts"]["dom_controls"] == 2
 
+    created = run_json(
+        "agents/live_needs.py",
+        "--root",
+        str(tmp_path),
+        "create",
+        "--program",
+        PROGRAM,
+        "--kind",
+        "dom-state",
+        "--title",
+        "Capture invite dialog",
+        "--question",
+        "Which controls are in the invite dialog?",
+        "--done-when",
+        "The dialog state and controls are captured under the People route.",
+        "--target-json",
+        json.dumps({"host": "www.canva.com", "route": "/settings/people", "state_key": "invite-dialog"}),
+        "--created-by",
+        "hunter-a",
+        "--run-id",
+        "run-1",
+    )
+    need_id = created["need_id"]
+    assert created["status"] == "queued"
+    claim = run_json(
+        "agents/live_needs.py",
+        "--root",
+        str(tmp_path),
+        "claim",
+        "--program",
+        PROGRAM,
+        "--need-id",
+        need_id,
+        "--agent-id",
+        "looker-a",
+        "--run-id",
+        "run-2",
+    )
+    assert claim["status"] == "claimed"
+
     child_capture = run_json(
         "agents/dom_surface.py",
         "capture",
@@ -120,7 +160,7 @@ def test_capture_surface_need_fulfill_and_surface_index(tmp_path: Path) -> None:
         "--role",
         "owner",
         "--source-need-id",
-        "LN-flow",
+        need_id,
         "--agent-id",
         "looker",
         "--run-id",
@@ -130,45 +170,9 @@ def test_capture_surface_need_fulfill_and_surface_index(tmp_path: Path) -> None:
     child_control = child_capture["dom_control_ids"][0]
     assert child_id != root_id
     assert child_capture["surface_node"]["parent_id"] == root_id
+    assert child_capture["surface_node"]["source_need_id"] == need_id
+    assert child_capture["controls"][0]["source_need_id"] == need_id
     assert child_capture["route_id"] == "R0001"
-
-    created = run_json(
-        "agents/live_needs.py",
-        "--root",
-        str(tmp_path),
-        "create",
-        "--program",
-        PROGRAM,
-        "--kind",
-        "dom-state",
-        "--title",
-        "Capture invite dialog",
-        "--question",
-        "Which controls are in the invite dialog?",
-        "--done-when",
-        "The dialog state and controls are captured under the People route.",
-        "--target-json",
-        json.dumps({"host": "www.canva.com", "route": "/settings/people", "state_key": "invite-dialog"}),
-        "--created-by",
-        "hunter-a",
-        "--run-id",
-        "run-1",
-    )
-    need_id = created["need_id"]
-    claim = run_json(
-        "agents/live_needs.py",
-        "--root",
-        str(tmp_path),
-        "claim",
-        "--program",
-        PROGRAM,
-        "--need-id",
-        need_id,
-        "--agent-id",
-        "looker-a",
-        "--run-id",
-        "run-2",
-    )
     fulfilled = run_json(
         "agents/live_needs.py",
         "--root",
@@ -261,3 +265,77 @@ def test_capture_surface_need_fulfill_and_surface_index(tmp_path: Path) -> None:
     relations = {edge["relation"] for edge in packet["edges"]}
     assert "parent_of" in relations
     assert "contains_control" in relations
+
+
+def test_surface_with_explicit_port_is_indexed(tmp_path: Path) -> None:
+    family_root = tmp_path / "web_bounty"
+    lane = family_root / PROGRAM / "web"
+    payload_file = tmp_path / "port-payload.json"
+    payload_file.write_text(
+        json.dumps(
+            {
+                "url": "http://127.0.0.1:8080/settings/people",
+                "title": "Local test page",
+                "observed_at": "2026-12-22T12:00:00Z",
+                "controls": [
+                    {
+                        "tag": "input",
+                        "type": "search",
+                        "name": "q",
+                        "label": "Search",
+                        "selector": "input[name=\"q\"]",
+                        "frame": "top",
+                        "visible": True,
+                        "ordinal": 0,
+                    }
+                ],
+                "loaded_js_chunks": [],
+                "frame_gaps": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    capture = run_json(
+        "agents/dom_surface.py",
+        "capture",
+        "--program",
+        PROGRAM,
+        "--shared-base",
+        str(family_root),
+        "--payload-file",
+        str(payload_file),
+        "--name",
+        "Local people",
+        "--kind",
+        "route-root",
+        "--state-key",
+        "root",
+        "--auth-state",
+        "user:blue",
+        "--agent-id",
+        "coord",
+        "--run-id",
+        "run-port",
+    )
+    assert capture["surface_node"]["host"] == "127.0.0.1"
+    build = run_json("scripts/surface_index.py", "build", "--root", str(lane))
+    sources = {
+        row["source_id"]: row
+        for row in json.loads((Path(build["out_dir"]) / "sources.json").read_text(encoding="utf-8"))
+    }
+    assert sources["app.surface_nodes"]["loaded"] == 1
+    query = run_json(
+        "scripts/surface_index.py",
+        "query",
+        "--root",
+        str(lane),
+        "--view",
+        "xss",
+        "--host",
+        "127.0.0.1",
+        "--limit",
+        "50",
+        "--json",
+    )
+    result_ids = {row["location_id"] for row in query["results"]}
+    assert f"surface:{capture['surface_node_id']}" in result_ids

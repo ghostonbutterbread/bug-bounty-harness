@@ -1717,7 +1717,9 @@ class SurfaceBuilder:
                     and str(parts.get("path") or "").startswith("/")
                 )
             surface_kind = _safe_text(row.get("kind")) or "subsurface"
-            host = clean_host(row.get("host")) or (clean_host(parts.get("host")) if url_valid else None)
+            url_host = clean_host(parts.get("host")) if url_valid else None
+            stored_host = clean_host(row.get("host"))
+            host = url_host if valid_host(url_host) else stored_host
             path_raw = _safe_text(row.get("path"))
             if not path_raw and url_valid:
                 path_raw = parts.get("path")

@@ -14,13 +14,13 @@ Do not send bug payloads with capture; security testing stays with the chosen
 class skill.
 
 ```bash
-bbh agents/dom_surface.py capture <program> \
+bbh agents/dom_surface.py capture --program <program> \
   --cdp-url-file <task-browser-output>/outputs/live/cdp_url.private.txt \
   --url https://target.example/settings/people \
   --name "People settings" --kind route-root --state-key root \
   --auth-state user:blue --role owner --agent-id <agent> --run-id <run-id>
 
-bbh agents/dom_surface.py capture <program> \
+bbh agents/dom_surface.py capture --program <program> \
   --cdp-url-file <task-browser-output>/outputs/live/cdp_url.private.txt \
   --url https://target.example/settings/people \
   --name "Invite dialog" --kind subsurface --parent-id SN-... \
@@ -42,7 +42,7 @@ bbh agents/live_needs.py create --program <program> --kind dom-state \
   --done-when "Dialog state and controls are captured under the route" \
   --target-json '{"host":"www.canva.com","route":"/settings/people","state_key":"invite-dialog"}' \
   --created-by <agent> --run-id <run-id>
-bbh agents/live_needs.py list --program <program> --status queued --claimable
+bbh agents/live_needs.py list --program <program> --claimable
 bbh agents/live_needs.py claim --program <program> --need-id LN-... --agent-id <looker> --run-id <run-id>
 bbh agents/live_needs.py fulfill --program <program> --need-id LN-... --claim-token <token> \
   --outcome fulfilled --surface-node SN-... --dom-control DC-... \

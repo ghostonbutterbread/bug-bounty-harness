@@ -1084,3 +1084,109 @@ def test_concurrent_claims_allow_exactly_one_winner(tmp_path):
     shown = run_cli(tmp_path, "show", "--program", PROGRAM, "--need-id", need_id)
     assert [event["event_type"] for event in shown["events"]] == ["created", "claimed"]
     assert shown["claim"]["agent_id"] == winners[0]["agent_id"]
+
+
+def test_reopen_rejects_conflicting_active_need_after_consumed_or_unreachable(tmp_path):
+    consumed_first = create_need(tmp_path, question="Consumed reopen collision")
+    claim = claim_need(tmp_path, consumed_first["need_id"])
+    run_cli(
+        tmp_path,
+        "fulfill",
+        "--program",
+        PROGRAM,
+        "--need-id",
+        consumed_first["need_id"],
+        "--claim-token",
+        claim["claim_token"],
+        "--outcome",
+        "fulfilled",
+        "--surface-node",
+        "SN-aaaaaaaaaaaa",
+        "--matched-assertion",
+        "state captured",
+    )
+    run_cli(
+        tmp_path,
+        "consume",
+        "--program",
+        PROGRAM,
+        "--need-id",
+        consumed_first["need_id"],
+        "--actor",
+        "coordinator",
+    )
+    consumed_replacement = create_need(tmp_path, question="Consumed reopen collision")
+    assert consumed_replacement["need_id"] != consumed_first["need_id"]
+    consumed_reopen = _run(
+        tmp_path,
+        "reopen",
+        "--program",
+        PROGRAM,
+        "--need-id",
+        consumed_first["need_id"],
+        "--reason",
+        "Reopen old request",
+        "--actor",
+        "coordinator",
+        expect=2,
+    )
+    assert "active need" in consumed_reopen.stderr
+
+    unreachable_first = create_need(tmp_path, question="Unreachable reopen collision")
+    claim_unreachable = claim_need(tmp_path, unreachable_first["need_id"])
+    run_cli(
+        tmp_path,
+        "fulfill",
+        "--program",
+        PROGRAM,
+        "--need-id",
+        unreachable_first["need_id"],
+        "--claim-token",
+        claim_unreachable["claim_token"],
+        "--outcome",
+        "unreachable",
+        "--gap",
+        "dialog not available",
+    )
+    unreachable_replacement = create_need(tmp_path, question="Unreachable reopen collision")
+    assert unreachable_replacement["need_id"] != unreachable_first["need_id"]
+    unreachable_reopen = _run(
+        tmp_path,
+        "reopen",
+        "--program",
+        PROGRAM,
+        "--need-id",
+        unreachable_first["need_id"],
+        "--reason",
+        "Reopen old request",
+        "--actor",
+        "coordinator",
+        expect=2,
+    )
+    assert "active need" in unreachable_reopen.stderr
+
+
+def test_block_event_preserves_claim_expired_boolean(tmp_path):
+    need = create_need(tmp_path)
+    claim = claim_need(tmp_path, need["need_id"])
+    blocked = run_cli(
+        tmp_path,
+        "block",
+        "--program",
+        PROGRAM,
+        "--need-id",
+        need["need_id"],
+        "--reason",
+        "Blocked while claimed",
+        "--claim-token",
+        claim["claim_token"],
+        "--actor",
+        "coordinator",
+        "--run-id",
+        "run-c",
+    )
+    assert blocked["status"] == "blocked"
+    shown = run_cli(tmp_path, "show", "--program", PROGRAM, "--need-id", need["need_id"])
+    blocked_event = next(event for event in shown["events"] if event["event_type"] == "blocked")
+    assert blocked_event["payload"]["claim_expired"] is False
+    assert "claim_token_expired" not in blocked_event["payload"]

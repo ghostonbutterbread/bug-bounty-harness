@@ -1,14 +1,22 @@
 from __future__ import annotations
 
+import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import pytest
+
 from agents.live_map import (
+    DOM_CONTROL_CONSTRAINT_DEFAULTS,
     build_handoffs,
+    dom_control_id,
     ensure_map,
     ingest_observations,
     map_paths,
     read_jsonl,
+    surface_node_id,
+    write_surface_bundle,
 )
 
 
@@ -175,3 +183,384 @@ def test_live_map_blind_mode_redacts_stored_map_hints(tmp_path: Path) -> None:
     assert hypothesis["summary"] == "Blind-mode candidate generated from runtime observations."
     assert "Referer" not in json.dumps(hypothesis)
     assert log_entry["blind_mode"] is True
+
+
+def test_live_map_creates_dom_surface_artifacts(tmp_path: Path) -> None:
+    paths = ensure_map("demo", shared_base=tmp_path)
+
+    assert paths.surface_nodes == paths.root / "surface-nodes.jsonl"
+    assert paths.dom_controls == paths.root / "dom-controls.jsonl"
+    assert paths.surface_nodes.exists()
+    assert paths.dom_controls.exists()
+
+    manifest = json.loads(paths.manifest.read_text(encoding="utf-8"))
+    assert manifest["version"] == 2
+    assert manifest["artifacts"]["surface_nodes"] == "surface-nodes.jsonl"
+    assert manifest["artifacts"]["dom_controls"] == "dom-controls.jsonl"
+
+    summary = paths.summary.read_text(encoding="utf-8")
+    assert "- surface_nodes: 0" in summary
+    assert "- dom_controls: 0" in summary
+
+
+def test_surface_ids_are_deterministic() -> None:
+    expected = "SN-" + hashlib.sha1(
+        b"www.example.com|/settings/people|invite-dialog|user:blue"
+    ).hexdigest()[:12]
+    node_id = surface_node_id(
+        "WWW.Example.COM",
+        "/settings/people?tab=people",
+        "invite-dialog",
+        "user:blue",
+    )
+    assert node_id == expected
+    assert node_id.startswith("SN-")
+    assert len(node_id) == 15
+    assert node_id != surface_node_id(
+        "www.example.com", "/settings/people", "invite-dialog", "user:green"
+    )
+
+    control_id = dom_control_id(
+        node_id,
+        tag="INPUT",
+        input_type="CHECKBOX",
+        role="checkbox",
+        name=None,
+        dom_id=None,
+        data_testid=None,
+        ordinal=1,
+        selector="form > input:nth-of-type(2)",
+    )
+    assert control_id == dom_control_id(
+        node_id,
+        tag="input",
+        input_type="checkbox",
+        role="checkbox",
+        ordinal=1,
+        selector="form > input:nth-of-type(2)",
+    )
+    assert control_id.startswith("DC-")
+    assert len(control_id) == 15
+    assert control_id != dom_control_id(
+        node_id,
+        tag="input",
+        input_type="checkbox",
+        role="checkbox",
+        ordinal=2,
+        selector="form > input:nth-of-type(2)",
+    )
+    assert control_id != dom_control_id(
+        node_id,
+        tag="input",
+        input_type="checkbox",
+        role="checkbox",
+        ordinal=1,
+        selector="form > input:nth-of-type(3)",
+    )
+
+
+def test_live_map_ingests_surface_nodes_and_dom_controls(tmp_path: Path) -> None:
+    node_id = surface_node_id("www.example.com", "/settings/people", "root", "user:blue")
+    node_row = {
+        "type": "surface-node",
+        "host": "WWW.Example.com",
+        "path": "/settings/people?tab=people",
+        "url": "https://www.example.com/settings/people",
+        "kind": "route-root",
+        "state_key": "root",
+        "auth_state": "user:blue",
+        "observed_at": "2026-12-22T12:00:00Z",
+        "loaded_js_chunks": ["https://www.example.com/app.js"],
+        "frame_gaps": [],
+    }
+    control_row = {
+        "type": "dom-control",
+        "surface_node_id": node_id,
+        "kind": "input",
+        "tag": "input",
+        "input_type": "checkbox",
+        "ordinal": 0,
+        "selector": "form > input",
+    }
+
+    counts = ingest_observations(
+        "demo",
+        [node_row, control_row],
+        source="browser",
+        shared_base=tmp_path,
+        run_id="run-1",
+    )
+
+    paths = map_paths("demo", shared_base=tmp_path)
+    assert counts["surface_nodes"] == 1
+    assert counts["dom_controls"] == 1
+    node = read_jsonl(paths.surface_nodes)[0]
+    assert node["id"] == node_id
+    assert node["host"] == "www.example.com"
+    assert node["path"] == "/settings/people"
+    assert node["path_key"] == "/settings/people"
+    assert node["state_path"] == ["/settings/people", "root"]
+    assert node["route_id"] == "R0001"
+    assert node["route_identity"] == "GET www.example.com/settings/people?"
+    assert node["loaded_js_chunks"] == ["https://www.example.com/app.js"]
+    assert node["parent_id"] is None
+    assert node["observed_by"] == {"agent_id": None, "run_id": "run-1"}
+
+    route = read_jsonl(paths.routes)[0]
+    assert route["id"] == "R0001"
+    assert route["identity"] == node["route_identity"]
+    assert route["auth_state"] == "user:blue"
+
+    control = read_jsonl(paths.dom_controls)[0]
+    assert control["id"] == dom_control_id(
+        node_id,
+        tag="input",
+        input_type="checkbox",
+        ordinal=0,
+        selector="form > input",
+    )
+    assert control["surface_node_id"] == node_id
+    assert control["constraints"] == DOM_CONTROL_CONSTRAINT_DEFAULTS
+    assert isinstance(control["observed_at"], str) and control["observed_at"]
+
+    summary = paths.summary.read_text(encoding="utf-8")
+    assert "- routes: 1" in summary
+    assert "- surface_nodes: 1" in summary
+    assert "- dom_controls: 1" in summary
+
+    ingest_observations(
+        "demo",
+        [{**node_row, "observed_at": "2026-12-22T12:05:00Z"}],
+        source="browser",
+        shared_base=tmp_path,
+    )
+    nodes = read_jsonl(paths.surface_nodes)
+    assert len(nodes) == 2
+    assert [row["id"] for row in nodes] == [node_id, node_id]
+    assert nodes[-1]["observed_at"] == "2026-12-22T12:05:00Z"
+    assert len(read_jsonl(paths.routes)) == 1
+
+
+def test_live_map_preserves_explicit_surface_ids(tmp_path: Path) -> None:
+    node_id = "SN-123456789abc"
+    control_id = "DC-123456789abc"
+    ingest_observations(
+        "demo",
+        [
+            {
+                "type": "surface-node",
+                "id": node_id,
+                "host": "www.example.com",
+                "path": "/settings",
+                "url": "https://www.example.com/settings",
+                "kind": "route-root",
+                "state_key": "root",
+                "observed_at": "2026-12-22T12:00:00Z",
+            },
+            {
+                "type": "dom-control",
+                "id": control_id,
+                "surface_node_id": node_id,
+                "kind": "button",
+                "tag": "button",
+                "ordinal": 0,
+            },
+        ],
+        source="browser",
+        shared_base=tmp_path,
+    )
+    paths = map_paths("demo", shared_base=tmp_path)
+    assert read_jsonl(paths.surface_nodes)[0]["id"] == node_id
+    assert read_jsonl(paths.dom_controls)[0]["id"] == control_id
+
+
+def test_live_map_validates_surface_rows_and_parent_ids(tmp_path: Path) -> None:
+    parent_id = surface_node_id("www.example.com", "/settings/people", "root", "user:blue")
+    parent = {
+        "type": "surface-node",
+        "host": "www.example.com",
+        "path": "/settings/people",
+        "url": "https://www.example.com/settings/people",
+        "kind": "route-root",
+        "state_key": "root",
+        "auth_state": "user:blue",
+        "observed_at": "2026-12-22T12:00:00Z",
+    }
+    child = {
+        **parent,
+        "kind": "subsurface",
+        "state_key": "invite-dialog",
+        "parent_id": parent_id,
+        "observed_at": "2026-12-22T12:01:00Z",
+    }
+
+    with pytest.raises(ValueError, match="parent_id"):
+        ingest_observations("demo", [child], source="browser", shared_base=tmp_path)
+
+    ingest_observations(
+        "demo", [parent, child], source="browser", shared_base=tmp_path
+    )
+    paths = map_paths("demo", shared_base=tmp_path)
+    nodes = read_jsonl(paths.surface_nodes)
+    assert len(nodes) == 2
+    assert nodes[0]["id"] == parent_id
+    assert nodes[1]["parent_id"] == parent_id
+    assert nodes[1]["id"] == surface_node_id(
+        "www.example.com", "/settings/people", "invite-dialog", "user:blue"
+    )
+
+    with pytest.raises(ValueError, match="unsupported observation source"):
+        ingest_observations(
+            "demo", [parent], source="not-a-source", shared_base=tmp_path
+        )
+    with pytest.raises(ValueError, match="surface-node requires non-empty url"):
+        ingest_observations(
+            "demo",
+            [{key: value for key, value in parent.items() if key != "url"}],
+            source="browser",
+            shared_base=tmp_path,
+        )
+    with pytest.raises(ValueError, match="invalid surface-node kind"):
+        ingest_observations(
+            "demo",
+            [{**parent, "kind": "dialog"}],
+            source="browser",
+            shared_base=tmp_path,
+        )
+    with pytest.raises(ValueError, match="observed_at"):
+        ingest_observations(
+            "demo",
+            [{key: value for key, value in parent.items() if key != "observed_at"}],
+            source="browser",
+            shared_base=tmp_path,
+        )
+    with pytest.raises(ValueError, match="requires non-empty tag"):
+        ingest_observations(
+            "demo",
+            [
+                {
+                    "type": "dom-control",
+                    "surface_node_id": parent_id,
+                    "kind": "input",
+                }
+            ],
+            source="browser",
+            shared_base=tmp_path,
+        )
+    with pytest.raises(ValueError, match="invalid dom-control kind"):
+        ingest_observations(
+            "demo",
+            [
+                {
+                    "type": "dom-control",
+                    "surface_node_id": parent_id,
+                    "kind": "widget",
+                    "tag": "div",
+                }
+            ],
+            source="browser",
+            shared_base=tmp_path,
+        )
+
+
+def _bundle_node(state_key: str, observed_at: str) -> dict:
+    return {
+        "schema": "bbh.surface-node/1",
+        "type": "surface-node",
+        "host": "www.example.com",
+        "path": "/settings",
+        "url": "https://www.example.com/settings",
+        "kind": "route-root",
+        "name": f"Settings {state_key}",
+        "state_key": state_key,
+        "observed_at": observed_at,
+        "auth_state": "user:blue",
+    }
+
+
+def _bundle_control(surface_node_id_value: str, ordinal: int) -> dict:
+    return {
+        "surface_node_id": surface_node_id_value,
+        "kind": "input",
+        "tag": "input",
+        "input_type": "text",
+        "ordinal": ordinal,
+        "selector": f"form > input:nth-of-type({ordinal + 1})",
+        "visible": True,
+    }
+
+
+def test_write_surface_bundle_rejects_missing_parent_and_bad_control(tmp_path: Path) -> None:
+    missing_parent = {
+        **_bundle_node("child", "2026-12-22T12:00:00Z"),
+        "kind": "subsurface",
+        "parent_id": "SN-000000000000",
+    }
+    with pytest.raises(ValueError, match="parent_id"):
+        write_surface_bundle("demo", missing_parent, [], shared_base=tmp_path)
+
+    node = _bundle_node("root", "2026-12-22T12:00:00Z")
+    with pytest.raises(ValueError, match="surface_node_id not found"):
+        write_surface_bundle(
+            "demo",
+            node,
+            [{**_bundle_control("SN-000000000000", 0)}],
+            shared_base=tmp_path,
+        )
+
+
+def test_write_surface_bundle_locks_concurrent_appends(tmp_path: Path) -> None:
+    ensure_map("demo", shared_base=tmp_path)
+    seed = _bundle_node("root", "2026-12-22T12:00:00Z")
+    seed["id"] = surface_node_id("www.example.com", "/settings", "root", "user:blue")
+    seed_result = write_surface_bundle(
+        "demo",
+        seed,
+        [_bundle_control(seed["id"], 0)],
+        shared_base=tmp_path,
+        run_id="seed",
+    )
+    assert seed_result["route_id"] == "R0001"
+    assert seed_result["route_created"] is True
+
+    def write_one(index: int) -> dict:
+        node = _bundle_node(f"state-{index}", f"2026-12-22T12:{index:02d}:00Z")
+        node_id = surface_node_id(
+            node["host"], node["path"], node["state_key"], node["auth_state"]
+        )
+        controls = [
+            _bundle_control(node_id, 0),
+            _bundle_control(node_id, 1),
+        ]
+        return write_surface_bundle(
+            "demo",
+            node,
+            controls,
+            shared_base=tmp_path,
+            run_id=f"run-{index}",
+        )
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(write_one, range(12)))
+
+    paths = map_paths("demo", shared_base=tmp_path)
+    nodes = read_jsonl(paths.surface_nodes)
+    controls = read_jsonl(paths.dom_controls)
+    routes = read_jsonl(paths.routes)
+    assert len(nodes) == 13
+    assert len(controls) == 25
+    assert all(result["route_id"] == "R0001" for result in results)
+    assert all(node["route_id"] == "R0001" for node in nodes)
+    assert len(routes) == 1
+    assert len({node["id"] for node in nodes}) == 13
+    node_ids = {node["id"] for node in nodes}
+    assert all(control["surface_node_id"] in node_ids for control in controls)
+    lines = paths.surface_nodes.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 13
+    assert all(isinstance(json.loads(line), dict) for line in lines)
+    control_lines = paths.dom_controls.read_text(encoding="utf-8").splitlines()
+    assert len(control_lines) == 25
+    assert all(isinstance(json.loads(line), dict) for line in control_lines)
+    summary = paths.summary.read_text(encoding="utf-8")
+    assert "- surface_nodes: 13" in summary
+    assert "- dom_controls: 25" in summary

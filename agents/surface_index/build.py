@@ -148,6 +148,7 @@ class SurfaceBuilder:
         self.header_skipped_invalid = 0
         self.header_skipped_scope = 0
         self.js_chunk_skipped = 0
+        self.js_chunk_out_of_scope_hosts = 0
         self.js_chunk_meta: dict[str, dict] = {}
         self.js_chunk_route_meta: dict[str, dict] = {}
         self.unlinked_map_rows = 0
@@ -1450,9 +1451,12 @@ class SurfaceBuilder:
                     or not valid_host(rhost) or not valid_host(chost)
                     or not rpath.startswith("/") or not cpath.startswith("/")
                     or any(ch.isspace() for ch in route_url + chunk_url)
-                    or not self.in_scope_host(rhost) or not self.in_scope_host(chost)):
+                    or not self.in_scope_host(rhost)):
                 self.js_chunk_skipped += 1
                 continue
+            chunk_host_in_scope = self.in_scope_host(chost)
+            if not chunk_host_in_scope:
+                self.js_chunk_out_of_scope_hosts += 1
             rid, _ = self._ensure_route_location(
                 rhost, None, rpath, "js.chunk_locations",
                 confidence="high", confidence_basis="JS chunk route/page mapping",
@@ -1488,6 +1492,7 @@ class SurfaceBuilder:
                     "source_families": row.get("source_families") or [],
                     "evidence_kind": row.get("evidence_kind"),
                     "source": row.get("source") or row.get("_source_path"),
+                    "chunk_host_in_scope": chunk_host_in_scope,
                 },
             )
             self.add_edge(
@@ -1671,8 +1676,15 @@ class SurfaceBuilder:
         if self.js_chunk_skipped:
             self.add_gap(
                 "js_chunk_locations_skipped",
-                "JS chunk mapping rows with invalid, static-host, or out-of-scope URLs were skipped",
+                "JS chunk mapping rows with invalid URLs or out-of-scope route hosts were skipped",
                 source_id="js.chunk_locations", details={"skipped": self.js_chunk_skipped},
+            )
+        if self.js_chunk_out_of_scope_hosts:
+            self.add_gap(
+                "js_chunk_out_of_scope_chunk_hosts",
+                "JS chunk mappings on out-of-scope static hosts are indexed as supporting route evidence; do not test those hosts",
+                source_id="js.chunk_locations",
+                details={"rows": self.js_chunk_out_of_scope_hosts},
             )
         if not self.locations:
             self.add_gap("empty_locations", "no locations were normalized from loaded sources", source_id=None)

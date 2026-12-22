@@ -68,5 +68,5 @@ synchronization. No live target traffic in implementation tests.
 
 ## Next action
 
-Independent review of the complete diff, address findings, rerun focused
-checks, then integrate into `beta` and retire the slice branches/worktrees.
+Independent review completed and fixes verified; merge into `beta`, run the
+focused checks on the integration tip, then retire the slice branches/worktrees.

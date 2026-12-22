@@ -576,6 +576,8 @@ def test_live_map_blind_mode_redacts_surface_and_dom_control_hints(tmp_path: Pat
         "kind": "route-root",
         "name": "Lab: Secret Lab Title",
         "notes": "lab hint solution",
+        "title": "Lab: Secret Lab Title",
+        "description": "lab hint solution",
         "state_key": "root",
         "trigger": ["click Lab solution"],
         "auth_state": "user:blue",
@@ -588,6 +590,7 @@ def test_live_map_blind_mode_redacts_surface_and_dom_control_hints(tmp_path: Pat
         "tag": "input",
         "label": "Submit lab answer",
         "placeholder": "lab hint",
+        "description": "lab hint",
         "selector": "form > input",
     }
     ingest_observations(
@@ -603,12 +606,13 @@ def test_live_map_blind_mode_redacts_surface_and_dom_control_hints(tmp_path: Pat
     stored_control = read_jsonl(paths.dom_controls)[0]
     assert stored_node["blind_mode_redacted"] is True
     assert stored_node["name"] == "root"
-    assert stored_node["notes"] is None
+    assert stored_node.get("notes") is None
     assert stored_node["trigger"] == []
     assert stored_control["blind_mode_redacted"] is True
     assert stored_control["label"] is None
     assert stored_control["placeholder"] is None
     assert "Secret Lab" not in json.dumps([stored_node, stored_control])
+    assert "lab hint" not in json.dumps([stored_node, stored_control])
     assert "Secret Lab" not in read_jsonl(paths.routes)[0].get("title", "")
 
 
@@ -638,6 +642,11 @@ def test_live_map_recovers_from_corrupt_or_non_object_manifest(tmp_path: Path) -
         assert isinstance(manifest, dict)
         assert manifest["version"] == 2
         assert manifest["artifacts"]["surface_nodes"] == "surface-nodes.jsonl"
+    paths.manifest.write_bytes(b"\xff\xfe")
+    recovered = ensure_map("demo", shared_base=tmp_path)
+    manifest = json.loads(recovered.manifest.read_text(encoding="utf-8"))
+    assert isinstance(manifest, dict)
+    assert manifest["version"] == 2
 
 
 def test_live_map_normalizes_explicit_port_route_host() -> None:

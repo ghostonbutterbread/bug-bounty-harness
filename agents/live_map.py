@@ -269,7 +269,7 @@ def _manifest_is_current(paths: LiveMapPaths) -> bool:
         return False
     try:
         manifest = json.loads(paths.manifest.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return False
     if not isinstance(manifest, dict):
         return False
@@ -293,7 +293,7 @@ def touch_manifest(paths: LiveMapPaths) -> None:
         return
     try:
         manifest = json.loads(paths.manifest.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         manifest = None
     if not isinstance(manifest, dict):
         program = paths.root.parents[3].name if len(paths.root.parents) > 3 else "unknown"
@@ -1305,15 +1305,16 @@ def blind_route_record(route: dict[str, Any]) -> dict[str, Any]:
 
 def _redact_surface_node_blind_mode(node: dict[str, Any]) -> dict[str, Any]:
     redacted = dict(node)
-    redacted["name"] = str(redacted.get("state_key") or "surface")
-    redacted["notes"] = None
     redacted["trigger"] = []
+    strip_blind_hint_fields(redacted)
+    redacted["name"] = str(node.get("state_key") or "surface")
     redacted["blind_mode_redacted"] = True
     return redacted
 
 
 def _redact_dom_control_blind_mode(control: dict[str, Any]) -> dict[str, Any]:
     redacted = dict(control)
+    strip_blind_hint_fields(redacted)
     redacted["label"] = None
     redacted["placeholder"] = None
     redacted["blind_mode_redacted"] = True

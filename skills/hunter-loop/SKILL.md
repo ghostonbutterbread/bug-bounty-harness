@@ -54,7 +54,8 @@ Read `general-security-testing-policy` first and follow its Cold-Start guidance 
    relevant edges against the current app, observe something current, and
    freely explore outside the map. Avoid broad MapStore, ledger, or prior-lead
    reads; historical leads must not choose the target. Goal and campaign starts
-   are the exception: they work the plan's close-to-bug gadgets, then its ranked lead backlog — tested, not read.
+   are the exception: they work the plan's unlocked_gadgets (prove each supplied chain), then its
+   close-to-bug gadgets, then its ranked lead backlog — tested, not read.
 3. **Fresh Observations** — Record what the current surface actually shows;
    a narrow flow need not produce a quota of observations.
 4. **Memory Overlay** — Now query prior state as needed:
@@ -72,8 +73,9 @@ Read `general-security-testing-policy` first and follow its Cold-Start guidance 
    - `/map-store` for the URL, host, surface, and relevant vuln class
    Do not use prior confirmed findings, old report drafts, manual findings,
    high/medium vulnerability lists, MapStore `old-leads`, or `#do-not-retest`
-   entries as target-selection input for new-finding goals; the plan's ranked
-   lead backlog at a goal or campaign start is the exception, tested not read.
+   entries as target-selection input for new-finding goals; the plan's
+   unlocked_gadgets, close-to-bug gadgets, and ranked lead backlog at a goal or campaign start
+   are the exception, tested not read.
    Use prior findings
    only for bounded dedupe, coverage, or safety after selecting a current
    surface; retest/extension requires an explicit user request. For a selected

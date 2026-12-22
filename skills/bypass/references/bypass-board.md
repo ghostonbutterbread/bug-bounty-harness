@@ -2,10 +2,10 @@
 
 The one answer to "what can we bypass?", "what are our bypasses?", "what's
 blocking us?" and "what controls do we have?": every open control card on the
-program, plus every proven sink nothing feeds yet, ranked so the gems come
-first. Each row answers three questions: what getting past it **gets**, **how
-hard** it looks, and what it still **needs**. Build it from the cards; do not
-write the table by hand.
+program, plus every proven sink row — gadget-unlocked chains and unfed sinks —
+ranked so unlocked chains and gems come first. Each row answers three questions:
+what getting past it **gets**, **how hard** it looks, and what it still
+**needs**. Build it from the cards; do not write the table by hand.
 
 ```bash
 bbh agents/controls.py board --program <program> [--run-id <run> ...] [--class <class>] [--host <host>] [--include-closed] [--json]
@@ -13,8 +13,9 @@ bbh agents/controls.py weak-points --program <program> [--json]
 bbh agents/controls.py reconcile --program <program> [--run-id <run> ...] [--id <control-id>] [--json]
 ```
 
-Plain `board` is the theoretical view: every open control and unfed sink on
-the program. `--run-id` is the campaign view: the controls that run filed,
+Plain `board` is the theoretical view: every open control and every proven sink
+row (an unlocked chain or an unfed sink) on the program. `--run-id` is the
+campaign view: the controls that run filed,
 updated, logged rows or sightings on, wrote evidence for, or linked a lead or
 observation to, and the sinks it wrote; repeat it to cover several runs, such
 as every worker in a campaign. `--class xss` takes every XSS alias;
@@ -43,7 +44,7 @@ board row.
 | Column | What it shows | Fields behind it (`controls.py record`) |
 |---|---|---|
 | Gets | The payout in plain words (`ATO`, `XSS on app.example.com, no ATO`, `Nothing`), the estimated severity, the proof state (`proven`, `sink proven, path not`, `hypothetical`, `reach unknown`), the victim action, then at most one chain | `--gives`, `--severity`, `--reach`, `--victim-action` (or `--delivery`) |
-| State | The gem gate's answer: Gem, Candidate with its unknown axes, Knowledge with the gate that failed, or "Sink, missing input" | the shape axes below |
+| State | The gem gate's answer: Gem, Candidate with its unknown axes, Knowledge with the gate that failed, "Sink, missing input", or "Unlocked chain (input supplied)" | the shape axes below |
 | How hard | First-glance difficulty and approach, the shape (`decides by …, behind …`), measured evidence (sightings with their verdict mix, matrix rows, families walked and open), and the prior from similar controls | rubric, `--difficulty-note`, Attempts with `control_id`, `observe`, `family` |
 | Needs | The work a failed gate leaves, a link the best chain still lacks, cost gates and slow feedback, the next test, then the chain gadget's own `- untried:` link | the gate, the chain, `--gate`, `--feedback`, open families, open leads, the gadget |
 | Control | Class, what the control actually is, its id, what it stops | `--class`, `--description`, `--stops` |
@@ -59,17 +60,18 @@ whole and adds each gate's reason.
 ## Tiers, chains and unsure cards
 
 Before the full table the board prints two derived tier lists. They are
-computed from the cards, linked chains, and unfed sinks; there is no separate
-tier card or store. A tier counts **remaining edges**, not total hops: a chain
-whose CSP hop is already bypassed and whose one remaining control is open is
-single-tier.
+computed from the cards, linked chains, and proven sink rows; there is no
+separate tier card or store. A tier counts **remaining edges**, not total hops:
+a chain whose CSP hop is already bypassed and whose one remaining control is
+open is single-tier.
 
 - **Single-tier (one edge missing).** Linked chains with exactly one remaining
   edge (including a chain whose last linked hop is closed but still names an
   unfiled `--next` hop or a dangling `--next-control`), standalone open
-  controls (or a bypassed control with an unfiled next hop), and unfed proven
-  sinks whose shortest missing-input group has one term. Slots are hidden when
-  a chain covers them: each chain is one entry, not one entry per hop.
+  controls (or a bypassed control with an unfiled next hop), unlocked chain
+  rows (one supplied edge to prove), and unfed proven sinks whose shortest
+  missing-input group has one term. Slots are hidden when a chain covers them:
+  each chain is one entry, not one entry per hop.
 - **Multi-tier (multiple edges missing).** Linked chains with two or more
   remaining edges, standalone controls with an open control plus a declared
   unfiled next hop, and unfed sinks whose shortest missing-input group has
@@ -254,19 +256,31 @@ best: dot segments 2/3"; `show` lists every family, including those that failed
 everywhere. Use the same family name across programs (the enforcer index's
 family names work well) so the counts accumulate.
 
-## Proven sinks with no control in front
+## Proven sinks, unlocked chains, and missing inputs
 
 An active gadget (or one marked `needs_recheck`, a tier lower) that gives a
-payout but needs an input nothing on the board supplies is its own row: "Sink,
-missing input". Suppliers are the other live gadgets and every open control
-whose bypass pays as recorded; a control that buys nothing does not feed it. Gets shows its payout with "sink proven, input
-missing"; Needs names the missing input and the gadget's `- untried:` line as
-the next test. Preconditions such as `one-click` never count as missing, and a
-`candidate` gadget is not a proven sink. Once a control's `--gives` feeds it,
-the sink row goes and the control row carries the chain. A sink entry's
-remaining-edge count is the size of its shortest missing-input group (one term
-is single-tier, two or more is multi-tier); alternative missing-input groups
-stay attached to the entry and are never silently discarded.
+payout and has `needs` is a row in one of two states:
+
+- **Unlocked chain (input supplied):** another live gadget supplies every
+  capability term in one needs group (host-aware; a hostless side is possible,
+  not confirmed). The row names its supplier(s) and matched terms, ranks ahead
+  of missing-input sinks, and is eligible for the suggested pick. Its next step
+  is to re-observe both gadgets, confirm `grants`/`requires`, and prove the
+  supplied chain; word and host matching is a candidate, not proof.
+- **Sink, missing input:** no live gadget supplies a complete needs group and
+  open controls' `--gives` do not finish it. Suppliers still include other live
+  gadgets and open controls whose bypass pays as recorded; a control that buys
+  nothing does not feed it. Once a control's `--gives` feeds it, the sink row
+  goes and the control row carries the chain. Otherwise Gets shows its payout
+  with "sink proven, input missing"; Needs names the missing input and the
+  gadget's `- untried:` line as the next test.
+
+Preconditions such as `one-click` never count as missing, and a `candidate`
+gadget is not a proven sink. An unfed sink entry's remaining-edge count is the
+size of its shortest missing-input group (one term is single-tier, two or more
+is multi-tier); alternative missing-input groups stay attached to the entry and
+are never silently discarded. An unlocked chain entry always has one remaining
+proof edge.
 
 ## Order and the suggested pick
 
@@ -281,12 +295,12 @@ outranks an easier one with a lower payoff. In order:
    low). Only a proven sink earns its full tier: a row whose reach is
    `hypothetical` or not recorded ranks one tier lower, so an unproven critical
    sits with proven highs.
-3. Within a tier: gem, then candidate, then an unfed sink, then knowledge. A
-   knowledge row whose only failed gate is `reach hypothetical` sorts with the
-   candidates of its (already lower) tier, so leaving reach blank only ties
-   with recording it honestly, never outranks it on state. For a chain entry,
-   use its first remaining hop for this state, difficulty, and chance, never a
-   bypassed head or a later hop.
+3. Within a tier: unlocked chain, then gem, then candidate, then an unfed sink,
+   then knowledge. A knowledge row whose only failed gate is `reach
+   hypothetical` sorts with the candidates of its (already lower) tier, so
+   leaving reach blank only ties with recording it honestly, never outranks it
+   on state. For a chain entry, use its first remaining hop for this state,
+   difficulty, and chance, never a bypassed head or a later hop.
 4. Only in the multi-tier: fewer remaining edges first.
 5. Then chance of a bypass: the rubric difficulty counts as two trials
    (easy 0.8, easy-medium 0.65, medium 0.5, hard 0.3, very hard 0.15, not by
@@ -297,8 +311,9 @@ outranks an easier one with a lower payoff. In order:
 7. Then custom before library before vendor, code in hand before black box,
    open before not-bypassed, most open families.
 
-The suggested pick skips closed cards, challenges, sinks and entries that buy
-nothing. It prefers single-tier entries and always works the first remaining
+The suggested pick skips closed cards, challenges, missing-input sinks, and
+entries that buy nothing; an unlocked chain row (supplied by live gadgets) is
+eligible. It prefers single-tier entries and always works the first remaining
 hop (never a bypassed hop or a later chain hop). Within that group, payoff
 first: in the best payoff tier that has such a row, it takes the first gem,
 else the first candidate (or row failing only on hypothetical reach) with a

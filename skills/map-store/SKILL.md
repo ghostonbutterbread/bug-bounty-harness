@@ -394,7 +394,8 @@ Tag a confirmed gadget `close-to-bug` when that record leaves exactly one link
 to a submittable finding, its live test needs only access we can get ourselves
 (owned accounts, public signup) or a gadget already in MapStore, and that test
 has not run yet (`impact-escalation` runs it when it can). Goal plans and Bunny
-packets list these gadgets first; the board filters on them. MapStore refuses
+packets list unlocked chains first, then these gadgets; the board filters on
+them. MapStore refuses
 the tag on an entry without `gadget`. It is a marker: set or clear it in place,
 with the remaining link as the reason, and remove it when that test comes back
 negative or the finding is recorded. A titled re-write keeps it only if
@@ -440,9 +441,35 @@ plain words, at most 70 characters, with no FID prefix or path; the board shows
 needs → gives beside it. Words, hosts and examples:
 `references/map-store-reference.md` (Needs and gives).
 
+**Unlocked chains are computed automatically.** Every gadget `write` or `chain`
+update prints a chain summary to stderr: what this entry unlocked, what already
+supplies its own needs (or the next `--gives` query), and partial advances. A
+chain is unlocked when one of a waiting gadget's `needs` groups has every
+capability supplied by live gadgets (the bypass board also counts an open
+control's `gives`); preconditions are assumed and `other` never triggers one. A chain belongs to every class
+either end touches (surface, class tag, or class-named chain word), so an XSS
+gadget that unlocks an ATO gadget appears in both `--class xss` and `--class ato`
+views, while an unrelated LFI chain stays out. Host-confirmed chains rank first;
+a hostless side is shown as possible. Inspect and hand off unlocked chains with:
+
+```bash
+bbh agents/map_store.py unlocked --program <program> --family web_bounty --lane web --class xss --json
+bbh agents/map_store.py query --program <program> --family web_bounty --lane web --gives xss@www.example.com --class xss --intent gadget --json
+```
+
+**Default supplier query.** When you name a missing capability, query MapStore
+before searching the app or parking: `query --gives <capability> --intent gadget
+--class <class>` (host-aware with `@host`; chain queries default to live gadget
+statuses, and `--status` widens; `--needs <capability>` finds waiters it would
+unlock). A live, host-compatible supplier that completes a waiter's needs group
+means the chain is already unlocked — work it. Report the query's observations
+as `suppliers: ...` or `suppliers: none` in the missing-link handoff; delegate a
+bounded missing-gadget search when it returns no live supplier.
+
 ```bash
 bbh agents/map_store.py write --program <program> --family web_bounty --lane web --url <url> --surface auth --title "Email change skips OTP" --tags gadget,auth --needs "xss@www.example.com | victim-session@www.example.com" --gives ato --body-file <body.md>
 bbh agents/map_store.py chain --program <program> --family web_bounty --lane web --path <path> --needs "<needs>" --gives "<gives>" --reason "<why>"
+bbh agents/map_store.py unlocked --program <program> --family web_bounty --lane web --class xss
 ```
 
 `chain` corrects needs, gives or a `--headline` (a plain name for an old,

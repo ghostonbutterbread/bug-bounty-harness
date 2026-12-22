@@ -44,7 +44,17 @@ then takes the `live-map` handoff for each worked lead's class, then maps fresh
 surface. A lead is worked, never only read; each one taken from the backlog gets
 a `/leads` disposition before the run ends.
 
-Ahead of the leads the plan carries `close_gadgets`: gadgets tagged
+Ahead of the leads the plan carries `unlocked_gadgets` and `close_gadgets`.
+`unlocked_gadgets` lists complete stored chains for the goal class and host: a
+waiting gadget whose needed capability is supplied by another live gadget,
+host-confirmed first, newest supplier first, ten at most, each with
+its suppliers and matched terms. A chain is shown in both classes it touches — an
+XSS gadget that unlocks an ATO gadget in an XSS or ATO hunt — while an unrelated
+LFI chain stays out. Re-observe both gadgets, confirm their `grants`/`requires`
+and the real actor, origin, and consumer, prove the joined chain end to end, and
+record the result; a word match is a candidate, not proof. Work these first.
+
+`close_gadgets` lists gadgets tagged
 `close-to-bug` (one testable link from a finding), oldest tag first, filtered by
 class and host like the leads. Re-observe each, run its remaining link, and close
 it out before the run ends as its `how_to_work` says. `not_gadget` lists entries
@@ -218,12 +228,14 @@ Trigger: generic objectives such as “find a vulnerability.”
 Load Hunter Loop as the parent cadence and `hunt-orchestration-policy` to
 consider whether a bounded mapper, knowledge, or verifier sidecar offers a
 concrete coordination advantage. It is optional and never requires delegation.
-Begin with scope and the plan's `close_gadgets`, then the plan's ranked lead
-backlog: re-observe each lead's surface on the live app and send its recorded
-next discriminator, take the `live-map` handoff for each worked lead's class,
-and only then do fresh mapping for current surfaces and a chosen surface plus
-lens. Those gadgets and the ranked backlog are the only historical input that
-may open the run, and only by being tested; beyond them, do
+Begin with scope, the plan's `unlocked_gadgets`, its `close_gadgets`, then the
+plan's ranked lead backlog: re-observe each unlocked chain's supplier and waiter
+and prove the joined link, re-observe each close-to-bug gadget and run its
+remaining link, then re-observe each lead's surface on the live app and send its
+recorded next discriminator, take the `live-map` handoff for each worked lead's
+class, and only then do fresh mapping for current surfaces and a chosen surface
+plus lens. Those unlocked chains, gadgets, and the ranked backlog are the only
+historical input that may open the run, and only by being tested; beyond them, do
 not start from broad historical lead retrieval or assume a vulnerability class
 before current evidence justifies one. MapStore is available for a later
 targeted overlay, but do not query it until a concrete current surface and
@@ -249,7 +261,9 @@ done** rather than treating the family as exhaustion.
 Trigger: a named URL, feature, workflow, or vulnerability class.
 
 Map the normal workflow and exact input → transformation → consumer path. Work
-the plan's `close_gadgets` and ranked leads on that host; one on another class
+the plan's `unlocked_gadgets`, `close_gadgets` and ranked leads on that host, in
+that order: prove each supplied chain, then test each close-to-bug gadget's
+remaining link, then send each lead's next discriminator; one on another class
 or host waits for a broad run. Use targeted MapStore facts only after a concrete
 current surface/question exists, then load a relevant specialist skill. Do not
 launch broad recon or a multi-surface campaign unless the evidence requires it.

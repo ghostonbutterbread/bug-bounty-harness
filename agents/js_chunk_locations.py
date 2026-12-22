@@ -544,19 +544,36 @@ def _resolve_root(args: argparse.Namespace) -> Path:
     return Path(args.root or ".").resolve()
 
 
-def _write_jsonl(path: Path, rows: list[dict]) -> None:
+def _render_jsonl(rows: list[dict]) -> bytes:
+    return "".join(
+        json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+        for row in rows
+    ).encode("utf-8")
+
+
+def write_jsonl(path: Path, rows: list[dict]) -> bool:
+    """Atomically write rows; return True only when the output changed."""
+    path = Path(path)
+    content = _render_jsonl(rows)
+    try:
+        if path.is_file() and path.read_bytes() == content:
+            return False
+    except OSError:
+        pass
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
     try:
-        with tmp.open("w", encoding="utf-8") as fh:
-            for row in rows:
-                fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n")
+        tmp.write_bytes(content)
         os.replace(tmp, path)
+        return True
     finally:
         try:
             tmp.unlink()
         except FileNotFoundError:
             pass
+
+
+_write_jsonl = write_jsonl
 
 
 def _input_paths(values: list[str] | None) -> list[Path]:
@@ -605,7 +622,7 @@ def main(argv: list[str] | None = None) -> int:
             default_host=args.default_host,
             max_chunk_url=args.max_chunk_url,
         )
-        _write_jsonl(output, rows)
+        write_jsonl(output, rows)
     except Exception as exc:
         print(f"js_chunk_locations: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2

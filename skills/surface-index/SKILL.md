@@ -37,13 +37,43 @@ bbh scripts/surface_index.py packet --program <program> --lane <lane> \
   --seed '<url-or-path>' --json
 bbh scripts/surface_index.py csp --program <program> --lane <lane> \
   --host '<host>' --class strict --json
-bbh scripts/js_chunk_locations.py build --program <program> --lane <lane> \
-  --route-chunks <route-chunk-candidates.tsv> --output <lane>/recon/js/chunk_locations.jsonl
 ```
 
-To rebuild chunk -> route mappings offline from captured mitmproxy flows (no
-new live traffic), extract a supplementary proxy provenance TSV and pass it as
-an additional `--route-chunks` input in any order:
+`query`, `packet`, `brief`, and `csp` auto-run the lane's configured inventory
+refreshers (incremental caches; `<lane>/recon/inventory_refresh.json`) before
+the staleness check, then rebuild stale `LATEST` when canonical sources changed
+or no snapshot exists. Each refresh is local under a lock and sends no target
+traffic; agents no longer need to run manual proxy-scan, chunk-merge, or
+index-rebuild commands for normal queries. Refresh errors and warnings go to
+stderr and never block returning the current/latest snapshot. `--no-refresh`
+skips both inventory refresh and index rebuild and reads the current snapshot;
+an explicit `--index` is an immutable snapshot that skips refresh. `sources`
+only reports freshness and stays read-only.
+
+Configure refreshers in `<lane>/recon/inventory_refresh.json` (version 1,
+ordered `steps` list; relative paths resolve against the lane root, absolute
+paths are preserved). Built-in step kinds: `proxy_provenance` (incremental
+`.mitm` flow scan with a SQLite cache), `js_chunk_locations` (merge route-chunk,
+chunk-origin, or provenance inputs into `recon/js/chunk_locations.jsonl` when
+input signatures change), and `command` (explicit argv with `{root}`
+substitution and cwd at the lane root; bounded diagnostics). Missing config is
+a disabled no-op; malformed config or a failed step is reported without
+crashing a query. State lives in `<lane>/recon/inventory_refresh_state.json`
+and successful unchanged steps are skipped; failures are retried. Inspect or
+force a pass explicitly:
+
+```bash
+bbh scripts/inventory_refresh.py status --program <program> --lane <lane> --json
+bbh scripts/inventory_refresh.py run --program <program> --lane <lane> --json
+bbh scripts/inventory_refresh.py run --program <program> --lane <lane> --force --json
+```
+
+The lower-level commands below remain explicit/force/debug options for direct
+TSV or mapping rebuilds. To rebuild chunk -> route mappings offline from
+captured mitmproxy flows (no new live traffic), extract a supplementary proxy
+provenance TSV (pass `--cache <sqlite>` for the incremental per-file cache and
+`--force` to rescan all files) and pass it as an additional `--route-chunks`
+input in any order:
 
 ```bash
 bbh scripts/js_proxy_provenance.py build --flows <flows-dir-or.mitm> \
@@ -60,14 +90,8 @@ Proxy provenance evidence kinds rank `proxy_html_script` > `proxy_referer` >
 `proxy_sequence`; all sit below closure/inventory rows so they fill missing
 route -> chunk mappings without overwriting richer existing metadata. Check the
 build summary `status`: `completed_with_failures` lists failed flow files in
-`failed_files` and is not an exhaustive rebuild.
-
-`query`, `packet`, and `brief` auto-refresh `LATEST` when canonical sources
-changed or no snapshot exists. Each refresh is a local rebuild under a build
-lock; it sends no target traffic. `--no-refresh` reads the current snapshot
-without rebuilding, and an explicit `--index` is an immutable snapshot.
-`sources` only reports freshness. For a nonstandard lane root, pass `--root`
-instead of `--program`.
+`failed_files` and is not an exhaustive rebuild. For a nonstandard lane root,
+pass `--root` instead of `--program`.
 
 Useful query filters: `--view general|xss|idor|ssrf|csrf|redirect|injection`,
 `--kind`, `--host`, `--text`, `--field`, `--write-capable`, and `--has-fields`.
@@ -171,10 +195,10 @@ The index is derived and read-only. Write durable facts, controls, observations,
  mappings are written to `recon/js/chunk_locations.jsonl` by
  `bbh scripts/js_chunk_locations.py build` (from JS inventory provenance,
  route-chunk closure TSVs, or offline mitmproxy provenance TSVs produced by
- `bbh scripts/js_proxy_provenance.py build`). The next query or packet rebuilds
- `LATEST` when
- those sources change or the schema version differs; never edit its SQLite
- database or JSONL exports as if they were canonical.
+ `bbh scripts/js_proxy_provenance.py build`), including when the configured
+ inventory refresher runs them automatically. The next query or packet rebuilds
+ `LATEST` when those sources change or the schema version differs; never edit
+ its SQLite database or JSONL exports as if they were canonical.
 
 If the map is thin or a gap identifies missing evidence, use
 `surface-expansion`, `recon`, or `focused-recon` to gather more surface. The

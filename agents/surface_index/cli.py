@@ -150,7 +150,7 @@ def build_parser() -> argparse.ArgumentParser:
     qp.add_argument("--limit", type=int, default=50)
     qp.add_argument("--field-limit", type=int, default=20)
     qp.add_argument("--details", action="store_true", help="include verbose source details instead of compact fields")
-    qp.add_argument("--no-refresh", action="store_true", help="use the current LATEST snapshot without rebuilding")
+    qp.add_argument("--no-refresh", action="store_true", help="skip configured inventory refresh and LATEST rebuild; read the current snapshot")
     qp.add_argument("--format", choices=["json", "md"], default="json")
     qp.add_argument("--json", action="store_true", help="alias for --format json")
 
@@ -160,14 +160,14 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--location-id")
     pp.add_argument("--seed")
     pp.add_argument("--limit", type=int, default=100)
-    pp.add_argument("--no-refresh", action="store_true", help="use the current LATEST snapshot without rebuilding")
+    pp.add_argument("--no-refresh", action="store_true", help="skip configured inventory refresh and LATEST rebuild; read the current snapshot")
     pp.add_argument("--format", choices=["json", "md"], default="json")
     pp.add_argument("--json", action="store_true", help="alias for --format json")
 
     bp = sub.add_parser("brief", help="Show the index brief")
     _add_target_args(bp)
     bp.add_argument("--index")
-    bp.add_argument("--no-refresh", action="store_true", help="use the current LATEST snapshot without rebuilding")
+    bp.add_argument("--no-refresh", action="store_true", help="skip configured inventory refresh and LATEST rebuild; read the current snapshot")
     bp.add_argument("--json", action="store_true")
 
     cp = sub.add_parser("csp", help="Query raw CSP header observations with derived class")
@@ -177,7 +177,7 @@ def build_parser() -> argparse.ArgumentParser:
     cp.add_argument("--url")
     cp.add_argument("--class", dest="csp_class")
     cp.add_argument("--limit", type=int, default=100)
-    cp.add_argument("--no-refresh", action="store_true", help="use the current LATEST snapshot without rebuilding")
+    cp.add_argument("--no-refresh", action="store_true", help="skip configured inventory refresh and LATEST rebuild; read the current snapshot")
     cp.add_argument("--format", choices=["json", "md"], default="json")
     cp.add_argument("--json", action="store_true", help="alias for --format json")
 

@@ -25,8 +25,10 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import io
 import json
 import os
+import sqlite3
 import sys
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
@@ -70,6 +72,9 @@ DEFAULT_MAX_HTML_BYTES = 2 * 1024 * 1024
 DEFAULT_SEQUENCE_WINDOW = 300.0
 DEFAULT_WORKERS = 2
 MAX_WORKERS = 8
+CACHE_HEAD_BYTES = 4096
+CACHE_FORMAT_VERSION = 1
+CACHE_TABLE = "flow_cache"
 
 
 @dataclass(frozen=True)
@@ -323,28 +328,106 @@ def _merge_candidate(records: dict[tuple[str, str], dict], key: tuple[str, str],
 
 
 class _FileExtractor:
-    def __init__(self, flow_name: str, options: ExtractOptions,
-                 known_chunks: dict[str, str]) -> None:
+    def __init__(self, flow_name: str, options: ExtractOptions) -> None:
         self.flow_name = flow_name
         self.options = options
-        self.known_chunks = known_chunks
         self.counts: Counter = Counter()
         self.candidates: dict[tuple[str, str], dict] = {}
         self.docs_by_origin: dict[str, dict] = {}
         self.docs_by_origin_conn: dict[tuple[str, str], dict] = {}
+        # Chunk URLs whose accepted candidates had no measured SHA and would
+        # consult known-chunk fallback in post-load processing. Kept per
+        # occurrence so fallback counts stay independent of the known map.
+        self.sha_fallback_events: Counter = Counter()
+        self._journal: dict | None = None
+
+    @classmethod
+    def from_state(cls, flow_name: str, options: ExtractOptions,
+                   state: dict) -> "_FileExtractor":
+        extractor = cls(flow_name, options)
+        extractor.counts = Counter(state.get("counts") or {})
+        for candidate in state.get("candidates") or ():
+            key = (candidate["page_url"], candidate["chunk_url"])
+            extractor.candidates[key] = dict(candidate)
+        extractor.docs_by_origin = {
+            str(origin): dict(document)
+            for origin, document in (state.get("docs_by_origin") or {}).items()
+        }
+        extractor.docs_by_origin_conn = {}
+        for key, document in (state.get("docs_by_origin_conn") or {}).items():
+            if isinstance(key, (tuple, list)) and len(key) == 2:
+                extractor.docs_by_origin_conn[(str(key[0]), str(key[1]))] = dict(document)
+        extractor.sha_fallback_events = Counter(state.get("fallback_events") or {})
+        return extractor
+
+    def _journal_candidate(self, key: tuple[str, str]) -> None:
+        if self._journal is not None and key not in self._journal["candidates"]:
+            self._journal["candidates"][key] = (key in self.candidates,
+                                                 self.candidates.get(key))
+
+    def _journal_doc(self, origin: str) -> None:
+        if self._journal is not None and origin not in self._journal["docs"]:
+            self._journal["docs"][origin] = (origin in self.docs_by_origin,
+                                              self.docs_by_origin.get(origin))
+
+    def _journal_conn_doc(self, key: tuple[str, str]) -> None:
+        if self._journal is not None and key not in self._journal["docs_conn"]:
+            self._journal["docs_conn"][key] = (key in self.docs_by_origin_conn,
+                                                self.docs_by_origin_conn.get(key))
+
+    def _bump_fallback(self, chunk_url: str) -> None:
+        if self._journal is not None and chunk_url not in self._journal["fallback"]:
+            self._journal["fallback"][chunk_url] = self.sha_fallback_events.get(chunk_url, 0)
+        self.sha_fallback_events[chunk_url] += 1
 
     def process(self, flow) -> None:
         if not isinstance(flow, http.HTTPFlow):
             return
-        self.counts["http_flows"] += 1
-        request = flow.request
-        response = flow.response
-        if request is None or response is None:
-            return
-        # Script handling runs before document registration so a flow never
-        # attributes a sequence match to itself.
-        self._handle_script(flow, request, response)
-        self._handle_document(flow, request, response)
+        journal = {
+            "counts": self.counts.copy(),
+            "candidates": {},
+            "docs": {},
+            "docs_conn": {},
+            "fallback": {},
+        }
+        self._journal = journal
+        try:
+            self.counts["http_flows"] += 1
+            request = flow.request
+            response = flow.response
+            if request is None or response is None:
+                return
+            # Script handling runs before document registration so a flow never
+            # attributes a sequence match to itself.
+            self._handle_script(flow, request, response)
+            self._handle_document(flow, request, response)
+        except Exception:
+            # Roll back partial mutations so a failing flow never leaks state
+            # into a cached checkpoint.
+            self.counts = journal["counts"]
+            for key, (existed, prior) in journal["candidates"].items():
+                if existed:
+                    self.candidates[key] = prior
+                else:
+                    self.candidates.pop(key, None)
+            for origin, (existed, prior) in journal["docs"].items():
+                if existed:
+                    self.docs_by_origin[origin] = prior
+                else:
+                    self.docs_by_origin.pop(origin, None)
+            for key, (existed, prior) in journal["docs_conn"].items():
+                if existed:
+                    self.docs_by_origin_conn[key] = prior
+                else:
+                    self.docs_by_origin_conn.pop(key, None)
+            for chunk_url, prior in journal["fallback"].items():
+                if prior:
+                    self.sha_fallback_events[chunk_url] = prior
+                else:
+                    self.sha_fallback_events.pop(chunk_url, None)
+            raise
+        finally:
+            self._journal = None
 
     def _is_script_request(self, request, request_url: str) -> bool:
         dest = _clean(request.headers.get("sec-fetch-dest", "")).lower()
@@ -396,11 +479,7 @@ class _FileExtractor:
                 bytes_len = len(content)
                 self.counts["script_sha_from_response"] += 1
         if not sha256:
-            known_sha = self.known_chunks.get(chunk_url)
-            if known_sha:
-                sha256 = known_sha
-                sha_source = "known"
-                self.counts["known_chunk_sha_fallbacks"] += 1
+            self._bump_fallback(chunk_url)
 
         referer_raw = _clean(request.headers.get("referer", ""))
         if referer_raw:
@@ -558,13 +637,11 @@ class _FileExtractor:
                 if not _host_matches(chunk_host, self.options.chunk_host_suffixes):
                     self.counts["chunk_host_filtered"] += 1
                     continue
-                known_sha = self.known_chunks.get(chunk_url, "")
-                if known_sha:
-                    self.counts["known_chunk_sha_fallbacks"] += 1
+                self._bump_fallback(chunk_url)
                 detail = _detail(self.flow_name, "proxy_html_script")
                 self._add(
-                    page_url, chunk_url, "proxy_html_script", known_sha, None,
-                    detail, "known" if known_sha else "",
+                    page_url, chunk_url, "proxy_html_script", "", None,
+                    detail, "",
                 )
         elif content == b"":
             self.counts["html_empty_body"] += 1
@@ -578,9 +655,12 @@ class _FileExtractor:
             "client_id": _client_id(flow),
             "timestamp": _request_timestamp(request),
         }
+        self._journal_doc(origin)
         self.docs_by_origin[origin] = document
         if document["client_id"]:
-            self.docs_by_origin_conn[(origin, document["client_id"])] = document
+            conn_key = (origin, document["client_id"])
+            self._journal_conn_doc(conn_key)
+            self.docs_by_origin_conn[conn_key] = document
 
     def _add(self, page_url: str, chunk_url: str, evidence_kind: str,
              sha256: str, bytes_len: int | None, detail: str,
@@ -595,6 +675,7 @@ class _FileExtractor:
             "bytes": bytes_len,
             "narrowed_from": detail,
         }
+        self._journal_candidate((page_url, chunk_url))
         _merge_candidate(self.candidates, (page_url, chunk_url), candidate)
 
 
@@ -652,30 +733,47 @@ def _load_known_chunks(paths: Iterable[Path]) -> dict[str, str]:
 
 
 def _process_file(path_str: str, options: ExtractOptions,
-                  known_chunks: dict[str, str]) -> dict:
+                  resume_state: dict | None = None,
+                  include_state: bool = False) -> dict:
     path = Path(path_str)
-    extractor = _FileExtractor(path.name, options, known_chunks)
-    flows_read = 0
+    if resume_state is not None:
+        extractor = _FileExtractor.from_state(path.name, options, resume_state)
+        flows_read = int(resume_state.get("flows") or 0)
+        offset = int(resume_state.get("offset") or 0)
+    else:
+        extractor = _FileExtractor(path.name, options)
+        flows_read = 0
+        offset = 0
     failed = None
     try:
         with path.open("rb") as handle:
+            if offset:
+                handle.seek(offset)
             for flow in FlowReader(handle).stream():
-                flows_read += 1
                 extractor.process(flow)
+                flows_read += 1
+                offset = handle.tell()
     except Exception as exc:
-        # Keep candidates already extracted from a truncated file, but mark the
-        # file failed so callers report completed_with_failures and can retry.
+        # Keep candidates already extracted up to the last complete flow, but
+        # mark the file failed so callers report completed_with_failures and a
+        # later grown file can resume from that checkpoint.
         failed = _safe_error(exc)
     extractor.counts["flows"] = flows_read
     counts = {key: extractor.counts[key] for key in sorted(extractor.counts)}
-    return {
+    result = {
         "path": path_str,
         "name": path.name,
         "flows": flows_read,
         "failed": failed,
         "counts": counts,
         "candidates": list(extractor.candidates.values()),
+        "fallback_events": dict(extractor.sha_fallback_events),
     }
+    if include_state:
+        result["flow_offset"] = offset
+        result["docs_by_origin"] = dict(extractor.docs_by_origin)
+        result["docs_by_origin_conn"] = dict(extractor.docs_by_origin_conn)
+    return result
 
 
 def _failed_file_result(path_str: str, exc: BaseException) -> dict:
@@ -687,23 +785,257 @@ def _failed_file_result(path_str: str, exc: BaseException) -> dict:
         "failed": _safe_error(exc),
         "counts": {},
         "candidates": [],
+        "fallback_events": {},
     }
 
 
 _WORKER_OPTIONS: ExtractOptions | None = None
-_WORKER_KNOWN: dict[str, str] = {}
+_WORKER_INCLUDE_STATE = False
 
 
-def _init_worker(options: ExtractOptions, known_chunks: dict[str, str]) -> None:
-    global _WORKER_OPTIONS, _WORKER_KNOWN
+def _init_worker(options: ExtractOptions, include_state: bool = False) -> None:
+    global _WORKER_OPTIONS, _WORKER_INCLUDE_STATE
     _WORKER_OPTIONS = options
-    _WORKER_KNOWN = known_chunks
+    _WORKER_INCLUDE_STATE = include_state
 
 
-def _worker_process_file(path_str: str) -> dict:
+def _worker_process_file(path_str: str, resume_state: dict | None = None) -> dict:
     if _WORKER_OPTIONS is None:
         raise RuntimeError("worker options not initialized")
-    return _process_file(path_str, _WORKER_OPTIONS, _WORKER_KNOWN)
+    return _process_file(path_str, _WORKER_OPTIONS, resume_state, _WORKER_INCLUDE_STATE)
+
+
+def _options_signature(options: ExtractOptions) -> str:
+    return json.dumps({
+        "format": CACHE_FORMAT_VERSION,
+        "page_host_suffixes": list(options.page_host_suffixes),
+        "chunk_host_suffixes": list(options.chunk_host_suffixes),
+        "sequence_window": options.sequence_window,
+        "max_chunk_url": options.max_chunk_url,
+        "max_html_bytes": options.max_html_bytes,
+    }, sort_keys=True, separators=(",", ":"))
+
+
+def _file_identity(path: Path) -> dict:
+    stat = path.stat()
+    size = int(stat.st_size)
+    head_len = min(size, CACHE_HEAD_BYTES)
+    with path.open("rb") as handle:
+        head = handle.read(head_len)
+    return {
+        "path": os.fspath(path.resolve()),
+        "size": size,
+        "mtime_ns": int(stat.st_mtime_ns),
+        "inode": int(stat.st_ino),
+        "head_len": len(head),
+        "head_hash": hashlib.sha256(head).hexdigest(),
+        "head_bytes": head,
+    }
+
+
+def _identity_matches(identity: dict, row: dict) -> bool:
+    return (
+        identity["size"] == row["size"]
+        and identity["mtime_ns"] == row["mtime_ns"]
+        and identity["inode"] == row["inode"]
+        and identity["head_len"] == row["head_len"]
+        and identity["head_hash"] == row["head_hash"]
+    )
+
+
+def _can_resume(identity: dict, row: dict) -> bool:
+    head_len = int(row.get("head_len") or 0)
+    head_bytes = identity.get("head_bytes") or b""
+    if head_len <= 0 or head_len > len(head_bytes):
+        # Empty or unreadable prefix: only allow resume when both were empty.
+        if head_len != 0 or row.get("head_hash") != hashlib.sha256(b"").hexdigest():
+            return False
+    elif hashlib.sha256(head_bytes[:head_len]).hexdigest() != row.get("head_hash"):
+        return False
+    return (
+        identity["inode"] == row["inode"]
+        and identity["size"] > int(row["size"])
+        and identity["size"] >= int(row["offset"])
+    )
+
+
+
+def _cache_row_from_result(resolved_path: str, identity: dict,
+                           options_sig: str, result: dict) -> dict:
+    docs_conn = [
+        [origin, conn_id, document]
+        for (origin, conn_id), document in (result.get("docs_by_origin_conn") or {}).items()
+    ]
+    return {
+        "path": resolved_path,
+        "size": identity["size"],
+        "mtime_ns": identity["mtime_ns"],
+        "inode": identity["inode"],
+        "head_len": identity["head_len"],
+        "head_hash": identity["head_hash"],
+        "options_sig": options_sig,
+        "offset": int(result.get("flow_offset") or 0),
+        "flows": int(result.get("flows") or 0),
+        "failed": result.get("failed"),
+        "counts": dict(result.get("counts") or {}),
+        "candidates": list(result.get("candidates") or []),
+        "fallback_events": dict(result.get("fallback_events") or {}),
+        "docs_by_origin": dict(result.get("docs_by_origin") or {}),
+        "docs_by_origin_conn": docs_conn,
+    }
+
+
+_CACHE_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS {CACHE_TABLE} (
+    path TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    inode INTEGER NOT NULL,
+    head_len INTEGER NOT NULL,
+    head_hash TEXT NOT NULL,
+    options_sig TEXT NOT NULL,
+    offset INTEGER NOT NULL,
+    flows INTEGER NOT NULL,
+    failed TEXT,
+    counts_json TEXT NOT NULL,
+    candidates_json TEXT NOT NULL,
+    fallback_events_json TEXT NOT NULL,
+    docs_by_origin_json TEXT NOT NULL,
+    docs_by_origin_conn_json TEXT NOT NULL
+)
+"""
+
+
+def _load_cache(cache_path: Path) -> dict[str, dict]:
+    if not cache_path.is_file():
+        return {}
+    con = sqlite3.connect(cache_path)
+    con.row_factory = sqlite3.Row
+    try:
+        table = con.execute(
+            "select name from sqlite_master where type='table' and name=?",
+            (CACHE_TABLE,),
+        ).fetchone()
+        if table is None:
+            return {}
+        rows: dict[str, dict] = {}
+        for row in con.execute(f"select * from {CACHE_TABLE}"):
+            raw_conn = json.loads(row["docs_by_origin_conn_json"] or "[]")
+            docs_conn: dict = {}
+            if isinstance(raw_conn, dict):
+                for key, document in raw_conn.items():
+                    if isinstance(key, (list, tuple)) and len(key) == 2:
+                        docs_conn[(str(key[0]), str(key[1]))] = document
+            elif isinstance(raw_conn, list):
+                for entry in raw_conn:
+                    if isinstance(entry, (list, tuple)) and len(entry) == 3:
+                        docs_conn[(str(entry[0]), str(entry[1]))] = entry[2]
+            rows[row["path"]] = {
+                "path": row["path"],
+                "size": int(row["size"]),
+                "mtime_ns": int(row["mtime_ns"]),
+                "inode": int(row["inode"]),
+                "head_len": int(row["head_len"]),
+                "head_hash": str(row["head_hash"]),
+                "options_sig": str(row["options_sig"]),
+                "offset": int(row["offset"]),
+                "flows": int(row["flows"]),
+                "failed": row["failed"] or None,
+                "counts": json.loads(row["counts_json"] or "{}"),
+                "candidates": json.loads(row["candidates_json"] or "[]"),
+                "fallback_events": json.loads(row["fallback_events_json"] or "{}"),
+                "docs_by_origin": json.loads(row["docs_by_origin_json"] or "{}"),
+                "docs_by_origin_conn": docs_conn,
+            }
+        return rows
+    finally:
+        con.close()
+
+
+def _write_cache(cache_path: Path, updates: list[dict], keep_paths: set[str]) -> None:
+    if not updates and not cache_path.exists():
+        return
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(cache_path)
+    try:
+        with con:
+            con.execute(_CACHE_SCHEMA)
+            existing = {
+                row[0] for row in con.execute(f"select path from {CACHE_TABLE}")
+            }
+            stale = sorted(existing - keep_paths)
+            if stale:
+                con.executemany(
+                    f"delete from {CACHE_TABLE} where path = ?",
+                    [(path,) for path in stale],
+                )
+            for row in updates:
+                con.execute(
+                    f"insert or replace into {CACHE_TABLE} ("
+                    "path, size, mtime_ns, inode, head_len, head_hash, options_sig, "
+                    "offset, flows, failed, counts_json, candidates_json, "
+                    "fallback_events_json, docs_by_origin_json, docs_by_origin_conn_json"
+                    ") values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        row["path"], row["size"], row["mtime_ns"], row["inode"],
+                        row["head_len"], row["head_hash"], row["options_sig"],
+                        row["offset"], row["flows"], row["failed"],
+                        json.dumps(row["counts"], sort_keys=True, separators=(",", ":")),
+                        json.dumps(row["candidates"], sort_keys=True, separators=(",", ":")),
+                        json.dumps(row["fallback_events"], sort_keys=True, separators=(",", ":")),
+                        json.dumps(row["docs_by_origin"], sort_keys=True, separators=(",", ":")),
+                        json.dumps(row["docs_by_origin_conn"], sort_keys=True, separators=(",", ":")),
+                    ),
+                )
+    finally:
+        con.close()
+
+
+def _result_from_cache(row: dict, path_str: str) -> dict:
+    return {
+        "path": path_str,
+        "name": Path(path_str).name,
+        "flows": int(row.get("flows") or 0),
+        "failed": row.get("failed") or None,
+        "counts": dict(row.get("counts") or {}),
+        "candidates": [dict(candidate) for candidate in (row.get("candidates") or [])],
+        "fallback_events": dict(row.get("fallback_events") or {}),
+        "flow_offset": int(row.get("offset") or 0),
+    }
+
+
+def _resume_state_from_row(row: dict) -> dict:
+    return {
+        "offset": int(row.get("offset") or 0),
+        "flows": int(row.get("flows") or 0),
+        "counts": dict(row.get("counts") or {}),
+        "candidates": list(row.get("candidates") or []),
+        "docs_by_origin": row.get("docs_by_origin") or {},
+        "docs_by_origin_conn": row.get("docs_by_origin_conn") or {},
+        "fallback_events": dict(row.get("fallback_events") or {}),
+    }
+
+
+def _apply_known_chunks(result: dict, known: dict[str, str]) -> None:
+    if not known:
+        return
+    fallback_events = result.get("fallback_events") or {}
+    counts = result.get("counts")
+    if counts is None:
+        counts = {}
+        result["counts"] = counts
+    for chunk_url, occurrences in fallback_events.items():
+        if chunk_url in known:
+            counts["known_chunk_sha_fallbacks"] = (
+                int(counts.get("known_chunk_sha_fallbacks") or 0) + int(occurrences)
+            )
+    for candidate in result.get("candidates") or ():
+        if candidate.get("sha_source") == "measured" and candidate.get("sha256"):
+            continue
+        known_sha = known.get(candidate.get("chunk_url") or "")
+        if known_sha:
+            candidate["sha256"] = known_sha
+            candidate["sha_source"] = "known"
 
 
 def _clamp_workers(value: int) -> int:
@@ -738,7 +1070,9 @@ def extract_provenance(*, flows: Iterable[str | Path] | str | Path,
                        sequence_window: float = DEFAULT_SEQUENCE_WINDOW,
                        max_chunk_url: int = DEFAULT_MAX_CHUNK_URL,
                        max_html_bytes: int = DEFAULT_MAX_HTML_BYTES,
-                       workers: int = DEFAULT_WORKERS) -> tuple[list[dict], dict]:
+                       workers: int = DEFAULT_WORKERS,
+                       cache_path: str | Path | None = None,
+                       force: bool = False) -> tuple[list[dict], dict]:
     flow_files = discover_flow_files(flows)
     raw_known = known_chunks or ()
     if isinstance(raw_known, (str, os.PathLike)):
@@ -751,89 +1085,154 @@ def extract_provenance(*, flows: Iterable[str | Path] | str | Path,
         max_chunk_url=int(max_chunk_url),
         max_html_bytes=int(max_html_bytes),
     )
+    options_sig = _options_signature(options)
     requested_workers = _clamp_workers(workers)
     path_strs = [os.fspath(path) for path in flow_files]
     known = _load_known_chunks(known_paths)
+    cache_file = Path(cache_path).expanduser() if cache_path is not None else None
+    cached_rows = _load_cache(cache_file) if cache_file is not None else {}
+    include_state = cache_file is not None
 
-    results: list[dict] = []
-    effective_workers = 1
-    if requested_workers == 1 or len(path_strs) <= 1:
-        for path_str in path_strs:
+    results: list[dict | None] = [None] * len(path_strs)
+    classifications: list[str] = ["scanned"] * len(path_strs)
+    keep_paths: set[str] = set()
+    cache_identities: dict[int, dict] = {}
+    work: list[tuple[int, str, dict | None]] = []
+    for index, path_str in enumerate(path_strs):
+        resolved = os.fspath(Path(path_str).resolve())
+        keep_paths.add(resolved)
+        row = cached_rows.get(resolved)
+        identity = None
+        if cache_file is not None:
             try:
-                results.append(_process_file(path_str, options, known))
+                identity = _file_identity(Path(path_str))
+            except OSError as exc:
+                results[index] = _failed_file_result(path_str, exc)
+                classifications[index] = "scanned"
+                continue
+            cache_identities[index] = identity
+            if not force and row is not None and row.get("options_sig") == options_sig:
+                if _identity_matches(identity, row):
+                    results[index] = _result_from_cache(row, path_str)
+                    classifications[index] = "hit"
+                    continue
+                if _can_resume(identity, row):
+                    classifications[index] = "resumed"
+                    work.append((index, path_str, _resume_state_from_row(row)))
+                    continue
+        work.append((index, path_str, None))
+
+    effective_workers = 1
+    if requested_workers == 1 or len(work) <= 1:
+        for index, path_str, resume_state in work:
+            try:
+                results[index] = _process_file(
+                    path_str, options, resume_state, include_state,
+                )
             except Exception as exc:
-                results.append(_failed_file_result(path_str, exc))
+                results[index] = _failed_file_result(path_str, exc)
     else:
-        effective_workers = min(requested_workers, len(path_strs))
-        results_by_index: list[dict | None] = [None] * len(path_strs)
+        effective_workers = min(requested_workers, len(work))
+        work_by_index = {
+            index: (path_str, resume_state)
+            for index, path_str, resume_state in work
+        }
         try:
             with ProcessPoolExecutor(
                 max_workers=effective_workers,
                 initializer=_init_worker,
-                initargs=(options, known),
+                initargs=(options, include_state),
             ) as executor:
                 pending: dict[int, object] = {}
-                next_index = 0
+                next_pos = 0
 
                 def submit_next() -> None:
-                    nonlocal next_index
-                    while next_index < len(path_strs) and len(pending) < effective_workers * 2:
-                        index = next_index
+                    nonlocal next_pos
+                    while next_pos < len(work) and len(pending) < effective_workers * 2:
+                        index = work[next_pos][0]
+                        path_str, resume_state = work_by_index[index]
                         try:
                             pending[index] = executor.submit(
-                                _worker_process_file, path_strs[index],
+                                _worker_process_file, path_str, resume_state,
                             )
                         except BrokenProcessPool as exc:
                             # The pool broke before submission; report this and
                             # every not-yet-submitted file as failed so a partial
                             # TSV is still written with completed_with_failures.
-                            for remaining in range(index, len(path_strs)):
-                                if results_by_index[remaining] is None:
-                                    results_by_index[remaining] = _failed_file_result(
-                                        path_strs[remaining], exc,
+                            for remaining_index, _, _ in work[next_pos:]:
+                                if results[remaining_index] is None:
+                                    results[remaining_index] = _failed_file_result(
+                                        path_strs[remaining_index], exc,
                                     )
-                            next_index = len(path_strs)
+                            next_pos = len(work)
                             return
-                        next_index += 1
+                        next_pos += 1
 
                 submit_next()
-                for index in range(len(path_strs)):
-                    if results_by_index[index] is not None:
+                for index, _, _ in work:
+                    if results[index] is not None:
                         continue
                     future = pending.pop(index, None)
                     if future is None:
-                        results_by_index[index] = _failed_file_result(
+                        results[index] = _failed_file_result(
                             path_strs[index], RuntimeError("worker task was not submitted"),
                         )
                         continue
                     try:
-                        results_by_index[index] = future.result()
+                        results[index] = future.result()
                     except BrokenProcessPool as exc:
-                        results_by_index[index] = _failed_file_result(path_strs[index], exc)
-                        for remaining in range(index + 1, len(path_strs)):
-                            if (results_by_index[remaining] is None
-                                    and remaining not in pending):
-                                results_by_index[remaining] = _failed_file_result(
-                                    path_strs[remaining], exc,
+                        results[index] = _failed_file_result(path_strs[index], exc)
+                        for remaining_index, _, _ in work:
+                            if (remaining_index > index
+                                    and results[remaining_index] is None
+                                    and remaining_index not in pending):
+                                results[remaining_index] = _failed_file_result(
+                                    path_strs[remaining_index], exc,
                                 )
                     except Exception as exc:
-                        results_by_index[index] = _failed_file_result(path_strs[index], exc)
+                        results[index] = _failed_file_result(path_strs[index], exc)
                     submit_next()
         except BrokenProcessPool as exc:
-            for index in range(len(path_strs)):
-                if results_by_index[index] is None:
-                    results_by_index[index] = _failed_file_result(path_strs[index], exc)
+            for index, _, _ in work:
+                if results[index] is None:
+                    results[index] = _failed_file_result(path_strs[index], exc)
+
+    for index, path_str in enumerate(path_strs):
+        if results[index] is None:
+            results[index] = _failed_file_result(
+                path_str, RuntimeError("worker produced no result"),
+            )
+
+    if cache_file is not None:
+        updates: list[dict] = []
         for index, path_str in enumerate(path_strs):
-            item = results_by_index[index]
-            if item is None:
-                item = _failed_file_result(path_str, RuntimeError("worker produced no result"))
-            results.append(item)
+            result = results[index]
+            if result is None or classifications[index] == "hit":
+                continue
+            if "flow_offset" not in result:
+                continue
+            identity = cache_identities.get(index)
+            if identity is None:
+                try:
+                    identity = _file_identity(Path(path_str))
+                except OSError:
+                    continue
+            updates.append(_cache_row_from_result(
+                os.fspath(Path(path_str).resolve()), identity, options_sig, result,
+            ))
+        _write_cache(cache_file, updates, keep_paths)
+
+    for result in results:
+        if result is not None:
+            _apply_known_chunks(result, known)
 
     merged: dict[tuple[str, str], dict] = {}
     failed_files: list[dict] = []
     counts: Counter = Counter()
     processed = 0
     for result in results:
+        if result is None:
+            continue
         counts.update(result.get("counts") or {})
         if result.get("failed"):
             failed_files.append({
@@ -868,6 +1267,9 @@ def extract_provenance(*, flows: Iterable[str | Path] | str | Path,
         "sequence_window": options.sequence_window,
         "max_chunk_url": options.max_chunk_url,
         "max_html_bytes": options.max_html_bytes,
+        "cache_hits": classifications.count("hit"),
+        "cache_resumed": classifications.count("resumed"),
+        "cache_scanned": classifications.count("scanned"),
     }
     return rows, summary
 
@@ -879,29 +1281,71 @@ def _clean_tsv_value(value) -> str:
     return text.replace("\t", " ").replace("\r", " ").replace("\n", " ")
 
 
-def write_tsv(path: Path, rows: list[dict]) -> None:
+def _render_tsv(rows: list[dict]) -> bytes:
+    buffer = io.StringIO(newline="")
+    writer = csv.DictWriter(
+        buffer,
+        fieldnames=list(TSV_COLUMNS),
+        delimiter="\t",
+        lineterminator="\n",
+        extrasaction="ignore",
+    )
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({column: _clean_tsv_value(row.get(column, ""))
+                         for column in TSV_COLUMNS})
+    return buffer.getvalue().encode("utf-8")
+
+
+def write_tsv(path: Path, rows: list[dict]) -> bool:
+    """Atomically write rows; return True only when the output changed."""
     path = Path(path)
+    content = _render_tsv(rows)
+    try:
+        if path.is_file() and path.read_bytes() == content:
+            return False
+    except OSError:
+        pass
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
     try:
-        with tmp.open("w", encoding="utf-8", newline="") as handle:
-            writer = csv.DictWriter(
-                handle,
-                fieldnames=list(TSV_COLUMNS),
-                delimiter="\t",
-                lineterminator="\n",
-                extrasaction="ignore",
-            )
-            writer.writeheader()
-            for row in rows:
-                writer.writerow({column: _clean_tsv_value(row.get(column, ""))
-                                 for column in TSV_COLUMNS})
+        tmp.write_bytes(content)
         os.replace(tmp, path)
+        return True
     finally:
         try:
             tmp.unlink()
         except FileNotFoundError:
             pass
+
+
+def build_provenance(*, flows: Iterable[str | Path] | str | Path,
+                     output: str | Path,
+                     known_chunks: Iterable[str | Path] | str | Path | None = None,
+                     page_host_suffixes: Iterable[str] | str | None = None,
+                     chunk_host_suffixes: Iterable[str] | str | None = None,
+                     sequence_window: float = DEFAULT_SEQUENCE_WINDOW,
+                     max_chunk_url: int = DEFAULT_MAX_CHUNK_URL,
+                     max_html_bytes: int = DEFAULT_MAX_HTML_BYTES,
+                     workers: int = DEFAULT_WORKERS,
+                     cache_path: str | Path | None = None,
+                     force: bool = False) -> dict:
+    rows, summary = extract_provenance(
+        flows=flows,
+        known_chunks=known_chunks,
+        page_host_suffixes=page_host_suffixes,
+        chunk_host_suffixes=chunk_host_suffixes,
+        sequence_window=sequence_window,
+        max_chunk_url=max_chunk_url,
+        max_html_bytes=max_html_bytes,
+        workers=workers,
+        cache_path=cache_path,
+        force=force,
+    )
+    output_path = Path(output).expanduser()
+    summary["changed"] = write_tsv(output_path, rows)
+    summary["output"] = str(output_path.resolve())
+    return summary
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -925,6 +1369,14 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument(
         "--known-chunks", action="append", default=[], metavar="PATH",
         help="JSONL with chunk_url/chunk_sha256 for SHA-256 fallback (repeatable)",
+    )
+    build.add_argument(
+        "--cache", default=None, metavar="PATH",
+        help="SQLite incremental per-file cache; unchanged files are skipped",
+    )
+    build.add_argument(
+        "--force", action="store_true",
+        help="Ignore cached file state and rescan all flow files",
     )
     build.add_argument(
         "--page-host-suffix", action="append", default=[], metavar="SUFFIX",
@@ -984,8 +1436,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"js_proxy_provenance: {exc}", file=sys.stderr)
         return 2
     try:
-        rows, summary = extract_provenance(
+        summary = build_provenance(
             flows=flow_files,
+            output=args.output,
             known_chunks=known_paths,
             page_host_suffixes=args.page_host_suffix,
             chunk_host_suffixes=args.chunk_host_suffix,
@@ -993,13 +1446,12 @@ def main(argv: list[str] | None = None) -> int:
             max_chunk_url=args.max_chunk_url,
             max_html_bytes=args.max_html_bytes,
             workers=args.workers,
+            cache_path=args.cache,
+            force=args.force,
         )
-        output = Path(args.output).expanduser()
-        write_tsv(output, rows)
     except Exception as exc:
         print(f"js_proxy_provenance: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
-    summary["output"] = str(output.resolve())
     if args.json:
         print(json.dumps(summary, indent=2, sort_keys=True))
     else:

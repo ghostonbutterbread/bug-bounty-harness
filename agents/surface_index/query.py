@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import sys
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -950,11 +951,37 @@ def _stale_reasons(index: Path, root_path: Path) -> list[str]:
     return reasons
 
 
+def _run_inventory_refresh(root_path: Path) -> None:
+    """Run configured lane inventory refreshers; report failures to stderr only."""
+    try:
+        from agents import inventory_refresh
+        report = inventory_refresh.run_refresh(root_path)
+    except Exception as exc:
+        print(f"inventory_refresh: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return
+    if not isinstance(report, dict):
+        return
+    warnings = list(report.get("warnings") or [])
+    error = report.get("error")
+    if error and error not in warnings:
+        warnings.append(error)
+    for warning in warnings:
+        print(f"inventory_refresh: {warning}", file=sys.stderr)
+    for step in report.get("steps") or []:
+        if not isinstance(step, dict) or step.get("status") != "error":
+            continue
+        step_id = step.get("id") or step.get("kind") or "step"
+        step_error = step.get("error") or "step failed"
+        print(f"inventory_refresh: step {step_id} failed: {step_error}", file=sys.stderr)
+
+
 def ensure_index(root=".", index=None, refresh: bool = True) -> Path:
     """Resolve the index; rebuild LATEST automatically when it is missing or stale.
 
     An explicitly supplied --index is treated as an immutable snapshot. Only the
-    shared LATEST pointer auto-refreshes, under a local build lock.
+    shared LATEST pointer auto-refreshes, under a local build lock. When refresh
+    is enabled, configured lane inventory refreshers run first; their errors and
+    warnings go to stderr and never block returning the current/latest snapshot.
     """
     root_path = Path(root).resolve()
     if index:
@@ -967,6 +994,7 @@ def ensure_index(root=".", index=None, refresh: bool = True) -> Path:
         if current is None:
             return resolve_index(root_path, None)
         return current
+    _run_inventory_refresh(root_path)
     if current is not None and not _stale_reasons(current, root_path):
         return current
     latest_dir = root_path / "recon/surface_index"

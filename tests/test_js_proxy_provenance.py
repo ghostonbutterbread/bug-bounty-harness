@@ -6,6 +6,8 @@ import gzip
 import hashlib
 import io
 import json
+import os
+import sqlite3
 import tempfile
 import unittest
 from concurrent.futures.process import BrokenProcessPool
@@ -51,6 +53,14 @@ def _write_flows(path: Path, flows: list[http.HTTPFlow]) -> None:
 def _write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+def _flow_bytes(flows: list[http.HTTPFlow]) -> bytes:
+    buffer = io.BytesIO()
+    writer = FlowWriter(buffer)
+    for flow in flows:
+        writer.add(flow)
+    return buffer.getvalue()
 
 
 class ProxyProvenanceTests(unittest.TestCase):
@@ -883,6 +893,322 @@ class ProxyProvenanceTests(unittest.TestCase):
                              "flow=flows.mitm;evidence=proxy_html_script")
             self.assertEqual(summary_a["routes"], 2)
             self.assertEqual(summary_a["chunks"], 2)
+
+    def test_incremental_cache_matches_full_scan_skips_unchanged_and_prunes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            flows_dir = root / "flows"
+            _write_flows(flows_dir / "a.mitm", [
+                _flow("https://www.example.test/a",
+                      body=b"<script src='https://static.example.test/a.js'></script>",
+                      response_headers=HTML, timestamp=1000.0, client_id="client-1"),
+                _flow("https://static.example.test/a.js", body=b"a",
+                      request_headers={"Referer": "https://www.example.test/a"},
+                      timestamp=1001.0, client_id="client-1"),
+            ])
+            _write_flows(flows_dir / "b.mitm", [
+                _flow("https://www.example.test/b",
+                      body=b"<script src='https://static.example.test/b.js'></script>",
+                      response_headers=HTML, timestamp=1002.0, client_id="client-2"),
+            ])
+            cache = root / "cache.sqlite"
+            full_rows, full_summary = js_proxy_provenance.extract_provenance(
+                flows=[flows_dir], workers=1,
+            )
+            rows, summary = js_proxy_provenance.extract_provenance(
+                flows=[flows_dir], workers=1, cache_path=cache,
+            )
+            self.assertEqual(rows, full_rows)
+            self.assertEqual(summary["rows"], full_summary["rows"])
+            self.assertEqual(summary["counts"], full_summary["counts"])
+            self.assertEqual(summary["cache_scanned"], 2)
+            self.assertEqual(summary["cache_hits"], 0)
+            self.assertEqual(summary["cache_resumed"], 0)
+
+            rows_again, summary_again = js_proxy_provenance.extract_provenance(
+                flows=[flows_dir], workers=1, cache_path=cache,
+            )
+            self.assertEqual(rows_again, rows)
+            self.assertEqual(summary_again["counts"], summary["counts"])
+            self.assertEqual(summary_again["cache_hits"], 2)
+            self.assertEqual(summary_again["cache_scanned"], 0)
+            self.assertEqual(summary_again["cache_resumed"], 0)
+
+            (flows_dir / "b.mitm").unlink()
+            rows_pruned, summary_pruned = js_proxy_provenance.extract_provenance(
+                flows=[flows_dir], workers=1, cache_path=cache,
+            )
+            self.assertEqual(summary_pruned["cache_hits"], 1)
+            self.assertEqual(summary_pruned["cache_scanned"], 0)
+            self.assertEqual({row["chunk_url"] for row in rows_pruned},
+                             {"https://static.example.test/a.js"})
+            con = sqlite3.connect(cache)
+            cached_paths = [row[0] for row in con.execute("select path from flow_cache")]
+            con.close()
+            self.assertEqual(len(cached_paths), 1)
+            self.assertTrue(cached_paths[0].endswith("a.mitm"))
+
+    def test_cache_append_resume_preserves_sequence_attribution(self):
+        doc_same_conn = _flow(
+            "https://app.example.test/one",
+            body=b"<html>one</html>", response_headers=HTML,
+            timestamp=1000.0, client_id="client-1",
+        )
+        doc_other_conn = _flow(
+            "https://app.example.test/two",
+            body=b"<html>two</html>", response_headers=HTML,
+            timestamp=1020.0, client_id="client-2",
+        )
+        late_script = _flow(
+            "https://app.example.test/assets/late.js", body=b"late",
+            request_headers={"Referer": "https://app.example.test/"},
+            timestamp=1030.0, client_id="client-1",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "grow.mitm"
+            cache = root / "cache.sqlite"
+            _write_flows(path, [doc_same_conn, doc_other_conn])
+            rows_first, summary_first = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1, cache_path=cache,
+            )
+            self.assertEqual(rows_first, [])
+            self.assertEqual(summary_first["cache_scanned"], 1)
+            with path.open("ab") as handle:
+                FlowWriter(handle).add(late_script)
+            rows_second, summary_second = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1, cache_path=cache,
+            )
+            self.assertEqual(summary_second["cache_resumed"], 1)
+            self.assertEqual(summary_second["cache_scanned"], 0)
+            self.assertEqual(summary_second["cache_hits"], 0)
+            self.assertEqual(len(rows_second), 1)
+            row = rows_second[0]
+            self.assertEqual(row["route"], "https://app.example.test/one")
+            self.assertEqual(row["chunk_url"], "https://app.example.test/assets/late.js")
+            self.assertEqual(row["evidence_kind"], "proxy_sequence")
+            self.assertIn("age_s=30.000", row["narrowed_from"])
+            self.assertIn("client_match=yes", row["narrowed_from"])
+            full_rows, _ = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1,
+            )
+            self.assertEqual(rows_second, full_rows)
+
+    def test_cache_invalidates_on_options_replace_and_truncate(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "flows.mitm"
+            cache = root / "cache.sqlite"
+            _write_flows(path, [
+                _flow("https://www.example.test/a",
+                      body=b"<script src='https://static.example.test/a.js'></script>",
+                      response_headers=HTML, timestamp=1000.0, client_id="client-1"),
+            ])
+            rows_default, summary_default = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1, cache_path=cache,
+            )
+            self.assertEqual(summary_default["cache_scanned"], 1)
+            self.assertTrue(rows_default)
+
+            rows_options, summary_options = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1, cache_path=cache, max_chunk_url=10,
+            )
+            self.assertEqual(summary_options["cache_scanned"], 1)
+            self.assertEqual(summary_options["cache_hits"], 0)
+            self.assertEqual(rows_options, [])
+
+            old_size = path.stat().st_size
+            _write_flows(path, [
+                _flow("https://www.example.test/x", body=b"<html>x</html>",
+                      response_headers=HTML, timestamp=1000.0, client_id="client-1"),
+            ])
+            self.assertLess(path.stat().st_size, old_size)
+            rows_truncated, summary_truncated = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1, cache_path=cache,
+            )
+            self.assertEqual(summary_truncated["cache_scanned"], 1)
+            self.assertEqual(rows_truncated, [])
+
+            replacement = root / "replacement.tmp"
+            _write_flows(replacement, [
+                _flow("https://www.example.test/replaced",
+                      body=b"<script src='/r.js'></script>",
+                      response_headers=HTML, timestamp=1000.0, client_id="client-1"),
+            ])
+            os.replace(replacement, path)
+            rows_replaced, summary_replaced = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1, cache_path=cache,
+            )
+            self.assertEqual(summary_replaced["cache_scanned"], 1)
+            self.assertEqual({row["route"] for row in rows_replaced},
+                             {"https://www.example.test/replaced"})
+
+    def test_known_chunks_change_updates_sha_without_rescanning_cache(self):
+        measured_body = b"console.log('measured');"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "flows.mitm"
+            cache = root / "cache.sqlite"
+            _write_flows(path, [
+                _flow("https://www.example.test/page",
+                      body=(
+                          b"<script src='https://static.example.test/a.js'></script>"
+                          b"<script src='https://static.example.test/c.js'></script>"
+                      ),
+                      response_headers=HTML, timestamp=1000.0, client_id="client-1"),
+                _flow("https://static.example.test/a.js", status=304, body=b"",
+                      request_headers={"Referer": "https://www.example.test/page"},
+                      timestamp=1001.0, client_id="client-1"),
+                _flow("https://static.example.test/c.js", body=measured_body,
+                      request_headers={"Referer": "https://www.example.test/page"},
+                      timestamp=1002.0, client_id="client-1"),
+            ])
+            rows_no_known, summary_no_known = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1, cache_path=cache,
+            )
+            self.assertEqual(summary_no_known["cache_scanned"], 1)
+            by_chunk = {row["chunk_url"]: row for row in rows_no_known}
+            self.assertEqual(by_chunk["https://static.example.test/a.js"]["sha256"], "")
+            self.assertEqual(
+                by_chunk["https://static.example.test/c.js"]["sha256"],
+                hashlib.sha256(measured_body).hexdigest(),
+            )
+
+            known_path = root / "known.jsonl"
+            _write_text(known_path, (
+                json.dumps({"chunk_url": "https://static.example.test/a.js",
+                            "chunk_sha256": "k" * 64}) + "\n"
+                + json.dumps({"chunk_url": "https://static.example.test/c.js",
+                              "chunk_sha256": "w" * 64}) + "\n"
+            ))
+            rows_known, summary_known = js_proxy_provenance.extract_provenance(
+                flows=[path], known_chunks=[known_path], workers=1, cache_path=cache,
+            )
+            self.assertEqual(summary_known["cache_hits"], 1)
+            self.assertEqual(summary_known["cache_scanned"], 0)
+            self.assertEqual(summary_known["cache_resumed"], 0)
+            by_chunk = {row["chunk_url"]: row for row in rows_known}
+            self.assertEqual(by_chunk["https://static.example.test/a.js"]["sha256"], "k" * 64)
+            self.assertEqual(
+                by_chunk["https://static.example.test/c.js"]["sha256"],
+                hashlib.sha256(measured_body).hexdigest(),
+            )
+            self.assertEqual(summary_known["counts"].get("known_chunk_sha_fallbacks"), 3)
+            full_rows, full_summary = js_proxy_provenance.extract_provenance(
+                flows=[path], known_chunks=[known_path], workers=1,
+            )
+            self.assertEqual(rows_known, full_rows)
+            self.assertEqual(summary_known["counts"], full_summary["counts"])
+
+            _write_text(known_path,
+                        json.dumps({"chunk_url": "https://static.example.test/a.js",
+                                    "chunk_sha256": "z" * 64}) + "\n")
+            rows_updated, summary_updated = js_proxy_provenance.extract_provenance(
+                flows=[path], known_chunks=[known_path], workers=1, cache_path=cache,
+            )
+            self.assertEqual(summary_updated["cache_hits"], 1)
+            by_chunk = {row["chunk_url"]: row for row in rows_updated}
+            self.assertEqual(by_chunk["https://static.example.test/a.js"]["sha256"], "z" * 64)
+            self.assertEqual(summary_updated["counts"].get("known_chunk_sha_fallbacks"), 2)
+
+    def test_build_provenance_writes_only_when_changed_and_cli_cache(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            flow_path = root / "flows.mitm"
+            _write_flows(flow_path, [
+                _flow("https://www.example.test/page",
+                      body=b"<script src='https://static.example.test/a.js'></script>",
+                      response_headers=HTML, timestamp=1000.0, client_id="client-1"),
+            ])
+            output = root / "proxy.tsv"
+            cache = root / "cache.sqlite"
+            first = js_proxy_provenance.build_provenance(
+                flows=[flow_path], output=output, cache_path=cache, workers=1,
+            )
+            self.assertTrue(first["changed"])
+            self.assertEqual(first["cache_scanned"], 1)
+            first_stat = output.stat()
+            second = js_proxy_provenance.build_provenance(
+                flows=[flow_path], output=output, cache_path=cache, workers=1,
+            )
+            self.assertFalse(second["changed"])
+            self.assertEqual(second["cache_hits"], 1)
+            second_stat = output.stat()
+            self.assertEqual(second_stat.st_mtime_ns, first_stat.st_mtime_ns)
+            self.assertEqual(second_stat.st_ino, first_stat.st_ino)
+
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                code = js_proxy_provenance.main([
+                    "build", "--flows", str(flow_path), "--output", str(output),
+                    "--cache", str(cache), "--workers", "1", "--json",
+                ])
+            self.assertEqual(code, 0)
+            summary = json.loads(stdout.getvalue())
+            self.assertFalse(summary["changed"])
+            self.assertEqual(summary["cache_hits"], 1)
+            self.assertEqual(summary["output"], str(output.resolve()))
+
+    def test_corrupt_partial_tail_reports_failure_and_resumes_after_growth(self):
+        first_flow = _flow(
+            "https://www.example.test/one",
+            body=b"<script src='/a.js'></script>",
+            response_headers=HTML, timestamp=1000.0, client_id="client-1",
+        )
+        second_flow = _flow(
+            "https://www.example.test/two",
+            body=b"<script src='/b.js'></script>",
+            response_headers=HTML, timestamp=1001.0, client_id="client-2",
+        )
+        first_bytes = _flow_bytes([first_flow])
+        second_bytes = _flow_bytes([second_flow])
+        split = max(1, len(second_bytes) // 2)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "live.mitm"
+            cache = root / "cache.sqlite"
+            path.write_bytes(first_bytes + second_bytes[:split])
+            rows_partial, summary_partial = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1, cache_path=cache,
+            )
+            self.assertEqual(summary_partial["status"], "completed_with_failures")
+            self.assertEqual(summary_partial["flows_failed"], 1)
+            self.assertIn("FlowReadException", summary_partial["failed_files"][0]["error"])
+            chunks_partial = {row["chunk_url"] for row in rows_partial}
+            self.assertIn("https://www.example.test/a.js", chunks_partial)
+            self.assertNotIn("https://www.example.test/b.js", chunks_partial)
+            con = sqlite3.connect(cache)
+            offset, failed = con.execute(
+                "select offset, failed from flow_cache"
+            ).fetchone()
+            con.close()
+            self.assertEqual(offset, len(first_bytes))
+            self.assertTrue(failed)
+
+            rows_cached, summary_cached = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1, cache_path=cache,
+            )
+            self.assertEqual(summary_cached["status"], "completed_with_failures")
+            self.assertEqual(summary_cached["cache_hits"], 1)
+            self.assertEqual(rows_cached, rows_partial)
+
+            with path.open("ab") as handle:
+                handle.write(second_bytes[split:])
+            rows_complete, summary_complete = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1, cache_path=cache,
+            )
+            self.assertEqual(summary_complete["status"], "completed")
+            self.assertEqual(summary_complete["failed_files"], [])
+            self.assertEqual(summary_complete["cache_resumed"], 1)
+            self.assertEqual(summary_complete["cache_scanned"], 0)
+            self.assertEqual(
+                {row["chunk_url"] for row in rows_complete},
+                {"https://www.example.test/a.js", "https://www.example.test/b.js"},
+            )
+            full_rows, _ = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1,
+            )
+            self.assertEqual(rows_complete, full_rows)
 
 
 if __name__ == "__main__":

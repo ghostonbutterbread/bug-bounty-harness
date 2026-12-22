@@ -343,6 +343,35 @@ checkout-local interpreter.
   selected program/family/lane stores.
 - **Last verified:** 2026-12-15.
 
+## `inventory_refresh.py`
+
+- **Purpose:** Run or inspect a lane's configured automatic inventory
+  refreshers so Surface Index queries do not depend on manual proxy-scan,
+  chunk-merge, or rebuild commands.
+- **Inputs:** `run` or `status` with `--program/--family/--lane` or `--root`;
+  optional `--json` and (for `run`) `--force`. Reads
+  `<lane>/recon/inventory_refresh.json` (version 1, ordered `steps` list:
+  built-in `proxy_provenance`, `js_chunk_locations`, and `command` kinds) and
+  `<lane>/recon/inventory_refresh_state.json`; relative paths resolve against
+  the lane root while absolute paths are preserved, and command `argv` entries
+  substitute `{root}` with cwd at the lane root.
+- **Outputs:** JSON or concise text run/status report with per-step status,
+  input/output signatures, summary, warnings, and bounded errors; per-step
+  state persisted atomically with timestamps, successful-step skip checks, and
+  retryable failures. Missing config returns a disabled no-op.
+- **Mutates:** Writes configured step outputs/caches (including
+  `recon/js/chunk_locations.jsonl` or proxy-provenance TSVs only when content
+  changed), the state JSON, and `<lane>/recon/inventory_refresh.lock` under an
+  fcntl lock; runs only local artifacts/commands configured for the lane, no
+  target traffic. Invalid config or failed steps are reported, not fatal to
+  Surface Index queries.
+- **Example:** `bbh scripts/inventory_refresh.py run --program example --lane web --json`
+- **Verification:** `.venv/bin/python -m pytest tests/test_inventory_refresh.py tests/test_js_proxy_provenance.py tests/test_js_chunk_locations.py tests/test_surface_index.py -q`
+- **Owner/scope:** Bug Bounty Harness / `agents/inventory_refresh.py` and
+  `scripts/inventory_refresh.py`; configured per-lane `recon/` artifacts and
+  state, invoked explicitly or by Surface Index auto-refresh.
+- **Last verified:** 2026-12-21.
+
 ## `js_chunk_locations.py`
 
 - **Purpose:** Normalize JS route-chunk closure TSVs, chunk-origin TSVs, and/or
@@ -358,6 +387,7 @@ checkout-local interpreter.
 - **Outputs:** Canonical JSONL with `route_url`, `route_host`, `route_path_key`,
   `chunk_url`, `chunk_host`, `chunk_path_key`, `chunk_sha256`, build/chunk ids,
   site counts, evidence kind, and provenance pages; summary counts on stdout.
+  The output is only rewritten when its rendered content changes.
 - **Mutates:** Writes only the output JSONL atomically; reads local artifacts
   offline; no target traffic.
 - **Example:** `bbh scripts/js_chunk_locations.py build --program example --lane web --route-chunks route-chunk-candidates.tsv --route-chunks proxy-route-chunks.tsv --chunk-origin chunk-origin.tsv --json`
@@ -374,24 +404,29 @@ checkout-local interpreter.
 - **Inputs:** `build` with one or more `--flows FILE|DIR` (directories recurse
   through sorted `*.mitm` files) and required `--output FILE`; optional
   repeatable `--known-chunks JSONL` (fills `sha256` by `chunk_url` when the flow
-  response body is absent), repeatable `--page-host-suffix`/`--chunk-host-suffix`
-  (empty = all hosts), `--sequence-window SECONDS` (default 300), `--workers N`
-  (default 2, clamped 1-8), `--max-chunk-url BYTES` (default 2048),
-  `--max-html-bytes BYTES` (default 2097152), and `--json`.
+  response body is absent), `--cache PATH` (SQLite incremental per-file cache
+  supporting append resume and pruned files), `--force` (rescan all flow files),
+  repeatable `--page-host-suffix`/`--chunk-host-suffix` (empty = all hosts),
+  `--sequence-window SECONDS` (default 300), `--workers N` (default 2, clamped
+  1-8), `--max-chunk-url BYTES` (default 2048), `--max-html-bytes BYTES`
+  (default 2097152), and `--json`.
 - **Outputs:** Deterministic TSV with the `route-chunk-candidates.tsv` columns
   (`page_key`, `route`, `evidence_kind`, `build_id`, `runtime_file`, `chunk_id`,
   `closure_role`, `chunk_url`, `sha256`, `bytes`, `sink_sites`, `source_sites`,
   `sink_families`, `source_families`, `metadata_present`, `narrowed_from`) and
   evidence kinds `proxy_html_script > proxy_referer > proxy_sequence`. Summary
   JSON/text reports `status` (`completed` or `completed_with_failures`),
-  `failed_files`, counts, and evidence-kind totals; output emits path-only
-  page/chunk URLs (userinfo, query, and fragment stripped), skips/counts
-  Cloudflare challenge documents and `/cdn-cgi/` scripts, and contains no
-  cookies, tokens, raw headers, or bodies.
-- **Mutates:** Writes only `--output` atomically; reads flow files and optional
-  known-chunks JSONL read-only with no network calls or target traffic. Failed
-  flow files are listed in `failed_files` and force `completed_with_failures`.
-- **Example:** `bbh scripts/js_proxy_provenance.py build --flows <flows-dir> --page-host-suffix example.com --chunk-host-suffix example.com --known-chunks recon/js/chunk_locations.jsonl --output proxy-route-chunks.tsv --json`
+  `failed_files`, counts, evidence-kind totals, `changed` (whether the output
+  TSV content changed), and cache hit/resumed/scanned counts; output emits
+  path-only page/chunk URLs (userinfo, query, and fragment stripped),
+  skips/counts Cloudflare challenge documents and `/cdn-cgi/` scripts, and
+  contains no cookies, tokens, raw headers, or bodies.
+- **Mutates:** Writes `--output` and optional `--cache` SQLite atomically only
+  when content/state changes; reads flow files and optional known-chunks JSONL
+  read-only with no network calls or target traffic. Failed or partial flow
+  files are listed in `failed_files`, force `completed_with_failures`, and keep
+  the last complete-flow cache checkpoint for a later grown-file resume.
+- **Example:** `bbh scripts/js_proxy_provenance.py build --flows <flows-dir> --cache recon/js/proxy_cache.sqlite --page-host-suffix example.com --chunk-host-suffix example.com --known-chunks recon/js/chunk_locations.jsonl --output proxy-route-chunks.tsv --json`
 - **Verification:** `.venv/bin/python -m pytest tests/test_js_proxy_provenance.py tests/test_js_chunk_locations.py -q`
 - **Owner/scope:** Bug Bounty Harness / offline mitmproxy flow provenance
   extraction; feeds `js_chunk_locations.py` into
@@ -411,19 +446,25 @@ checkout-local interpreter.
   `--host`, `--url`, `--class`, `--limit`, and `--format md|json`, and reads
   exact raw CSP header rows from `recon/headers/header_observations.jsonl`.
   Queries use compact cards by default; `--details` expands source details.
-  Auto-refresh is local and read-only over canonical sources.
+  Auto-refresh first runs the lane's configured
+  `recon/inventory_refresh.json` steps (incremental caches) before rebuilding
+  stale `LATEST`; refresh errors/warnings go to stderr. `--no-refresh` skips
+  both inventory refresh and rebuild; an explicit `--index` is immutable;
+  `sources` stays read-only.
 - **Outputs:** SQLite index, manifest, source status, brief, JSONL exports, and
   JSON/Markdown query or packet output under the lane's
   `recon/surface_index/` tree; `LATEST` points to the latest snapshot.
-- **Mutates:** `build` and auto-refreshing queries write only the derived
-  `recon/surface_index/` artifacts and build lock; no canonical stores, no
-  network calls, and no target traffic.
+- **Mutates:** `build` and auto-refreshing queries write derived
+  `recon/surface_index/` artifacts and the build lock; auto-refresh may also
+  invoke configured inventory steps (their outputs/caches, refresh state/lock,
+  or configured local commands). No target traffic; `sources` and `--no-refresh`
+  remain read-only.
 - **Example:** `bbh scripts/surface_index.py brief --program example --lane web --json`
 - **Example (raw CSP):** `bbh scripts/surface_index.py csp --program example --lane web --host example.com --json`
 - **Example (chunk -> route):** `bbh scripts/surface_index.py packet --program example --lane web --seed 'https://static.example.com/web/chunk.js' --json`
-- **Verification:** `.venv/bin/python -m pytest tests/test_surface_index.py tests/test_js_chunk_locations.py -q`
+- **Verification:** `.venv/bin/python -m pytest tests/test_surface_index.py tests/test_js_chunk_locations.py tests/test_inventory_refresh.py -q`
   (tmp_path lane fixtures for URL-index, API/RPC, live-map, MapStore, coverage,
-  and CLI auto-refresh; no target traffic).
+  and CLI auto-refresh/inventory refresh; no target traffic).
 - **Owner/scope:** Bug Bounty Harness / `agents/surface_index/` and
   `scripts/surface_index.py`; derived view over selected program/family/lane
   stores. Source specs use generic globs; missing optional stores appear as gaps.

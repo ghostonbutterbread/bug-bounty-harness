@@ -261,15 +261,17 @@ family names work well) so the counts accumulate.
 An active gadget (or one marked `needs_recheck`, a tier lower) that gives a
 payout and has `needs` is a row in one of two states:
 
-- **Unlocked chain (input supplied):** another live gadget supplies every
-  capability term in one needs group (host-aware; a hostless side is possible,
-  not confirmed). The row names its supplier(s) and matched terms, ranks ahead
+- **Unlocked chain (input supplied):** something we really have (a gadget that
+  stands alone or is itself fed, a live finding, a control bypassed through to
+  its payoff) supplies every capability term in one needs group (host-aware; a
+  hostless side is possible, not confirmed). The row names its supplier(s) and matched terms, ranks ahead
   of missing-input sinks, and is eligible for the suggested pick. Its next step
-  is to re-observe both gadgets, confirm `grants`/`requires`, and prove the
-  supplied chain; word and host matching is a candidate, not proof.
-- **Sink, missing input:** no live gadget supplies a complete needs group and
-  open controls' `--gives` do not finish it. Suppliers still include other live
-  gadgets and open controls whose bypass pays as recorded; a control that buys
+  is to re-observe each step, confirm `grants`/`requires`, prove the supplied
+  chain, and record how it ended with `map_store.py chain-result`; word and host
+  matching is a candidate, not proof. A proven chain has no row.
+- **Sink, missing input:** nothing we have supplies a complete needs group and
+  open controls' `--gives` do not finish it. A gadget that would give the input
+  but isn't fed itself doesn't count. Suppliers still include open controls whose bypass pays as recorded; a control that buys
   nothing does not feed it. Once a control's `--gives` feeds it, the sink row
   goes and the control row carries the chain. Otherwise Gets shows its payout
   with "sink proven, input missing"; Needs names the missing input and the

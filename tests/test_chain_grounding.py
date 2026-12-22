@@ -1,0 +1,278 @@
+"""A chain counts only when it starts from something we really have (agents/gadget_chain.py)."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from agents.chain_suppliers import finding_suppliers
+from agents.controls import ControlStore
+from agents.gadget_chain import (
+    ChainResults, chain_states, missing_hosts, opened_by, resolve_chains, suppliers_for, unlocked_chains,
+    write_chain_summary,
+)
+from agents.map_store import MapStore
+
+ROOT = Path(__file__).resolve().parents[1]
+WWW = "www.example.test"
+
+
+def _g(path: str, needs: list[list[str]], gives: list[str], **extra) -> dict:
+    return {"path": path, "title": path, "surface": "xss", "tags": ["gadget"], "status": "active",
+            "url": f"https://{WWW}/", "timestamp": "2026-12-20T00:00:00Z", "needs": needs, "gives": gives, **extra}
+
+
+SOURCE = _g("source", [["own-account"]], [f"html-injection@{WWW}"])
+CONVERTER = _g("converter", [[f"html-injection@{WWW}"]], [f"xss@{WWW}"])
+SINK = _g("sink", [[f"xss@{WWW}"]], ["ato"])
+
+
+def _paths(rows: list[dict]) -> list[str]:
+    return [row["path"] for row in rows]
+
+
+# --- fix 1: a supplier has to be something we have ---------------------------------------
+
+
+def test_a_converter_nothing_feeds_is_not_a_supplier() -> None:
+    entries = [CONVERTER, SINK]
+    assert unlocked_chains(entries) == []
+    row = next(row for row in chain_states(entries) if row["path"] == "sink")
+    assert row["state"] == "waiting"
+    assert _paths(row["converters"]) == ["converter"]  # still named, as something that would supply it
+
+
+def test_a_fed_converter_supplies_and_the_whole_path_is_shown() -> None:
+    rows = {row["path"]: row for row in unlocked_chains([SINK, CONVERTER, SOURCE])}
+    assert set(rows) == {"converter", "sink"}
+    assert _paths(rows["sink"]["steps"]) == ["source", "converter"]
+    assert rows["sink"]["depth"] == 2 and rows["sink"]["host_confirmed"] is True
+    assert rows["sink"]["suppliers"][0]["needs"] == [[f"html-injection@{WWW}"]]
+
+
+def test_two_gadgets_that_only_feed_each_other_unlock_nothing() -> None:
+    a = _g("a", [["victim-session"]], ["token-theft"])
+    b = _g("b", [["token-theft"]], ["victim-session"])
+    assert resolve_chains([a, b]) == {} and unlocked_chains([a, b]) == []
+
+
+def test_a_chain_that_only_gives_back_what_it_started_with_is_not_shown() -> None:
+    have_xss = _g("have-xss", [["one-click"]], [f"xss@{WWW}"])
+    back_up = _g("back-up", [[f"html-injection@{WWW}"]], [f"xss@{WWW}", "ato"])
+    assert unlocked_chains([have_xss, CONVERTER, back_up]) == []
+    # Real HTML injection still opens both.
+    assert set(_paths(unlocked_chains([SOURCE, CONVERTER, back_up]))) == {"converter", "back-up"}
+
+
+def test_a_host_matched_supplier_beats_a_hostless_one_whatever_their_paths() -> None:
+    guess = _g("aaa-guess", [["anonymous"]], ["xss"])
+    real = _g("zzz-real", [["one-click"]], [f"xss@{WWW}"])
+    row = unlocked_chains([guess, real, SINK])[0]
+    assert _paths(row["suppliers"]) == ["zzz-real"] and row["host_confirmed"] is True
+
+
+def test_a_guess_early_in_the_chain_keeps_the_whole_chain_a_guess() -> None:
+    hostless = _g("hostless", [["own-account"]], ["html-injection"])
+    rows = {row["path"]: row for row in unlocked_chains([hostless, CONVERTER, SINK])}
+    assert rows["converter"]["host_confirmed"] is False and rows["sink"]["host_confirmed"] is False
+    card = missing_hosts(list(rows.values()))[0]
+    assert (card["path"], card["side"], card["chains"]) == ("hostless", "gives", ["converter"])
+
+
+# --- fix 2: every door, best payoff first -------------------------------------------------
+
+
+def test_a_write_lists_every_door_and_marks_the_new_ones() -> None:
+    first = _g("first-xss", [["victim-action"]], [f"xss@{WWW}"])
+    leak = _g("leak", [[f"xss@{WWW}"]], ["data-leak"])
+    admin = _g("admin", [[f"xss@{WWW}", f"file-write@{WWW}"]], ["rce"])
+    second = _g("second-xss", [["one-click"]], [f"xss@{WWW}", f"file-write@{WWW}"])
+    summary = write_chain_summary([first, leak, SINK, admin, second], "second-xss")
+    assert summary["ready"] is True
+    assert [(row["path"], row["new"]) for row in summary["opens"]] == [
+        ("admin", True), ("sink", False), ("leak", False)]  # rce, ato, data-leak
+    assert _paths(summary["newly_unlocked"]) == ["admin"]
+
+
+def test_doors_behind_doors_are_listed_and_an_unfed_converter_says_so() -> None:
+    summary = write_chain_summary([SOURCE, CONVERTER, SINK], "source")
+    assert [(row["path"], row["depth"]) for row in summary["opens"]] == [("sink", 2), ("converter", 1)]
+    unfed = write_chain_summary([CONVERTER, SINK], "converter")
+    assert unfed["ready"] is False and _paths(unfed["opens"]) == ["sink"]
+
+
+def test_a_fed_converters_doors_never_claim_what_the_chain_already_had() -> None:
+    token = _g("token", [[f"xss@{WWW}"]], ["token-theft"])
+    back = _g("back", [["token-theft"]], [f"xss@{WWW}"])
+    have_xss = _g("have-xss", [["one-click"]], [f"xss@{WWW}"])
+    assert opened_by([have_xss, token, back], "token") == []
+
+
+# --- fix 3: findings and bypassed controls -------------------------------------------------
+
+
+def _ledger(tmp_path: Path, *findings: dict) -> Path:
+    path = tmp_path / "ledger.json"
+    path.write_text(json.dumps({"findings": list(findings)}), encoding="utf-8")
+    return path
+
+
+def test_live_findings_supply_what_their_class_names(tmp_path: Path) -> None:
+    base = {"class_name": "stored-xss", "status": "active", "url": f"https://{WWW}/p", "title": "Stored XSS"}
+    path = _ledger(
+        tmp_path, {**base, "fid": "D1", "review_tier": "CONFIRMED"}, {**base, "fid": "D2", "status": "archive"},
+        {**base, "fid": "D3", "class_name": "ato"}, {**base, "fid": "D4", "url": "", "file": "main.js"},
+        {**base, "fid": "D5", "submission": {"state": "dropped", "result": "informative"}},
+        {**base, "fid": "D6", "submission": {"state": "dropped", "result": "duplicate"}},
+        {**base, "fid": "D7", "url": "", "asset": WWW}, {**base, "fid": "D8", "review_tier": "DORMANT_REAL"},
+    )
+    rows = {row["path"]: row for row in finding_suppliers(path, [WWW])}
+    assert set(rows) == {"finding:D1", "finding:D6", "finding:D7"}
+    assert rows["finding:D1"]["gives"] == [f"xss@{WWW}"]
+    assert unlocked_chains([rows["finding:D1"], SINK])[0]["suppliers"][0]["source"] == "finding"
+    assert finding_suppliers(tmp_path / "absent.json", [WWW]) == []
+
+
+def _store(root: Path) -> MapStore:
+    return MapStore("example", family="web_bounty", lane="web", root=root)
+
+
+def _write(store: MapStore, title: str, needs: str, gives: str) -> str:
+    path = store.write(url=f"https://{WWW}/{title.replace(' ', '-').lower()}", surface="xss", title=title,
+                       body="Capability: x.\n", tags=["gadget"], needs=needs, gives=gives)
+    return path.relative_to(store.maps_root).as_posix()
+
+
+def _control(store: MapStore, name: str, **fields) -> None:
+    obs = store.write(url=f"https://{WWW}/c", surface="xss", title=f"seen {name}", body="Observed.\n", agent="t")
+    ControlStore(store).record(
+        name=name, observation_paths=[obs.relative_to(store.maps_root).as_posix()], anchors=None,
+        fields={"layer": "sanitizer", "consumer": "page", "payoff": "script execution", "vuln_class": "xss",
+                "description": "Strips script", "stops": "script", "gives": f"xss@{WWW}", **fields},
+        mechanisms=None, summary=None, reason="test", agent="t", run_id=None)
+
+
+def test_only_a_control_bypassed_through_to_its_payoff_supplies(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    sink = _write(store, "Session action", f"xss@{WWW}", "ato")
+    _control(store, "Still open", status="open")
+    assert store.unlocked_chains() == []
+    _control(store, "Half way", status="bypassed", bypass="chain", next_hop="needs a sibling origin",
+             reach="reach-proven", reach_evidence="A-1")
+    assert store.unlocked_chains() == []
+    _control(store, "All the way", status="bypassed", bypass="immediate", reach="reach-proven", reach_evidence="A-2")
+    rows = store.unlocked_chains()
+    assert _paths(rows) == [sink] and _paths(rows[0]["suppliers"]) == ["control:all-the-way"]
+
+
+# --- fix 4: proven and dead pairs ------------------------------------------------------------
+
+
+def _verdict(result: str, supplier: dict | None, waiter: dict, when: str = "2026-12-21T00:00:00Z") -> dict:
+    return {"timestamp": when, "supplier": supplier["path"] if supplier else "any", "waiter": waiter["path"],
+            "result": result, "reason": "markup is escaped there", "wake": "a raw sink",
+            "waiter_needs": waiter["needs"], **({"supplier_gives": supplier["gives"]} if supplier else {})}
+
+
+def test_a_dead_pair_leaves_and_another_supplier_still_counts() -> None:
+    other = _g("other-source", [["one-click"]], [f"html-injection@{WWW}"])
+    results = ChainResults([_verdict("dead", SOURCE, CONVERTER)])
+    assert unlocked_chains([SOURCE, CONVERTER, SINK], results=results) == []  # what stood behind it goes too
+    rows = {row["path"]: row for row in unlocked_chains([SOURCE, other, CONVERTER], results=results)}
+    assert _paths(rows["converter"]["suppliers"]) == ["other-source"]
+
+
+def test_a_dead_pair_returns_with_its_old_reason_when_a_card_changes() -> None:
+    results = ChainResults([_verdict("dead", SOURCE, CONVERTER)])
+    changed = {**SOURCE, "gives": [f"html-injection@{WWW}", "csp-bypass"]}
+    row = unlocked_chains([changed, CONVERTER], results=results)[0]
+    assert row["ruled_out_before"]["reason"] == "markup is escaped there"
+    assert results.closed([SOURCE, CONVERTER])[0]["result"] == "dead" and results.closed([changed, CONVERTER]) == []
+
+
+def test_nothing_feeds_this_holds_until_a_newer_supplier_arrives() -> None:
+    results = ChainResults([_verdict("dead", None, CONVERTER)])
+    assert unlocked_chains([SOURCE, CONVERTER], results=results) == []
+    newer = _g("newer", [["one-click"]], [f"html-injection@{WWW}"], timestamp="2026-12-22T00:00:00Z")
+    assert _paths(unlocked_chains([SOURCE, newer, CONVERTER], results=results)[0]["suppliers"]) == ["newer"]
+
+
+def test_a_proven_chain_is_finished_work_but_still_carries_the_next_one() -> None:
+    results = ChainResults([_verdict("proven", SOURCE, CONVERTER)])
+    entries = [SOURCE, CONVERTER, SINK]
+    assert _paths(unlocked_chains(entries, results=results)) == ["sink"]
+    assert set(_paths(unlocked_chains(entries, results=results, include_proven=True))) == {"converter", "sink"}
+
+
+def test_a_verdict_can_be_taken_back_and_bad_ones_are_refused(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    supplier = _write(store, "Real XSS", "one-click", f"xss@{WWW}")
+    waiter = _write(store, "Session action", f"xss@{WWW}", "ato")
+    pair = {"waiter": waiter, "supplier": supplier}
+    with pytest.raises(ValueError, match="--wake"):
+        store.record_chain_result(**pair, result="dead", reason="no")
+    with pytest.raises(ValueError, match="gives nothing"):
+        store.record_chain_result(waiter=waiter, supplier=waiter, result="dead", reason="no", wake="x")
+    with pytest.raises(ValueError, match="No gadget"):
+        store.record_chain_result(waiter=waiter, supplier="missing", result="dead", reason="no", wake="x")
+    with pytest.raises(ValueError, match="name the supplier"):
+        store.record_chain_result(waiter=waiter, supplier="any", result="proven", reason="yes")
+    store.record_chain_result(**pair, result="dead", reason="blocked by CSP", wake="CSP drops")
+    assert store.unlocked_chains() == []
+    store.record_chain_result(**pair, result="open", reason="wrong page tested")
+    assert _paths(store.unlocked_chains()) == [waiter]
+
+
+# --- what an agent sees ----------------------------------------------------------------------
+
+
+def _cmd(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([sys.executable, "agents/map_store.py", args[0], "--program", "example", "--root",
+                           str(root), *args[1:]], cwd=ROOT, env=os.environ.copy(), text=True, capture_output=True)
+
+
+def test_what_do_we_have_separates_having_it_from_converting_into_it(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    ledger = store.layout.ledgers_root / "ledger.json"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(json.dumps({"findings": [{
+        "fid": "D1", "class_name": "xss", "status": "active", "review_tier": "CONFIRMED",
+        "url": f"https://{WWW}/", "title": "Stored XSS"}]}), encoding="utf-8")
+    _write(store, "Turns prototype pollution into XSS", f"prototype-pollution@{WWW}", f"xss@{WWW}")
+    query = _cmd(tmp_path, "query", "--gives", f"xss@{WWW}", "--intent", "gadget", "--json")
+    supply = json.loads(query.stdout)["supply"]
+    assert _paths(supply["have"]) == ["finding:D1"] and len(supply["converters"]) == 1
+    text = _cmd(tmp_path, "query", "--gives", f"xss@{WWW}", "--intent", "gadget").stdout
+    assert f"We have xss@{WWW} now: 1" in text and f"Would give xss@{WWW} once something feeds it: 1" in text
+    assert suppliers_for([CONVERTER], f"xss@{WWW}")["have"] == []
+
+
+def test_guesses_that_hang_on_one_hostless_card_are_shown_as_one(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    source = _write(store, "Notification markup", "own-account", "html-injection")
+    for number in range(4):
+        _write(store, f"Sink {number}", f"html-injection@{WWW}", "ato")
+    text = _cmd(tmp_path, "unlocked").stdout
+    assert "Unlocked (all classes, all hosts): 4" in text
+    assert "4 possible chains hang on one card with no host: Notification markup" in text
+    assert "Supplied by:" not in text
+    store.update_chain(path=source, gives=f"html-injection@{WWW}", reason="seen there")
+    assert "4 host-confirmed, 0 possible" in _cmd(tmp_path, "unlocked").stdout
+
+
+def test_chain_result_commands_round_trip(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    supplier = _write(store, "Real XSS", "one-click", f"xss@{WWW}")
+    waiter = _write(store, "Session action", f"xss@{WWW}", "ato")
+    pair = ("--supplier", supplier, "--waiter", waiter)
+    refused = _cmd(tmp_path, "chain-result", *pair, "--result", "dead", "--reason", "no")
+    assert refused.returncode == 2 and "--wake" in refused.stderr
+    done = _cmd(tmp_path, "chain-result", *pair, "--result", "dead", "--reason", "blocked by CSP", "--wake", "CSP drops")
+    assert done.returncode == 0, done.stderr
+    assert json.loads(_cmd(tmp_path, "unlocked", "--json").stdout)["total"] == 0
+    listed = _cmd(tmp_path, "chain-results").stdout
+    assert "dead: Real XSS -> Session action" in listed and "Reopens when: CSP drops" in listed

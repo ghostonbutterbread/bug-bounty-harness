@@ -138,9 +138,11 @@ LEAD_BACKLOG_POLICY = {
 }
 UNLOCKED_GADGET_STEP = (
     "Work the plan's unlocked_gadgets first, before close-to-bug gadgets and the lead backlog: each waiting "
-    "gadget has a stored supplier for a needed capability. Re-observe both gadgets on the live app, confirm the "
-    "matched grants/requires in the real actor, origin and consumer, prove the joined chain end to end, and "
-    "record the result; a word match is a candidate, not proof."
+    "gadget has something we already have feeding a needed capability (a gadget, a finding:<FID> or a bypassed "
+    "control:<id>). Re-observe every step on the live app, confirm the matched grants/requires in the real actor, "
+    "origin and consumer, and prove the joined chain end to end; a word match is a candidate, not proof. Record "
+    "the outcome with map_store.py chain-result (proven, or dead with what would reopen it) so the next run does "
+    "not redo it. When needs_host names a card behind several chains, find that card's real host first."
 )
 LEAD_BACKLOG_STEP = (
     "After the plan's unlocked_gadgets and close-to-bug gadgets, work its ranked lead backlog: re-observe each "
@@ -307,7 +309,7 @@ def collect_unlocked_gadgets(*, program: str, vulnerability_class: str | None = 
     """Complete gadget chains whose needed capabilities are supplied. Reads MapStore only."""
     from urllib.parse import urlsplit
 
-    from agents.gadget_chain import class_filter_value
+    from agents.gadget_chain import class_filter_value, missing_hosts
     from agents.map_store import MapStore
     vuln_class = normalized(vulnerability_class) or ""
     host = (urlsplit(url if "://" in url else "//" + url).hostname or "").lower() if url else ""
@@ -331,8 +333,11 @@ def collect_unlocked_gadgets(*, program: str, vulnerability_class: str | None = 
             "gadget_path": row.get("path", ""),
             "needs": row.get("needs", []),
             "gives": row.get("gives", []),
+            "adds": row.get("gain", []),
             "host_confirmed": bool(row.get("host_confirmed")),
             "suppliers": row.get("suppliers", []),
+            "chain": [step["path"] for step in row.get("steps", [])] + [row.get("path", "")],
+            **({"ruled_out_before": row["ruled_out_before"]} if row.get("ruled_out_before") else {}),
         })
     return {
         "applicable": True,
@@ -341,7 +346,9 @@ def collect_unlocked_gadgets(*, program: str, vulnerability_class: str | None = 
         "scope": {"class": class_filter_value(vuln_class) or "", "host": host or "all",
                   "family": family, "lane": lane},
         "shown": compact[:limit],
-        "order": "host-confirmed first, newest supplier first",
+        "needs_host": [{**{key: card[key] for key in ("path", "title", "side", "term")}, "chains": len(card["chains"])}
+                       for card in missing_hosts(rows)[:3]],
+        "order": "host-confirmed first, then best payoff, shortest chain, newest supplier",
         "how_to_work": UNLOCKED_GADGET_STEP,
     }
 

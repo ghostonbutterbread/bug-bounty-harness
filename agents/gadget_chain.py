@@ -19,6 +19,7 @@ it does not matter or is unknown.
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from agents.vuln_classes import _class_key, class_labels
@@ -82,6 +83,15 @@ IMPLIES: dict[str, tuple[str, ...]] = {
 # Entries with these lifecycle statuses can supply or wait for a chain. Failed,
 # defended, stale and archived entries do not.
 LIVE_STATUSES = ("active", "candidate", "needs_recheck")
+
+# Chain words that are a payout on their own, most valuable first.
+PAYOUT_WORDS = ("rce", "ato", "token-theft", "2fa-control", "cross-account-write", "cross-account-read",
+                "privilege", "internal-read", "file-write", "file-read", "data-leak", "payment")
+PAYOUT_RANK = {word: index for index, word in enumerate(PAYOUT_WORDS)}
+
+# In a chain result, the supplier meaning "nothing we have today feeds this gadget".
+ANY_SUPPLIER = "any"
+CHAIN_RESULTS = ("proven", "dead", "open")
 
 MAX_TERMS = 6
 MAX_GROUPS = 4
@@ -280,20 +290,184 @@ def chain_on_host(chain: dict, host: str) -> bool:
     return False
 
 
-def evaluate_chain(waiter: dict, suppliers: list[dict]) -> dict:
-    """Evaluate one gadget's needs against live suppliers and describe the closest group.
+def stands_alone(entry: dict) -> bool:
+    """Usable as it is: it needs nothing, or one needs group asks only for preconditions.
 
-    Preconditions are assumed true and listed apart; ``other`` never counts as a
-    supplied capability. A group is complete only when it contains at least one
-    real capability term and all its capability terms are satisfied. ``state`` is
-    ``unlocked`` (some group complete), ``partial`` (some terms supplied), or
-    ``waiting`` (no supply yet).
+    A gadget that still needs a capability is a converter: it turns that input
+    into its ``gives``, but until something feeds it we do not have what it gives.
     """
-    supplier_pool = [entry for entry in suppliers
-                     if entry is not waiter and str(entry.get("path") or "") != str(waiter.get("path") or "")
-                     and entry.get("gives")
-                     and str(entry.get("status") or "active").strip().lower() in LIVE_STATUSES]
+    needs = entry.get("needs") or []
+    return not needs or any(all(term_word(term) in PRECONDITIONS for term in group) for group in needs)
+
+
+def payoff_rank(terms: list[str]) -> int:
+    """Rank of the best payout in the terms, most valuable first; ``other`` sorts last."""
+    ranks = [PAYOUT_RANK.get(term_word(term), len(PAYOUT_RANK) + (term_word(term) == "other")) for term in terms]
+    return min(ranks, default=len(PAYOUT_RANK) + 2)
+
+
+def supplier_proof(entry: dict) -> str:
+    """How sure we are of a supplier, in words the output can print."""
+    status = str(entry.get("status") or "active").strip().lower()
+    source = entry.get("source") or "gadget"
+    if source == "finding":
+        return "confirmed finding" if entry.get("confirmed") else "finding, not yet confirmed"
+    if source == "control":
+        return "bypassed control"
+    return {"candidate": "candidate gadget", "needs_recheck": "gadget, needs recheck"}.get(status, "gadget")
+
+
+_PROOF_RANK = {"confirmed finding": 0, "candidate gadget": 2, "gadget, needs recheck": 3}
+_DELIVERY_COST = {"one-click": 1, "victim-action": 2, "role": 3, "device": 4}
+
+
+def _delivery_cost(entry: dict) -> int:
+    """The easiest needs group's hardest precondition; an entry that lists no needs sits mid-way."""
+    groups = entry.get("needs") or []
+    if not groups:
+        return 1
+    return min(max((_DELIVERY_COST.get(term_word(term), 0) for term in group), default=0) for group in groups)
+
+
+def _when(value: object) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _changed_at(entry: dict) -> datetime:
+    """When the entry was written, or when its needs or gives were last corrected."""
+    history = entry.get("chain_history") or []
+    return max([_when(entry.get("timestamp")), *(_when(item.get("timestamp")) for item in history)])
+
+
+class ChainResults:
+    """What testing a supplier -> waiter pair showed: the last row for a pair wins.
+
+    A ``dead`` pair stops matching. It comes back by itself when what was tested
+    no longer matches the cards: either side's terms changed, or, for supplier
+    ``any`` ("nothing we have today feeds this"), a supplier was logged or changed
+    after the verdict.
+    """
+
+    def __init__(self, rows: list[dict] | None = None) -> None:
+        self._last: dict[tuple[str, str], dict] = {}
+        for row in rows or []:
+            self._last[(str(row.get("supplier") or ""), str(row.get("waiter") or ""))] = row
+
+    def _current(self, supplier: dict, waiter: dict) -> dict | None:
+        waiter_path = str(waiter.get("path") or "")
+        pair = self._last.get((str(supplier.get("path") or ""), waiter_path))
+        if pair and pair.get("supplier_gives") == supplier.get("gives") and pair.get("waiter_needs") == waiter.get("needs"):
+            return pair
+        blanket = self._last.get((ANY_SUPPLIER, waiter_path))
+        if (blanket and blanket.get("waiter_needs") == waiter.get("needs")
+                and _changed_at(supplier) <= _when(blanket.get("timestamp"))):
+            return blanket
+        return None
+
+    def dead(self, supplier: dict, waiter: dict) -> dict | None:
+        row = self._current(supplier, waiter)
+        return row if row and row.get("result") == "dead" else None
+
+    def proven(self, supplier: dict, waiter: dict) -> bool:
+        row = self._current(supplier, waiter)
+        return bool(row and row.get("result") == "proven")
+
+    def reopened(self, supplier: dict, waiter: dict) -> dict | None:
+        """The dead verdict this pair had before its cards changed, so the retest starts from the old reason."""
+        waiter_path = str(waiter.get("path") or "")
+        for key in ((str(supplier.get("path") or ""), waiter_path), (ANY_SUPPLIER, waiter_path)):
+            row = self._last.get(key)
+            if row and row.get("result") == "dead" and row is not self._current(supplier, waiter):
+                return {name: row.get(name, "") for name in ("timestamp", "reason", "wake")}
+        return None
+
+    def closed(self, entries: list[dict]) -> list[dict]:
+        """Pairs whose proven or dead verdict still holds against today's cards."""
+        by_path = {str(entry.get("path") or ""): entry for entry in entries}
+        rows = []
+        for (supplier, waiter), row in self._last.items():
+            target = by_path.get(waiter)
+            if row.get("result") not in ("proven", "dead") or target is None:
+                continue
+            if row.get("waiter_needs") != target.get("needs"):
+                continue
+            source = by_path.get(supplier)
+            if supplier != ANY_SUPPLIER and (source is None or row.get("supplier_gives") != source.get("gives")):
+                continue
+            rows.append({**row, "waiter_title": str(target.get("title") or waiter),
+                         "supplier_title": str((source or {}).get("title") or supplier)})
+        return rows
+
+
+def _steps_down(supplier: dict, waiter: dict) -> bool:
+    """XSS used as mere HTML injection to feed a gadget that turns HTML injection into the same XSS.
+
+    True when the supplier fits only through ``IMPLIES`` and the waiter hands back
+    the word the supplier already gives. Whatever else it gives, we reach from there.
+    """
+    gives = supplier.get("gives") or []
+    wants = [want for group in waiter.get("needs") or [] for want in group]
+    fits = [(have, want) for have in gives for want in wants if satisfies(have, want)]
+    if not fits or any(term_word(have) == term_word(want) for have, want in fits):
+        return False
+    return any(term_word(have) == term_word(term) and satisfies(have, term)
+               for have, _want in fits for term in waiter.get("gives") or [])
+
+
+def evaluate_chain(waiter: dict, suppliers: list[dict], *, results: ChainResults | None = None,
+                   resolved: dict[str, dict] | None = None, confirmed_only: bool = False,
+                   prefer: set[str] | None = None, useful_only: bool = False) -> dict:
+    """Evaluate one gadget's needs against the given suppliers and describe the closest group.
+
+    The caller decides what counts as a supplier: ``resolve_chains`` passes only
+    entries we really have. Preconditions are assumed true and listed apart;
+    ``other`` never counts as a supplied capability. A group is complete only when
+    it contains at least one real capability term and all its capability terms are
+    satisfied. ``state`` is ``unlocked`` (some group complete), ``partial`` (some
+    terms supplied), or ``waiting`` (no supply yet).
+
+    Of several suppliers for a term, the best is the host match, then the one
+    with the shortest path behind it, the strongest proof, the easiest delivery
+    and the newest. ``prefer`` puts those paths first (what one gadget opens).
+    ``useful_only`` drops a supplier that already gives all this gadget gives:
+    XSS feeding an HTML-injection-to-XSS gadget is true and pointless, whatever
+    else that gadget goes on to reach.
+    """
+    results = results or ChainResults()
+    resolved = resolved or {}
+    prefer = prefer or set()
     waiter_path = str(waiter.get("path") or "")
+    adds = [term for term in waiter.get("gives") or [] if term_word(term) != "other"]
+
+    def usable(entry: dict) -> bool:
+        path = str(entry.get("path") or "")
+        if (entry is waiter or path == waiter_path or not entry.get("gives")
+                or str(entry.get("status") or "active").strip().lower() not in LIVE_STATUSES
+                or results.dead(entry, waiter)):
+            return False
+        steps = (resolved.get(path) or {}).get("steps", [])
+        if any(step["path"] == waiter_path for step in steps):
+            return False  # it rests on this very gadget
+        if useful_only and _steps_down(entry, waiter):
+            return False
+        if not useful_only or len(adds) != len(waiter.get("gives") or []):
+            return True
+        held = [*entry["gives"], *(term for step in steps for term in step["gives"])]
+        return any(not any(satisfies(have, term) for have in held) for term in adds)
+
+    supplier_pool = [entry for entry in suppliers if usable(entry)]
+
+    def rank(supplier: dict, matched_host: bool) -> tuple:
+        path = str(supplier.get("path") or "")
+        behind = resolved.get(path) or {}
+        return (path not in prefer, not matched_host, not behind.get("host_confirmed", True), behind.get("depth", 0),
+                _PROOF_RANK.get(supplier_proof(supplier), 1), _delivery_cost(supplier),
+                -_changed_at(supplier).timestamp() if _changed_at(supplier).year > 1 else 0.0, path)
+
     groups: list[dict] = []
     for index, group in enumerate(waiter.get("needs") or []):
         matched: list[dict] = []
@@ -312,23 +486,23 @@ def evaluate_chain(waiter: dict, suppliers: list[dict]) -> dict:
             candidates = []
             for supplier in supplier_pool:
                 for have in supplier.get("gives") or []:
-                    if term_word(have) == "other":
+                    if term_word(have) == "other" or not satisfies(have, want):
                         continue
-                    if satisfies(have, want):
-                        candidates.append((not _host_matched(have, want), str(supplier.get("path") or ""), have, supplier))
+                    matched_host = _host_matched(have, want)
+                    if confirmed_only and not matched_host:
+                        continue
+                    candidates.append((rank(supplier, matched_host), have, supplier))
             if not candidates:
                 missing.append(want)
                 continue
-            _, _, have, supplier = min(candidates, key=lambda item: (item[0], item[1], item[2]))
+            _, have, supplier = min(candidates, key=lambda item: (item[0], item[1]))
             matched.append({
                 "have": have,
                 "want": want,
                 "supplier": str(supplier.get("path") or ""),
                 "supplier_title": str(supplier.get("title") or supplier.get("headline") or supplier.get("path") or ""),
-                "supplier_surface": str(supplier.get("surface") or ""),
-                "supplier_url": str(supplier.get("url") or ""),
-                "supplier_gives": list(supplier.get("gives") or []),
                 "host_confirmed": _host_matched(have, want),
+                "proven": results.proven(supplier, waiter),
             })
         complete = bool(has_capability and not missing)
         host_confirmed = bool(matched) and all(item["host_confirmed"] for item in matched)
@@ -341,6 +515,7 @@ def evaluate_chain(waiter: dict, suppliers: list[dict]) -> dict:
             "preconditions": preconditions,
             "complete": complete,
             "host_confirmed": host_confirmed,
+            "preferred": any(item["supplier"] in prefer for item in matched),
         })
 
     valid_groups = [group for group in groups if group["has_capability"] or group["missing"]]
@@ -348,7 +523,8 @@ def evaluate_chain(waiter: dict, suppliers: list[dict]) -> dict:
     partial_groups = [group for group in groups if group.get("matched") and not group["complete"]]
     if complete_groups:
         state = "unlocked"
-        best = min(complete_groups, key=lambda g: (not g["host_confirmed"], len(g["terms"]), g["index"]))
+        best = min(complete_groups, key=lambda g: (not g["preferred"], not g["host_confirmed"], len(g["terms"]),
+                                                   g["index"]))
     elif partial_groups:
         state = "partial"
         best = min(partial_groups, key=lambda g: (len(g["missing"]), not g["host_confirmed"], g["index"]))
@@ -356,32 +532,20 @@ def evaluate_chain(waiter: dict, suppliers: list[dict]) -> dict:
         state = "waiting"
         best = min(valid_groups, key=lambda g: (len(g["missing"]), g["index"])) if valid_groups else None
 
+    pool_by_path = {str(entry.get("path") or ""): entry for entry in supplier_pool}
     suppliers_by_path: dict[str, dict] = {}
-    if best:
-        for item in best["matched"]:
-            path = item["supplier"]
-            if not path:
-                continue
-            out = suppliers_by_path.setdefault(path, {
-                "path": path,
-                "title": item["supplier_title"],
-                "surface": item["supplier_surface"],
-                "url": item["supplier_url"],
-                "gives": item["supplier_gives"],
-                "matched": [],
-                "host_confirmed": True,
-            })
-            out["matched"].append({"have": item["have"], "want": item["want"],
-                                   "host_confirmed": item["host_confirmed"]})
-            out["host_confirmed"] = out["host_confirmed"] and item["host_confirmed"]
-    supplier_lookup = {str(entry.get("path") or ""): entry for entry in supplier_pool}
-    supplier_classes: set[str] = set()
+    for item in best["matched"] if best else []:
+        path = item["supplier"]
+        if not path:
+            continue
+        out = suppliers_by_path.setdefault(path, {**_card(pool_by_path[path]), "matched": [], "host_confirmed": True})
+        out["matched"].append({"have": item["have"], "want": item["want"], "host_confirmed": item["host_confirmed"]})
+        out["host_confirmed"] = out["host_confirmed"] and item["host_confirmed"]
+    chain_classes = entry_classes(waiter)
     latest_timestamp = ""
     for path in suppliers_by_path:
-        supplier = supplier_lookup.get(path, {})
-        supplier_classes |= entry_classes(supplier)
-        latest_timestamp = max(latest_timestamp, str(supplier.get("timestamp") or ""))
-    chain_classes = entry_classes(waiter) | supplier_classes
+        chain_classes |= entry_classes(pool_by_path[path])
+        latest_timestamp = max(latest_timestamp, str(pool_by_path[path].get("timestamp") or ""))
 
     return {
         "path": waiter_path,
@@ -398,33 +562,218 @@ def evaluate_chain(waiter: dict, suppliers: list[dict]) -> dict:
         "best_group": best,
         "suppliers": list(suppliers_by_path.values()),
         "host_confirmed": bool(best["host_confirmed"]) if best else False,
+        "proven": bool(best and best["matched"]) and all(item["proven"] for item in best["matched"]),
         "latest_supplier_timestamp": latest_timestamp,
     }
 
 
-def chain_states(entries: list[dict]) -> list[dict]:
-    """Evaluate every live gadget with needs against all live gadget supplies."""
-    suppliers = [entry for entry in entries if entry_live(entry) and entry.get("gives")]
-    waiters = [entry for entry in entries if entry_live(entry) and entry.get("needs")]
-    return [evaluate_chain(waiter, suppliers) for waiter in waiters]
+def _card(entry: dict) -> dict:
+    """The part of a supplier a reader needs to judge it, its own needs included."""
+    path = str(entry.get("path") or "")
+    return {
+        "path": path,
+        "title": str(entry.get("title") or entry.get("headline") or path),
+        "surface": str(entry.get("surface") or ""),
+        "url": str(entry.get("url") or ""),
+        "needs": list(entry.get("needs") or []),
+        "gives": list(entry.get("gives") or []),
+        "source": str(entry.get("source") or "gadget"),
+        "proof": supplier_proof(entry),
+    }
 
 
-def unlocked_chains(entries: list[dict], *, vulnerability_class: str | None = None,
-                    host: str | None = None) -> list[dict]:
-    """Complete chains, optionally touching the requested class and/or host.
+def _land(row: dict, resolved: dict[str, dict], by_path: dict[str, dict], results: ChainResults) -> dict:
+    """Join a completed waiter to the paths behind its suppliers: hops from the start, depth and gain."""
+    steps: list[dict] = []
+    classes = set(row["classes"])
+    depth, confirmed = 0, row["host_confirmed"]
+    for supplier in row["suppliers"]:
+        behind = resolved.get(supplier["path"]) or {}
+        depth = max(depth, behind.get("depth", 0))
+        confirmed = confirmed and behind.get("host_confirmed", True)
+        for step in [*behind.get("steps", []), _card(by_path[supplier["path"]])]:
+            if all(step["path"] != seen["path"] for seen in steps):
+                steps.append(step)
+                classes |= entry_classes(by_path[step["path"]])
+    held = [term for step in steps for term in step["gives"]]
+    gain = [term for term in row["gives"]
+            if term_word(term) == "other" or not any(satisfies(have, term) for have in held)]
+    before = next((old for supplier in row["suppliers"]
+                   if (old := results.reopened(by_path[supplier["path"]], by_path[row["path"]]))), None)
+    return {**row, "steps": steps, "depth": depth + 1, "host_confirmed": confirmed, "gain": gain,
+            "classes": sorted(classes), **({"ruled_out_before": before} if before else {})}
 
-    Host-confirmed chains first, then newest supplier first, then waiter path.
+
+def _landings(waiting: list[dict], pool: dict[str, dict], resolved: dict[str, dict], *,
+              results: ChainResults, prefer: bool = False) -> dict[str, dict]:
+    """Complete waiters from what is already in ``pool``, round by round, until nothing more lands.
+
+    Host-confirmed chains land first and hostless ones only after them, so a
+    chain that can be confirmed never rests on a guess. Each round uses only
+    entries that landed before it, so no chain can feed itself. With ``prefer``
+    the pool starts from one gadget and a waiter counts only when the chain runs
+    through it.
+    """
+    waiting = list(waiting)
+    by_path = {**pool, **{str(entry.get("path") or ""): entry for entry in waiting}}
+    through = {path for path in resolved if resolved[path].get("through")} if prefer else set()
+    landed: dict[str, dict] = {}
+    for confirmed_only in (True, False):
+        while waiting:
+            rows = []
+            for entry in waiting:
+                row = evaluate_chain(entry, list(pool.values()), results=results, resolved=resolved,
+                                     confirmed_only=confirmed_only, prefer=through, useful_only=True)
+                if row["state"] == "unlocked" and (not prefer or row["best_group"]["preferred"]):
+                    rows.append(_land(row, resolved, by_path, results))
+            if not rows:
+                break
+            for row in rows:
+                landed[row["path"]] = resolved[row["path"]] = {**row, "through": prefer}
+                pool[row["path"]] = by_path[row["path"]]
+                through |= {row["path"]} if prefer else set()
+            waiting = [entry for entry in waiting if str(entry.get("path") or "") not in landed]
+    return landed
+
+
+def _start(entry: dict, **extra: object) -> dict:
+    return {"path": str(entry.get("path") or ""), "depth": 0, "steps": [], "host_confirmed": True, **extra}
+
+
+def resolve_chains(entries: list[dict], results: ChainResults | None = None) -> dict[str, dict]:
+    """Everything we have, worked up from what stands alone: path -> how we got it.
+
+    A live entry is in the result when it stands alone (depth 0), or when every
+    capability one of its needs groups asks for comes from entries already in the
+    result. A converter nothing feeds is not in it, however good its ``gives``.
+    """
+    live = [entry for entry in entries if entry_live(entry)]
+    pool = {str(entry.get("path") or ""): entry for entry in live if stands_alone(entry)}
+    resolved = {path: _start(entry) for path, entry in pool.items()}
+    _landings([entry for entry in live if not stands_alone(entry)], pool, resolved, results=results or ChainResults())
+    return resolved
+
+
+def chain_states(entries: list[dict], results: ChainResults | None = None) -> list[dict]:
+    """Every live gadget that needs a capability, with what we have that feeds it.
+
+    ``state`` is ``unlocked`` (fed, and it adds something), ``redundant`` (all that
+    feeds it already gives what it gives), ``partial`` or ``waiting``.
+    ``converters`` names gadgets that would supply a missing term once fed.
+    """
+    results = results or ChainResults()
+    resolved = resolve_chains(entries, results)
+    live = [entry for entry in entries if entry_live(entry)]
+    have = [entry for entry in live if str(entry.get("path") or "") in resolved]
+    rows = []
+    for entry in live:
+        path = str(entry.get("path") or "")
+        if stands_alone(entry):
+            continue
+        row = resolved.get(path)
+        if row is None:
+            row = {**evaluate_chain(entry, have, results=results, resolved=resolved),
+                   "steps": [], "depth": 0, "gain": []}
+            row["state"] = "redundant" if row["state"] == "unlocked" else row["state"]
+            missing = {term for group in row["groups"] for term in group["missing"]}
+            row["converters"] = [_card(other) for other in live
+                                 if other is not entry and str(other.get("path") or "") not in resolved
+                                 and not results.dead(other, entry)
+                                 and any(satisfies(give, want) for give in other.get("gives") or [] for want in missing)]
+        elif not row["gain"]:
+            row = {**row, "state": "redundant"}
+        rows.append(row)
+    return rows
+
+
+def _payoff_key(row: dict) -> tuple:
+    """Host-confirmed first, then the best payout the chain adds, then the shorter chain."""
+    return (not row["host_confirmed"], payoff_rank(row["gain"]), row["depth"])
+
+
+def _by_payoff(rows: list[dict]) -> list[dict]:
+    rows = sorted(rows, key=lambda row: row["path"])
+    rows.sort(key=lambda row: row.get("latest_supplier_timestamp") or "", reverse=True)
+    rows.sort(key=_payoff_key)
+    return rows
+
+
+def unlocked_chains(entries: list[dict], *, vulnerability_class: str | None = None, host: str | None = None,
+                    results: ChainResults | None = None, include_proven: bool = False) -> list[dict]:
+    """Complete chains still to prove, optionally touching the requested class and/or host.
+
+    Host-confirmed first, then best payoff, shortest chain and newest supplier. A
+    chain already proven end to end is finished work and stays out unless asked for.
     """
     wanted = class_filter_value(vulnerability_class)
-    complete = [row for row in chain_states(entries) if row["state"] == "unlocked"]
+    complete = [row for row in chain_states(entries, results) if row["state"] == "unlocked"
+                and (include_proven or not row["proven"])]
     if wanted:
         complete = [row for row in complete if wanted in row["classes"]]
     if host:
         complete = [row for row in complete if chain_on_host(row, host)]
-    complete.sort(key=lambda row: row["path"])
-    complete.sort(key=lambda row: row.get("latest_supplier_timestamp") or "", reverse=True)
-    complete.sort(key=lambda row: not row["host_confirmed"])
-    return complete
+    return _by_payoff(complete)
+
+
+def missing_hosts(rows: list[dict]) -> list[dict]:
+    """Cards whose missing host is all that keeps chains a guess, the one behind most chains first.
+
+    One supplier logged as plain ``html-injection`` can match every host in the
+    program. Putting the real host on that one card settles all its chains.
+    """
+    cards: dict[str, dict] = {}
+    for row in rows:
+        suppliers = {supplier["path"]: supplier for supplier in row["suppliers"]}
+        for item in (row.get("best_group") or {}).get("matched") or []:
+            if item["host_confirmed"]:
+                continue
+            on_supplier = not term_host(item["have"])
+            card = suppliers.get(item["supplier"], {}) if on_supplier else row
+            out = cards.setdefault(card.get("path", ""), {
+                "path": card.get("path", ""), "title": card.get("title", ""), "side": "gives" if on_supplier else "needs",
+                "term": item["have"] if on_supplier else item["want"], "chains": []})
+            if row["path"] not in out["chains"]:
+                out["chains"].append(row["path"])
+    return sorted(cards.values(), key=lambda card: (-len(card["chains"]), card["path"]))
+
+
+def suppliers_for(entries: list[dict], want: str, results: ChainResults | None = None) -> dict[str, list[dict]]:
+    """Who gives this term: ``have`` it now, or ``converters`` that would once something feeds them."""
+    resolved = resolve_chains(entries, results)
+    out: dict[str, list[dict]] = {"have": [], "converters": []}
+    for entry in entries:
+        matches = [give for give in entry.get("gives") or [] if satisfies(give, want)] if entry_live(entry) else []
+        if not matches:
+            continue
+        behind = resolved.get(str(entry.get("path") or ""))
+        confirmed = any(_host_matched(give, want) for give in matches) and bool(behind and behind["host_confirmed"])
+        out["have" if behind else "converters"].append({
+            **_card(entry), "host_confirmed": confirmed, "steps": behind["steps"] if behind else [],
+            "depth": behind["depth"] if behind else 0})
+    for rows in out.values():
+        rows.sort(key=lambda row: (not row["host_confirmed"], row["depth"], _PROOF_RANK.get(row["proof"], 1),
+                                   _delivery_cost(row), row["path"]))
+    return out
+
+
+def opened_by(entries: list[dict], path: str, results: ChainResults | None = None) -> list[dict]:
+    """Every door this one gadget opens, straight or through others, best payoff first.
+
+    Each row's chain starts at the gadget. ``new`` is true when nothing else
+    already opened that door; an old door is still listed, because a better way
+    in is worth knowing. A converter that nothing feeds yet is followed as if fed.
+    """
+    results = results or ChainResults()
+    entry = next((row for row in entries if str(row.get("path") or "") == path), None)
+    if entry is None or not entry_live(entry) or not entry.get("gives"):
+        return []
+    others = [row for row in entries if entry_live(row) and str(row.get("path") or "") != path]
+    base = resolve_chains(others, results)
+    start = {**(resolve_chains(entries, results).get(path) or _start(entry)), "through": True}
+    pool = {key: row for row in others if (key := str(row.get("path") or "")) in base}
+    doors = _landings([row for row in others if not stands_alone(row)], {**pool, path: entry},
+                      {**base, path: start}, results=results, prefer=True)
+    return _by_payoff([{**row, "new": key not in base} for key, row in doors.items() if row["gain"]])
 
 
 def _group_missing_counts(row: dict) -> list[int]:
@@ -432,42 +781,38 @@ def _group_missing_counts(row: dict) -> list[int]:
             if group.get("has_capability")]
 
 
-def write_chain_summary(entries: list[dict], path: str, *,
-                        vulnerability_class: str | None = None) -> dict:
-    """What one written/modified gadget unlocks and what already supplies its own needs."""
-    by_path = {str(entry.get("path") or ""): entry for entry in entries}
-    written_entry = by_path.get(path)
-    if written_entry is None:
-        return {"written": None, "newly_unlocked": [], "advanced": [], "class": class_filter_value(vulnerability_class)}
-    suppliers = [entry for entry in entries if entry_live(entry) and entry.get("gives")]
-    written_state = evaluate_chain(written_entry, suppliers)
-    states = chain_states(entries)
+def write_chain_summary(entries: list[dict], path: str, *, vulnerability_class: str | None = None,
+                        results: ChainResults | None = None) -> dict:
+    """What one written or changed gadget opens, and what already supplies its own needs.
+
+    ``opens`` lists every door, ``newly_unlocked`` the ones nothing else opened,
+    and ``advanced`` the waiters it brought closer without completing.
+    """
     wanted = class_filter_value(vulnerability_class)
-    other_suppliers = [entry for entry in suppliers if str(entry.get("path") or "") != path]
-    newly: list[dict] = []
+    empty = {"written": None, "ready": False, "opens": [], "newly_unlocked": [], "advanced": [], "class": wanted}
+    entry = next((row for row in entries if str(row.get("path") or "") == path), None)
+    if entry is None:
+        return empty
+    results = results or ChainResults()
+    resolved = resolve_chains(entries, results)
+    states = {row["path"]: row for row in chain_states(entries, results)}
+    written = states.get(path)
+    if written is None:  # it stands alone, or it is not live: show its needs against what we have
+        have = [row for row in entries if str(row.get("path") or "") in resolved]
+        written = evaluate_chain(entry, have, results=results, resolved=resolved)
+
+    def in_class(row: dict) -> bool:
+        return not wanted or wanted in row["classes"]
+
+    opens = [row for row in opened_by(entries, path, results) if in_class(row)]
     advanced: list[dict] = []
-    for row in states:
-        waiter = by_path.get(row["path"])
-        if waiter is None:
-            continue
-        without = evaluate_chain(waiter, other_suppliers)
-        if row["state"] == "unlocked":
-            if without["state"] == "unlocked":
+    if path in resolved:
+        before = {row["path"]: row for row in chain_states([row for row in entries if row is not entry], results)}
+        for row in states.values():
+            old = before.get(row["path"])
+            if row["state"] != "partial" or old is None or not in_class(row):
                 continue
-            target = newly
-        elif row["state"] == "partial":
-            current_counts = _group_missing_counts(row)
-            previous_counts = _group_missing_counts(without)
-            if not any(current < previous for current, previous in zip(current_counts, previous_counts)):
-                continue
-            target = advanced
-        else:
-            continue
-        if wanted and wanted not in row["classes"]:
-            continue
-        target.append(row)
-    newly.sort(key=lambda row: row["path"])
-    newly.sort(key=lambda row: row.get("latest_supplier_timestamp") or "", reverse=True)
-    newly.sort(key=lambda row: not row["host_confirmed"])
-    advanced.sort(key=lambda row: row["path"])
-    return {"written": written_state, "newly_unlocked": newly, "advanced": advanced, "class": wanted}
+            if any(now < then for now, then in zip(_group_missing_counts(row), _group_missing_counts(old))):
+                advanced.append(row)
+    return {"written": written, "ready": path in resolved, "opens": opens,
+            "newly_unlocked": [row for row in opens if row["new"]], "advanced": advanced, "class": wanted}

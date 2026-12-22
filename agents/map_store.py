@@ -91,9 +91,11 @@ except ImportError:
         query = "&".join(f"{key}={val}" if val else key for key, val in query_pairs)
         return urlunsplit((parsed.scheme.lower() or "https", host, path, query, ""))
 
+from agents.chain_suppliers import finding_suppliers  # noqa: E402
 from agents.gadget_chain import (  # noqa: E402
-    PRECONDITIONS, WORDS as CHAIN_WORDS, class_filter_value, entry_classes, format_gives, format_needs,
-    parse_gives, parse_needs, parse_term, satisfies, term_word, unlocked_chains, write_chain_summary,
+    ANY_SUPPLIER, CHAIN_RESULTS, PRECONDITIONS, WORDS as CHAIN_WORDS, ChainResults, chain_states, class_filter_value,
+    entry_classes, format_gives, format_needs, missing_hosts, parse_gives, parse_needs, parse_term, satisfies,
+    suppliers_for, term_word, unlocked_chains, write_chain_summary,
 )
 from agents.storage_resolver import resolve_storage  # noqa: E402
 from bounty_core.provenance import AI_REVIEWED_BY_FIELD, merge_ai_reviewers, reviewer_labels  # noqa: E402
@@ -104,6 +106,7 @@ from bounty_core.provenance import AI_REVIEWED_BY_FIELD, merge_ai_reviewers, rev
 
 MAP_DIRNAME = "maps"
 MAP_INDEX = "map.jsonl"
+CHAIN_RESULTS_FILE = "chain_results.jsonl"
 BEHAVIOR_INDEX = "application_behaviors.jsonl"
 LOCK_FILE = ".mapstore.lock"
 APP_SCOPE = "app"
@@ -1764,13 +1767,85 @@ class MapStore:
 
     # -- unlocked chain views -------------------------------------------------
 
-    def unlocked_chains(self, *, vuln_class: str | None = None, host: str | None = None) -> list[dict]:
-        """Complete gadget chains, optionally for one class and/or host."""
-        return unlocked_chains(self._read_index(), vulnerability_class=vuln_class, host=host)
+    def chain_entries(self) -> list[dict]:
+        """Gadgets, plus the findings and bypassed controls we also have (read-only, never in the index)."""
+        from agents.controls import ControlStore  # controls imports this module
+        entries = self._read_index()
+        hosts = {(urlsplit(str(entry.get("url") or "")).hostname or "") for entry in entries if entry.get("url")}
+        return [*entries, *finding_suppliers(self._layout.ledgers_root / "ledger.json", hosts),
+                *ControlStore(self).standing_suppliers()]
+
+    def _chain_rows(self) -> list[dict]:
+        path = self._maps_root / CHAIN_RESULTS_FILE
+        rows = []
+        for line in path.read_text(encoding="utf-8").splitlines() if path.is_file() else []:
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict):
+                rows.append(row)
+        return rows
+
+    def chain_results(self) -> ChainResults:
+        """The proven and dead supplier -> waiter pairs recorded with ``chain-result``."""
+        return ChainResults(self._chain_rows())
+
+    def chain_states(self) -> list[dict]:
+        """Every live gadget that needs a capability, with what we have that feeds it."""
+        return chain_states(self.chain_entries(), self.chain_results())
+
+    def unlocked_chains(self, *, vuln_class: str | None = None, host: str | None = None,
+                        include_proven: bool = False) -> list[dict]:
+        """Complete chains still to prove, optionally for one class and/or host."""
+        return unlocked_chains(self.chain_entries(), vulnerability_class=vuln_class, host=host,
+                               results=self.chain_results(), include_proven=include_proven)
 
     def chain_summary(self, path: str, *, vuln_class: str | None = None) -> dict:
-        """What a written or updated gadget unlocks and what already supplies its needs."""
-        return write_chain_summary(self._read_index(), path, vulnerability_class=vuln_class)
+        """What a written or updated gadget opens and what already supplies its needs."""
+        return write_chain_summary(self.chain_entries(), path, vulnerability_class=vuln_class,
+                                   results=self.chain_results())
+
+    def suppliers_for(self, term: str) -> dict[str, list[dict]]:
+        """Who gives a chain term: what we have now, and converters that still need feeding."""
+        return suppliers_for(self.chain_entries(), term, self.chain_results())
+
+    def record_chain_result(self, *, waiter: str, supplier: str, result: str, reason: str, wake: str = "",
+                            agent: str = "ghost", run_id: str | None = None) -> dict:
+        """Record what testing one supplier -> waiter pair showed. Append-only; the last row for a pair wins.
+
+        ``supplier`` is a MapStore path, ``finding:<FID>``, ``control:<id>``, or
+        ``any`` for "nothing we have today feeds this gadget". The terms tested are
+        stored with the verdict, so a pair whose cards later change is open again.
+        """
+        result, reason, wake = result.strip().lower(), " ".join(reason.split()), " ".join(wake.split())
+        if result not in CHAIN_RESULTS:
+            raise ValueError(f"invalid chain result {result!r}; use one of {', '.join(CHAIN_RESULTS)}")
+        if not reason:
+            raise ValueError("say what the test showed: --reason")
+        if result == "dead" and not wake:
+            raise ValueError("a dead chain needs --wake: what change would make it worth testing again")
+        if supplier == ANY_SUPPLIER and result == "proven":
+            raise ValueError("name the supplier that proved the chain; 'any' is only for dead or open")
+        entries = {str(entry.get("path") or ""): entry for entry in self.chain_entries()}
+        target = entries.get(waiter)
+        if target is None or not target.get("needs"):
+            raise ValueError(f"No gadget with needs at path: {waiter}")
+        source = entries.get(supplier)
+        if supplier != ANY_SUPPLIER:
+            if source is None:
+                raise ValueError(f"No gadget, live finding or proven bypass at: {supplier}")
+            if not any(satisfies(have, want) for have in source.get("gives") or []
+                       for group in target["needs"] for want in group):
+                raise ValueError(f"{supplier} gives nothing {waiter} needs, so there is no chain to record")
+        row = {"timestamp": iso_now(), "supplier": supplier, "waiter": waiter, "result": result, "reason": reason,
+               **({"wake": wake} if wake else {}), "waiter_needs": target["needs"],
+               **({"supplier_gives": source["gives"]} if source else {}), "agent": agent,
+               **({"run_id": run_id} if run_id else {})}
+        with self._locked():
+            with (self._maps_root / CHAIN_RESULTS_FILE).open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, sort_keys=True) + "\n")
+        return row
 
     # -- read observation file ------------------------------------------------
 
@@ -2034,6 +2109,7 @@ def _build_parser() -> argparse.ArgumentParser:
     unlocked_p.add_argument("--class", dest="vuln_class", default=None, help="Only chains touching this vulnerability class or alias")
     unlocked_p.add_argument("--host", default=None, help="Only chains with a waiter or supplier on this host (for example *.example.com)")
     unlocked_p.add_argument("--limit", type=int, default=20, help="Maximum chains to show")
+    unlocked_p.add_argument("--include-proven", action="store_true", help="Also list chains already proven end to end")
     unlocked_p.add_argument("--json", action="store_true", help="Output as JSON")
 
     # update-status
@@ -2071,6 +2147,21 @@ def _build_parser() -> argparse.ArgumentParser:
     chain_p.add_argument("--reason", required=True, help="Why these values")
     chain_p.add_argument("--agent", default="ghost")
     chain_p.add_argument("--json", action="store_true", help="Output updated index entry as JSON")
+
+    result_p = sub.add_parser("chain-result", help="Record what testing one supplier -> waiting gadget pair showed")
+    _add_common(result_p)
+    result_p.add_argument("--supplier", required=True, help="Supplier path from `unlocked` (gadget path, finding:<FID>, control:<id>), or 'any' when nothing we have today feeds the gadget")
+    result_p.add_argument("--waiter", required=True, help="Path of the gadget it was meant to feed")
+    result_p.add_argument("--result", required=True, choices=CHAIN_RESULTS, help="proven end to end, dead, or open to take a verdict back")
+    result_p.add_argument("--reason", required=True, help="What the test showed")
+    result_p.add_argument("--wake", default="", help="For dead: what change would make it worth testing again")
+    result_p.add_argument("--agent", default="ghost")
+    result_p.add_argument("--run-id", default=None)
+    result_p.add_argument("--json", action="store_true", help="Output the recorded row as JSON")
+
+    results_p = sub.add_parser("chain-results", help="List proven and ruled-out chains and what would reopen each")
+    _add_common(results_p)
+    results_p.add_argument("--json", action="store_true", help="Output as JSON")
 
     # rebuild-crossref
     xref_p = sub.add_parser("rebuild-crossref", help="Regenerate _crossref/ views")
@@ -2286,16 +2377,23 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
     if has_more:
         results = results[: args.limit]
 
+    # "What gives me X?" is about what we have today, so it also counts findings and bypassed controls.
+    supply = (store.suppliers_for(gives_term) if gives_term and intent == GADGET_INTENT and not args.status.strip()
+              else None)
     if args.json:
         payload: Any = results
         if intent != DEFAULT_QUERY_INTENT:
             payload = build_query_intent_summary(results, intent=intent)
             if intent == GADGET_INTENT:
                 payload["has_more"] = has_more
+            if supply is not None:
+                payload["supply"] = supply
         print(json.dumps(payload, indent=2))
         if has_more:
             print("WARNING: gadget query truncated; narrow filters or raise --limit", file=sys.stderr)
     else:
+        if supply is not None:
+            _print_supply(supply, gives_term)
         if not results:
             print("(no observations found)")
             return 0
@@ -2378,29 +2476,53 @@ def _chain_group_text(group: dict) -> str:
     return "; ".join(parts) or "no capability terms"
 
 
+def _confidence_text(row: dict) -> str:
+    return "host-confirmed" if row.get("host_confirmed") else "possible (host missing)"
+
+
+def _chain_path_text(row: dict) -> str:
+    """The whole chain in order, first thing we have to last, with what still has to happen at the start."""
+    steps = row.get("steps") or row.get("suppliers") or []
+    parts = []
+    for step in steps:
+        proof = "" if step.get("proof") in (None, "gadget") else f" ({step['proof']})"
+        parts.append(f"{step['title']}{proof} [{step['path']}]")
+    return " -> ".join([*parts, "this gadget"])
+
+
+def _print_ruled_out_before(row: dict, *, file=None) -> None:
+    before = row.get("ruled_out_before")
+    if before:
+        print(f"    Ruled out {before['timestamp'][:10]}, back because a card changed: {before['reason']}"
+              f" (reopens when: {before['wake']})", file=file or sys.stdout)
+
+
 def _print_chain_summary(summary: dict, *, program: str = "", cls: str | None = None,
                          action: str = "write", file=None) -> None:
     """A compact chain readout printed to stderr after a gadget write or chain update."""
     if file is None:
         file = sys.stderr
     written = summary.get("written")
+    opens = summary.get("opens") or []
     newly = summary.get("newly_unlocked") or []
     advanced = summary.get("advanced") or []
     header = "Chain summary" + (f" (class {cls})" if cls else "")
     print(f"{header}:", file=file)
-    print(f"  Unlocked by this {action}: {len(newly)}", file=file)
-    for row in newly[:10]:
-        suppliers = "; ".join(
-            f"{item['title']} [{item['path']}] ({_supplier_matches_text(item)})"
-            for item in row.get("suppliers") or []
-        )
-        confidence = "host-confirmed" if row.get("host_confirmed") else "possible (host missing)"
-        gives = format_gives(row.get("gives") or []) or "(no gives)"
-        print(f"  - {row['title']} [{row.get('surface') or 'gadget'}] gives {gives} —"
-              f" {confidence}; via {suppliers}", file=file)
+    if opens and not summary.get("ready"):
+        print("  Nothing we have feeds this gadget yet, so nothing is unlocked."
+              f" Once something does, it opens {len(opens)}, best payoff first:", file=file)
+    else:
+        print(f"  Unlocked by this {action}: {len(newly)}", file=file)
+        if opens:
+            print(f"  Doors it opens: {len(opens)} ({len(newly)} NEW), best payoff first:", file=file)
+    for row in opens[:10]:
+        mark = "NEW " if row.get("new") and summary.get("ready") else ""
+        print(f"  - {mark}{row['title']} [{row.get('surface') or 'gadget'}] adds {format_gives(row['gain'])} —"
+              f" {_confidence_text(row)}; via {_chain_path_text(row)}", file=file)
         print(f"    {row['path']}", file=file)
-    if len(newly) > 10:
-        print(f"  ... {len(newly) - 10} more (map_store.py unlocked)", file=file)
+        _print_ruled_out_before(row, file=file)
+    if len(opens) > 10:
+        print(f"  ... {len(opens) - 10} more (map_store.py query --needs <what this gives> --intent gadget)", file=file)
     if advanced:
         print(f"  Advanced but not complete: {len(advanced)}", file=file)
         for row in advanced[:3]:
@@ -2414,6 +2536,9 @@ def _print_chain_summary(summary: dict, *, program: str = "", cls: str | None = 
                 print(f"  - {' + '.join(group['terms'])}: {_chain_group_text(group)}", file=file)
             missing_words = sorted({term_word(term) for group in written["groups"]
                                     for term in group.get("missing") or []} - {"other"})
+            for card in (written.get("converters") or [])[:3]:
+                print(f"  - would supply it once fed: {card['title']} (needs {format_needs(card['needs'])})"
+                      f" [{card['path']}]", file=file)
             if missing_words:
                 hint = f"bbh agents/map_store.py query --program {program or '<program>'} --gives {missing_words[0]} --intent gadget"
                 if cls:
@@ -2427,15 +2552,19 @@ def _run_unlocked(store: MapStore, args: argparse.Namespace) -> int:
     if args.limit is not None and args.limit < 1:
         print("ERROR: unlocked limit must be positive", file=sys.stderr)
         return 2
-    rows = store.unlocked_chains(vuln_class=args.vuln_class, host=args.host)
+    rows = store.unlocked_chains(vuln_class=args.vuln_class, host=args.host, include_proven=args.include_proven)
     shown = rows[: args.limit] if args.limit is not None else rows
+    needs_host = missing_hosts(rows)
+    confirmed = sum(bool(row["host_confirmed"]) for row in rows)
     if args.json:
         print(json.dumps({
             "class": class_filter_value(args.vuln_class),
             "host": args.host or "",
             "total": len(rows),
+            "host_confirmed": confirmed,
             "has_more": len(rows) > len(shown),
             "shown": shown,
+            "needs_host": needs_host,
         }, indent=2))
         return 0
     scope = f"class={args.vuln_class}" if args.vuln_class else "all classes"
@@ -2444,18 +2573,80 @@ def _run_unlocked(store: MapStore, args: argparse.Namespace) -> int:
     if not rows:
         print("(no complete chains found)")
         return 0
-    for row in shown:
-        confidence = "host-confirmed" if row.get("host_confirmed") else "possible (host missing)"
+    print(f"{confirmed} host-confirmed, {len(rows) - confirmed} possible (a host is missing). Best payoff first.")
+    # One supplier with no host can stand behind dozens of guesses: show that card once, not every guess.
+    grouped = [card for card in needs_host if len(card["chains"]) >= 3]
+    hidden = {path for card in grouped for path in card["chains"]}
+    listed = [row for row in rows if row["path"] not in hidden]
+    for row in listed[: args.limit]:
         gives = format_gives(row.get("gives") or []) or "(no gives)"
-        print(f"- {row['title']} [{row.get('surface') or 'gadget'}] ({confidence}) gives {gives}")
+        proven = ", already proven" if row.get("proven") else ""
+        print(f"- {row['title']} [{row.get('surface') or 'gadget'}] ({_confidence_text(row)}{proven}) gives {gives}")
         print(f"  Path: {row['path']}")
         print(f"  Needs: {format_needs(row.get('needs') or [])}")
         for supplier in row.get("suppliers") or []:
-            print(f"  Supplied by: {supplier['title']} [{supplier['path']}] gives"
+            needs = f"needs {format_needs(supplier['needs'])}, " if supplier.get("needs") else ""
+            print(f"  Supplied by: {supplier['title']} [{supplier['path']}] {supplier['proof']}; {needs}gives"
                   f" {format_gives(supplier.get('gives') or [])}; {_supplier_matches_text(supplier)}")
-    if len(rows) > len(shown):
-        print(f"(more: {len(rows) - len(shown)}; raise --limit)")
+        if len(row.get("steps") or []) > len(row.get("suppliers") or []):
+            print(f"  Whole chain: {_chain_path_text(row)}")
+        _print_ruled_out_before(row)
+    titles = {row["path"]: row["title"] for row in rows}
+    for card in grouped:
+        print(f"- {len(card['chains'])} possible chains hang on one card with no host: {card['title']}"
+              f" ({card['side']} {card['term']}) [{card['path']}]")
+        print(f"  Put its real host on it to settle them: map_store.py chain --path '{card['path']}'"
+              f" --{card['side']} ... --reason ...")
+        for path in card["chains"][:5]:
+            print(f"    {titles[path]} [{path}]")
+        if len(card["chains"]) > 5:
+            print(f"    ... {len(card['chains']) - 5} more (--json lists them)")
+    if args.limit is not None and len(listed) > args.limit:
+        print(f"(more: {len(listed) - args.limit}; raise --limit)")
     return 0
+
+
+def _run_chain_result(store: MapStore, args: argparse.Namespace) -> int:
+    try:
+        row = store.record_chain_result(
+            waiter=args.waiter, supplier=args.supplier, result=args.result, reason=args.reason, wake=args.wake,
+            agent=args.agent, run_id=args.run_id,
+        )
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(row, indent=2, sort_keys=True) if args.json else
+          f"{row['result']}: {row['supplier']} -> {row['waiter']}")
+    return 0
+
+
+def _run_chain_results(store: MapStore, args: argparse.Namespace) -> int:
+    rows = store.chain_results().closed(store.chain_entries())
+    if args.json:
+        print(json.dumps(rows, indent=2, sort_keys=True))
+        return 0
+    print(f"Proven or ruled-out chains: {len(rows)}")
+    for row in rows:
+        who = "anything we have today" if row["supplier"] == ANY_SUPPLIER else row["supplier_title"]
+        print(f"- {row['result']}: {who} -> {row['waiter_title']} ({row['timestamp'][:10]}): {row['reason']}")
+        if row.get("wake"):
+            print(f"  Reopens when: {row['wake']}")
+        print(f"  {row['supplier']} -> {row['waiter']}")
+    return 0
+
+
+def _print_supply(supply: dict[str, list[dict]], term: str) -> None:
+    """Answer "what do we have that gives this?" apart from gadgets that only convert something else into it."""
+    for key, label in (("have", f"We have {term} now"), ("converters", f"Would give {term} once something feeds it")):
+        rows = supply[key]
+        print(f"{label}: {len(rows)}")
+        for row in rows[:8]:
+            needs = f" | needs {format_needs(row['needs'])}" if row.get("needs") else ""
+            confidence = "" if key == "converters" or row["host_confirmed"] else " | host not confirmed"
+            print(f"- {row['title']} | {row['proof']}{needs} | gives {format_gives(row['gives'])}{confidence}"
+                  f" | {row['path']}")
+        if len(rows) > 8:
+            print(f"  ... {len(rows) - 8} more (--json lists them)")
 
 
 def _run_update_status(store: MapStore, args: argparse.Namespace) -> int:
@@ -2743,6 +2934,10 @@ def main(argv: list[str] | None = None) -> int:
         return _run_tag(store, args)
     elif args.command == "chain":
         return _run_chain(store, args)
+    elif args.command == "chain-result":
+        return _run_chain_result(store, args)
+    elif args.command == "chain-results":
+        return _run_chain_results(store, args)
     elif args.command == "rebuild-crossref":
         return _run_rebuild_crossref(store, args)
     elif args.command == "sync-url-ingest":

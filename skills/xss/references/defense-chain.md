@@ -32,13 +32,6 @@ For each layer you find, ask:
   edit vs create, mobile) or another place it renders (recipient view, email,
   notification, admin view, export, preview) may never pass through this layer.
 
-A missing link the chain names — an executable endpoint on a CSP-allowed host,
-a JSONP/upload/redirect or script gadget, a CSPT target endpoint, a writer, a
-later consumer, a delivery path — is the next task, not a stop. Search for it
-now or dispatch a bounded sidecar for that exact artifact
-(`hunt-orchestration-policy`) while you keep the same vector moving; record the
-search before calling the path blocked.
-
 The working question is: **what does this layer see, what does the next parser
 or consumer see, and where could they disagree?** Spend research and testing on
 a transition you have evidence for, not on a fixed CSP → sanitizer → WAF

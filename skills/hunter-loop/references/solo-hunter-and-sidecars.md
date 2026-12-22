@@ -104,10 +104,6 @@ coordination advantage. Good triggers include:
   independently observed;
 - the primary has a hot chain worth preserving but campaign coverage needs fresh
   options;
-- a warm/hot chain, gadget or bypass names one concrete missing artifact that a
-  bounded search can supply (allowed-host executable endpoint, JSONP/upload/
-  redirect or script gadget, CSPT target endpoint, writer, consumer, delivery
-  path, actor/role);
 - a candidate needs clean independent reproduction; or
 - separate source analysis and live testing can proceed without competing for
   the same session, rate budget, or owned resource.
@@ -143,18 +139,6 @@ Map an adjacent or distinct bounded surface for fresh routes, consumers, roles,
 state transitions, header/proxy behavior, integrations, and coverage gaps. Do
 not duplicate the primary exploit attempt or turn mapping into unbounded
 crawling.
-
-### Missing-Link Sidecar
-
-Use when a warm/hot chain, gadget or bypass names one concrete artifact another
-agent can find while the primary keeps the chain: an executable resource on an
-allowlisted/CSP-trusted host (JSONP, user-hostable JS, upload, redirect, script
-gadget), a CSPT target endpoint, a writer for a raw sink, a later consumer or
-renderer, a delivery path, or an actor/role. Give it that one artifact question,
-observed basis, allowed sources, exclusions, stop condition, artifact path and
-return schema. This is a concrete coordination advantage, not parallel guessing
-or a duplicate exploit attempt: do not park the chain on "we don't have that"
-before the search runs.
 
 ### Independent Verifier
 

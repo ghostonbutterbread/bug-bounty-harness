@@ -440,11 +440,6 @@ plain words, at most 70 characters, with no FID prefix or path; the board shows
 needs → gives beside it. Words, hosts and examples:
 `references/map-store-reference.md` (Needs and gives).
 
-Writing the gadget is not the end of the chain question: say what it opens and
-what it still needs, run the matching `--needs`/`--gives` lookup, and record the
-supplier or its bounded search next step. A gadget with an unsearched supplier
-is open work (`hypothesis-expansion-policy`, `hunt-orchestration-policy`).
-
 ```bash
 bbh agents/map_store.py write --program <program> --family web_bounty --lane web --url <url> --surface auth --title "Email change skips OTP" --tags gadget,auth --needs "xss@www.example.com | victim-session@www.example.com" --gives ato --body-file <body.md>
 bbh agents/map_store.py chain --program <program> --family web_bounty --lane web --path <path> --needs "<needs>" --gives "<gives>" --reason "<why>"

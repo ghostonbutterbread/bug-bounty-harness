@@ -19,7 +19,7 @@ coverage and the stack's door/guard/trust edge, then choose:
 | Explicit `surface` / map objective | Map controls, routes, writers, consumers, guards, actors and objects; no payload campaign. Hand off stack candidates. |
 | Plain `bypass campaign` or Bunny campaign, no mode named | The agent chooses from evidence: executable gems as quick wins plus a deep stack lease when a stack has a real door/guard/trust edge and depth. If the board is thin or no stack has a real door/edge, run surface mapping first and return with candidates. Record the pick and reason in the campaign record. |
 | Stack is hot or candidate reproducible | Deepen, then verify; do not switch to surface breadth. |
-| Stack parks on a missing writer, consumer, actor, object or link | Launch the bounded search for the missing link (mapper/knowledge sidecar or named live experiment) at this checkpoint; park with a wake condition only after the search result or when the piece is external, then activate the next fallback stack. |
+| Stack parks on a missing writer, consumer, actor, object or link | Park with wake condition; assign a bounded surface/research experiment to find the missing link or activate the next fallback stack. |
 | Gem yields a class-specific effect | Capture, verify and report; keep the deep stack running. |
 | Board or coverage is cold, no real door/guard/trust edge | Surface mapping; do not manufacture a deep stack from weak cards. |
 
@@ -161,11 +161,6 @@ mode choice when the evidence already supports one.
   and record what the control reads and ignores. Send one-property
   differentiators and keep the resulting representation/request only if the next
   layer still consumes it.
-- A bypass through one layer is a carrier, not a stack outcome. Re-trace the
-  surviving representation through the next control in data-flow order and keep
-  going until the guarded consumer/effect is proven or the next missing link is
-  named and searched (endpoint, JSONP/upload/redirect or script gadget, writer,
-  consumer, delivery path, actor).
 - A blocked representation is evidence about one layer. Vary the
   representation or parser boundary; do not close the stack on one signature
   block. Use the class/situation skill for the observed control: `csp-bypass`
@@ -187,9 +182,8 @@ mode choice when the evidence already supports one.
   and route the report; do not mark unrelated sibling stacks exhausted.
 - **Stack parked:** name the exact missing edge and wake condition (writer,
   consumer, actor, object, second owned principal, tool/lease, rate boundary,
-  etc.) and record the tested paths and what the bounded search covered. Launch
-  that search before parking; when it cannot supply the link, park it and
-  activate the next fallback stack. A missing link in one stack is not a
+  etc.) and record the tested paths. Activate the next fallback stack or assign
+  surface mapping for the missing link; a missing link in one stack is not a
   campaign negative.
 - **Campaign close:** no open stack remains, or every remaining stack has a
   named prerequisite/wake condition and its untried discriminators are recorded.

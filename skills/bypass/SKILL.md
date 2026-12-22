@@ -51,14 +51,7 @@ execution, IDOR owned-account object access, etc.).
 
 A stack stops at final-consumer/guarded-action proof plus a same-shape negative
 control, or at a recorded blocked hop with a wake condition (missing writer,
-consumer, actor, account, tool, etc.). A bypass through one control is a carrier,
-not a stop: immediately re-trace the surviving representation through the next
-control in data-flow order until the guarded effect is reached or the next
-control names its missing link. A missing link that a bounded search could find
-(allowlisted-host endpoint, JSONP/upload/redirect or script gadget, CSPT target
-endpoint, writer, consumer, delivery path, actor/role) is searched now or handed
-to a sidecar; park only after that search result or a genuinely external
-prerequisite, with the wake condition. A parked stack activates the next stack
+consumer, actor, account, tool, etc.). A parked stack activates the next stack
 on the fallback queue; it does not end the campaign. When a new path on an
 origin, actor or object reuses an existing impact chain, name the trust edge and
 state whether that chain was re-run or is prior verified context.

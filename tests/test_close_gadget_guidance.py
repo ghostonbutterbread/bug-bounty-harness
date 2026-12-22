@@ -10,11 +10,12 @@ def text(relpath: str) -> str:
 
 def test_goal_and_campaign_starts_work_close_gadgets_before_leads():
     goals = text("bug-goals/SKILL.md")
-    assert "Ahead of the leads the plan carries `close_gadgets`" in goals
-    assert "Begin with scope and the plan's `close_gadgets`, then the plan's ranked lead backlog" in goals
-    assert "the plan's `close_gadgets` and ranked leads on that host" in goals
-    assert "close-to-bug gadgets, then its ranked lead backlog — tested, not read" in text("hunter-loop/SKILL.md")
-    assert "ranked class backlog and the program's close-to-bug gadgets" in text("bunny-collaborative/SKILL.md")
+    assert "Ahead of the leads the plan carries `unlocked_gadgets` and `close_gadgets`" in goals
+    assert "Begin with scope, the plan's `unlocked_gadgets`, its `close_gadgets`, then the plan's ranked lead backlog" in goals
+    assert "the plan's `unlocked_gadgets`, `close_gadgets` and ranked leads on that host" in goals
+    assert "plan's unlocked_gadgets (prove each supplied chain), then its close-to-bug gadgets, then its ranked lead backlog — tested, not read" in text("hunter-loop/SKILL.md")
+    assert "give each hunter packet the program's unlocked chains" in text("bunny-collaborative/SKILL.md")
+    assert "then its close-to-bug gadgets, then the ranked class backlog" in text("bunny-collaborative/SKILL.md")
     assert "--tags gadget,close-to-bug --intent gadget" in text("bunny/references/dispatch.md")
 
 

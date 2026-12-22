@@ -17,7 +17,9 @@ def test_goal_plan_carries_and_works_the_ranked_backlog():
     assert "The plan carries `leads_backlog`" in text
     assert "A lead is worked, never only read" in text
     assert "each one taken from the backlog gets a `/leads` disposition before the run ends" in text
-    assert "then the plan's ranked lead backlog: re-observe each lead's surface on the live app" in text
+    assert "Begin with scope, the plan's `unlocked_gadgets`, its `close_gadgets`, then the plan's ranked lead backlog" in text
+    assert "re-observe each unlocked chain's supplier and waiter" in text
+    assert "re-observe each lead's surface on the live app" in text
 
 
 def test_leads_skill_names_the_goal_start_exception_and_the_ranking():
@@ -36,7 +38,8 @@ def test_hunter_loop_keeps_freshness_except_for_a_tested_backlog():
 
 
 def test_bunny_packets_carry_the_class_backlog_and_status_shows_it():
-    assert "give each hunter packet the ranked class backlog" in skill("bunny-collaborative")
+    assert "give each hunter packet the program's unlocked chains" in skill("bunny-collaborative")
+    assert "then its close-to-bug gadgets, then the ranked class backlog" in skill("bunny-collaborative")
     assert "ranked leads for the packet's class" in reference("bunny/references/dispatch.md")
     assert "leaves a backlog lead on another class or surface for a broad run" in reference("bunny/references/dispatch.md")
     assert "leads.py summary --program" in skill("status")

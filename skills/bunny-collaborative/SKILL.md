@@ -259,10 +259,14 @@ its existing campaign checkpoint behavior without this extra goal receipt.
 
 Admit one scoped surface with account/browser lease and aggregate rate headroom. Keep a hot chain with its steward while distinct recon maps another currently observed surface where useful. Route credible candidates to independent verification, verified reportable evidence to the reporter, and blockers to their resource owner. Before ending a checkpoint, ensure each active surface has an owner and either an Attempt-recorded result for its named discriminator this segment or a recorded reason it was not sent (a named boundary — scope/ownership/rate/harm/operator prerequisite — or a pause such as budget, rotation, or context), or an evidence-backed closure; an untried discriminator with no recorded reason is not closure. Never interrupt a strong chain just to satisfy a breadth quota. At each worker segment's end, before confirming its exit, run and record the [retained-capability sweep](references/retained-capability-sweep.md) for signed URLs left in retained artifacts.
 
-At campaign start, give each hunter packet the ranked class backlog and the
-program's close-to-bug gadgets (`bunny` `references/dispatch.md`); each is admitted
-by being re-observed and tested in its first segment, ahead of unprobed mapped gaps. Never pull a hot
-chain off its vector to do it.
+At campaign start, give each hunter packet the program's unlocked chains for the
+packet's class and host, then its close-to-bug gadgets, then the ranked class
+backlog (`bunny` `references/dispatch.md`); each is admitted by being re-observed
+and tested in its first segment, ahead of unprobed mapped gaps. When a new gadget
+unlocks another chain in the class, or a worker reports a missing capability
+with `suppliers: none` from its supplier query, the coordinator may spawn a
+bounded missing-gadget subagent for that exact capability (workers do not
+allocate workers). Never pull a hot chain off its vector to do it.
 
 ## Related skills
 

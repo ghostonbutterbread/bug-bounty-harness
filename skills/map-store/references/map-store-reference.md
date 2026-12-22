@@ -268,10 +268,58 @@ calling it a chain. A `--headline` on `chain` gives an old, unclear title a
 plain name for the board (at most 70 characters); a new gadget just takes a
 clear title.
 
+### Unlocked chains and the default supplier query
+
+MapStore computes a chain graph from stored `needs`/`gives`: a waiting gadget is
+**unlocked** when every capability term in one of its `needs` groups is
+satisfied by a live gadget (`active`, `candidate`, `needs_recheck`). The bypass
+board's sink rows also count an open control's `gives`. Preconditions are
+assumed true and listed apart; `other` never triggers an unlock. Satisfiers use the same word implications and host
+rules as `query`: `xss@pras.example.com` supplies `xss@*.example.com`; a
+hostless side supplies or needs across hosts but is marked **possible**, not
+**host-confirmed**.
+
+**Which class sees a chain.** A chain touches every class of its supplier and
+waiter — surface, class tags (`dom-xss` resolves to `xss`), and class-named
+capability words such as `xss`, `csrf`, `ssrf`, `rce`, `ato`, or `payment`. The
+class filter (`--class`, goal plan, board) keeps a chain when the hunted class is
+one of them. So an XSS gadget unlocking a `needs xss@… gives ato` gadget appears
+under both `xss` and `ato` (the escalation is shown), while XSS paired with LFI
+has no edge and an unrelated LFI-to-LFI unlock stays out of an XSS view. If an
+LFI gadget does supply a `needs file-read` XSS waiter, the waiter touches XSS and
+the chain is shown.
+
+**When it appears.** Every gadget `write` or `chain` update prints a summary to
+stderr (stdout keeps the saved path): unlocked-by-this-write chains, partial
+advances, this gadget's needs with their suppliers, and the next `--gives` query
+when nothing supplies them. `map_store.py unlocked --program <program> --class
+<class> [--host <host>] [--json]` lists complete chains for handoff, host-confirmed
+first, newest supplier first; `unlocked` also appears at the top of the goal plan
+and Bunny hunter packets, and as an **Unlocked chain** row on the bypass board.
+
+**Default query when something is missing.** Before searching the surface or
+reporting a blocker for a missing capability, run:
+
+```bash
+bbh agents/map_store.py query --program <program> --family web_bounty --lane web \
+  --gives <capability> --class <class> --intent gadget --json
+```
+
+`--gives` and `--needs` accept `capability@host` and enforce host compatibility;
+`--class` filters by the same class-touch rule. Chain-term queries return live
+gadget statuses (`active`, `candidate`, `needs_recheck`) by default; pass
+`--status` to widen (for example `--status failed`). The JSON response lists
+`observations`; derive the handoff line from them (`suppliers: <titles/paths>`
+or `suppliers: none`). A live, host-compatible supplier that completes a
+waiter's needs group means the chain is already unlocked — work it. A supplier
+for only one term of a multi-term group or on the wrong host is a lead, not an
+unlock; only no live supplier calls for a bounded subagent to find the gadget.
+
 ### Composition and cross-run handoff
 
 The gadget query returns pointers, not a semantic chain matcher; `--needs` and
-`--gives` narrow it to candidates. A bounded
+`--gives` narrow it to candidates, and `unlocked` adds the capability graph and
+host check but still not semantic proof. A bounded
 `--limit` query reports `has_more: true` in JSON and warns in text when matches
 remain; narrow by current location/surface/tags or raise the limit before
 concluding no supplier exists. Open candidate cards and compare proven `grants`
@@ -346,6 +394,12 @@ bbh agents/map_store.py query \
   --family web_bounty \
   --lane web \
   --tags gadget,confirmed
+```
+
+List complete gadget chains for a class before opening a fresh surface:
+
+```bash
+bbh agents/map_store.py unlocked --program canva --family web_bounty --lane web --class xss --json
 ```
 
 Default queries hide `archived` entries. Use `--status active,candidate` for

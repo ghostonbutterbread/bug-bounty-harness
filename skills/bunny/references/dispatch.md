@@ -35,11 +35,29 @@ lines without a mode skill.
   so a reference that fits is handed over, not left for the worker to recall.
   A situational skill whose obstacle the surface already shows moves here from
   Load when you hit.
+- **Unlocked:** at the top of the work order, the program's complete gadget
+  chains for the packet's class and host: `bbh agents/map_store.py unlocked
+  --program <program> --family <family> --lane <lane> --class <class> [--host
+  <host>] --json`. Each names the waiting gadget and its stored supplier(s) with
+  the matched terms. The hunter works these before close-to-bug gadgets and
+  leads: re-observe both sides, confirm `grants`/`requires` in the real actor,
+  origin, and consumer, prove the joined chain, and record it; a word match is a
+  candidate, not proof. Put the list (or `none`) first in the packet.
+- **Missing gadget:** before reporting a missing capability or parking, run
+  `bbh agents/map_store.py query --program <program> --family <family> --lane
+  <lane> --gives <capability> --class <class> --intent gadget --json` (host-aware
+  with `@host`; chain queries default to live gadget statuses, `--status`
+  widens; `--needs <capability>` finds waiters it would unlock) and report the
+  observations as `suppliers: ...` or `suppliers: none` with the missing link. A
+  live, host-compatible supplier that completes a waiter's needs group means the
+  chain is already unlocked; a supplier on the wrong host or for one term of a
+  multi-term group is only a lead. Only no live supplier calls for a bounded
+  subagent search for the gadget.
 - **What we know:** the MapStore query for the leased surface (target-specific
-  behaviors and prior negatives; gadgets come from the close-to-bug query
-  below) and any technology research already recorded for the stack (a program
-  `/docs` entry or ResearchMap card), or "none recorded". Skills carry general
-  method; MapStore and research carry target-specific tricks.
+  behaviors and prior negatives; gadgets come from the unlocked and close-to-bug
+  queries below) and any technology research already recorded for the stack (a
+  program `/docs` entry or ResearchMap card), or "none recorded". Skills carry
+  general method; MapStore and research carry target-specific tricks.
 - **Lead switch:** a lead that takes the worker into another class: look that
   class up in `agents/class-skills.json` and load its set before testing it.
   Off-goal discoveries still route to MapStore, the Hypothesis Ledger, Leads, or
@@ -80,6 +98,9 @@ lines without a mode skill.
 ```text
 Role: bunny-hunter · Mode: collaborative · Class: xss
 Surface: https://app.example/search?q= (the router writes q into innerHTML)
+Unlocked: bbh agents/map_store.py unlocked --program acme --family web_bounty --lane web --class xss --json
+  → e.g. "OneConnect token theft to ATO" (needs xss@*.acme.test + one-click, gives ato) supplied by
+  "PRAS widget XSS" (gives xss@pras.acme.test, host-confirmed) — prove this chain first; or none
 Load first: `general-security-testing-policy`, `live-testing-policy`, `bunny-collaborative`,
   `injection-testing-policy`, `xss`, `dom-xss`
 Load when you hit: a CSP → `csp-bypass`; a Cloudflare block → `cloudflare-xss`; a CAPTCHA → `captcha-policy`
@@ -209,15 +230,29 @@ A replacement packet carries the outgoing worker's verified references and
 remaining limits, not its entire conversation. This does not apply to offhand
 workers or require a harness-specific monitoring adapter.
 
-Every hunter packet names the program's ranked leads for the packet's class
-(`bbh agents/leads.py search --program <program> --rank --class <class>`), best
-first; the hunter works those that touch its surface before fresh mapping there,
-and leaves a backlog lead on another class or surface for a broad run. The packet
-also names the program's `close-to-bug` gadgets (`bbh agents/map_store.py query
---program <program> --family <family> --lane <lane> --tags gadget,close-to-bug
---intent gadget`); the hunter works those on its class or surface before its
-leads, running each one's remaining link and clearing or keeping the tag as
-`map-store` says.
+Every hunter packet first names the program's unlocked chains for the packet's
+class and host (`bbh agents/map_store.py unlocked --program <program> --family
+<family> --lane <lane> --class <class> [--host <host>] --json`); the hunter
+works those first, proving each supplied chain before anything else in the
+packet. Next the packet names the program's `close-to-bug` gadgets (`bbh
+agents/map_store.py query --program <program> --family <family> --lane <lane>
+--tags gadget,close-to-bug --intent gadget`); the hunter works those on its
+class or surface before its leads, running each one's remaining link and
+clearing or keeping the tag as `map-store` says. Then it names the ranked leads
+for the packet's class (`bbh agents/leads.py search --program <program> --rank
+--class <class>`), best first; the hunter works those that touch its surface
+before fresh mapping there, and leaves a backlog lead on another class or
+surface for a broad run.
+
+When a worker's gadget write reports a newly unlocked chain, or a worker
+reports a missing capability with no live supplier (`suppliers: none` from a
+host-aware query), the coordinator may spawn
+one bounded `bunny-hunter` (for the supplied chain) or `bunny-recon`/`bunny-hunter`
+(for the missing gadget) with that exact capability, class, host/scope, observed
+candidates, stop condition, and the MapStore `write --needs/--gives` return
+contract, or steer an existing worker when it already owns the surface. Put any
+newly unlocked chain at the top of the next packet. Workers do not allocate
+other workers.
 
 A census or fingerprint stop rule (for example "edge 403 = unreachable, no
 retry") governs that census traffic only. A hunter packet that covers such a

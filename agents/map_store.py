@@ -92,7 +92,8 @@ except ImportError:
         return urlunsplit((parsed.scheme.lower() or "https", host, path, query, ""))
 
 from agents.gadget_chain import (  # noqa: E402
-    IMPLIES, WORDS as CHAIN_WORDS, format_gives, format_needs, gives_words, needs_words, parse_gives, parse_needs,
+    PRECONDITIONS, WORDS as CHAIN_WORDS, class_filter_value, entry_classes, format_gives, format_needs,
+    parse_gives, parse_needs, parse_term, satisfies, term_word, unlocked_chains, write_chain_summary,
 )
 from agents.storage_resolver import resolve_storage  # noqa: E402
 from bounty_core.provenance import AI_REVIEWED_BY_FIELD, merge_ai_reviewers, reviewer_labels  # noqa: E402
@@ -1604,6 +1605,7 @@ class MapStore:
         cross_family_entries: list[dict] | None = None,
         needs: str | None = None,
         gives: str | None = None,
+        vuln_class: str | None = None,
     ) -> list[dict]:
         """Query observations from the index.
 
@@ -1628,8 +1630,9 @@ class MapStore:
                 internally when the query tool gathers them in advance).
             needs: A chain word (agents/gadget_chain.py): gadgets that need it,
                 or need something it provides (``xss`` also finds gadgets
-                that need a victim session).
-            gives: A chain word: gadgets that give it.
+                that need a victim session). A ``@host`` term filters land on
+                compatible hosts.
+            gives: A chain word: gadgets that give it (host-aware with ``@host``).
 
         Returns:
             List of matching index entries, newest first.
@@ -1642,9 +1645,26 @@ class MapStore:
         required_statuses = {
             normalize_status(status) for status in statuses or [] if status
         }
-        needs_word = str(needs or "").strip().lower()
-        gives_word = str(gives or "").strip().lower()
-        unlocked = {needs_word, *IMPLIES.get(needs_word, ())} if needs_word else set()
+        needs_term = str(needs or "").strip().lower() or None
+        gives_term = str(gives or "").strip().lower() or None
+        wanted_class = class_filter_value(vuln_class)
+        if (needs_term or gives_term) and not required_statuses and not include_archived:
+            # A supplier lookup is about usable gadgets; failed/defended/stale
+            # entries stay out unless explicitly requested with --status.
+            required_statuses = {ACTIVE_STATUS, CANDIDATE_STATUS, NEEDS_RECHECK_STATUS}
+
+        def matches_needs(entry: dict) -> bool:
+            if not needs_term:
+                return True
+            word = term_word(needs_term)
+            if "@" not in needs_term and word in PRECONDITIONS:
+                return any(term_word(want) == word for group in entry.get("needs") or [] for want in group)
+            return any(satisfies(needs_term, want) for group in entry.get("needs") or [] for want in group)
+
+        def matches_gives(entry: dict) -> bool:
+            if not gives_term:
+                return True
+            return any(satisfies(have, gives_term) for have in entry.get("gives") or [])
 
         if url:
             normalized = normalize_url(url)
@@ -1693,9 +1713,11 @@ class MapStore:
             # --- Tag filtering ------------------------------------------------
             if required_tags and not required_tags.issubset(entry_tag_set):
                 continue
-            if unlocked and not unlocked & needs_words(entry.get("needs")):
+            if not matches_needs(entry):
                 continue
-            if gives_word and gives_word not in gives_words(entry.get("gives")):
+            if not matches_gives(entry):
+                continue
+            if wanted_class and wanted_class not in entry_classes(entry):
                 continue
 
             # --- Lifecycle status filtering ---------------------------------
@@ -1739,6 +1761,16 @@ class MapStore:
         if limit is not None and limit >= 0:
             deduped = deduped[:limit]
         return deduped
+
+    # -- unlocked chain views -------------------------------------------------
+
+    def unlocked_chains(self, *, vuln_class: str | None = None, host: str | None = None) -> list[dict]:
+        """Complete gadget chains, optionally for one class and/or host."""
+        return unlocked_chains(self._read_index(), vulnerability_class=vuln_class, host=host)
+
+    def chain_summary(self, path: str, *, vuln_class: str | None = None) -> dict:
+        """What a written or updated gadget unlocks and what already supplies its needs."""
+        return write_chain_summary(self._read_index(), path, vulnerability_class=vuln_class)
 
     # -- read observation file ------------------------------------------------
 
@@ -1972,6 +2004,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     write_p.add_argument("--needs", default=None, help='Gadget needs: words from agents/gadget_chain.py, + joins what is all needed, | separates alternatives (e.g. "xss@www.example.com | victim-session")')
     write_p.add_argument("--gives", default=None, help='Gadget gives: words joined with + (e.g. "ato")')
+    write_p.add_argument("--class", dest="vuln_class", default=None, help="Only show unlocks touching this vulnerability class or alias in the chain summary")
 
     # query
     query_p = sub.add_parser("query", help="Query observations by URL and/or surface")
@@ -1990,9 +2023,18 @@ def _build_parser() -> argparse.ArgumentParser:
     query_p.add_argument("--limit", type=int, default=None, help="Maximum observations to show")
     query_p.add_argument("--cross-family", action="store_true", help="Include cross-family observations")
     query_p.add_argument("--intent", default=DEFAULT_QUERY_INTENT, choices=sorted(VALID_QUERY_INTENTS), help="Bound output for a specific agent question")
-    query_p.add_argument("--needs", default=None, help="Gadgets that need this chain word, or something it provides (xss also finds victim-session needs)")
-    query_p.add_argument("--gives", default=None, help="Gadgets that give this chain word")
+    query_p.add_argument("--needs", default=None, help="Gadgets that need this chain word, or something it provides (xss also finds victim-session needs); @host is host-aware")
+    query_p.add_argument("--gives", default=None, help="Gadgets that give this chain word; @host is host-aware")
+    query_p.add_argument("--class", dest="vuln_class", default=None, help="Only entries touching this vulnerability class or alias")
     query_p.add_argument("--json", action="store_true", help="Output as JSON")
+
+    # unlocked
+    unlocked_p = sub.add_parser("unlocked", help="List complete gadget chains whose needed capabilities are supplied")
+    _add_common(unlocked_p)
+    unlocked_p.add_argument("--class", dest="vuln_class", default=None, help="Only chains touching this vulnerability class or alias")
+    unlocked_p.add_argument("--host", default=None, help="Only chains with a waiter or supplier on this host (for example *.example.com)")
+    unlocked_p.add_argument("--limit", type=int, default=20, help="Maximum chains to show")
+    unlocked_p.add_argument("--json", action="store_true", help="Output as JSON")
 
     # update-status
     status_p = sub.add_parser("update-status", help="Update an observation lifecycle status")
@@ -2025,6 +2067,7 @@ def _build_parser() -> argparse.ArgumentParser:
     chain_p.add_argument("--needs", default=None, help='Gadget needs: words from agents/gadget_chain.py, + joins what is all needed, | separates alternatives (e.g. "xss@www.example.com | victim-session")')
     chain_p.add_argument("--gives", default=None, help='Gadget gives: words joined with + (e.g. "ato")')
     chain_p.add_argument("--headline", default=None, help="Plain-words name for the board when the title is unclear (max 70 chars; empty clears)")
+    chain_p.add_argument("--class", dest="vuln_class", default=None, help="Only show unlocks touching this vulnerability class or alias in the chain summary")
     chain_p.add_argument("--reason", required=True, help="Why these values")
     chain_p.add_argument("--agent", default="ghost")
     chain_p.add_argument("--json", action="store_true", help="Output updated index entry as JSON")
@@ -2104,6 +2147,10 @@ def _run_write(store: MapStore, args: argparse.Namespace) -> int:
         gives=args.gives,
     )
     print(str(path))
+    if "gadget" in {slugify(t) for t in tags}:
+        rel_path = path.relative_to(store.maps_root).as_posix()
+        _print_chain_summary(store.chain_summary(rel_path, vuln_class=args.vuln_class),
+                             program=args.program, cls=args.vuln_class)
     return 0
 
 
@@ -2186,13 +2233,28 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
         print("ERROR: gadget query limit must be positive", file=sys.stderr)
         return 2
     requested_tags = [t.strip() for t in args.tags.split(",") if t.strip()]
-    needs_word = str(args.needs or "").strip().lower().partition("@")[0]
-    gives_word = str(args.gives or "").strip().lower().partition("@")[0]
-    for flag, word in (("--needs", needs_word), ("--gives", gives_word)):
-        if word and word not in CHAIN_WORDS:
-            print(f"ERROR: {flag}: unknown chain word {word!r}; use one of {', '.join(CHAIN_WORDS)}", file=sys.stderr)
+    needs_term = None
+    gives_term = None
+    for flag, raw in (("--needs", str(args.needs or "").strip().lower()),
+                      ("--gives", str(args.gives or "").strip().lower())):
+        word = raw.partition("@")[0]
+        if raw and word not in CHAIN_WORDS:
+            print(f"ERROR: {flag}: unknown chain word {word!r}; use one of {', '.join(CHAIN_WORDS)}",
+                  file=sys.stderr)
             return 2
-    if (needs_word or gives_word) and "gadget" not in {slugify(t) for t in requested_tags}:
+    if str(args.needs or "").strip():
+        try:
+            needs_term = parse_term(args.needs, allow_preconditions=True)
+        except ValueError as exc:
+            print(f"ERROR: --needs: {exc}", file=sys.stderr)
+            return 2
+    if str(args.gives or "").strip():
+        try:
+            gives_term = parse_term(args.gives, allow_preconditions=False)
+        except ValueError as exc:
+            print(f"ERROR: --gives: {exc}", file=sys.stderr)
+            return 2
+    if (needs_term or gives_term) and "gadget" not in {slugify(t) for t in requested_tags}:
         requested_tags.append("gadget")
     if intent == GADGET_INTENT and "gadget" not in {slugify(t) for t in requested_tags}:
         requested_tags.append("gadget")
@@ -2216,8 +2278,9 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
         limit=query_limit,
         cross_family=args.cross_family,
         cross_family_entries=cross_entries,
-        needs=needs_word,
-        gives=gives_word,
+        needs=needs_term,
+        gives=gives_term,
+        vuln_class=getattr(args, "vuln_class", None),
     )
     has_more = intent == GADGET_INTENT and args.limit is not None and len(results) > args.limit
     if has_more:
@@ -2292,6 +2355,109 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
     return 0
 
 
+def _supplier_matches_text(supplier: dict) -> str:
+    return "; ".join(f"{item['have']} -> {item['want']}" for item in supplier.get("matched") or [])
+
+
+def _chain_group_text(group: dict) -> str:
+    parts = []
+    if group.get("matched"):
+        suppliers: dict[str, list[str]] = {}
+        for item in group["matched"]:
+            suppliers.setdefault(item["supplier_title"] or item["supplier"], []).append(
+                f"{item['have']} -> {item['want']}"
+            )
+        text = "supplied by " + ", ".join(f"{title} ({'; '.join(matches)})"
+                                          for title, matches in suppliers.items())
+        text += " (host-confirmed)" if group.get("host_confirmed") else " (possible: host missing)"
+        parts.append(text)
+    if group.get("missing"):
+        parts.append("missing " + " + ".join(group["missing"]))
+    if group.get("preconditions"):
+        parts.append("preconditions " + " + ".join(group["preconditions"]))
+    return "; ".join(parts) or "no capability terms"
+
+
+def _print_chain_summary(summary: dict, *, program: str = "", cls: str | None = None,
+                         action: str = "write", file=None) -> None:
+    """A compact chain readout printed to stderr after a gadget write or chain update."""
+    if file is None:
+        file = sys.stderr
+    written = summary.get("written")
+    newly = summary.get("newly_unlocked") or []
+    advanced = summary.get("advanced") or []
+    header = "Chain summary" + (f" (class {cls})" if cls else "")
+    print(f"{header}:", file=file)
+    print(f"  Unlocked by this {action}: {len(newly)}", file=file)
+    for row in newly[:10]:
+        suppliers = "; ".join(
+            f"{item['title']} [{item['path']}] ({_supplier_matches_text(item)})"
+            for item in row.get("suppliers") or []
+        )
+        confidence = "host-confirmed" if row.get("host_confirmed") else "possible (host missing)"
+        gives = format_gives(row.get("gives") or []) or "(no gives)"
+        print(f"  - {row['title']} [{row.get('surface') or 'gadget'}] gives {gives} —"
+              f" {confidence}; via {suppliers}", file=file)
+        print(f"    {row['path']}", file=file)
+    if len(newly) > 10:
+        print(f"  ... {len(newly) - 10} more (map_store.py unlocked)", file=file)
+    if advanced:
+        print(f"  Advanced but not complete: {len(advanced)}", file=file)
+        for row in advanced[:3]:
+            best = row.get("best_group") or {}
+            missing = " + ".join(best.get("missing") or []) or "a capability"
+            print(f"  - {row['title']} — still missing {missing}", file=file)
+    if written:
+        if written.get("groups"):
+            print("  This gadget's needs:", file=file)
+            for group in written["groups"]:
+                print(f"  - {' + '.join(group['terms'])}: {_chain_group_text(group)}", file=file)
+            missing_words = sorted({term_word(term) for group in written["groups"]
+                                    for term in group.get("missing") or []} - {"other"})
+            if missing_words:
+                hint = f"bbh agents/map_store.py query --program {program or '<program>'} --gives {missing_words[0]} --intent gadget"
+                if cls:
+                    hint += f" --class {cls}"
+                print(f"  Supplier query: {hint}", file=file)
+        elif not written.get("needs"):
+            print("  This gadget's needs: none recorded", file=file)
+
+
+def _run_unlocked(store: MapStore, args: argparse.Namespace) -> int:
+    if args.limit is not None and args.limit < 1:
+        print("ERROR: unlocked limit must be positive", file=sys.stderr)
+        return 2
+    rows = store.unlocked_chains(vuln_class=args.vuln_class, host=args.host)
+    shown = rows[: args.limit] if args.limit is not None else rows
+    if args.json:
+        print(json.dumps({
+            "class": class_filter_value(args.vuln_class),
+            "host": args.host or "",
+            "total": len(rows),
+            "has_more": len(rows) > len(shown),
+            "shown": shown,
+        }, indent=2))
+        return 0
+    scope = f"class={args.vuln_class}" if args.vuln_class else "all classes"
+    host = args.host or "all hosts"
+    print(f"Unlocked ({scope}, {host}): {len(rows)}")
+    if not rows:
+        print("(no complete chains found)")
+        return 0
+    for row in shown:
+        confidence = "host-confirmed" if row.get("host_confirmed") else "possible (host missing)"
+        gives = format_gives(row.get("gives") or []) or "(no gives)"
+        print(f"- {row['title']} [{row.get('surface') or 'gadget'}] ({confidence}) gives {gives}")
+        print(f"  Path: {row['path']}")
+        print(f"  Needs: {format_needs(row.get('needs') or [])}")
+        for supplier in row.get("suppliers") or []:
+            print(f"  Supplied by: {supplier['title']} [{supplier['path']}] gives"
+                  f" {format_gives(supplier.get('gives') or [])}; {_supplier_matches_text(supplier)}")
+    if len(rows) > len(shown):
+        print(f"(more: {len(rows) - len(shown)}; raise --limit)")
+    return 0
+
+
 def _run_update_status(store: MapStore, args: argparse.Namespace) -> int:
     entry = store.update_status(
         path=args.path,
@@ -2331,6 +2497,9 @@ def _run_chain(store: MapStore, args: argparse.Namespace) -> int:
         print(json.dumps(entry, indent=2, sort_keys=True))
     else:
         print(f"{entry.get('path')}: {_chain_text(entry)}")
+    if entry.get("needs") and entry.get("gives"):
+        _print_chain_summary(store.chain_summary(args.path, vuln_class=args.vuln_class),
+                             program=getattr(store, "_program", ""), cls=args.vuln_class, action="change")
     return 0
 
 
@@ -2566,6 +2735,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_write(store, args)
     elif args.command == "query":
         return _run_query(store, args)
+    elif args.command == "unlocked":
+        return _run_unlocked(store, args)
     elif args.command == "update-status":
         return _run_update_status(store, args)
     elif args.command == "tag":

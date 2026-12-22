@@ -43,7 +43,6 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import functools
 import json
 import re
 import sys
@@ -60,19 +59,19 @@ if str(ROOT) not in sys.path:
 
 from agents.attempts import iter_lane_attempts, redact_attempt_value  # noqa: E402
 from agents.gadget_chain import (  # noqa: E402
-    PRECONDITIONS, hosts_compatible, parse_gives, satisfies, term_host, term_word,
+    PRECONDITIONS, evaluate_chain, hosts_compatible, parse_gives, satisfies, term_host, term_word,
 )
 from agents.leads import OPEN_LEAD_STATUSES  # noqa: E402
 from agents.map_store import (  # noqa: E402
     BEHAVIORS_DIR, CLOSE_TO_BUG_TAG, UNTRIED_LINE, MapStore, _atomic_write_text, iso_now, normalize_status,
     normalize_url, slugify,
 )
+from agents.vuln_classes import _class_key, class_labels  # noqa: E402
 
 CONTROL_KIND = "control"
 CONTROL_FILE = "control.json"
 ROWS_FILE = "control_rows.jsonl"
 LOCK_FILE = ".control.lock"
-CLASS_SKILLS = ROOT / "agents" / "class-skills.json"
 
 # `authorization` is for a check tested between owned accounts/objects (idor-live-policy);
 # a 403 on a non-owned user's object is never a bypass target (live-testing boundary 2).
@@ -224,18 +223,6 @@ def _behavior_body(text: str) -> str:
     """The free-text body of a behavior file, without MapStore's generated header."""
     _, marker, rest = text.partition("\nUpdated: ")
     return rest.partition("\n")[2].strip() if marker else text.strip()
-
-
-def _class_key(value: str) -> str:
-    return "-".join(str(value).strip().lower().replace("_", " ").split())
-
-
-@functools.lru_cache(maxsize=1)
-def class_labels() -> dict[str, str]:
-    """Class name or alias -> canonical class, from agents/class-skills.json."""
-    classes = json.loads(CLASS_SKILLS.read_text(encoding="utf-8"))["classes"]
-    return {_class_key(label): name for name, spec in classes.items()
-            for label in [name, *(spec.get("aliases") or [])]}
 
 
 def class_label(value: str) -> str:
@@ -1173,7 +1160,9 @@ class ControlStore:
                        key=lambda entry: _entry_key(entry, multi=True))
         suggested = _suggest_entries([*single, *multi], rows_by_id) or _suggest(rows)
         return {"rows": rows, "suggested": suggested, "open": counts["open"], "closed": counts["closed"],
-                "sinks": len(sinks), "chains": chains, "tiers": {"single": single, "multi": multi},
+                "sinks": sum(1 for row in sinks if row.get("state") == "sink"),
+                "unlocked": sum(1 for row in sinks if row.get("state") == "unlocked"),
+                "chains": chains, "tiers": {"single": single, "multi": multi},
                 "unsure": unsure,
                 "reconcile": self._reconcile_result(ctx, cards_all, wanted_ids=selected_ids)}
 
@@ -1610,7 +1599,8 @@ def _hint_key(hint: dict) -> tuple:
 
 EMPTY_SIGHTINGS = {"count": 0, "locations": 0, "verdicts": {}, "runs": []}
 # Within a payoff tier: gem, then candidate, then an unfed proven sink, then knowledge; closed and challenges after.
-STATE_RANK = {"gem": 0, "candidate": 1, "sink": 2, "knowledge": 3, "bypassed": 4, "retired": 4, "not-target": 5}
+STATE_RANK = {"unlocked": -1, "gem": 0, "candidate": 1, "sink": 2, "knowledge": 3, "bypassed": 4, "retired": 4,
+              "not-target": 5}
 # Weak-points counts: each card's state, plus walked_out (families tried, none worked; or marked not-bypassed).
 WEAK_POINT_STATES = ("gem", "candidate", "knowledge", "walked_out", "bypassed", "retired")
 FEEDBACK_RANK = {"instant": 0, "unknown": 1, "slow": 2, "human-queue": 3}
@@ -1968,8 +1958,14 @@ def _control_needs(row: dict) -> list[str]:
 
 
 def _sink_rows(ctx: dict, fed: list[str]) -> list[dict]:
-    """Proven sinks nothing on the board feeds yet: live gadgets with a payout and a needed input no open
-    control's gives and no other live gadget's gives supplies (preconditions such as one-click aside)."""
+    """Proven payoff gadgets with needs: gadget-unlocked chains first, then unfed sinks.
+
+    A gadget-supplied chain is unlocked when one needs group's capability terms
+    are all supplied by other live gadgets; it stays visible with its suppliers
+    and ranks above missing-input sinks. An open control that feeds a needs group
+    keeps the old contract: the sink row disappears and the control row carries
+    the chain. Missing-input rows otherwise keep their old shape and next step.
+    """
     rows = []
     for gadget in ctx["gadgets"]:
         status = _status(gadget)
@@ -1977,35 +1973,67 @@ def _sink_rows(ctx: dict, fed: list[str]) -> list[dict]:
                          key=PAYOUT_RANK.get)
         if status not in ("active", "needs_recheck") or not payouts or not gadget.get("needs"):
             continue
-        supply = [*fed, *(term for other in ctx["gadgets"] if other is not gadget for term in other.get("gives", []))]
-        options = [[want for want in group if term_word(want) not in PRECONDITIONS
-                    and not any(satisfies(have, want) for have in supply)] for group in gadget["needs"]]
-        if not options or not min(len(missing) for missing in options):
-            continue
-        missing = min(options, key=len)
-        alternatives = []
-        for option in options:
-            if option != missing and option not in alternatives:
-                alternatives.append(option)
         path = str(gadget.get("path", ""))
-        untried = UNTRIED_LINE.search(ctx["read"](path) or "")
+        state = evaluate_chain(gadget, ctx["gadgets"])
         tags = {slugify(str(tag)) for tag in gadget.get("tags", [])}
         severity = PAYOUT_SEVERITY[payouts[0]]
-        nxt = (untried.group(1).strip() if untried else
-               f"look for what gives {term_word(missing[0])}: map_store.py query --gives {term_word(missing[0])}")
-        rows.append({
-            "kind": "sink", "id": path, "name": gadget.get("title") or path, "title": gadget.get("title") or path,
-            "headline": gadget.get("headline", ""), "class": gadget.get("surface", ""),
-            "labels": [gadget.get("surface", ""), *tags], "state": "sink", "rank_state": "sink", "status": status,
-            "gives": gadget.get("gives", []), "payouts": payouts, "severity": severity, "severity_source": "payout",
-            "tier": SEVERITY_RANK[severity] + (status == "needs_recheck"), "bottom": False, "not_target": False,
-            "no_payoff": False, "missing": missing, "missing_alternatives": alternatives,
-            "untried": untried.group(1).strip() if untried else "",
+        untried = UNTRIED_LINE.search(ctx["read"](path) or "")
+        base = {
+            "kind": "sink", "id": path, "name": gadget.get("title") or path,
+            "title": gadget.get("title") or path, "headline": gadget.get("headline", ""),
+            "class": gadget.get("surface", ""),
+            "labels": sorted({label for label in [gadget.get("surface", ""), *tags, *state.get("classes", [])] if label}),
+            "status": status, "gives": gadget.get("gives", []), "payouts": payouts, "severity": severity,
+            "severity_source": "payout",
+            "tier": SEVERITY_RANK[severity] + (status == "needs_recheck"),
+            "bottom": False, "not_target": False, "no_payoff": False,
             "close_to_bug": CLOSE_TO_BUG_TAG in tags, "run_id": gadget.get("run_id", ""),
-            "url": gadget.get("url", ""), "chance": 0.0, "cost": (0, FEEDBACK_RANK["unknown"]), "origin": "",
-            "visibility": "", "open_families": [], "next": nxt,
+            "url": gadget.get("url", ""), "chance": 0.0, "cost": (0, FEEDBACK_RANK["unknown"]),
+            "origin": "", "visibility": "", "open_families": [],
+        }
+        if state["state"] == "unlocked":
+            supplier_rows = state.get("suppliers") or []
+            supplier_names = [item.get("title") or item.get("path") or "supplier" for item in supplier_rows]
+            matched_text = "; ".join(
+                f"{match['have']} -> {match['want']}"
+                for item in supplier_rows for match in item.get("matched") or []
+            )
+            nxt = (untried.group(1).strip() if untried else
+                   f"prove the supplied chain via {', '.join(supplier_names)[:160]} — confirm grants/requires")
+            rows.append({
+                **base, "state": "unlocked", "rank_state": "unlocked",
+                "missing": [], "missing_alternatives": [],
+                "suppliers": supplier_rows, "host_confirmed": bool(state.get("host_confirmed")),
+                "untried": untried.group(1).strip() if untried else "",
+                "next": nxt,
+                "needs": [f"supplied by {', '.join(supplier_names)} ({matched_text}); confirm the chain to payout"],
+            })
+            continue
+        missing_groups = []
+        for group in state.get("groups") or []:
+            if not group.get("has_capability"):
+                continue
+            missing_groups.append([
+                want for want in group.get("missing") or []
+                if not any(satisfies(have, want) for have in fed)
+            ])
+        if not missing_groups or not min(len(option) for option in missing_groups):
+            continue
+        missing = min(missing_groups, key=len)
+        alternatives = []
+        for option in missing_groups:
+            if option != missing and option not in alternatives:
+                alternatives.append(option)
+        word = term_word(missing[0])
+        nxt = (untried.group(1).strip() if untried else
+               f"look for what gives {word}: map_store.py query --gives {word}")
+        rows.append({
+            **base, "state": "sink", "rank_state": "sink",
+            "missing": missing, "missing_alternatives": alternatives,
+            "untried": untried.group(1).strip() if untried else "", "next": nxt,
             "needs": [f"an input that gives {' + '.join(missing)}; nothing on the board gives it"],
         })
+    rows.sort(key=lambda row: (row["state"] != "unlocked", row.get("id", "")))
     return rows
 
 
@@ -2099,6 +2127,15 @@ def _entry_from_row(row: dict) -> dict | None:
         "gives": list(row.get("gives") or []), "then": row.get("then", ""), "class": row.get("class", ""),
     }
     if row.get("kind") == "sink":
+        if row.get("state") == "unlocked":
+            suppliers = row.get("suppliers") or []
+            names = ", ".join(item.get("title") or item.get("path") or "supplier" for item in suppliers) or "stored supplier"
+            return {
+                **base, "kind": "sink", "title": row.get("title", ""),
+                "missing": [f"prove the supplied chain via {names}"], "remaining_edges": 1,
+                "total_hops": 1, "hops": [], "next": row.get("next", ""), "row_id": row["id"],
+                "unlocked": True, "suppliers": suppliers,
+            }
         missing_terms = list(row.get("missing") or [])
         remaining = max(1, len(missing_terms))
         missing = [f"find an input that gives {term}" for term in missing_terms] or ["find an input"]
@@ -2140,7 +2177,8 @@ def _entry_key(entry: dict, *, multi: bool) -> tuple:
 
 def _suggest_entries(entries: list[dict], rows_by_id: dict[str, dict]) -> dict | None:
     """Suggested pick over tier entries: single-tier first, always the first remaining hop."""
-    candidates = [entry for entry in entries if entry.get("kind") in ("chain", "control")
+    candidates = [entry for entry in entries if (entry.get("kind") in ("chain", "control")
+                  or entry.get("rank_state") == "unlocked")
                   and not entry.get("bottom") and not entry.get("not_target")
                   and entry.get("status") not in CLOSED_STATUSES and entry.get("row_id") in rows_by_id]
     if not candidates:
@@ -2262,6 +2300,11 @@ def _you_get(row: dict, *, chain: bool = True) -> str:
     if row["kind"] == "sink":
         more = ", ".join(_plain(word) for word in row["payouts"][1:])
         lead = _plain(row["payouts"][0])
+        if row.get("state") == "unlocked":
+            suppliers = row.get("suppliers") or []
+            who = suppliers[0].get("title") or suppliers[0].get("path") if suppliers else "a stored gadget"
+            return (f"{lead[0].upper()}{lead[1:]} ({_severity_text(row)}; chain supplied by {who})"
+                    + (f"; also {more}" if more else ""))
         return (f"{lead[0].upper()}{lead[1:]} ({_severity_text(row)}; sink proven, input missing)"
                 + (f"; also {more}" if more else ""))
     gives = row["gives"]
@@ -2299,6 +2342,9 @@ def state_text(row: dict) -> str:
     state = row["state"]
     if state == "not-target":
         return "Not a target"
+    if state == "unlocked":
+        return ("Unlocked chain (input supplied)" + (" (close to bug)" if row["close_to_bug"] else "")
+                + (" (needs recheck)" if row["status"] == "needs_recheck" else ""))
     if state == "sink":
         return ("Sink, missing input" + (" (close to bug)" if row["close_to_bug"] else "")
                 + (" (needs recheck)" if row["status"] == "needs_recheck" else ""))
@@ -2338,6 +2384,9 @@ def _prior_text(prior: dict, *, families: int | None = 2) -> str:
 def how_hard(row: dict, *, note_words: int | None = None) -> str:
     """How hard: difficulty and approach, the control's shape, measured evidence, and the cross-program prior."""
     if row["kind"] == "sink":
+        if row.get("state") == "unlocked":
+            return "No control to bypass; the chain is supplied — confirm grants/requires and prove it end to end" + (
+                " (recheck the sink first)" if row["status"] == "needs_recheck" else "")
         return "No control to bypass; the work is finding an input" + (
             " (recheck the sink first)" if row["status"] == "needs_recheck" else "")
     text = bypass_cell(row, note_words=note_words)
@@ -2414,6 +2463,9 @@ def suggested_line(row: dict | None, *, next_words: int | None = BOARD_NEXT_WORD
     if row is None:
         return ("Suggested pick: none; no control is listed, and each sink above needs an input first." if sinks_only
                 else "Suggested pick: none; every listed control buys nothing or is not a target.")
+    if row.get("kind") == "sink":
+        return (f"Suggested pick: `{row['id']}` ({row['state']}; {you_get(row, chain=False)})."
+                f" Next: {_cut(row['next'], next_words)}.")
     return (f"Suggested pick: `{row['id']}` ({row['state']}; {row['class'] or 'class unclassified'};"
             f" {you_get(row, chain=False)}; {difficulty_text(row)}). Next: {_cut(row['next'], next_words)}.")
 
@@ -2458,11 +2510,17 @@ def tier_lines(board: dict) -> list[str]:
                     f" Missing: {missing}.{work}"
                 )
             elif entry.get("kind") == "sink":
-                lines.append(
-                    f"{number}. Sink `{entry.get('name', entry['id'])}` `{entry['id']}` —"
-                    f" {entry['remaining_edges']} missing input edge(s). Missing: {missing}."
-                    f" Next: {entry.get('next', '')}"
-                )
+                if entry.get("unlocked"):
+                    lines.append(
+                        f"{number}. Unlocked chain `{entry.get('name', entry['id'])}` `{entry['id']}` —"
+                        f" {missing}. Next: {entry.get('next', '')}"
+                    )
+                else:
+                    lines.append(
+                        f"{number}. Sink `{entry.get('name', entry['id'])}` `{entry['id']}` —"
+                        f" {entry['remaining_edges']} missing input edge(s). Missing: {missing}."
+                        f" Next: {entry.get('next', '')}"
+                    )
             else:
                 lines.append(
                     f"{number}. `{entry.get('name', entry['id'])}` `{entry['id']}` ({entry.get('status', 'open')}) —"
@@ -2539,9 +2597,10 @@ def board_markdown(board: dict, *, program: str, filters: dict[str, str],
          row["severity_source"] == "card" or row["no_payoff"])))
     states = Counter(row["state"] for row in rows)
     sinks_only = all(row["kind"] == "sink" for row in rows)
+    unlocked_text = f", unlocked chains {states['unlocked']}" if states["unlocked"] else ""
     lines += ["", suggested_line(board["suggested"], sinks_only=sinks_only),
               f"Gems {states['gem']}, candidates {states['candidate']}, knowledge {states['knowledge']}, sinks"
-              f" missing an input {states['sink']}.",
+              f" missing an input {states['sink']}{unlocked_text}.",
               "Severity is an estimate for ranking work, not a rating. Payoff ranks first; a sink not yet proven"
               " ranks one tier lower; rows that buy nothing as recorded sit last. Bold controls are custom."
               + (" Fill a candidate's unknown axes with `controls.py record` (--reach, --behind, --decides-by,"

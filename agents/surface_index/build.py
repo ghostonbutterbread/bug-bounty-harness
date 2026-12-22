@@ -16,6 +16,7 @@ from . import schema
 from .schema import (
     SCHEMA_VERSION,
     clean_host,
+    dom_control_location_id,
     dom_location_id,
     field_hints,
     is_asset_path,
@@ -27,6 +28,7 @@ from .schema import (
     rpc_location_id,
     short_hash,
     stream_location_id,
+    surface_location_id,
     url_parts,
     utc_now,
     valid_host,
@@ -36,6 +38,16 @@ from .sources import load_all
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 READ_METHODS = {"GET", "HEAD", "OPTIONS"}
 _SCOPE_WILDCARD = re.compile(r"^\*\.(.+)$")
+_SURFACE_NODE_ID_RE = re.compile(r"^SN-[0-9a-f]{12}$", re.I)
+_DOM_CONTROL_ID_RE = re.compile(r"^DC-[0-9a-f]{12}$", re.I)
+_SENSITIVE_KEY_RE = re.compile(
+    r"(pass(word|wd)?|secret|token|cookie|authorization|credential|api[_-]?key|session[_-]?id)",
+    re.I,
+)
+_CONTROL_CONSTRAINT_KEYS = (
+    "required", "readonly", "disabled", "maxlength", "pattern",
+    "autocomplete", "inputmode", "min", "max", "step",
+)
 
 
 def _valid_scope_line(line: str) -> bool:
@@ -53,6 +65,138 @@ def _safe_json_list(value):
         return parsed if isinstance(parsed, list) else []
     except Exception:
         return []
+
+
+def _safe_text(value):
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float, bool)):
+        return str(value)
+    return None
+
+
+def _safe_scalar(value):
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return None
+
+
+def _safe_str_list(value):
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except Exception:
+            parsed = None
+        value = parsed if isinstance(parsed, list) else [value]
+    if not isinstance(value, list):
+        return []
+    out = []
+    for item in value:
+        text = _safe_text(item)
+        if text is not None and text != "":
+            out.append(text)
+    return out
+
+
+def _safe_jsonish(value, depth: int = 0):
+    if depth > 4:
+        return None
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, list):
+        return [
+            cleaned for cleaned in (_safe_jsonish(item, depth + 1) for item in value[:200])
+            if cleaned is not None
+        ]
+    if isinstance(value, dict):
+        out = {}
+        for key, val in list(value.items())[:200]:
+            key_s = str(key)
+            if _SENSITIVE_KEY_RE.search(key_s):
+                continue
+            cleaned = _safe_jsonish(val, depth + 1)
+            if cleaned is not None:
+                out[key_s] = cleaned
+        return out
+    return None
+
+
+def _safe_observed_by(value) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    for key in ("agent_id", "run_id"):
+        text = _safe_text(value.get(key))
+        if text is not None:
+            out[key] = text
+    return out
+
+
+def _safe_aria(row: dict) -> dict:
+    out = {}
+    raw = row.get("aria")
+    if isinstance(raw, dict):
+        cleaned = _safe_jsonish(raw)
+        if isinstance(cleaned, dict):
+            out.update(cleaned)
+    elif _safe_scalar(raw) is not None:
+        out["value"] = _safe_scalar(raw)
+    for key, val in row.items():
+        key_s = str(key)
+        if "aria" not in key_s.lower() or key_s == "aria":
+            continue
+        if _SENSITIVE_KEY_RE.search(key_s):
+            continue
+        scalar = _safe_scalar(val)
+        if scalar is not None:
+            out[key_s] = scalar
+    return out
+
+
+def _control_constraints(row: dict) -> tuple[list[dict], dict]:
+    raw = row.get("constraints") if isinstance(row.get("constraints"), dict) else {}
+    merged = {}
+    for key in _CONTROL_CONSTRAINT_KEYS:
+        if key in raw and raw.get(key) is not None:
+            val = _safe_scalar(raw.get(key))
+        else:
+            val = _safe_scalar(row.get(key))
+        if val is not None:
+            merged[key] = val
+    for key, val in raw.items():
+        if key in merged:
+            continue
+        scalar = _safe_scalar(val)
+        if scalar is not None:
+            merged[str(key)] = scalar
+    ordered = {key: merged[key] for key in sorted(merged)}
+    constraints = [{"name": key, "value": val} for key, val in ordered.items()]
+    return constraints, ordered
+
+
+def _latest_rows(rows, id_pattern: re.Pattern) -> tuple[dict, int]:
+    latest = {}
+    invalid = 0
+    for idx, row in enumerate(rows or []):
+        if not isinstance(row, dict):
+            invalid += 1
+            continue
+        rid = str(row.get("id") or "").strip()
+        if not rid or not id_pattern.match(rid):
+            invalid += 1
+            continue
+        line = row.get("_line")
+        try:
+            line_n = int(line)
+        except (TypeError, ValueError):
+            line_n = 0
+        key = (str(row.get("observed_at") or ""), line_n, idx)
+        prev = latest.get(rid)
+        if prev is None or key >= prev[0]:
+            latest[rid] = (key, row)
+    return {rid: row for rid, (_key, row) in latest.items()}, invalid
 
 
 def _field_type_to_shape(ftype: str | None, name: str | None = None) -> str | None:
@@ -151,6 +295,13 @@ class SurfaceBuilder:
         self.js_chunk_out_of_scope_hosts = 0
         self.js_chunk_meta: dict[str, dict] = {}
         self.js_chunk_route_meta: dict[str, dict] = {}
+        self.surface_nodes_invalid = 0
+        self.surface_nodes_out_of_scope = 0
+        self.surface_nodes_missing_parent = 0
+        self.surface_nodes_without_route = 0
+        self.surface_chunks_invalid = 0
+        self.dom_controls_invalid = 0
+        self.dom_controls_orphaned = 0
         self.unlinked_map_rows = 0
         self.api_probe_skipped = 0
         self.warnings: list[str] = []
@@ -453,6 +604,10 @@ class SurfaceBuilder:
         self._link_flow_object_routes()
         self._load_headers(data.get("header_observations"))
         self._load_js_chunk_locations(data.get("js_chunk_locations"))
+        self._load_live_surfaces(
+            data.get("app_surface_nodes") or [],
+            data.get("app_dom_controls") or [],
+        )
         self._finalize_gaps()
 
     def _load_live_param_triage(self, rows):
@@ -1542,6 +1697,302 @@ class SurfaceBuilder:
                 "build_ids": sorted(meta["build_ids"]),
             })
 
+    def _load_live_surfaces(self, node_rows, control_rows):
+        """Ingest live-map surface nodes and DOM controls as derived locations/fields/edges."""
+        nodes, invalid_nodes = _latest_rows(node_rows, _SURFACE_NODE_ID_RE)
+        self.surface_nodes_invalid += invalid_nodes
+        controls, invalid_controls = _latest_rows(control_rows, _DOM_CONTROL_ID_RE)
+        self.dom_controls_invalid += invalid_controls
+        source_nodes = "app.surface_nodes"
+        source_controls = "app.dom_controls"
+        surface_info = {}
+
+        for node_id, row in sorted(nodes.items()):
+            raw_url = str(row.get("url") or "").strip()
+            parts = url_parts(raw_url) if raw_url else {"host": None, "path": None, "path_key": None}
+            url_valid = False
+            if raw_url.lower().startswith(("http://", "https://")) and not any(ch.isspace() for ch in raw_url):
+                url_valid = bool(
+                    valid_host(parts.get("host"))
+                    and str(parts.get("path") or "").startswith("/")
+                )
+            surface_kind = _safe_text(row.get("kind")) or "subsurface"
+            host = clean_host(row.get("host")) or (clean_host(parts.get("host")) if url_valid else None)
+            path_raw = _safe_text(row.get("path"))
+            if not path_raw and url_valid:
+                path_raw = parts.get("path")
+            if not path_raw and raw_url.startswith("/") and not any(ch.isspace() for ch in raw_url):
+                path_raw = raw_url.split("?", 1)[0].split("#", 1)[0]
+            path_raw = str(path_raw or "/").strip()
+            if not path_raw.startswith("/") or any(ch.isspace() for ch in path_raw):
+                self.surface_nodes_invalid += 1
+                continue
+            if not valid_host(host):
+                self.surface_nodes_invalid += 1
+                continue
+            if not self.in_scope_host(host):
+                self.surface_nodes_out_of_scope += 1
+                continue
+            path_key = _safe_text(row.get("path_key")) or normalize_path(path_raw)
+            path_key = str(path_key).strip()
+            if not path_key.startswith("/") or any(ch.isspace() for ch in path_key):
+                path_key = normalize_path(path_raw)
+            default_state = "root" if surface_kind == "route-root" else "subsurface"
+            state_key = (_safe_text(row.get("state_key")) or default_state).strip() or default_state
+            method = _safe_text(row.get("method"))
+            method = method.upper() if method else ("GET" if surface_kind == "route-root" else None)
+            name = _safe_text(row.get("name")) or state_key
+            observed_at = _safe_text(row.get("observed_at"))
+            auth_state = _safe_text(row.get("auth_state"))
+            parent_id = _safe_text(row.get("parent_id"))
+            parent_id = parent_id.strip() if parent_id else None
+            sloc = surface_location_id(node_id)
+            details = {
+                "schema": _safe_text(row.get("schema")),
+                "type": _safe_text(row.get("type")),
+                "surface_kind": surface_kind,
+                "parent_id": parent_id,
+                "state_key": state_key,
+                "state_path": _safe_str_list(row.get("state_path")),
+                "url": raw_url or None,
+                "host": host,
+                "path": path_raw,
+                "path_key": path_key,
+                "method": method,
+                "route_id": _safe_text(row.get("route_id")),
+                "route_identity": _safe_text(row.get("route_identity")),
+                "trigger": _safe_str_list(row.get("trigger")),
+                "auth_state": auth_state,
+                "role": _safe_text(row.get("role")),
+                "build": _safe_text(row.get("build")),
+                "observed_at": observed_at,
+                "observed_by": _safe_observed_by(row.get("observed_by")),
+                "source_need_id": _safe_text(row.get("source_need_id")),
+                "loaded_js_chunks": _safe_str_list(row.get("loaded_js_chunks")),
+                "frame_gaps": _safe_jsonish(row.get("frame_gaps")) or [],
+                "snapshot_path": _safe_text(row.get("snapshot_path")),
+                "evidence": _safe_jsonish(row.get("evidence")) or [],
+                "notes": _safe_text(row.get("notes")),
+            }
+            self.add_location(
+                sloc,
+                "surface",
+                source_nodes,
+                host=host,
+                operation=state_key,
+                name=name,
+                method=method,
+                path=path_raw,
+                path_key=path_key,
+                display_name=name,
+                auth_state=auth_state,
+                confidence="high",
+                confidence_basis="live-map surface capture",
+                freshness=observed_at,
+                details=details,
+            )
+            surface_info[node_id] = {
+                "location_id": sloc,
+                "row": row,
+                "host": host,
+                "path": path_raw,
+                "path_key": path_key,
+                "auth_state": auth_state,
+                "observed_at": observed_at,
+                "url_valid": url_valid,
+                "parts": parts if url_valid else {},
+            }
+
+        for node_id in sorted(surface_info):
+            info = surface_info[node_id]
+            row = info["row"]
+            sloc = info["location_id"]
+            evidence = [{
+                "source": source_nodes,
+                "line": row.get("_line"),
+                "observed_at": info["observed_at"],
+                "source_need_id": _safe_text(row.get("source_need_id")),
+            }]
+            if info["url_valid"]:
+                parts = info["parts"]
+                candidates = []
+                if valid_host(parts.get("host")) and parts.get("path_key"):
+                    candidates.append(route_location_id(parts["host"], None, parts["path_key"]))
+                fallback = route_location_id(info["host"], None, info["path_key"])
+                if fallback not in candidates:
+                    candidates.append(fallback)
+                rid = next((candidate for candidate in candidates if candidate in self.locations), None)
+                if rid:
+                    self.add_edge(
+                        "route", rid, "has_surface", "surface", sloc,
+                        confidence="high", evidence=evidence,
+                    )
+                else:
+                    self.surface_nodes_without_route += 1
+            else:
+                self.surface_nodes_without_route += 1
+
+            parent_id = _safe_text(row.get("parent_id"))
+            parent_id = parent_id.strip() if parent_id else None
+            if parent_id:
+                parent = surface_info.get(parent_id)
+                if parent and parent_id != node_id:
+                    self.add_edge(
+                        "surface", parent["location_id"], "parent_of", "surface", sloc,
+                        confidence="high", evidence=evidence,
+                    )
+                else:
+                    self.surface_nodes_missing_parent += 1
+
+            seen_chunks = set()
+            for chunk_url in _safe_str_list(row.get("loaded_js_chunks")):
+                chunk_url = chunk_url.strip()
+                if not chunk_url or chunk_url in seen_chunks:
+                    continue
+                seen_chunks.add(chunk_url)
+                if not chunk_url.lower().startswith(("http://", "https://")) or any(ch.isspace() for ch in chunk_url):
+                    self.surface_chunks_invalid += 1
+                    continue
+                cparts = url_parts(chunk_url)
+                chost = clean_host(cparts.get("host"))
+                cpath = str(cparts.get("path") or "/")
+                if not valid_host(chost) or not cpath.startswith("/") or any(ch.isspace() for ch in cpath):
+                    self.surface_chunks_invalid += 1
+                    continue
+                cpath_key = cparts.get("path_key") or normalize_path(cpath)
+                cid = js_chunk_location_id(chost, cpath_key)
+                if cid not in self.locations:
+                    cname = cpath.rstrip("/").rsplit("/", 1)[-1] or "chunk"
+                    self.add_location(
+                        cid, "js_chunk", source_nodes,
+                        host=chost, operation="js_chunk", name=cname,
+                        path=cpath, path_key=cpath_key,
+                        display_name=f"JS chunk {chost}{cpath}",
+                        confidence="medium", confidence_basis="surface loaded JS chunk URL",
+                        freshness=info["observed_at"],
+                        details={
+                            "chunk_url": chunk_url,
+                            "chunk_host_in_scope": self.in_scope_host(chost),
+                            "source": source_nodes,
+                            "surface_node_id": node_id,
+                        },
+                    )
+                self.add_edge(
+                    "surface", sloc, "loads_js_chunk", "js_chunk", cid,
+                    confidence="high",
+                    evidence=[{
+                        "source": source_nodes,
+                        "line": row.get("_line"),
+                        "chunk_url": chunk_url,
+                        "surface_node_id": node_id,
+                    }],
+                )
+
+        for control_id in sorted(controls):
+            row = controls[control_id]
+            parent_id = _safe_text(row.get("surface_node_id"))
+            parent_id = parent_id.strip() if parent_id else None
+            parent = surface_info.get(parent_id) if parent_id else None
+            if parent is None:
+                self.dom_controls_orphaned += 1
+                continue
+            control_kind = _safe_text(row.get("kind")) or _safe_text(row.get("tag")) or "control"
+            tag = _safe_text(row.get("tag"))
+            input_type = _safe_text(row.get("input_type")) or _safe_text(row.get("type"))
+            role = _safe_text(row.get("role"))
+            name = _safe_text(row.get("name"))
+            dom_id = _safe_text(row.get("dom_id"))
+            data_testid = _safe_text(row.get("data_testid")) or _safe_text(row.get("data-testid"))
+            label = _safe_text(row.get("label"))
+            placeholder = _safe_text(row.get("placeholder"))
+            selector = _safe_text(row.get("selector"))
+            frame = _safe_text(row.get("frame")) or "top"
+            shadow_path = _safe_str_list(row.get("shadow_path"))
+            visible_raw = row.get("visible")
+            visible = visible_raw if isinstance(visible_raw, bool) else None
+            ordinal_raw = row.get("ordinal")
+            ordinal = ordinal_raw if isinstance(ordinal_raw, int) and not isinstance(ordinal_raw, bool) else 0
+            observed_at = _safe_text(row.get("observed_at"))
+            constraints, constraints_map = _control_constraints(row)
+            aria = _safe_aria(row)
+            field_name = next(
+                (value.strip() for value in (name, label, selector) if isinstance(value, str) and value.strip()),
+                None,
+            )
+            if not field_name:
+                field_name = f"{control_kind}:{ordinal}"
+            dlid = dom_control_location_id(control_id)
+            details = {
+                "surface_node_id": parent_id,
+                "control_kind": control_kind,
+                "tag": tag,
+                "input_type": input_type,
+                "role": role,
+                "name": name,
+                "dom_id": dom_id,
+                "data_testid": data_testid,
+                "label": label,
+                "placeholder": placeholder,
+                "selector": selector,
+                "frame": frame,
+                "shadow_path": shadow_path,
+                "visible": visible,
+                "ordinal": ordinal,
+                "aria": aria,
+                "constraints": constraints_map,
+                "observed_at": observed_at,
+                "observed_by": _safe_observed_by(row.get("observed_by")),
+                "source_need_id": _safe_text(row.get("source_need_id")),
+            }
+            self.add_location(
+                dlid,
+                "dom_control",
+                source_controls,
+                host=parent["host"],
+                operation="dom_control",
+                name=field_name,
+                path=parent["path"],
+                path_key=parent["path_key"],
+                display_name=f"{control_kind} {field_name} @ {parent['host']}{parent['path']}",
+                auth_state=parent["auth_state"],
+                confidence="high",
+                confidence_basis="live-map DOM control capture",
+                freshness=observed_at,
+                details=details,
+            )
+            self.add_field(
+                dlid,
+                field_name,
+                "dom",
+                source_controls,
+                value_shape=input_type or tag or control_kind,
+                attacker_controlled=1,
+                confidence="observed",
+                lifecycle_class="dom",
+                constraints=constraints,
+                evidence=[{
+                    "source": source_controls,
+                    "line": row.get("_line"),
+                    "control_id": control_id,
+                    "observed_at": observed_at,
+                }],
+                details=details,
+            )
+            self.add_edge(
+                "surface",
+                parent["location_id"],
+                "contains_control",
+                "dom_control",
+                dlid,
+                confidence="high",
+                evidence=[{
+                    "source": source_controls,
+                    "line": row.get("_line"),
+                    "control_id": control_id,
+                    "observed_at": observed_at,
+                }],
+            )
+
     def _load_coverage(self, data):
         if not isinstance(data, dict):
             return
@@ -1685,6 +2136,48 @@ class SurfaceBuilder:
                 "JS chunk mappings on out-of-scope static hosts are indexed as supporting route evidence; do not test those hosts",
                 source_id="js.chunk_locations",
                 details={"rows": self.js_chunk_out_of_scope_hosts},
+            )
+        if self.surface_nodes_invalid:
+            self.add_gap(
+                "surface_nodes_invalid",
+                "surface node rows without a valid SN- id or usable host/path were skipped",
+                source_id="app.surface_nodes", details={"skipped": self.surface_nodes_invalid},
+            )
+        if self.surface_nodes_out_of_scope:
+            self.add_gap(
+                "surface_nodes_out_of_scope",
+                "surface node rows on out-of-scope hosts were not promoted",
+                source_id="app.surface_nodes", details={"skipped": self.surface_nodes_out_of_scope},
+            )
+        if self.surface_nodes_missing_parent:
+            self.add_gap(
+                "surface_nodes_missing_parent",
+                "surface node rows whose parent_id does not resolve to a captured surface were indexed without a parent edge",
+                source_id="app.surface_nodes", details={"rows": self.surface_nodes_missing_parent},
+            )
+        if self.surface_nodes_without_route:
+            self.add_gap(
+                "surface_nodes_without_route",
+                "surface node rows with no matching route location remain surface locations without a has_surface edge",
+                source_id="app.surface_nodes", details={"rows": self.surface_nodes_without_route},
+            )
+        if self.surface_chunks_invalid:
+            self.add_gap(
+                "surface_chunks_invalid",
+                "loaded_js_chunks URLs on surface rows that were not valid absolute URLs were skipped",
+                source_id="app.surface_nodes", details={"skipped": self.surface_chunks_invalid},
+            )
+        if self.dom_controls_invalid:
+            self.add_gap(
+                "dom_controls_invalid",
+                "DOM control rows without a valid DC- id were skipped",
+                source_id="app.dom_controls", details={"skipped": self.dom_controls_invalid},
+            )
+        if self.dom_controls_orphaned:
+            self.add_gap(
+                "dom_controls_orphaned",
+                "DOM control rows whose surface_node_id does not resolve to a captured surface were skipped",
+                source_id="app.dom_controls", details={"skipped": self.dom_controls_orphaned},
             )
         if not self.locations:
             self.add_gap("empty_locations", "no locations were normalized from loaded sources", source_id=None)

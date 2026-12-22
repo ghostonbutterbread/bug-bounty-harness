@@ -32,6 +32,8 @@ SOURCE_SPECS = [
     ("app.objects", "recon/maps/_app/objects.jsonl", "jsonl", "app_objects"),
     ("app.auth_boundaries", "recon/maps/_app/auth-boundaries.jsonl", "jsonl", "app_auth_boundaries"),
     ("app.hypotheses", "recon/maps/_app/hypotheses.jsonl", "jsonl", "app_hypotheses"),
+    ("app.surface_nodes", "recon/maps/_app/surface-nodes.jsonl", "jsonl", "app_surface_nodes"),
+    ("app.dom_controls", "recon/maps/_app/dom-controls.jsonl", "jsonl", "app_dom_controls"),
     ("maps.map", "recon/maps/map.jsonl", "jsonl", "map_rows"),
     ("maps.behaviors", "recon/maps/application_behaviors.jsonl", "jsonl", "behaviors"),
     ("headers.observations", "recon/headers/header_observations.jsonl", "jsonl", "header_observations"),

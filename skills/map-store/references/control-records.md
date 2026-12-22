@@ -185,9 +185,10 @@ WAF policies' rate rules. Go as deep as the evidence supports.
 When a hop falls mid-chain, split it: mark the fallen hop `--status bypassed
 --bypass chain --next "<what remains>"`, file the remaining gate as its own card
 with `add`, and link it with `record --next-control <its id>` so the board counts
-the remaining edges. Run `controls.py reconcile --run-id <run>` at campaign
-close to check status, shape axes and next-hop links against the recorded
-families and Attempts. `family --state walked-positive` prints the card-update,
+the remaining edges. Run `bbh agents/controls.py reconcile --program <program>
+--run-id <run>` before yielding every turn and at campaign close to check
+status, shape axes and next-hop links against the recorded families and
+Attempts. `family --state walked-positive` prints the card-update,
 split-chain, and reconcile hint immediately; `board` prints a **Reconcile
 before answering** header and carries the same result under JSON `reconcile`
 when its selected cards have open lines.

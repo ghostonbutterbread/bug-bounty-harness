@@ -511,14 +511,25 @@ Attempt its `control_id` and `verdict`, classify it on its card, add input -> ou
 rather than rewriting, and link any `defended` observation of it (`write --behavior <control-id>`). Commands,
 triage, the store split and campaign use: `references/control-records.md`. Record the exact raw observed control value on the card with `--raw-control-file` or `--raw-control` (see that reference); inspect it with `controls.py show --json`, and append CSP header values to `recon/headers/header_observations.jsonl` for `/surface-index` `csp` queries.
 
+Every turn that learns a control, parser boundary, gadget, or reusable app fact
+syncs the card and MapStore before yielding: add input -> outcome (`observe`)
+and family (`family`) rows, update fields (`record`), write the linked
+observation (`bbh agents/map_store.py write`), and leave
+`bbh agents/controls.py reconcile --program <program> --run-id <run>` clean
+(`references/control-records.md`; `general-security-testing-policy` *Control
+capture* → references/testing-posture.md, *End-of-turn store sync*). Reconcile
+at campaign close is not enough.
+
 ## Promotion Requirement
 
 Raw Markdown, JSON, screenshots, callback logs, proxy exports, and tool output
 may live in the artifact lane, but they are not a substitute for MapStore. Use
 `~/workdir/` for disposable WIP and lane `working/scratch/<run-id>/` for
 durable-but-unpublished artifacts or quick notes that are worth keeping but are
-not themselves app observations. Before an agent finishes a bug bounty run,
-every reusable observation must be promoted here:
+not themselves app observations. Every turn that learns a control, parser
+boundary, gadget, or reusable app fact promotes it here in the same turn, not
+at run end; before an agent finishes a bug bounty run, every reusable
+observation must be promoted here:
 
 - URL-specific behavior, tested payloads, response codes, parser results, auth
   gates, negative outcomes, and deductions -> `--scope url`.

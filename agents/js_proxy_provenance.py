@@ -843,7 +843,7 @@ def _identity_matches(identity: dict, row: dict) -> bool:
     )
 
 
-def _can_resume(identity: dict, row: dict) -> bool:
+def _can_resume(identity: dict, row: dict, *, allow_same_size: bool = False) -> bool:
     head_len = int(row.get("head_len") or 0)
     head_bytes = identity.get("head_bytes") or b""
     if head_len <= 0 or head_len > len(head_bytes):
@@ -852,11 +852,14 @@ def _can_resume(identity: dict, row: dict) -> bool:
             return False
     elif hashlib.sha256(head_bytes[:head_len]).hexdigest() != row.get("head_hash"):
         return False
-    return (
-        identity["inode"] == row["inode"]
-        and identity["size"] > int(row["size"])
-        and identity["size"] >= int(row["offset"])
-    )
+    size = int(identity["size"])
+    stored_size = int(row["size"])
+    if allow_same_size:
+        if size < stored_size or size < int(row["offset"]):
+            return False
+    elif size <= stored_size or size < int(row["offset"]):
+        return False
+    return identity["inode"] == row["inode"]
 
 
 
@@ -906,18 +909,20 @@ CREATE TABLE IF NOT EXISTS {CACHE_TABLE} (
 """
 
 
-def _load_cache(cache_path: Path) -> dict[str, dict]:
+def _load_cache(cache_path: Path) -> tuple[dict[str, dict], bool]:
+    """Load cache rows; return (rows, healthy). Bad cache data yields empty rows."""
     if not cache_path.is_file():
-        return {}
-    con = sqlite3.connect(cache_path)
-    con.row_factory = sqlite3.Row
+        return {}, True
+    con = None
     try:
+        con = sqlite3.connect(cache_path)
+        con.row_factory = sqlite3.Row
         table = con.execute(
             "select name from sqlite_master where type='table' and name=?",
             (CACHE_TABLE,),
         ).fetchone()
         if table is None:
-            return {}
+            return {}, True
         rows: dict[str, dict] = {}
         for row in con.execute(f"select * from {CACHE_TABLE}"):
             raw_conn = json.loads(row["docs_by_origin_conn_json"] or "[]")
@@ -930,6 +935,20 @@ def _load_cache(cache_path: Path) -> dict[str, dict]:
                 for entry in raw_conn:
                     if isinstance(entry, (list, tuple)) and len(entry) == 3:
                         docs_conn[(str(entry[0]), str(entry[1]))] = entry[2]
+            else:
+                raise ValueError("invalid docs_by_origin_conn state")
+            counts = json.loads(row["counts_json"] or "{}")
+            candidates = json.loads(row["candidates_json"] or "[]")
+            fallback_events = json.loads(row["fallback_events_json"] or "{}")
+            docs_by_origin = json.loads(row["docs_by_origin_json"] or "{}")
+            if (not isinstance(counts, dict) or not isinstance(candidates, list)
+                    or not isinstance(fallback_events, dict)
+                    or not isinstance(docs_by_origin, dict)
+                    or not all(isinstance(candidate, dict)
+                               and candidate.get("page_url")
+                               and candidate.get("chunk_url")
+                               for candidate in candidates)):
+                raise ValueError("invalid cached extraction state")
             rows[row["path"]] = {
                 "path": row["path"],
                 "size": int(row["size"]),
@@ -941,21 +960,43 @@ def _load_cache(cache_path: Path) -> dict[str, dict]:
                 "offset": int(row["offset"]),
                 "flows": int(row["flows"]),
                 "failed": row["failed"] or None,
-                "counts": json.loads(row["counts_json"] or "{}"),
-                "candidates": json.loads(row["candidates_json"] or "[]"),
-                "fallback_events": json.loads(row["fallback_events_json"] or "{}"),
-                "docs_by_origin": json.loads(row["docs_by_origin_json"] or "{}"),
+                "counts": counts,
+                "candidates": candidates,
+                "fallback_events": fallback_events,
+                "docs_by_origin": docs_by_origin,
                 "docs_by_origin_conn": docs_conn,
             }
-        return rows
+        return rows, True
+    except Exception:
+        return {}, False
     finally:
-        con.close()
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
 
 
-def _write_cache(cache_path: Path, updates: list[dict], keep_paths: set[str]) -> None:
-    if not updates and not cache_path.exists():
-        return
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
+def _quarantine_cache(cache_path: Path) -> None:
+    target = cache_path.with_name(cache_path.name + ".corrupt")
+    try:
+        if target.exists():
+            if target.is_dir():
+                os.rmdir(target)
+            else:
+                target.unlink()
+        os.replace(cache_path, target)
+    except OSError:
+        try:
+            if cache_path.is_dir():
+                os.rmdir(cache_path)
+            else:
+                cache_path.unlink()
+        except OSError:
+            pass
+
+
+def _write_cache_once(cache_path: Path, updates: list[dict], keep_paths: set[str]) -> None:
     con = sqlite3.connect(cache_path)
     try:
         with con:
@@ -989,6 +1030,21 @@ def _write_cache(cache_path: Path, updates: list[dict], keep_paths: set[str]) ->
                 )
     finally:
         con.close()
+
+
+def _write_cache(cache_path: Path, updates: list[dict], keep_paths: set[str],
+                 *, replace_corrupt: bool = False) -> None:
+    if not updates and not cache_path.exists():
+        return
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    if replace_corrupt and cache_path.exists():
+        _quarantine_cache(cache_path)
+    try:
+        _write_cache_once(cache_path, updates, keep_paths)
+    except (sqlite3.Error, OSError):
+        if cache_path.exists():
+            _quarantine_cache(cache_path)
+        _write_cache_once(cache_path, updates, keep_paths)
 
 
 def _result_from_cache(row: dict, path_str: str) -> dict:
@@ -1090,7 +1146,11 @@ def extract_provenance(*, flows: Iterable[str | Path] | str | Path,
     path_strs = [os.fspath(path) for path in flow_files]
     known = _load_known_chunks(known_paths)
     cache_file = Path(cache_path).expanduser() if cache_path is not None else None
-    cached_rows = _load_cache(cache_file) if cache_file is not None else {}
+    cache_healthy = True
+    if cache_file is not None:
+        cached_rows, cache_healthy = _load_cache(cache_file)
+    else:
+        cached_rows = {}
     include_state = cache_file is not None
 
     results: list[dict | None] = [None] * len(path_strs)
@@ -1112,11 +1172,19 @@ def extract_provenance(*, flows: Iterable[str | Path] | str | Path,
                 continue
             cache_identities[index] = identity
             if not force and row is not None and row.get("options_sig") == options_sig:
-                if _identity_matches(identity, row):
+                if row.get("failed"):
+                    # Failed cache rows are never hits: retry from the last
+                    # good checkpoint (including same-size permission/parse
+                    # failures) so transient errors recover.
+                    if _can_resume(identity, row, allow_same_size=True):
+                        classifications[index] = "resumed"
+                        work.append((index, path_str, _resume_state_from_row(row)))
+                        continue
+                elif _identity_matches(identity, row):
                     results[index] = _result_from_cache(row, path_str)
                     classifications[index] = "hit"
                     continue
-                if _can_resume(identity, row):
+                elif _can_resume(identity, row):
                     classifications[index] = "resumed"
                     work.append((index, path_str, _resume_state_from_row(row)))
                     continue
@@ -1220,7 +1288,9 @@ def extract_provenance(*, flows: Iterable[str | Path] | str | Path,
             updates.append(_cache_row_from_result(
                 os.fspath(Path(path_str).resolve()), identity, options_sig, result,
             ))
-        _write_cache(cache_file, updates, keep_paths)
+        _write_cache(
+            cache_file, updates, keep_paths, replace_corrupt=not cache_healthy,
+        )
 
     for result in results:
         if result is not None:

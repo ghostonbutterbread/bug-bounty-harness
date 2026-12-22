@@ -1189,7 +1189,8 @@ class ProxyProvenanceTests(unittest.TestCase):
                 flows=[path], workers=1, cache_path=cache,
             )
             self.assertEqual(summary_cached["status"], "completed_with_failures")
-            self.assertEqual(summary_cached["cache_hits"], 1)
+            self.assertEqual(summary_cached["cache_hits"], 0)
+            self.assertEqual(summary_cached["cache_resumed"], 1)
             self.assertEqual(rows_cached, rows_partial)
 
             with path.open("ab") as handle:
@@ -1209,6 +1210,119 @@ class ProxyProvenanceTests(unittest.TestCase):
                 flows=[path], workers=1,
             )
             self.assertEqual(rows_complete, full_rows)
+
+    def test_failed_cache_row_is_retried_and_transient_failure_recovers(self):
+        class FailingReader:
+            def __init__(self, handle):
+                pass
+
+            def stream(self):
+                raise OSError("temporary read failure")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "flows.mitm"
+            cache = root / "cache.sqlite"
+            _write_flows(path, [
+                _flow("https://www.example.test/page",
+                      body=b"<script src='https://static.example.test/a.js'></script>",
+                      response_headers=HTML, timestamp=1000.0, client_id="client-1"),
+            ])
+            with patch.object(js_proxy_provenance, "FlowReader", FailingReader):
+                rows_failed, summary_failed = js_proxy_provenance.extract_provenance(
+                    flows=[path], workers=1, cache_path=cache,
+                )
+            self.assertEqual(summary_failed["status"], "completed_with_failures")
+            self.assertEqual(summary_failed["flows_failed"], 1)
+            self.assertIn("temporary read failure",
+                          summary_failed["failed_files"][0]["error"])
+            self.assertEqual(rows_failed, [])
+            con = sqlite3.connect(cache)
+            stored_failed = con.execute("select failed from flow_cache").fetchone()[0]
+            con.close()
+            self.assertTrue(stored_failed)
+
+            rows_recovered, summary_recovered = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1, cache_path=cache,
+            )
+            self.assertEqual(summary_recovered["status"], "completed")
+            self.assertEqual(summary_recovered["cache_hits"], 0)
+            self.assertEqual(summary_recovered["cache_resumed"], 1)
+            self.assertTrue(rows_recovered)
+            full_rows, _ = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1,
+            )
+            self.assertEqual(rows_recovered, full_rows)
+            con = sqlite3.connect(cache)
+            stored_failed = con.execute("select failed from flow_cache").fetchone()[0]
+            con.close()
+            self.assertIsNone(stored_failed)
+
+    def test_corrupt_and_incompatible_cache_self_heal(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "flows.mitm"
+            cache = root / "cache.sqlite"
+            _write_flows(path, [
+                _flow("https://www.example.test/page",
+                      body=b"<script src='https://static.example.test/a.js'></script>",
+                      response_headers=HTML, timestamp=1000.0, client_id="client-1"),
+            ])
+            full_rows, _ = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1,
+            )
+            self.assertTrue(full_rows)
+
+            cache.write_bytes(b"not a sqlite database")
+            rows_garbage, summary_garbage = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1, cache_path=cache,
+            )
+            self.assertEqual(rows_garbage, full_rows)
+            self.assertEqual(summary_garbage["cache_scanned"], 1)
+            self.assertTrue(cache.is_file())
+            _, summary_hit = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1, cache_path=cache,
+            )
+            self.assertEqual(summary_hit["cache_hits"], 1)
+
+            cache.write_bytes(b"still not a sqlite database")
+            rows_forced, summary_forced = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1, cache_path=cache, force=True,
+            )
+            self.assertEqual(rows_forced, full_rows)
+            self.assertEqual(summary_forced["cache_scanned"], 1)
+
+            con = sqlite3.connect(cache)
+            con.execute("update flow_cache set counts_json = ?", ("{broken",))
+            con.commit()
+            con.close()
+            rows_malformed, summary_malformed = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1, cache_path=cache,
+            )
+            self.assertEqual(rows_malformed, full_rows)
+            self.assertEqual(summary_malformed["cache_scanned"], 1)
+            self.assertEqual(summary_malformed["cache_hits"], 0)
+            _, summary_hit_again = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1, cache_path=cache,
+            )
+            self.assertEqual(summary_hit_again["cache_hits"], 1)
+
+            cache.unlink()
+            con = sqlite3.connect(cache)
+            con.execute("create table flow_cache (path text primary key)")
+            con.commit()
+            con.close()
+            rows_incompatible, summary_incompatible = (
+                js_proxy_provenance.extract_provenance(
+                    flows=[path], workers=1, cache_path=cache,
+                )
+            )
+            self.assertEqual(rows_incompatible, full_rows)
+            self.assertEqual(summary_incompatible["cache_scanned"], 1)
+            _, summary_healed = js_proxy_provenance.extract_provenance(
+                flows=[path], workers=1, cache_path=cache,
+            )
+            self.assertEqual(summary_healed["cache_hits"], 1)
 
 
 if __name__ == "__main__":

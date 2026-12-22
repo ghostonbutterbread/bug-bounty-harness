@@ -69,13 +69,33 @@ def state_path(root: str | Path) -> Path:
     return Path(root) / STATE_RELPATH
 
 
+def _expand_path(value: str, field: str) -> Path:
+    try:
+        return Path(value).expanduser()
+    except (RuntimeError, ValueError, KeyError) as exc:
+        raise InventoryConfigError(f"{field}: cannot expand path: {exc}") from None
+
+
+def _has_glob_magic(value: str) -> bool:
+    return any(ch in value for ch in "*?[")
+
+
 def _resolve_path(root: Path, value, field: str) -> Path:
     if not isinstance(value, str) or not value.strip():
         raise InventoryConfigError(f"{field} must be a non-empty path string")
-    path = Path(value).expanduser()
+    path = _expand_path(value, field)
     if path.is_absolute():
         return Path(os.path.abspath(path))
     return Path(os.path.abspath(root / path))
+
+
+def _resolve_glob_pattern(root: Path, value: str, field: str) -> str:
+    path = _expand_path(value, field)
+    if path.is_absolute():
+        return os.fspath(path)
+    # Escape the literal lane root so metacharacters in the root path do not
+    # turn resolved literal paths into accidental glob patterns.
+    return os.path.join(glob.escape(os.fspath(root)), os.fspath(path))
 
 
 def _list_paths(root: Path, step: dict, key: str, *, required: bool = False) -> list[Path]:
@@ -217,10 +237,17 @@ def _normalize_step(root: Path, raw: dict, index: int, seen_ids: set[str]) -> di
         inputs_raw = raw.get("inputs", [])
         if not isinstance(inputs_raw, list):
             raise InventoryConfigError("inputs must be a list of paths or globs")
-        inputs = [
-            _resolve_path(root, item, f"inputs[{i}]")
-            for i, item in enumerate(inputs_raw)
-        ]
+        inputs = []
+        input_globs = []
+        input_patterns = []
+        for i, item in enumerate(inputs_raw):
+            resolved = _resolve_path(root, item, f"inputs[{i}]")
+            is_glob = _has_glob_magic(item)
+            inputs.append(resolved)
+            input_globs.append(is_glob)
+            input_patterns.append(
+                _resolve_glob_pattern(root, item, f"inputs[{i}]") if is_glob else ""
+            )
         outputs_raw = raw.get("outputs", [])
         if not isinstance(outputs_raw, list):
             raise InventoryConfigError("outputs must be a list of paths")
@@ -232,6 +259,8 @@ def _normalize_step(root: Path, raw: dict, index: int, seen_ids: set[str]) -> di
         base.update({
             "argv": argv,
             "inputs": inputs,
+            "input_globs": input_globs,
+            "input_patterns": input_patterns,
             "outputs": outputs,
             "timeout_seconds": timeout,
         })
@@ -246,7 +275,7 @@ def load_config(root: str | Path = ".") -> dict | None:
         return None
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise InventoryConfigError(f"cannot read config {path}: {exc}") from None
     if not isinstance(raw, dict):
         raise InventoryConfigError("config must be a JSON object")
@@ -290,7 +319,7 @@ def _load_state(path: Path) -> tuple[dict, list[str]]:
         return {"version": 1, "steps": {}}, []
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return {"version": 1, "steps": {}}, [f"ignored unreadable refresh state: {exc}"]
     if not isinstance(state, dict) or not isinstance(state.get("steps"), dict):
         return {"version": 1, "steps": {}}, ["ignored malformed refresh state"]
@@ -337,44 +366,54 @@ def _stat_token(path: Path) -> dict:
     return token
 
 
+def _path_entry_token(path: Path) -> dict:
+    if path.is_dir():
+        token = _stat_token(path)
+        files = []
+        try:
+            children = sorted(path.rglob("*"))
+        except OSError:
+            children = []
+        for child in children:
+            if child.is_file():
+                files.append(_stat_token(child))
+        token["files"] = files
+        return token
+    return _stat_token(path)
+
+
 def _path_tokens(paths: Iterable[Path]) -> list[dict]:
-    tokens: dict[tuple, dict] = {}
+    """Return ordered tokens per configured path, preserving duplicates."""
+    return [_path_entry_token(Path(path)) for path in paths]
 
-    def add_path(path: Path) -> None:
-        if path.is_dir():
-            token = _stat_token(path)
-            tokens[(token.get("path"), "dir")] = token
-            try:
-                children = sorted(path.rglob("*"))
-            except OSError:
-                children = []
-            for child in children:
-                if child.is_file():
-                    child_token = _stat_token(child)
-                    tokens[(child_token.get("path"), "file")] = child_token
-        else:
-            token = _stat_token(path)
-            tokens[(token.get("path"), token.get("missing", "file"))] = token
 
-    for raw in paths:
-        text = os.fspath(raw)
-        if any(ch in text for ch in "*?["):
-            matches = sorted(glob.glob(text, recursive=True))
-            if not matches:
-                tokens[(text, "pattern")] = {"pattern": text, "missing": True}
-            for match in matches:
-                add_path(Path(match))
-        else:
-            add_path(Path(text))
-    return [tokens[key] for key in sorted(tokens, key=lambda item: (str(item[0]), str(item[1])))]
+def _command_input_tokens(step: dict) -> list[dict]:
+    inputs = step.get("inputs") or []
+    glob_flags = step.get("input_globs") or [False] * len(inputs)
+    patterns = step.get("input_patterns") or [""] * len(inputs)
+    tokens: list[dict] = []
+    for path, is_glob, pattern in zip(inputs, glob_flags, patterns):
+        if not is_glob:
+            tokens.append(_path_entry_token(Path(path)))
+            continue
+        matches = sorted(glob.glob(pattern, recursive=True)) if pattern else []
+        if not matches:
+            tokens.append({
+                "pattern": os.fspath(path),
+                "glob": True,
+                "missing": True,
+            })
+            continue
+        tokens.append({
+            "pattern": os.fspath(path),
+            "glob": True,
+            "matches": [_path_entry_token(Path(match)) for match in matches],
+        })
+    return tokens
 
 
 def _file_tokens(paths: Iterable[Path]) -> list[dict]:
-    tokens = []
-    for path in paths:
-        tokens.append(_stat_token(path))
-    tokens.sort(key=lambda item: str(item.get("path") or ""))
-    return tokens
+    return [_stat_token(Path(path)) for path in paths]
 
 
 def _signature(tokens: list[dict], extra: dict) -> str:
@@ -389,37 +428,43 @@ def _step_input_signature(step: dict, root: Path) -> str:
     kind = step["kind"]
     if kind == "proxy_provenance":
         flow_files = js_proxy_provenance.discover_flow_files(step["flows"])
-        tokens = _file_tokens(flow_files) + _path_tokens(step["known_chunks"])
         extra = {
             "page_host_suffixes": step["page_host_suffixes"],
             "chunk_host_suffixes": step["chunk_host_suffixes"],
             "sequence_window": step["sequence_window"],
             "max_chunk_url": step["max_chunk_url"],
             "max_html_bytes": step["max_html_bytes"],
+            "inputs": {
+                "flows": _path_tokens(step["flows"]),
+                "flow_files": _file_tokens(flow_files),
+                "known_chunks": _path_tokens(step["known_chunks"]),
+            },
         }
-        return _signature(tokens, extra)
+        return _signature([], extra)
     if kind == "js_chunk_locations":
-        tokens = _path_tokens(
-            [*step["route_chunks"], *step["chunk_origin"], *step["provenance_sqlite"]]
-        )
         extra = {
             "default_host": step["default_host"],
             "max_chunk_url": step["max_chunk_url"],
+            "inputs": {
+                "route_chunks": _path_tokens(step["route_chunks"]),
+                "chunk_origin": _path_tokens(step["chunk_origin"]),
+                "provenance_sqlite": _path_tokens(step["provenance_sqlite"]),
+            },
         }
-        return _signature(tokens, extra)
-    tokens = _path_tokens(step["inputs"])
+        return _signature([], extra)
     extra = {
         "argv": step["argv"],
         "outputs": [os.fspath(path) for path in step["outputs"]],
         "timeout_seconds": step["timeout_seconds"],
+        "inputs": _command_input_tokens(step),
     }
-    return _signature(tokens, extra)
+    return _signature([], extra)
 
 
 def _step_output_signature(step: dict, root: Path) -> str:
     kind = step["kind"]
     if kind in ("proxy_provenance", "js_chunk_locations"):
-        tokens = _file_tokens([step["output"]])
+        tokens = _path_tokens([step["output"]])
     else:
         tokens = _path_tokens(step["outputs"])
     return _signature(tokens, {"kind": kind})
@@ -478,10 +523,25 @@ def _run_proxy_provenance_step(step: dict, root: Path, force: bool) -> dict:
     )
     warnings = []
     if summary.get("status") == "completed_with_failures":
+        failed_files = summary.get("failed_files") or []
+        detail = ""
+        if failed_files and isinstance(failed_files[0], dict):
+            first = failed_files[0]
+            detail = f": {first.get('file', '')}: {first.get('error', '')}"
         warnings.append(
             f"proxy_provenance: {summary.get('flows_failed', 0)} flow file(s) failed; "
             "see step summary"
         )
+        return {
+            "status": "error",
+            "changed": bool(summary.get("changed")),
+            "error": _bound_text(
+                f"proxy_provenance: {summary.get('flows_failed', 0)} flow file(s) failed{detail}",
+                500,
+            ),
+            "summary": summary,
+            "warnings": warnings,
+        }
     return {
         "status": "success",
         "changed": bool(summary.get("changed")),
@@ -646,13 +706,21 @@ def run_refresh(root: str | Path = ".", *, force: bool = False) -> dict:
                 })
                 any_error = True
                 continue
+            current_output_sig = None
+            if _outputs_present(step):
+                try:
+                    current_output_sig = _step_output_signature(step, root_path)
+                except Exception:
+                    current_output_sig = None
+            prior_output_sig = prior.get("output_signature") if prior else None
             if (
                 not force
                 and prior is not None
                 and prior.get("status") == "success"
                 and prior.get("kind", kind) == kind
                 and prior.get("input_signature") == input_sig
-                and _outputs_present(step)
+                and prior_output_sig is not None
+                and current_output_sig == prior_output_sig
             ):
                 prior_warnings = list(prior.get("warnings") or [])
                 warnings.extend(prior_warnings)
@@ -672,12 +740,8 @@ def run_refresh(root: str | Path = ".", *, force: bool = False) -> dict:
                 outcome = handler(step, root_path, force)
                 status = str(outcome.get("status") or "success")
                 error = outcome.get("error")
-                if status == "success":
-                    changed = bool(outcome.get("changed"))
-                    step_summary = _bound_summary(outcome.get("summary") or {})
-                else:
-                    changed = False
-                    step_summary = _bound_summary(outcome.get("summary") or {})
+                changed = bool(outcome.get("changed"))
+                step_summary = _bound_summary(outcome.get("summary") or {})
                 step_warnings = list(outcome.get("warnings") or [])
             except Exception as exc:
                 status = "error"
@@ -819,12 +883,34 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _print_text_warnings(report: dict) -> None:
+    seen: set[str] = set()
+    for warning in report.get("warnings") or []:
+        if not warning:
+            continue
+        text = str(warning)
+        print(f"warning: {text}")
+        seen.add(text)
+    for step in report.get("steps") or []:
+        step_id = step.get("id") or step.get("kind") or "step"
+        for warning in step.get("warnings") or []:
+            if not warning:
+                continue
+            text = str(warning)
+            if text in seen:
+                continue
+            print(f"- {step_id} warning: {text}")
+            seen.add(text)
+
+
 def _print_text_run(report: dict) -> None:
     if report.get("status") == "disabled":
         print("inventory_refresh: disabled (no recon/inventory_refresh.json)")
+        _print_text_warnings(report)
         return
     if report.get("status") == "config_error":
         print(f"inventory_refresh: config error: {report.get('error')}")
+        _print_text_warnings(report)
         return
     counts = {"success": 0, "skipped": 0, "error": 0}
     for step in report.get("steps") or []:
@@ -838,6 +924,7 @@ def _print_text_run(report: dict) -> None:
     for step in report.get("steps") or []:
         if step.get("status") == "error":
             print(f"- {step.get('id')} ({step.get('kind')}): {step.get('error')}")
+    _print_text_warnings(report)
 
 
 def _print_text_status(report: dict) -> None:
@@ -851,6 +938,7 @@ def _print_text_status(report: dict) -> None:
         if step.get("error"):
             line += f" error={step.get('error')}"
         print(line)
+    _print_text_warnings(report)
 
 
 def main(argv: list[str] | None = None) -> int:

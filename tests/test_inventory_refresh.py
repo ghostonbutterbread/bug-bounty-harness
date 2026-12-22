@@ -48,6 +48,14 @@ def _write_json(path: Path, obj) -> None:
     path.write_text(json.dumps(obj), encoding="utf-8")
 
 
+def _flow_bytes(flows: list[http.HTTPFlow]) -> bytes:
+    buffer = io.BytesIO()
+    writer = FlowWriter(buffer)
+    for flow in flows:
+        writer.add(flow)
+    return buffer.getvalue()
+
+
 def _web_flows():
     return [
         _flow(
@@ -471,6 +479,336 @@ class InventoryRefreshTests(unittest.TestCase):
             self.assertEqual([step["id"] for step in payload["steps"]], ["proxy", "chunks"])
             self.assertEqual([step["status"] for step in payload["steps"]],
                              ["success", "success"])
+
+    def test_input_signature_tracks_key_membership_and_order(self):
+        header = "route\tevidence_kind\tchunk_url\tsha256\n"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            a_tsv = root / "a.tsv"
+            b_tsv = root / "b.tsv"
+            a_tsv.write_text(
+                header + f"https://app.example.test/a\tentry_closure\t"
+                f"https://static.example.test/a.js\t{'a' * 64}\n",
+                encoding="utf-8",
+            )
+            b_tsv.write_text(
+                header + f"https://app.example.test/b\tentry_closure\t"
+                f"https://static.example.test/b.js\t{'b' * 64}\n",
+                encoding="utf-8",
+            )
+            cfg = root / "recon/inventory_refresh.json"
+
+            def write_config(route_chunks, chunk_origin):
+                _write_json(cfg, {
+                    "version": 1,
+                    "steps": [{
+                        "id": "chunks",
+                        "kind": "js_chunk_locations",
+                        "route_chunks": route_chunks,
+                        "chunk_origin": chunk_origin,
+                        "output": "recon/js/chunk_locations.jsonl",
+                    }],
+                })
+
+            write_config(["a.tsv"], ["b.tsv"])
+            first = inventory_refresh.run_refresh(root)
+            self.assertEqual(first["status"], "success")
+            self.assertTrue(first["changed"])
+            output = root / "recon/js/chunk_locations.jsonl"
+            self.assertIn("/a", output.read_text(encoding="utf-8"))
+
+            # Same concatenated paths, but moving a path between labeled keys
+            # changes the step semantics and must not be skipped.
+            write_config(["b.tsv"], ["a.tsv"])
+            second = inventory_refresh.run_refresh(root)
+            self.assertEqual(second["steps"][0]["status"], "success")
+            self.assertTrue(second["changed"])
+            self.assertIn("/b", output.read_text(encoding="utf-8"))
+
+            third = inventory_refresh.run_refresh(root)
+            self.assertEqual(third["steps"][0]["status"], "skipped")
+
+    def test_known_chunks_order_reruns_proxy_step(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_flows(root / "flows/capture.mitm", [
+                _flow(
+                    "https://app.example.test/page",
+                    body=b"<script src='https://static.example.test/static/known.js'></script>",
+                    response_headers=HTML, timestamp=1000.0, client_id="client-1",
+                ),
+            ])
+            chunk = "https://static.example.test/static/known.js"
+            _write_json(root / "known1.jsonl", {
+                "chunk_url": chunk, "chunk_sha256": "a" * 64,
+            })
+            _write_json(root / "known2.jsonl", {
+                "chunk_url": chunk, "chunk_sha256": "b" * 64,
+            })
+            cfg = root / "recon/inventory_refresh.json"
+
+            def write_config(known_chunks):
+                _write_json(cfg, {
+                    "version": 1,
+                    "steps": [{
+                        "id": "proxy",
+                        "kind": "proxy_provenance",
+                        "flows": ["flows"],
+                        "output": "recon/js/proxy.tsv",
+                        "known_chunks": known_chunks,
+                        "page_host_suffixes": ["example.test"],
+                        "chunk_host_suffixes": ["example.test"],
+                        "workers": 1,
+                    }],
+                })
+
+            write_config(["known1.jsonl", "known2.jsonl"])
+            first = inventory_refresh.run_refresh(root)
+            self.assertEqual(first["steps"][0]["status"], "success")
+            output = root / "recon/js/proxy.tsv"
+            self.assertIn("a" * 64, output.read_text(encoding="utf-8"))
+
+            write_config(["known2.jsonl", "known1.jsonl"])
+            second = inventory_refresh.run_refresh(root)
+            self.assertEqual(second["steps"][0]["status"], "success")
+            self.assertTrue(second["changed"])
+            self.assertIn("b" * 64, output.read_text(encoding="utf-8"))
+
+            third = inventory_refresh.run_refresh(root)
+            self.assertEqual(third["steps"][0]["status"], "skipped")
+
+    def test_output_signature_mismatch_reruns_step(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._make_lane(root)
+            first = inventory_refresh.run_refresh(root)
+            self.assertEqual(first["status"], "success")
+            chunk_jsonl = root / "recon/js/chunk_locations.jsonl"
+            proxy_tsv = root / "recon/js/proxy_routes.tsv"
+            self.assertIn("static/app.js", chunk_jsonl.read_text(encoding="utf-8"))
+
+            chunk_jsonl.write_text("corrupted jsonl\n", encoding="utf-8")
+            second = inventory_refresh.run_refresh(root)
+            self.assertEqual(second["steps"][1]["status"], "success")
+            self.assertTrue(second["changed"])
+            repaired = chunk_jsonl.read_text(encoding="utf-8")
+            self.assertIn("static/app.js", repaired)
+
+            proxy_tsv.write_text("corrupted tsv\n", encoding="utf-8")
+            third = inventory_refresh.run_refresh(root)
+            self.assertEqual(third["steps"][0]["status"], "success")
+            self.assertTrue(third["changed"])
+            self.assertIn("static/app.js", proxy_tsv.read_text(encoding="utf-8"))
+
+    def test_proxy_failed_flow_is_error_retried_and_recovers(self):
+        first_flow = _flow(
+            "https://app.example.test/one",
+            body=b"<script src='/static/a.js'></script>",
+            response_headers=HTML, timestamp=1000.0, client_id="client-1",
+        )
+        second_flow = _flow(
+            "https://app.example.test/two",
+            body=b"<script src='/static/b.js'></script>",
+            response_headers=HTML, timestamp=1001.0, client_id="client-2",
+        )
+        first_bytes = _flow_bytes([first_flow])
+        second_bytes = _flow_bytes([second_flow])
+        split = max(1, len(second_bytes) // 2)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "flows/capture.mitm"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(first_bytes + second_bytes[:split])
+            _write_json(root / "recon/inventory_refresh.json", {
+                "version": 1,
+                "steps": [{
+                    "id": "proxy",
+                    "kind": "proxy_provenance",
+                    "flows": ["flows"],
+                    "output": "recon/js/proxy_routes.tsv",
+                    "cache": "recon/js/proxy_cache.sqlite",
+                    "page_host_suffixes": ["example.test"],
+                    "chunk_host_suffixes": ["example.test"],
+                    "workers": 1,
+                }],
+            })
+            failed = inventory_refresh.run_refresh(root)
+            self.assertEqual(failed["status"], "completed_with_errors")
+            step = failed["steps"][0]
+            self.assertEqual(step["status"], "error")
+            self.assertIn("failed", step["error"])
+            self.assertTrue(any("flow file(s) failed" in warning
+                                for warning in step["warnings"]))
+            self.assertTrue((root / "recon/js/proxy_routes.tsv").is_file())
+            state = json.loads(
+                (root / "recon/inventory_refresh_state.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(state["steps"]["proxy"]["status"], "error")
+            self.assertEqual(state["steps"]["proxy"]["summary"]["status"],
+                             "completed_with_failures")
+
+            retried = inventory_refresh.run_refresh(root)
+            retry_step = retried["steps"][0]
+            self.assertEqual(retry_step["status"], "error")
+            self.assertEqual(retry_step["summary"]["cache_hits"], 0)
+            self.assertEqual(retry_step["summary"]["cache_resumed"], 1)
+
+            with path.open("ab") as handle:
+                handle.write(second_bytes[split:])
+            recovered = inventory_refresh.run_refresh(root)
+            self.assertEqual(recovered["status"], "success")
+            recovered_step = recovered["steps"][0]
+            self.assertEqual(recovered_step["status"], "success")
+            self.assertEqual(recovered_step["summary"]["status"], "completed")
+            self.assertEqual(recovered_step["summary"]["cache_resumed"], 1)
+            output_text = (root / "recon/js/proxy_routes.tsv").read_text(encoding="utf-8")
+            self.assertIn("static/a.js", output_text)
+            self.assertIn("static/b.js", output_text)
+            self.assertEqual(
+                inventory_refresh.run_refresh(root)["steps"][0]["status"],
+                "skipped",
+            )
+
+    def test_non_utf8_config_state_and_expanduser_failures_are_handled(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = root / "recon/inventory_refresh.json"
+            cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg.write_bytes(b'{"version": 1, "steps": []}\xff\xfe')
+            with self.assertRaises(inventory_refresh.InventoryConfigError):
+                inventory_refresh.load_config(root)
+            report = inventory_refresh.run_refresh(root)
+            self.assertEqual(report["status"], "config_error")
+            self.assertIn("config", report["warnings"][0].lower())
+            status = inventory_refresh.status_report(root)
+            self.assertEqual(status["status"], "config_error")
+
+            _write_json(cfg, {
+                "version": 1,
+                "steps": [{
+                    "id": "bad-home",
+                    "kind": "proxy_provenance",
+                    "flows": ["~definitely_no_such_user_for_bbh_test/flows"],
+                    "output": "out.tsv",
+                }],
+            })
+            with self.assertRaises(inventory_refresh.InventoryConfigError):
+                inventory_refresh.load_config(root)
+            report = inventory_refresh.run_refresh(root)
+            self.assertEqual(report["status"], "config_error")
+
+            _write_json(cfg, {"version": 1, "steps": []})
+            bad_state = root / "recon/inventory_refresh_state.json"
+            bad_state.write_bytes(b"\xff\xfe")
+            status_bad = inventory_refresh.status_report(root)
+            self.assertTrue(any("unreadable refresh state" in warning
+                                for warning in status_bad["warnings"]))
+            run_report = inventory_refresh.run_refresh(root)
+            self.assertEqual(run_report["status"], "success")
+            self.assertTrue(any("unreadable refresh state" in warning
+                                for warning in run_report["warnings"]))
+            json.loads(bad_state.read_text(encoding="utf-8"))
+
+    def test_literal_and_glob_inputs_under_metachar_lane_root(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "lane[1]"
+            (root / "inputs").mkdir(parents=True)
+            source = root / "inputs/source.txt"
+            source.write_text("one", encoding="utf-8")
+            script = (
+                "import pathlib, sys\n"
+                "value = pathlib.Path('inputs/source.txt').read_text(encoding='utf-8')\n"
+                "pathlib.Path(sys.argv[1]).write_text(value, encoding='utf-8')\n"
+            )
+            _write_json(root / "recon/inventory_refresh.json", {
+                "version": 1,
+                "steps": [
+                    {
+                        "id": "literal",
+                        "kind": "command",
+                        "argv": [sys.executable, "-c", script, "recon/literal.txt"],
+                        "inputs": ["inputs/source.txt"],
+                        "outputs": ["recon/literal.txt"],
+                        "timeout_seconds": 30,
+                    },
+                    {
+                        "id": "glob",
+                        "kind": "command",
+                        "argv": [sys.executable, "-c", script, "recon/glob.txt"],
+                        "inputs": ["inputs/*.txt"],
+                        "outputs": ["recon/glob.txt"],
+                        "timeout_seconds": 30,
+                    },
+                ],
+            })
+            first = inventory_refresh.run_refresh(root)
+            self.assertEqual(first["status"], "success")
+            self.assertTrue(first["changed"])
+            self.assertEqual((root / "recon/literal.txt").read_text(encoding="utf-8"), "one")
+            self.assertEqual((root / "recon/glob.txt").read_text(encoding="utf-8"), "one")
+
+            source.write_text("two-longer", encoding="utf-8")
+            second = inventory_refresh.run_refresh(root)
+            self.assertEqual(second["status"], "success")
+            self.assertEqual([step["status"] for step in second["steps"]],
+                             ["success", "success"])
+            self.assertTrue(second["changed"])
+            self.assertEqual((root / "recon/literal.txt").read_text(encoding="utf-8"),
+                             "two-longer")
+            self.assertEqual((root / "recon/glob.txt").read_text(encoding="utf-8"),
+                             "two-longer")
+
+            third = inventory_refresh.run_refresh(root)
+            self.assertEqual([step["status"] for step in third["steps"]],
+                             ["skipped", "skipped"])
+
+    def test_text_run_and_status_include_warnings(self):
+        first_flow = _flow(
+            "https://app.example.test/one",
+            body=b"<script src='/static/a.js'></script>",
+            response_headers=HTML,
+        )
+        second_flow = _flow(
+            "https://app.example.test/two",
+            body=b"<script src='/static/b.js'></script>",
+            response_headers=HTML,
+        )
+        second_bytes = _flow_bytes([second_flow])
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "flows/capture.mitm"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(
+                _flow_bytes([first_flow]) + second_bytes[:max(1, len(second_bytes) // 2)]
+            )
+            _write_json(root / "recon/inventory_refresh.json", {
+                "version": 1,
+                "steps": [{
+                    "id": "proxy",
+                    "kind": "proxy_provenance",
+                    "flows": ["flows"],
+                    "output": "recon/js/proxy_routes.tsv",
+                    "workers": 1,
+                }],
+            })
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = inventory_refresh.main(["run", "--root", str(root)])
+            self.assertEqual(code, 1)
+            self.assertIn("flow file(s) failed", stdout.getvalue())
+            self.assertIn("warning:", stdout.getvalue())
+
+            status_out = io.StringIO()
+            with contextlib.redirect_stdout(status_out):
+                status_code = inventory_refresh.main(["status", "--root", str(root)])
+            self.assertEqual(status_code, 0)
+            self.assertIn("flow file(s) failed", status_out.getvalue())
+
+            root.joinpath("recon/inventory_refresh_state.json").write_bytes(b"\xff\xfe")
+            state_out = io.StringIO()
+            with contextlib.redirect_stdout(state_out):
+                inventory_refresh.main(["status", "--root", str(root)])
+            self.assertIn("unreadable refresh state", state_out.getvalue())
 
 
 if __name__ == "__main__":

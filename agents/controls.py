@@ -162,10 +162,10 @@ PAYOUT_SEVERITY = {"rce": "critical", "ato": "high", "token-theft": "high", "2fa
 # Chain words and classes a victim must receive; anything else the attacker sends, so delivery does not apply.
 CLIENT_SIDE_WORDS = frozenset({"xss", "html-injection", "csp-bypass", "redirect", "csrf", "victim-session",
                                "token-theft", "cookie-write", "prototype-pollution", "host-control"})
-CLIENT_SIDE_CLASSES = frozenset({"xss", "csrf", "cspt"})
+CLIENT_SIDE_CLASSES = frozenset({"xss", "csrf"})
 # Plain words for the Gets column; other chain words print with spaces for dashes.
 PLAIN_WORDS = {"rce": "RCE", "ato": "ATO", "2fa-control": "2FA control", "xss": "XSS", "html-injection":
-               "HTML injection", "csp-bypass": "CSP bypass", "csrf": "CSRF", "cspt": "CSPT", "ssrf": "SSRF"}
+               "HTML injection", "csp-bypass": "CSP bypass", "csrf": "CSRF", "ssrf": "SSRF"}
 # A description that names one of these as the control reads as a challenge even without the flag.
 # Only the description is read: `stops` may name a challenge as a WAF rule's action, and
 # "CAPTCHA-protected form" names a place, not the control.

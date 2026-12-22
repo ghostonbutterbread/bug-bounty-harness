@@ -173,6 +173,18 @@
       "situational": {},
       "escalation": ["impact-escalation"]
     },
+    "cspt": {
+      "aliases": ["client-side-path-traversal", "client-side-traversal", "client-side-url-traversal"],
+      "policy": [],
+      "technique": ["ato"],
+      "lanes": {},
+      "situational": {
+        "js-hunt": "the source and URL-builder callers are only visible in the collected JavaScript",
+        "dom-xss": "the traversal target feeds a browser DOM or script sink and execution is the next question",
+        "csp-bypass": "an enforced CSP blocks injected script and the traversal reaches a trusted loader"
+      },
+      "escalation": ["impact-escalation", "xss-escalation"]
+    },
     "waf": {
       "aliases": ["filter-bypass"],
       "policy": ["waf-live-policy"],

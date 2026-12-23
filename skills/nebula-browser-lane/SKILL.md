@@ -190,8 +190,8 @@ bbh skills/nebula-browser-lane/scripts/hold_lane.py renew --receipt "$receipt"
 Renew before starting each device operation and periodically while operating,
 well within the selected timeout. **In-flight SSH/CDP commands are not detected or
 protected automatically**; continue renewing during long operations. A failed
-renewal means stop immediately, preserve state and re-acquire before proceeding.
-The holder serializes renewal with expiry, but this does not atomically fence
+renewal means stop at once, preserve state and re-acquire before proceeding (after
+"gave no answer", first renew again: the lease may still be yours). The holder serializes renewal with expiry, but this does not atomically fence
 separate raw SSH/CDP commands. Unmanaged raw SSH/CDP and other hosts do not
 obey this cooperative control. Existing pre-lease SSH holders are not converted
 retroactively; the same remote flock still blocks a new holder.

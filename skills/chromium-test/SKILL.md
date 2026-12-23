@@ -546,7 +546,7 @@ Browser release does **not** stop the task proxy: direct replay may continue
 through the returned `task_proxy.proxy_server` using `task_proxy.ca_cert` as
 the origin CA (`curl --cacert`, not `--proxy-cacert`). Save the original
 provisioning receipt's `task_proxy.lane` for this generation; use it for finish
-and recovery (calls without it are not generation-fenced):
+and recovery (without it, a retry can hit a newer proxy of the same run):
 
 ```bash
 bbh skills/chromium-test/scripts/browser_provisioner.py task-proxy-status --agent-id <agent-id> --run-id <run-id>

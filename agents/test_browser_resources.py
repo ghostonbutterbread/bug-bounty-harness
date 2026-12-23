@@ -214,6 +214,21 @@ def test_released_lease_is_still_refused(monkeypatch, tmp_path):
     assert m.metadata(c, row)["lifecycle_error"] == "canonical-owner-unverified"
 
 
+@pytest.mark.parametrize("unit_running", [True, False])
+def test_missing_canonical_lease_is_unverified_not_a_crash(monkeypatch, tmp_path, unit_running):
+    """One row without its lease must not stop maintenance of every other browser."""
+    m = provisioner(monkeypatch, tmp_path)
+    c, row = dead_lapsed_record(m, monkeypatch, tmp_path)
+    with profiles.connect(m.STATE.parent / "browser_profile_leases.sqlite") as leases:
+        leases.execute("DELETE FROM browser_profile_leases WHERE lease_id=?", (row["lease_id"],))
+    monkeypatch.setattr(m, "unit_active", lambda *_: unit_running)
+    monkeypatch.setattr(m, "lifecycle_state", lambda *_: "terminal")
+    monkeypatch.setattr(m, "retire", lambda *a, **kw: pytest.fail("row without a lease was stopped"))
+    assert not m.canonical_owner(row) and not m.canonical_owner(row, lapsed=True)
+    m.maintain(argparse.Namespace(browser_id=row["browser_id"], abandoned_after_seconds=0))
+    assert m.metadata(c, row)["lifecycle_error"] == "canonical-owner-unverified"
+
+
 def test_recent_lapse_is_not_abandonment(monkeypatch, tmp_path):
     """A renewal gap inside the threshold must still be refused, not reclaimed."""
     m = provisioner(monkeypatch, tmp_path)
@@ -745,6 +760,36 @@ def test_reap_reports_unowned_browser_without_releasing_it(monkeypatch, tmp_path
     assert result["browser_blocked"] == {"task-owner-not-terminal-or-unrecorded": 1}
     assert result["idle_stopped"] == []
     assert c.execute("select state from browsers where lease_id=?", (row["lease_id"],)).fetchone()[0] == "running"
+
+
+@pytest.mark.parametrize("state", ["running", "starting"])
+def test_reap_names_the_repair_for_a_dead_row_it_cannot_close(monkeypatch, tmp_path, capsys, state):
+    m = provisioner(monkeypatch, tmp_path)
+    c, row = record(m, tmp_path, None)
+    canonical_record(m, row)
+    Path(row["launch_file"]).write_text("{}")
+    with profiles.connect(m.STATE.parent / "browser_profile_leases.sqlite") as leases:
+        leases.execute("UPDATE browser_profile_leases SET status='released'")
+    c.execute("UPDATE browsers SET state=?", (state,))
+    c.commit()
+    dead = {"unit": True}
+    monkeypatch.setattr(m, "unit_dead", lambda _: dead["unit"])
+    monkeypatch.setattr(m, "maintain", lambda _: None)
+
+    def reap():
+        with pytest.raises(SystemExit):
+            m.reap(argparse.Namespace())
+        return json.loads(capsys.readouterr().out)
+    result = reap()
+    assert result["dead_rows"] == [{"program": row["program"], "account": row["account"]}]
+    assert "browser_manager_row_repair.py" in result["next"] and str(m.STATE) in result["next"]
+    assert c.execute("SELECT state FROM browsers").fetchone()[0] == state
+    dead["unit"] = False  # still running somewhere: not a row to repair
+    assert "dead_rows" not in reap()
+    dead["unit"] = True
+    c.execute("UPDATE browsers SET last_activity=?", (m.now(),))
+    c.commit()
+    assert "dead_rows" not in reap()
 
 
 def test_request_performs_idle_cleanup_before_capacity(monkeypatch, tmp_path, capsys):

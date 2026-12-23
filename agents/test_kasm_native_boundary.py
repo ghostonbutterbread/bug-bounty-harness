@@ -213,5 +213,6 @@ def test_kasm_server_names_share_start_and_stop_resolution(monkeypatch, tmp_path
         commands.append(command)
         return subprocess.CompletedProcess(command, 0)
     monkeypatch.setattr(kasm.subprocess, "run", run)
+    kasm._write_state(91, 8491, tmp_path)
     assert kasm.stop_session(91, tmp_path)["status"] == "stopped"
     assert commands == [[expected, "-kill", ":91"]]

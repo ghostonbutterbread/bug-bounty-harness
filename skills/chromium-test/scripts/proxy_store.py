@@ -19,6 +19,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
 
+SCRIPTS = str(Path(__file__).resolve().parent)
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+from browser_lifecycle import current_device, filesystem_id  # noqa: E402
+
 
 DEFAULT_LANE_ROOT = Path("~/.local/state/ghost/mitm-lanes").expanduser()
 # Keep one authoritative local database; never follow an artifact-mount alias.
@@ -299,6 +304,7 @@ def init_db(conn: sqlite3.Connection) -> None:
             "session_source": "TEXT",
             "capture_dev": "INTEGER",
             "capture_ino": "INTEGER",
+            "capture_fs": "TEXT",
         },
     )
     ensure_columns(
@@ -316,6 +322,7 @@ def init_db(conn: sqlite3.Connection) -> None:
             "session_source": "TEXT",
             "capture_dev": "INTEGER",
             "capture_ino": "INTEGER",
+            "capture_fs": "TEXT",
         },
     )
     conn.commit()
@@ -708,15 +715,16 @@ def index_lane(args: argparse.Namespace) -> dict[str, Any]:
         with (os.fdopen(os.dup(flow_fd), 'rb') if flow_fd is not None else flow_file.open("rb")) as handle:
             capture = os.fstat(handle.fileno())
             # Only descriptor-based indexing has an established capture identity.
-            identity = (capture.st_dev, capture.st_ino) if flow_fd is not None else (None, None)
-            conn.execute('UPDATE lanes SET capture_dev=?, capture_ino=? WHERE lane=?', (*identity, args.lane))
+            identity = ((capture.st_dev, capture.st_ino, filesystem_id(handle.fileno())) if flow_fd is not None
+                        else (None, None, None))
+            conn.execute('UPDATE lanes SET capture_dev=?, capture_ino=?, capture_fs=? WHERE lane=?', (*identity, args.lane))
             reader = FlowReader(handle)
             for flow in reader.stream():
                 record = flow_record(flow, args.lane, program, task, flow_file, metadata)
                 if not record:
                     skipped += 1
                     continue
-                record['capture_dev'], record['capture_ino'] = identity
+                record['capture_dev'], record['capture_ino'], record['capture_fs'] = identity
                 request_id = upsert_request(conn, record)
                 if args.store_full_requests:
                     packet = request_packet_record(flow, record["flow_uid"])
@@ -1033,9 +1041,26 @@ def lease_release(args: argparse.Namespace) -> dict[str, Any]:
     where = " OR ".join(selectors)
     with connect(db_path) as conn:
         init_db(conn)
+        conn.execute("BEGIN IMMEDIATE")
         rows = [dict(row) for row in conn.execute(f"SELECT * FROM proxy_leases WHERE {where}", values).fetchall()]
-        conn.execute(f"DELETE FROM proxy_leases WHERE {where}", values)
-        conn.commit()
+        # Ports and lane names are reused once a lease lapses, so the caller may
+        # be naming a lease that somebody else holds by now.
+        foreign = [row for row in rows if (row["agent_id"] and row["agent_id"] != args.agent_id)
+                   or (args.run_id and row["run_id"] and row["run_id"] != args.run_id)]
+        if not rows or foreign:
+            conn.rollback()
+        else:
+            conn.execute(f"DELETE FROM proxy_leases WHERE {where}", values)
+            conn.commit()
+    if not rows:
+        return {"status": "not-found", "db": str(db_path), "count": 0,
+                "detail": "no lease matches; `leases` lists the ones that exist"}
+    if foreign:
+        owner = foreign[0]
+        return {"status": "not-owner", "db": str(db_path), "lease": owner,
+                "detail": f"port {owner['proxy_port']} is leased to agent {owner['agent_id']}, run {owner['run_id']}. "
+                          "Repeat with that --agent-id if it is yours. Otherwise leave it: an expired lease is "
+                          "reclaimed by the next lease-acquire once nothing uses the port"}
     return {"status": "released", "db": str(db_path), "count": len(rows), "released": rows}
 
 
@@ -1068,6 +1093,7 @@ def export_request_packet(args: argparse.Namespace) -> dict[str, Any]:
         columns = {r['name'] for r in conn.execute('PRAGMA table_info(requests)')}
         identity_sql = ('r.capture_dev, r.capture_ino, r.raw_flow_file' if {'capture_dev', 'capture_ino'} <= columns
                         else 'NULL AS capture_dev, NULL AS capture_ino, r.raw_flow_file')
+        identity_sql += ', r.capture_fs' if 'capture_fs' in columns else ', NULL AS capture_fs'
         row = conn.execute(
             f"""
             SELECT p.*, r.lane, r.program, r.task, {identity_sql}
@@ -1081,9 +1107,11 @@ def export_request_packet(args: argparse.Namespace) -> dict[str, Any]:
     if not row:
         return {"status": "not-found", "db": str(db_path)}
     packet = dict(row)
-    identity = (packet.pop('capture_dev'), packet.pop('capture_ino'))
+    device, inode, filesystem = (packet.pop(name) for name in ('capture_dev', 'capture_ino', 'capture_fs'))
     path = packet.pop('raw_flow_file')
+    identity = (device, inode)
     if identity != (None, None):
+        identity = (current_device(path, device, filesystem), inode)
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
             try:
@@ -1196,6 +1224,8 @@ def parse_args() -> argparse.Namespace:
     selector.add_argument("--lease-id")
     selector.add_argument("--lane")
     selector.add_argument("--port", type=int)
+    release.add_argument("--agent-id", help="Agent that holds the lease; required when the lease records one.")
+    release.add_argument("--run-id", help="Also require this run, for an agent ID used by several runs.")
     release.set_defaults(func=lease_release)
 
     export = sub.add_parser("export-request", help="Export one full captured request packet for local replay.")
@@ -1231,7 +1261,9 @@ def main() -> int:
             print(json.dumps(row, sort_keys=True))
         if result.get("more"):
             print(result["note"], file=sys.stderr)
-    return 0 if result.get("status") not in {"missing-flow-file", "missing-db", "missing-output", "missing-selector", "not-found", "task-port-reserved", "task-proxy-state-unavailable", "no-free-port", "lease-unavailable", "capture-unavailable"} else 2
+        if result.get("detail"):
+            print(result["detail"], file=sys.stderr)
+    return 0 if result.get("status") not in {"missing-flow-file", "missing-db", "missing-output", "missing-selector", "not-found", "not-owner", "task-port-reserved", "task-proxy-state-unavailable", "no-free-port", "lease-unavailable", "capture-unavailable"} else 2
 
 
 if __name__ == "__main__":

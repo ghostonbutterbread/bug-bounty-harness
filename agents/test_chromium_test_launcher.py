@@ -738,6 +738,39 @@ def test_ephemeral_profile_dry_run_includes_cleanup_command(monkeypatch, tmp_pat
     assert result["cleanup_command"][-2].endswith("/demo/web/browser-profiles/runs/run-123")
 
 
+@pytest.mark.parametrize("folder,lock,status", [
+    ("demo/web/browser-profiles/runs/run-123", None, "deleted"),
+    ("demo/web/browser-profiles/runs/run-123", "dead", "deleted"),
+    ("demo/web/browser-profiles/runs/run-123", "alive", "refused"),
+    ("demo/web/browser-profiles/example.com/primary", None, "refused"),
+    ("projects/notes", None, "refused"),
+])
+def test_cleanup_deletes_only_a_run_profile_no_browser_uses(monkeypatch, tmp_path, capsys, folder, lock, status):
+    module = load_launcher_module()
+    profile = tmp_path / folder
+    profile.mkdir(parents=True)
+    (profile / "Cookies").write_text("session")
+    if lock:
+        pid = os.getpid() if lock == "alive" else 2 ** 22 + 1  # above the largest possible PID
+        (profile / "SingletonLock").symlink_to(f"{module.socket.gethostname()}-{pid}")
+    monkeypatch.setattr(sys, "argv", ["chromium_test.py", "cleanup-profile", "--profile-dir", str(profile), "--json"])
+    code = module.main()
+    result = json.loads(capsys.readouterr().out)
+    assert (result["status"], code) == (status, 0 if status == "deleted" else 2)
+    assert (profile / "Cookies").exists() == (status == "refused")
+    assert bool(result.get("reason")) == (status == "refused")
+
+
+def test_ephemeral_launch_in_a_chosen_folder_offers_no_cleanup_command(monkeypatch, tmp_path, capsys):
+    module = load_launcher_module()
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    monkeypatch.setattr(module, "pick_port", lambda requested=None: 9444)
+    monkeypatch.setattr(sys, "argv", ["chromium_test.py", "demo", "smoke", "--ephemeral-profile", "--dry-run",
+                                      "--profile-dir", str(tmp_path / "chosen"), "--json"])
+    assert module.main() == 0
+    assert json.loads(capsys.readouterr().out)["cleanup_command"] is None
+
+
 def test_launcher_defaults_to_mitm_route_only(monkeypatch, tmp_path, capsys):
     module = load_launcher_module()
     monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
@@ -1305,6 +1338,39 @@ def test_kasmvnc_start_reports_a_clean_error_when_vncserver_is_not_installed(mon
         assert str(exc) == "KasmVNC executable was not found (kasmvncserver or vncserver)"
     else:
         raise AssertionError("Expected a clean KasmVNC startup error")
+
+
+@pytest.mark.parametrize("own_server_runs", [True, False])
+def test_kasmvnc_failed_start_kills_only_its_own_display(monkeypatch, tmp_path, own_server_runs):
+    module = load_kasmvnc_session_module()
+    killed, terminated = [], []
+
+    class Server:
+        # The real server exits at once with "already running" when someone else has the display.
+        def poll(self):
+            return None if own_server_runs else 255
+
+        def terminate(self):
+            terminated.append(True)
+
+    monkeypatch.setattr(module, "can_bind_localhost", lambda _port: True)
+    monkeypatch.setattr(module, "wait_for_web_listener", lambda _port: False)
+    monkeypatch.setattr(module.subprocess, "Popen", lambda *_a, **_k: Server())
+    monkeypatch.setattr(module.subprocess, "run", lambda command, **_k: killed.append(command[1:]))
+    with pytest.raises(module.KasmVNCSessionError, match="did not open" if own_server_runs else "already"):
+        module.start_session(display=20, web_port=8463, state_dir=tmp_path)
+    assert killed == ([["-kill", ":20"]] if own_server_runs else [])
+    assert len(terminated) == own_server_runs
+
+
+def test_kasmvnc_stop_leaves_a_display_it_has_no_record_of(monkeypatch, tmp_path, capsys):
+    module = load_kasmvnc_session_module()
+    monkeypatch.setattr(module.subprocess, "run", lambda *_a, **_k: pytest.fail("not this helper's display"))
+    monkeypatch.setattr(sys, "argv", ["kasmvnc_session.py", "stop", "--display", "20",
+                                             "--state-dir", str(tmp_path), "--json"])
+    assert module.main() == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "not-recorded" and str(tmp_path) in result["detail"]
 
 
 def test_default_backend_starts_kasmvnc_and_passes_display_to_chromium(monkeypatch, tmp_path, capsys):

@@ -725,7 +725,8 @@ def test_lease_acquire_skips_active_port_and_release_frees_it(tmp_path):
                 "lease_id": first["lease"]["lease_id"],
                 "lane": None,
                 "port": None,
-                "mark_released": False,
+                "agent_id": "agent-a",
+                "run_id": None,
             },
         )()
     )
@@ -735,6 +736,33 @@ def test_lease_acquire_skips_active_port_and_release_frees_it(tmp_path):
     assert release["count"] == 1
     assert third["status"] == "leased"
     assert third["lease"]["proxy_port"] == 8081
+
+
+def test_cli_lease_release_needs_the_recorded_owner(tmp_path):
+    module = quiet_lease_host(load_proxy_store())
+    db = tmp_path / "proxy.sqlite"
+    script = Path(__file__).resolve().parents[1] / "skills/chromium-test/scripts/proxy_store.py"
+    lease = module.lease_acquire(acquire_fixture_args(db, port=8081, agent_id="agent-b", run_id="run-b"))["lease"]
+    before = retained_rows(module, db)
+
+    def release(*flags):
+        result = subprocess.run(
+            [sys.executable, str(script), "--db", str(db), "--json", "lease-release", *flags],
+            capture_output=True, text=True, check=False)
+        return result.returncode, json.loads(result.stdout)
+
+    # Port 8081 was agent-a's until its lease lapsed; agent-b holds it now.
+    for flags in (["--port", "8081", "--agent-id", "agent-a"], ["--port", "8081"],
+                  ["--lane", lease["lane"]], ["--lease-id", lease["lease_id"]],
+                  ["--port", "8081", "--agent-id", "agent-b", "--run-id", "run-older"]):
+        code, refused = release(*flags)
+        assert (code, refused["status"]) == (2, "not-owner"), flags
+        assert "agent-b" in refused["detail"] and "run-b" in refused["detail"]
+        assert retained_rows(module, db) == before
+    code, released = release("--port", "8081", "--agent-id", "agent-b", "--run-id", "run-b")
+    assert (code, released["status"], released["count"]) == (0, "released", 1)
+    code, gone = release("--port", "8081", "--agent-id", "agent-b")
+    assert (code, gone["status"]) == (2, "not-found")
 
 
 def test_query_help_displays_literal_sql_like_patterns_without_opening_db(tmp_path):

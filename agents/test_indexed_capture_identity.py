@@ -114,6 +114,62 @@ def test_finish_swap_after_validation_rejected_by_indexed_readers(monkeypatch, t
     assert not ambiguous and sources[0][1] == (actual.st_dev, actual.st_ino)
 
 
+@pytest.mark.parametrize('recorded', ['same-filesystem', 'other-filesystem', 'before-it-was-kept'])
+def test_capture_survives_a_new_device_number_only_on_its_own_filesystem(monkeypatch, tmp_path, capsys, recorded):
+    """With two data disks, the capture disk can be vdb at one boot and vdc at the next."""
+    m, _, mount = setup(monkeypatch, tmp_path)
+    (mount / 'Example Program').mkdir()
+    real_run = subprocess.run
+    with monkeypatch.context() as fake:
+        fake.setattr(m.subprocess, 'run', lambda *a, **kw: argparse.Namespace(returncode=0))
+        row, _ = m.start_proxy(m.db(), args())
+    path = Path(row['flow_path'])
+    flow(path, 'original')
+    identity = json.loads(row['capture_identity'])
+    assert identity['filesystem'] == str(os.statvfs(path).f_fsid)
+    old_device = path.stat().st_dev + 7
+    for name in ('directory', 'file', 'mount'):
+        identity[name][0] = old_device
+    if recorded == 'other-filesystem':
+        identity['filesystem'] = 'another'
+    elif recorded == 'before-it-was-kept':
+        del identity['filesystem']
+    c = m.db()
+    c.execute('update task_proxies set capture_identity=?', (json.dumps(identity),))
+    c.commit()
+    monkeypatch.setattr(m, 'mitm_runtime', lambda: ('/fixture/mitmdump', sys.executable))
+    monkeypatch.setattr(m.subprocess, 'run', lambda cmd, **kw: real_run(cmd, **kw) if 'index-lane' in cmd else argparse.Namespace(returncode=0))
+
+    def finish():
+        with pytest.raises(SystemExit):
+            m.finish_proxy(args(), recovery=m.proxy_row(m.db(), args())['state'] != 'running')
+        return json.loads(capsys.readouterr().out)['status']
+    kept = recorded == 'same-filesystem'
+    assert finish() == ('finished' if kept else 'proxy-capture-unavailable')
+    if not kept:
+        c.execute('update task_proxies set capture_identity=?', (row['capture_identity'],))
+        c.commit()
+        assert finish() == 'finished'
+
+    # The same for the indexed copy, which search and export read.
+    db = Path.home() / '.local/share/ghost/proxy-store/proxy_store.sqlite'
+    with sqlite3.connect(db) as conn:
+        request = conn.execute('select id from requests').fetchone()[0]
+        for table in ('lanes', 'requests'):
+            assert conn.execute(f'select capture_fs from {table}').fetchone()[0] == str(os.statvfs(path).f_fsid)
+            conn.execute(f'update {table} set capture_dev=?', (old_device,))
+            if not kept:
+                conn.execute(f'update {table} set capture_fs=?', ('another' if 'other' in recorded else None,))
+    out = tmp_path / 'packet.json'
+    export = argparse.Namespace(db=db, id=request, flow_uid=None, output=str(out), allow_sensitive_stdout=False)
+    assert load('proxy_store').export_request_packet(export)['status'] == ('exported' if kept else 'capture-unavailable')
+    found = real_run([sys.executable, str(SCRIPTS / 'raw_history_search.py'), '--db', str(db), '--program',
+                      row['exact_program'], '--lane', row['lane'], '--contains', 'original'],
+                     capture_output=True, text=True)
+    summary = json.loads(found.stdout.splitlines()[-1])
+    assert (summary['matches'] == 1, 'source-replaced' in summary['reasons']) == (kept, not kept)
+
+
 def test_old_schema_and_conflicting_identities(tmp_path):
     raw = load('raw_history_search')
     path = tmp_path / 'capture.mitm'

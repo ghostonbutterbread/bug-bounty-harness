@@ -98,6 +98,29 @@ def agent_supervisor_identity(start_pid=None, max_depth=32):
     return None
 
 
+def filesystem_id(path):
+    """What names a filesystem across reboots (ext4 and btrfs take it from their UUID), or None.
+
+    A device number does not: with two data disks, vdb and vdc can swap at any boot.
+    """
+    value = os.statvfs(path).f_fsid
+    return str(value) if value else None  # text: it can exceed SQLite's signed integers
+
+
+def current_device(path, device, filesystem):
+    """The number under which a recorded file's filesystem is mounted now.
+
+    ``device`` itself where no filesystem was recorded; None, which equals no
+    device, when ``path`` is on another filesystem than the recorded one.
+    """
+    if not filesystem:
+        return device
+    try:
+        return os.stat(path).st_dev if filesystem_id(path) == filesystem else None
+    except OSError:
+        return device
+
+
 @contextlib.contextmanager
 def node_lock(state):
     state.parent.mkdir(parents=True, exist_ok=True)

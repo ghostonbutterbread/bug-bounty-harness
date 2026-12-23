@@ -44,8 +44,8 @@ def fixture(tmp_path, count=5):
     return state, backup
 
 
-def quiet(row, receipt, lease, metadata):
-    repair.runtime_quiescent(row, receipt, lease, metadata)
+def quiet(row, receipt, lease, metadata, conn):
+    repair.runtime_quiescent(row, receipt, lease, metadata, conn)
 
 
 @pytest.fixture
@@ -411,3 +411,118 @@ def test_legacy_null_domain_active_unknown_profile_quarantines_idle_row(tmp_path
     plan = repair.run(state, 'neon', 'blue')
     assert plan['candidate_count'] == 0
     assert list(plan['blocked'].values()) == ['profile-other-owner']
+
+
+def dead_row(tmp_path, *, state='running', lease='released', expires_at=1., updated=1., receipt=None):
+    """One ordinary (not shifted) row whose browser never got as far as `stopped`."""
+    db, backup = fixture(tmp_path, 1)
+    profile, launch = tmp_path / 'profile-bid-0', tmp_path / 'bid-0.launch.json'
+    with sqlite3.connect(db) as c:
+        c.execute('UPDATE browsers SET auth_domain=?,agent_id=?,run_id=?,purpose=?,unit=?,profile_dir=?,launch_file=?,'
+                  'state=?,tab_count=0,last_activity=1,created=1,updated=? WHERE lease_id=?',
+                  ('domain', 'agent', 'run', 'purpose', 'browser-bid-0', str(profile), str(launch), state, updated, 'lid-0'))
+    with sqlite3.connect(tmp_path / 'browser_profile_leases.sqlite') as c:
+        c.execute('ALTER TABLE browser_profile_leases ADD COLUMN expires_at REAL')
+        c.execute('UPDATE browser_profile_leases SET status=?,expires_at=?', (lease, expires_at))
+    launch.write_text('' if receipt is None else json.dumps(receipt))
+    return db, backup, profile
+
+
+def other_boot(pid=4242):
+    import socket
+    return {'pid': pid, 'start': '1', 'boot': 'an-earlier-boot', 'node': socket.gethostname()}
+
+
+@pytest.mark.parametrize('row', [
+    dict(receipt={'pid': 4242, 'process_identity': other_boot()}),       # identity from another boot
+    dict(receipt={'pid': 4242}, lease='active'),                         # never registered; lease ran out
+    dict(state='starting'),                                              # launcher died, receipt is empty
+])
+def test_row_of_a_proven_dead_browser_becomes_stopped(tmp_path, runtime, row):
+    state, backup, profile = dead_row(tmp_path, **row)
+    if row.get('receipt'):
+        import socket
+        (profile / 'SingletonLock').symlink_to(f'{socket.gethostname()}-4242')
+    with sqlite3.connect(tmp_path / 'browser_profile_leases.sqlite') as c:
+        lease = c.execute('SELECT * FROM browser_profile_leases').fetchall()
+    with sqlite3.connect(state) as c:
+        before = c.execute('SELECT * FROM browsers').fetchone()
+    plan = repair.run(state, 'neon', 'blue', probe=repair.runtime_quiescent)
+    assert (plan['candidate_count'], plan['blocked']) == (1, {})
+    assert list(plan['evidence'].values()) == [row.get('state', 'running')]
+    assert apply(state, backup, plan)['applied_count'] == 1
+    with sqlite3.connect(state) as c:
+        after = c.execute('SELECT * FROM browsers').fetchone()
+    assert [new for old, new in zip(before, after) if old != new] == ['stopped']
+    with sqlite3.connect(tmp_path / 'browser_profile_leases.sqlite') as c:
+        assert c.execute('SELECT * FROM browser_profile_leases').fetchall() == lease
+
+
+def test_row_without_proof_of_death_is_left_alone(tmp_path, runtime):
+    import os, socket, time
+    from browser_lifecycle import process_identity
+    alive = {'pid': os.getpid(), 'process_identity': process_identity(os.getpid())}
+    now = time.time()
+    lock = f'{socket.gethostname()}-4242'
+    cases = [
+        (dict(lease='active', expires_at=now + 600, receipt={'process_identity': other_boot()}), None, 'lease-not-terminal'),
+        (dict(receipt=alive), None, 'browser-death-unproven'),
+        (dict(updated=now, receipt={'pid': 4242}), None, 'browser-death-unproven'),   # same boot, no identity
+        (dict(updated=now, state='starting'), None, 'browser-death-unproven'),
+        (dict(receipt={'process_identity': {**other_boot(), 'node': 'another-node'}}), None, 'browser-death-unproven'),
+        (dict(receipt={'pid': 7, 'process_identity': other_boot(7)}), lock, 'profile-lock-present'),
+        (dict(receipt={'pid': 4242, 'process_identity': other_boot()}), 'another-node-4242', 'profile-lock-present'),
+    ]
+    for n, (row, link, reason) in enumerate(cases):
+        root = tmp_path / str(n)
+        root.mkdir()
+        state, backup, profile = dead_row(root, **row)
+        if link:
+            (profile / 'SingletonLock').symlink_to(link)
+        plan = repair.run(state, 'neon', 'blue', probe=repair.runtime_quiescent)
+        assert (plan['candidate_count'], list(plan['blocked'].values())) == (0, [reason]), (n, row)
+        with pytest.raises(repair.Refused, match='plan-changed'):
+            apply(state, backup, plan)
+        with sqlite3.connect(state) as c:
+            assert c.execute('SELECT state FROM browsers').fetchone()[0] == row.get('state', 'running')
+
+
+@pytest.mark.parametrize('holder,blocked', [
+    ('alive', None), ('dead', 'cdp-active-or-unknown'), ('other-port', 'cdp-active-or-unknown'),
+    ('same-profile', 'cdp-active-or-unknown'), ('nobody', 'cdp-active-or-unknown')])
+def test_open_port_blocks_unless_a_live_browser_is_recorded_on_it(tmp_path, runtime, monkeypatch, holder, blocked):
+    """CDP ports are handed out again, so a dead browser's port is often another one's by now."""
+    import os, socket
+    from browser_lifecycle import process_identity
+    url = 'http://127.0.0.1:9223/secret'
+    state, _, profile = dead_row(tmp_path, receipt={'pid': 4242, 'process_identity': other_boot(), 'cdp_url': url})
+    monkeypatch.setattr(socket, 'create_connection', lambda *a, **kw: socket.socket())
+    if holder != 'nobody':
+        launch = tmp_path / 'live.launch.json'
+        launch.write_text(json.dumps({
+            'process_identity': other_boot() if holder == 'dead' else process_identity(os.getpid()),
+            'cdp_url': 'http://127.0.0.1:' + ('9224' if holder == 'other-port' else '9223') + '/own'}))
+        with sqlite3.connect(state) as c:
+            c.execute("INSERT INTO browsers SELECT 'live','live','other','other',agent_id,run_id,purpose,'browser-live',"
+                      "?,?,'running',0,1,1,1,auth_domain FROM browsers",
+                      (str(profile if holder == 'same-profile' else tmp_path / 'live-profile'), str(launch)))
+    plan = repair.run(state, 'neon', 'blue', probe=repair.runtime_quiescent)
+    assert list(plan['blocked'].values()) == ([blocked] if blocked else [])
+    assert plan['candidate_count'] == (0 if blocked else 1)
+
+
+def test_reused_pid_of_a_dead_browser_does_not_block(tmp_path, monkeypatch):
+    import subprocess
+    monkeypatch.setattr(subprocess, 'run', lambda *a, **kw: subprocess.CompletedProcess(
+        a, 0, 'ActiveState=inactive\nLoadState=not-found\nMainPID=0\nControlGroup=\n', ''))
+    import os
+    bystander = os.getppid()
+    state, _, profile = dead_row(tmp_path, receipt={'pid': bystander, 'process_identity': other_boot(bystander)})
+    assert repair.run(state, 'neon', 'blue', probe=repair.runtime_quiescent)['candidate_count'] == 1
+    proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(10)', '--user-data-dir=' + str(profile)])
+    try:
+        plan = repair.run(state, 'neon', 'blue', probe=repair.runtime_quiescent)
+        assert list(plan['blocked'].values()) == ['profile-process-present']
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)

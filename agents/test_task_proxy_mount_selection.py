@@ -201,7 +201,7 @@ def test_finish_indexes_actual_mounted_flow(monkeypatch, tmp_path, capsys):
         "out=open(sys.argv[1],'wb'); FlowWriter(out).add(f); out.close()"), str(flow)], check=True)
     monkeypatch.setattr(m, 'mitm_runtime', lambda: ('/fixture/mitmdump', sys.executable))
     with pytest.raises(SystemExit) as exc:
-        m.finish_proxy(args())
+        m.finish_proxy(argparse.Namespace(**vars(args()), expected_lane=row['lane']))
     assert exc.value.code == 0
     result = json.loads(capsys.readouterr().out)
     assert result['flow_file'] == str(flow) and result['indexed']

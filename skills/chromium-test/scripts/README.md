@@ -3,7 +3,8 @@
 ## Inventory
 
 - `browser_manager_row_repair.py` — read-only cohort plans and explicitly gated
-  historical positional/idle-stopped manager-row repair; see below.
+  repair of historical positional/idle-stopped manager rows and of rows whose
+  browser died without a stop; see below.
 - `browser_provisioner.py` — canonical admission, profile-lease, and Chromium
   request path. Requests and starts do not sweep stored profiles. For deliberate
   stale-profile cleanup, `sweep-stale` reports a dry run by default;
@@ -191,7 +192,7 @@ not alternative browser launch commands.
 
 ## `browser_manager_row_repair.py`
 
-- **Purpose:** Plan and, only after exact cohort and terminal-state proof, repair eligible historical positional or idle-stopped browser-manager rows.
+- **Purpose:** Plan and, only after exact cohort and terminal-state proof, repair eligible browser-manager rows: historical positional or idle-stopped ones, and `running`/`starting` ones whose browser is proven dead.
 - **Inputs:** Private browser-manager database, exact `--program` and `--account`, canonical lease database, runtime-probe state; gated apply additionally requires the reviewed plan hash and private backup directory.
 - **Outputs:** Redacted cohort classifications, blocked reasons, plan hash, and (for apply) a guarded repair receipt and paired database backups.
 - **Mutates:** Planning is read-only. `--apply` writes only eligible manager rows after independent liveness checks and transactionally consistent snapshots of both databases under the manager lock and attached-DB transaction. The snapshots are sequential; caught failures clean up incomplete pairs, but a process crash can leave one snapshot. It does not modify canonical leases or browser profiles.
@@ -206,9 +207,10 @@ not alternative browser launch commands.
 
 ## Historical manager-row repair (offline first)
 
-`browser_manager_row_repair.py --manager-db /private/browser_provisioner.sqlite --program <program> --account <account> --probe-runtime`
-reads the exact old appended-column layout and canonical lease database in the
-same directory. It emits counts, `complete`/`sparse`/`missing`/`idle-stopped`
+`bbh skills/chromium-test/scripts/browser_manager_row_repair.py --manager-db ~/.local/state/ghost/browser-profile-leases/browser_provisioner.sqlite --program <program> --account <account> --probe-runtime`
+reads the manager table (the old appended-column layout or today's; only the
+old one can hold shifted rows) and the canonical lease database in the same
+directory. It emits counts, `complete`/`sparse`/`missing`/`idle-stopped`/`running`/`starting`
 classifications for eligible opaque lease-ID hashes, blocked reasons, the
 full selected-cohort row count and a plan hash; never raw launch records,
 paths, CDP URLs or account credentials. The hash binds every manager row in
@@ -216,7 +218,13 @@ that exact cohort (including excluded rows), blocked reasons and eligible row
 projections; any changed exclusion or row forces a new reviewed plan.
 The exact program/account pair selects rows; other accounts/programs are excluded.
 Only canonical released or expired leases with exact ID, ownership, unit and
-launch path can be candidates. **Expired is not evidence of shutdown**: the
+launch path can be candidates. For a `running` or `starting` row, a lease that is
+still `active` but ran out also counts, and the browser must be proven dead: its
+recorded root process is gone, or no root was recorded and the node restarted
+after the row last changed. Anything less is `browser-death-unproven`; a
+person has to check that row, or repeat this after the next restart. Such a
+browser's own leftover SingletonLock and reused PID don't block it, nor does its
+old CDP port once another live browser is recorded on that port. **Expired is not evidence of shutdown**: the
 runtime probe still requires inactive units, terminated owner/root where known,
 no profile lock/process and a closed CDP port. Reconstructed shifted rows and
 verified ordinary `idle-stopped` rows become `stopped` after proof. Sparse or
@@ -237,7 +245,8 @@ backup pairs remain for recovery and a retry creates another pair. Uncertain or
 active unit/watcher, owner/root where recorded, profile process/PID,
 SingletonLock or CDP port blocks that row. A changed eligible set refuses the
 whole cohort, so replan rather than forcing its hash. Quarantined rows remain
-untouched; a partial success does **not** open migration. SQLite locking does
+untouched; a partial success does **not** open migration. The next `reap-idle`
+gives back a lapsed lease and the task proxy port of a repaired row. SQLite locking does
 not stop external processes or systemd from starting after the liveness probe.
 
 ## Private startup diagnostics (default on)
@@ -326,7 +335,9 @@ No host environment, sandbox, installed package or existing route is changed.
   metadata under the supplied state directory.
 - **Inputs:** `start`, `status`, or `stop`, display/port controls, and the
   task-owned state directory.
-- **Outputs:** JSON session status and loopback KasmVNC metadata.
+- **Outputs:** JSON session status and loopback KasmVNC metadata. `stop` only
+  stops a display recorded in its `--state-dir`; otherwise it answers
+  `not-recorded` and exits 2.
 - **Mutates:** The selected task-owned display process and state directory for
   `start` and `stop`; `status` is read-only.
 - **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest agents/test_chromium_test_launcher.py -q`
@@ -381,7 +392,7 @@ profile and auth domain. The selected source still needs its matching manager
 identity and released status; active or uncertain history remains locked. This
 is admission of terminal history, not a rewrite of canonical leases or a
 replacement for the provisioner's quiescence check. `browser_manager_row_repair.py`
-repairs malformed manager projections only, not missing lease-manager provenance.
+repairs malformed or dead manager rows only, not missing lease-manager provenance.
 For a non-global auth domain, pre-domain (`auth_domain=NULL`) unkeyed history
 no longer blocks that inheritance when it is released/expired, has no service
 unit, names a different (or missing) physical directory, and any recorded CDP
@@ -806,8 +817,9 @@ Do not use this command to bypass a refusal with a different account/slot.
   matching invocation, 7200 seconds of quiet flow and no replay clients. Finish retries
   stop/CA/index phases and is idempotent for completed runs (14-day receipt).
   Retain `task_proxy.lane` from the original provisioning receipt: the expected
-  lane fences active rows and latest receipts against stale retries. Legacy calls
-  without it remain accepted but are not generation-fenced. Status reports the
+  lane fences active rows and latest receipts against stale retries. Without
+  it, finish refuses (`proxy-conflict`, naming the lane to pass) once the run has
+  finished an earlier lane; recovery is not fenced. Status reports the
   current lane, not proof of ownership after a lost startup receipt; independently
   establish ownership before recovering an unreceipted startup.
   A recovered start that never reached admission returns `status: aborted` and
@@ -846,7 +858,9 @@ Do not use this command to bypass a refusal with a different account/slot.
   manager's canonical leases that are past expiry with no running/starting
   row, an affirmatively inactive recorded unit, no answering CDP, a missing or
   dead SingletonLock, and no reservation or worker grant, keeping the prior
-  profile health; `reap-idle` lists them under `leases_reclaimed`. A sibling
+  profile health; `reap-idle` lists them under `leases_reclaimed`, and under
+  `dead_rows` the accounts whose rows only `browser_manager_row_repair.py` can
+  close, once a person confirms that the owner is gone. A sibling
   blocked by such a lease runs `reap-idle` (or waits for the timer) instead of
   overriding the lease.
 - **Periodic reaper (shipped, not installed):** `skills/chromium-test/systemd/`
@@ -1012,7 +1026,8 @@ Do not use this command to bypass a refusal with a different account/slot.
 - **Stop:** signals the recorded PID only when its command and start time are
   the ones this lane recorded. A PID it cannot match is left alone and reported
   as `stop-failed` with `reason: process-identity-unverified`; look at that
-  process yourself before ending it.
+  process yourself before ending it. `stop --agent-id` refuses a lane that
+  another agent started (`not-owner`).
 - **Verification:** fenced `agents/test_standalone_fd_independent_review.py`, `agents/test_standalone_exact_mount.py`, `agents/test_mitm_lane.py`, and `agents/test_hoster_mitm_lane.py`.
 - **Owner/scope:** Chromium Test skill.
 - **Last verified:** 2026-11-07.
@@ -1026,7 +1041,8 @@ Do not use this command to bypass a refusal with a different account/slot.
 - **Outputs:** Sanitized lane lease and status receipts. Exit code 2 means the
   lane was not started, or not stopped, indexed and released. If a start fails
   after launching mitmdump, `acquire-start` stops it before giving the lease
-  back; when it cannot, it keeps the lease and says so.
+  back; when it cannot, it keeps the lease and says so. `index-stop-release`
+  needs the `--agent-id` that started the lane and touches nothing without it.
 - **Mutates:** The selected Hoster lane and local lease metadata for explicit
   lifecycle operations.
 - **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest agents/test_hoster_mitm_lane.py -q`
@@ -1061,7 +1077,9 @@ Do not use this command to bypass a refusal with a different account/slot.
   directories; it does not move or copy SQLite data. Explicit `--db` remains
   available for another private, non-symlinked store.
 - **Outputs:** Sanitized indexed request metadata and query results.
-  `lease-acquire` exits 2 whenever it granted no lease.
+  `lease-acquire` exits 2 whenever it granted no lease. `lease-release` needs
+  the `--agent-id` recorded in the lease; otherwise it answers `not-owner`, names
+  the holder and exits 2. A lease that isn't there is `not-found`, also exit 2.
 - **Capture identity:** Descriptor-based indexing records the opened file's
   device and inode alongside the logical path, per lane and per request. Query
   labels this `recorded-not-checked`; packet export verifies an opened capture
@@ -1069,6 +1087,9 @@ Do not use this command to bypass a refusal with a different account/slot.
   Old rows and pathname-only indexing are `unavailable-legacy`, not attested.
   Indexed raw-history search checks recorded identity before reading; ambiguous
   old/new identities are not searched. Explicit `--capture` is unassociated.
+  New captures also record the filesystem's own ID, so they are still found when
+  the disk gets another device number at a reboot. Older records hold only the
+  device number and are refused then (`source-replaced`, `capture-unavailable`).
   Device/inode checks do not detect in-place writes, inode reuse, or create an
   atomic transaction spanning the filesystem and SQLite. Direct path replay via
   `mitm_lane.py replay-flows --flow-file` is a separate standalone consumer:

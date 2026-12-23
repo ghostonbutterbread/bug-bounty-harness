@@ -75,3 +75,35 @@ def test_a_busy_canonical_store_does_not_end_maintain(monkeypatch, tmp_path):
     monkeypatch.setattr(m, "_reclaim_unstarted_manager_leases", locked)
     args = argparse.Namespace()
     assert m.maintain(args) == 0 and args.leases_reclaimed == []
+
+
+def test_repaired_dead_row_gives_back_its_lease_and_proxy(monkeypatch, tmp_path):
+    """A crash before registration: `running`, no process identity, lease lapsed, node restarted since."""
+    import json
+    import subprocess
+    import browser_manager_row_repair as repair
+    m = provisioner(monkeypatch, tmp_path)
+    lid, profile = expired_manager_lease(m)
+    receipt = m.STATE.parent / "bid.launch.json"
+    receipt.write_text(json.dumps({"pid": 4242, "profile_dir": profile}))
+    c = m.db()
+    c.execute("INSERT INTO browsers VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              (lid, "bid", "demo", "anon", "legacy-global", "agent", "run", "fixture", "browser-bid",
+               profile, str(receipt), "running", 0, 1, 1, 1))
+    c.commit()
+    quiet = "ActiveState=inactive\nLoadState=not-found\nMainPID=0\nControlGroup=\n"
+    monkeypatch.setattr(subprocess, "run", lambda command, **_: subprocess.CompletedProcess(
+        command, 3 if "is-active" in command else 0, "inactive\n" if "--value" in command else quiet, ""))
+    row = lambda: c.execute("SELECT * FROM browsers").fetchone()
+    assert m.maintain(argparse.Namespace()) == 0
+    assert status(m, lid) == "active" and m.browser_blocks_proxy(c, row())
+
+    plan = repair.run(m.STATE, "demo", "anon", probe=repair.runtime_quiescent)
+    assert (plan["candidate_count"], plan["blocked"]) == (1, {})
+    backup = tmp_path / "backup"
+    backup.mkdir(mode=0o700)
+    repair.run(m.STATE, "demo", "anon", apply=True, plan_hash=plan["plan_hash"], confirmed=True, backup_dir=backup)
+    assert row()["state"] == "stopped" and not m.browser_blocks_proxy(c, row())
+    args = argparse.Namespace()
+    assert m.maintain(args) == 0 and args.leases_reclaimed == [lid]
+    assert status(m, lid) == "released"

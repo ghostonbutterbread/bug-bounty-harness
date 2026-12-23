@@ -15,8 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from browser_lifecycle import (StartupDiagnostics, agent_supervisor_identity, node_lock, owner_state,
-                               private_json, process_identity)
+from browser_lifecycle import (StartupDiagnostics, agent_supervisor_identity, current_device, filesystem_id,
+                               node_lock, owner_state, private_json, process_identity)
 from chromium_test import (BROWSER_ENGINES, DEFAULT_BROWSER_ENGINE, find_cloak_binary,
                            resolve_mitm_ca_cert, validate_extension_dirs)
 from mitm_chromium_profile import DEFAULT_CA_CERT, remove_matching_ca
@@ -1881,6 +1881,9 @@ def _capture_identity(flow, mount=None):
                     or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
                 raise PermissionError('capture file is not private')
             result = {'directory': [directory.st_dev, directory.st_ino], 'file': [info.st_dev, info.st_ino]}
+            filesystem = filesystem_id(f)
+            if filesystem:
+                result['filesystem'] = filesystem
         finally:
             os.close(f)
     finally:
@@ -1935,15 +1938,27 @@ def select_task_capture(program, lane, root, allocation_state=None):
     return flow, _capture_identity(flow)
 
 
+def recorded_capture(row):
+    """The capture identity in the row, with the device number its filesystem has today."""
+    expected = json.loads(row['capture_identity'])
+    device = expected['file'][0]
+    today = current_device(row['flow_path'], device, expected.get('filesystem'))
+    return {name: [today, value[1]] if isinstance(value, list) and value[0] == device else value
+            for name, value in expected.items()}
+
+
 def verify_task_capture(row):
     if not row['flow_path']:
         if row['capture_identity']:
             raise OSError('capture allocation was not committed')
         return  # pre-migration legacy rows use run_dir/flows.mitm
     import browser_profile_lease as profiles
-    expected = json.loads(row['capture_identity'])
+    expected = recorded_capture(row)
     mount = profiles.DEFAULT_BOUNTY_ROOT if 'mount' in expected else None
-    if _capture_identity(Path(row['flow_path']), mount) != expected:
+    current = _capture_identity(Path(row['flow_path']), mount)
+    if 'filesystem' not in expected:  # recorded before the filesystem was kept
+        current.pop('filesystem', None)
+    if current != expected:
         raise OSError('capture generation changed')
 
 
@@ -3623,6 +3638,8 @@ def canonical_owner(row, *, active=True, lapsed=False):
             lease_row = leases.execute(
                 "SELECT * FROM browser_profile_leases WHERE lease_id=?", (row["lease_id"],)
             ).fetchone()
+        if lease_row is None:
+            return False
         identity = (("manager_id", manager_id()), ("program", row["program"]),
                     ("account_alias", row["account"]), ("auth_domain", row["auth_domain"]),
                     ("owner_agent_id", row["agent_id"]), ("owner_run_id", row["run_id"]),
@@ -3632,14 +3649,14 @@ def canonical_owner(row, *, active=True, lapsed=False):
         if lapsed:
             # Identity still has to match in full; only the TTL has run out.
             # 'released' is deliberately excluded: that lease already gave the
-            # slot back, so retiring its row recovers nothing, and refusing it
-            # is a standing decision (3e93b799) with an open review concern.
+            # slot back, and refusing it is a standing decision (3e93b799). The
+            # row can still pin a task proxy port, so reap names the repair.
             status_ok = lease_row["status"] in ("active", "expired")
             unit_ok = lease_row["service_unit"] == row["unit"]
         else:
             status_ok = lease_row["status"] == ("active" if active else "released")
             unit_ok = not active or lease_row["service_unit"] == row["unit"]
-        return bool(lease_row and status_ok
+        return bool(status_ok
                     and all(lease_row[k] == value for k, value in identity)
                     and unit_ok)
     except (sqlite3.Error, OSError, KeyError):
@@ -5362,6 +5379,10 @@ def reap(args):
                 else:
                     reason = "activity-recent-or-attached"
             browser_blocked[reason] = browser_blocked.get(reason, 0) + 1
+        # maintain has just closed every dead row it can prove is ours to close.
+        dead_rows = sorted({(browser["program"], browser["account"]) for browser in c.execute(
+            "select * from browsers where state in ('running','starting') and last_activity<?",
+            (now() - ABANDONED_AFTER,)).fetchall() if unit_dead(browser["unit"])})
         c.execute("""delete from finished_proxies where finished<?
                   and not exists (select 1 from proxy_attempts a
                     where a.agent_id=finished_proxies.agent_id
@@ -5450,6 +5471,10 @@ def reap(args):
           "proxy_recovered": recovered, "proxy_unindexed": unindexed,
           "leases_reclaimed": leases_reclaimed,
           "browser_blocked": browser_blocked, "proxy_blocked": proxy_blocked,
+          **({"dead_rows": [{"program": program, "account": account} for program, account in dead_rows],
+              "next": "these browsers are gone, but their rows need a person to close them. Plan each one with "
+                      "bbh skills/chromium-test/scripts/browser_manager_row_repair.py --probe-runtime "
+                      f"--manager-db {STATE} --program PROGRAM --account ACCOUNT"} if dead_rows else {}),
           "policy": "tracked-CDP-idle-7200s; task proxy terminal-owner-and-quiet-flow-7200s"})
 
 
@@ -5636,7 +5661,7 @@ def finish_capture_index(row, *, raise_index_failure=False):
             if row['flow_path']:
                 directory = _capture_open_dir(flow.parent)
                 try:
-                    expected = json.loads(row['capture_identity'])
+                    expected = recorded_capture(row)
                     d = os.fstat(directory)
                     if [d.st_dev, d.st_ino] != expected['directory']:
                         raise OSError('capture directory changed')
@@ -5754,6 +5779,14 @@ def finish_proxy(args, recovery=False, orphan_proven=False):
     if not recovery and row["state"] in ("starting", "cleanup-failed"):
         c.rollback()
         emit({"status": "proxy-conflict", "detail": "task proxy starting or requires recovery"}, 2)
+    earlier = c.execute("select lane from finished_proxies where agent_id=? and run_id=?",
+                        (args.agent_id, args.run_id)).fetchone()
+    if not recovery and expected_lane is None and earlier and earlier["lane"] != row["lane"]:
+        # Perhaps a late retry for the earlier lane; stopping this one would cut its replay.
+        c.rollback()
+        emit({"status": "proxy-conflict", "lane": row["lane"],
+              "detail": f"this run already finished lane {earlier['lane']} and has a newer one. "
+                        f"If you mean the newer one, repeat with --expected-lane {row['lane']}"}, 2)
     browsers = c.execute("select * from browsers where agent_id=? and run_id=?",
                          (args.agent_id, args.run_id)).fetchall()
     if any((browser_blocks_proxy(c, browser) if recovery else
@@ -5898,6 +5931,23 @@ def sweep_runtime_stopped(row):
     return True
 
 
+def may_name_profile(row, identity):
+    """Whether a manager row could be about this existing directory; unknown counts as yes."""
+    import browser_profile_lease as profiles
+    # Old rows with shifted columns hold the unit here and the profile in launch_file.
+    path = row["launch_file"] if str(row["state"]).endswith(".launch.json") else row["profile_dir"]
+    found = profiles.physical_profile(path)
+    if found is not None:
+        return found == identity
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return not os.path.isabs(path)  # gone, so it can't be the one that is there
+    except (OSError, ValueError):
+        pass
+    return True
+
+
 def sweep_rows(c, older_than_days, confirm):
     import browser_profile_lease as profiles
     def direct_path(p):
@@ -5973,8 +6023,7 @@ def sweep_rows(c, older_than_days, confirm):
                 continue
         others = [other for other in c.execute(
             "select * from browsers where lease_id!=? and state NOT IN ('deleted','handed-off')",
-            (r["lease_id"],)).fetchall() if
-            profiles.physical_profile(other['profile_dir']) in (None, identity)]
+            (r["lease_id"],)).fetchall() if may_name_profile(other, identity)]
         if any(
             other["state"] != "stopped" or other["updated"] >= cutoff
             or not sweep_runtime_stopped(other)

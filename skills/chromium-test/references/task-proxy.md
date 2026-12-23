@@ -59,8 +59,8 @@ and recovery (`task-proxy-status`, `task-proxy-finish`, `task-proxy-recover`;
 commands in `SKILL.md`).
 
 - The expected lane fences stale retries against newer generations, including
-  receipts. The legacy syntax without it remains accepted but is **not**
-  fenced.
+  receipts. Without it, finish refuses once this run has finished an earlier
+  lane, and names the lane to pass. Recovery without it is **not** fenced.
 - Status shows the current lane, not proof that it belongs to an earlier
   caller; if startup was interrupted before a lane receipt, independently
   establish the current generation's ownership before recovery rather than

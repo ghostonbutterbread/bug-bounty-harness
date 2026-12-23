@@ -16,10 +16,10 @@ import json
 import re
 import secrets
 import sys
-import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Iterable
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from http.client import HTTPException
@@ -710,13 +710,16 @@ def allowed_host(url: str, allowed_hosts: set[str]) -> bool:
     return False
 
 
+def use_agents_dir() -> None:
+    agents_dir = Path(__file__).resolve().parents[3] / "agents"
+    if str(agents_dir) not in sys.path:
+        sys.path.insert(0, str(agents_dir))
+
+
 def load_scope_validator(program: str | None) -> Any | None:
     if not program:
         return None
-    repo_root = Path(__file__).resolve().parents[3]
-    agents_dir = repo_root / "agents"
-    if str(agents_dir) not in sys.path:
-        sys.path.insert(0, str(agents_dir))
+    use_agents_dir()
     try:
         from scope_validator import ScopeValidator
     except ImportError as exc:
@@ -738,8 +741,8 @@ def load_program_policy(program: str | None) -> dict[str, Any]:
         if path.exists():
             try:
                 value = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                return {}
+            except (OSError, ValueError) as exc:
+                raise SystemExit(f"Could not read the saved rules of {program}, so its rate is unknown: {path}: {exc}") from exc
             return value if isinstance(value, dict) else {}
     return {}
 
@@ -756,6 +759,26 @@ def effective_rate_delay(args: argparse.Namespace) -> float:
     if isinstance(rps, (int, float)) and rps > 0:
         return 1.0 / float(rps)
     return 1.0 / DEFAULT_TARGET_RPS
+
+
+class Pace:
+    """The run's request pace: the chosen delay, plus the shared limiter's wait after a 429 or Retry-After."""
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        use_agents_dir()
+        from rate_limiter import RateLimiter
+
+        delay = effective_rate_delay(args)
+        self.limiter = RateLimiter(1.0 / delay if delay > 0 else 1e6, burst=1)
+        if args.rate_delay is None:
+            print(f"pace: {self.limiter.current_rate():g} requests/s per host. A limit written only in the program's rules text is "
+                  "not read; pass it as --rate-delay.", file=sys.stderr)
+
+    def wait(self, url: str) -> None:
+        self.limiter.wait_for_host(urlsplit(url).hostname or "")
+
+    def heard(self, status_code: int | None, headers: Any) -> None:
+        self.limiter.adapt_to_response(SimpleNamespace(status_code=status_code, headers=dict(headers or {})))
 
 
 def allowed_by_live_scope(url: str, allowed_hosts: set[str], scope_validator: Any | None) -> bool:
@@ -853,6 +876,8 @@ def scan_responses(
         requested_source_id = str(response.get("request_source_id") or "")
         if requested_source_id:
             requested_source = source_by_id.get(requested_source_id)
+            if requested_source is not None and not matching_canaries:
+                continue  # searched, and the value did not come back: a plain negative
             if requested_source is None or requested_source["canary"] not in matching_canaries:
                 exclusions.append({
                     "response_id": response["response_id"],
@@ -1011,7 +1036,7 @@ def fetch_planned_http(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     planned = read_json_records(Path(args.planned))
     private_records = load_private_replay_records(args)
     canaries = [str(record.get("canary", "")) for record in planned if record.get("canary")]
-    rate_delay = effective_rate_delay(args)
+    pace = Pace(args)
     opener = build_opener(NoRedirectHandler)
     with FetchRun(Path(args.out_dir), planned, args.max_requests) as run:
         for record in run.requests():
@@ -1028,6 +1053,7 @@ def fetch_planned_http(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 continue
             request = Request(url, headers={"User-Agent": args.user_agent})
             failure = None
+            pace.wait(url)
             try:
                 try:
                     answer = opener.open(request, timeout=args.timeout)
@@ -1038,6 +1064,7 @@ def fetch_planned_http(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                     body = raw.decode("utf-8", errors="replace")
                     status_code = answer.getcode()
                     content_type = answer.headers.get("content-type")
+                    pace.heard(status_code, answer.headers)
             except (OSError, HTTPException) as exc:  # URLError, timeouts, resets, a server that hangs up
                 failure = failure_reason(exc)
                 body, status_code, content_type = "", None, None
@@ -1059,8 +1086,6 @@ def fetch_planned_http(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             if status_code in {403, 429}:
                 response["scan_status"] = "inconclusive_waf_or_access_block"
             run.save(response)
-            if rate_delay > 0:
-                time.sleep(rate_delay)
     return run.result()
 
 
@@ -1076,7 +1101,7 @@ def browser_fetch_planned(args: argparse.Namespace) -> tuple[dict[str, Any], int
     planned = read_json_records(Path(args.planned))
     private_records = load_private_replay_records(args)
     canaries = [str(record.get("canary", "")) for record in planned if record.get("canary")]
-    rate_delay = effective_rate_delay(args)
+    pace = Pace(args)
     with FetchRun(Path(args.out_dir), planned, args.max_requests) as run, sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=not args.headful)
         context_kwargs: dict[str, Any] = {}
@@ -1108,11 +1133,17 @@ def browser_fetch_planned(args: argparse.Namespace) -> tuple[dict[str, Any], int
                                               "host_not_allowlisted"))
                     run.hold([record], "host_not_allowlisted")
                     continue
+                pace.wait(url)
                 try:
                     navigation = page.goto(url, wait_until=args.wait_until, timeout=args.timeout * 1000)
                     status_code = navigation.status if navigation is not None else None
+                    pace.heard(status_code, navigation.headers if navigation is not None else None)
                     html = page.evaluate("document.documentElement.outerHTML")
                     failure = None
+                    # route() is not asked about a redirect, so look at where the page ended up.
+                    if not allowed_by_live_scope(page.url, allowed_hosts, scope_validator):
+                        failure, status_code, html = f"redirected out of scope to {urlsplit(page.url).hostname}", None, ""
+                        page.goto("about:blank")
                 except PlaywrightError as exc:  # one page that will not load must not end the run
                     failure, status_code, html = failure_reason(exc), None, ""
                     page.close()  # its error page would interrupt the next navigation
@@ -1133,8 +1164,6 @@ def browser_fetch_planned(args: argparse.Namespace) -> tuple[dict[str, Any], int
                     dom_response["scan_status"] = failure
                     run.save(dom_response)
                     run.hold([record], failure)
-                    if rate_delay > 0:
-                        time.sleep(rate_delay)
                     continue
                 run.answer(status_code)
                 run.save(dom_response)
@@ -1160,8 +1189,6 @@ def browser_fetch_planned(args: argparse.Namespace) -> tuple[dict[str, Any], int
                 elif failure is not None:
                     storage_response["scan_status"] = failure
                 run.save(storage_response)
-                if rate_delay > 0:
-                    time.sleep(rate_delay)
         finally:
             context.close()
             browser.close()
@@ -1187,7 +1214,7 @@ def load_source_records(path: Path) -> list[dict[str, Any]]:
     return [record for record in records if "source_id" in record and "canary" in record]
 
 
-def scan(args: argparse.Namespace) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+def scan(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     out_dir = Path(args.out_dir)
     source_records = load_source_records(Path(args.sources))
     responses = load_response_records([Path(path) for path in args.response])
@@ -1196,7 +1223,14 @@ def scan(args: argparse.Namespace) -> tuple[list[dict[str, Any]], list[dict[str,
     write_jsonl(out_dir / "edges.jsonl", edges)
     write_jsonl(out_dir / "scan_exclusions.jsonl", exclusions)
     packets = write_agent_packets(out_dir, source_records, sinks, edges)
+    # An excluded response (blocked, mismatched, ambiguous) was not searched.
+    searched = len(responses) - len(exclusions)
+    if not source_records or not searched:
+        status, code = "not measured", 1
+    else:
+        status, code = ("incomplete", 3) if exclusions else ("complete", 0)
     summary = {
+        "status": status,
         "generated_at": now_iso(),
         "sources": len(source_records),
         "responses": len(responses),
@@ -1206,7 +1240,7 @@ def scan(args: argparse.Namespace) -> tuple[list[dict[str, Any]], list[dict[str,
         "agent_packets": packets,
     }
     (out_dir / "summary.json").write_text(json_dump(summary) + "\n", encoding="utf-8")
-    return sinks, edges, exclusions
+    return {key: summary[key] for key in ("status", "responses", "sinks", "edges", "exclusions")}, code
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
@@ -1216,9 +1250,9 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
-    sinks, edges, exclusions = scan(args)
-    print(json_dump({"sinks": len(sinks), "edges": len(edges), "exclusions": len(exclusions), "out_dir": args.out_dir}))
-    return 0
+    summary, code = scan(args)
+    print(json_dump({**summary, "out_dir": args.out_dir}))
+    return code
 
 
 def cmd_fetch(args: argparse.Namespace) -> int:
@@ -1236,19 +1270,9 @@ def cmd_browser_fetch(args: argparse.Namespace) -> int:
 def cmd_map(args: argparse.Namespace) -> int:
     source_records = build_sources(args)
     args.sources = str(Path(args.out_dir) / "sources.jsonl")
-    sinks, edges, exclusions = scan(args)
-    print(
-        json_dump(
-            {
-                "sources": len(source_records),
-                "sinks": len(sinks),
-                "edges": len(edges),
-                "exclusions": len(exclusions),
-                "out_dir": args.out_dir,
-            }
-        )
-    )
-    return 0
+    summary, code = scan(args)
+    print(json_dump({"sources": len(source_records), **summary, "out_dir": args.out_dir}))
+    return code
 
 
 def parser() -> argparse.ArgumentParser:

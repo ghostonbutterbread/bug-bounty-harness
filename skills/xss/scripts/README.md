@@ -345,8 +345,8 @@ bbh skills/xss/scripts/xss_canary_mapper.py fetch \
   --rate-delay 0.067
 ```
 
-`fetch` sends every ready planned request; `--rate-delay` (or the program's
-saved policy) is what bounds the volume. `--max-requests` is an optional budget
+`fetch` sends every ready planned request; `--rate-delay` is what bounds the
+volume, and a 429 or `Retry-After` makes it wait. `--max-requests` is an optional budget
 and defaults to `0`, meaning no budget.
 
 Responses are saved as they arrive, so a run you stop keeps what it already has.
@@ -360,7 +360,10 @@ The file is empty only when the whole plan was answered.
 The JSON line it prints says `complete`, `incomplete` or `not measured`. Exit 0
 means the plan, or the budget you set, was read. Exit 3 means part of it failed
 or was refused (403/429). Exit 1 means nothing was read, so it proves nothing
-about reflections. `browser-fetch` works the same way.
+about reflections. `browser-fetch` works the same way; a page it was redirected to
+out of scope is not read and stays pending. `scan` and `map` use the same three:
+exit 3 when some responses were excluded (blocked, or a canary they can't place),
+1 when none could be searched.
 
 Use `--offline` to write an empty `responses.jsonl` without sending requests;
 the whole plan is then listed as pending.
@@ -384,8 +387,9 @@ Safety rules enforced by the script:
 
 - Live modes require saved `--program` scope or one or more `--allow-host` values. `--allow-host` only adds hosts the saved scope does not list; a saved exclusion always wins.
 - `--program` loads saved scope from `~/Shared/scopes/<program>/` with legacy
-  bounty recon fallback; `--rate-delay` defaults to normalized policy fields
-  when present, otherwise `1/15` second (the `bounty-tools` pace ceiling).
+  bounty recon fallback; `--rate-delay` defaults to a rate field in the saved
+  rules, otherwise `1/15` second (the `bounty-tools` pace ceiling). Saved rules
+  mostly state a limit in prose only, so read them and pass the number yourself.
 - Secret-looking query parameters are redacted in artifacts.
 - Private replay URLs are stored only in `private_replay_requests.jsonl` with
   owner-only file permissions.

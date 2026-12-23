@@ -17,7 +17,7 @@ def test_scope_puller_imports_as_package() -> None:
 
 
 def test_duplicate_chart_guidance_preserves_inferred_count_meanings() -> None:
-    skill = (Path(__file__).resolve().parents[1] / "skills/pullscope/SKILL.md").read_text()
+    skill = (Path(__file__).resolve().parents[1] / "skills/pullscope/references/duplicate-intelligence.md").read_text()
     for phrase in ("labels override layout", "larger count", "inferred", "not the duplicate count", "ambiguous"):
         assert phrase in skill
 

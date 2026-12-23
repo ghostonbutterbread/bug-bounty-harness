@@ -1455,6 +1455,11 @@ def main() -> int:
         help="Skip the per-pull app/executable release-changed requests.",
     )
     parser.add_argument(
+        "--no-duplicate-intel",
+        action="store_true",
+        help="Skip refreshing duplicate-intelligence.md from the platform APIs (agents/duplicate_intel.py).",
+    )
+    parser.add_argument(
         "--html-file",
         metavar="PATH",
         help="Parse this already-rendered copy of the program page instead of fetching it. Use it when "
@@ -1477,9 +1482,24 @@ def main() -> int:
         parser.error("program is required")
     if args.if_older_than is not None and args.if_older_than < 0:
         parser.error("--if-older-than must be >= 0")
-    return run_pull(args.program, args.platform, use_api=args.api, html_file=args.html_file,
+    code = run_pull(args.program, args.platform, use_api=args.api, html_file=args.html_file,
                     release_check=not args.no_release_check, if_older_than=args.if_older_than,
                     force_platform=args.force_platform)
+    if code == 0 and not args.no_duplicate_intel:
+        refresh_duplicate_intelligence(args.program, args.platform, if_older_than=args.if_older_than)
+    return code
+
+
+def refresh_duplicate_intelligence(program: str, platform: str | None, *, if_older_than: float | None) -> None:
+    """Best effort: a scope pull never fails because duplicate data is unavailable."""
+    try:
+        import duplicate_intel
+    except ImportError:
+        from agents import duplicate_intel
+
+    base = scopes_root() / scope_slug(program, platform)
+    if base.is_dir():
+        duplicate_intel.report(base, if_older_than=if_older_than)
 
 
 if __name__ == "__main__":

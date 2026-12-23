@@ -832,21 +832,23 @@ class MapStore:
         damaged: list[str] = []
         if not path.exists():
             return entries, damaged
-        for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
-            if not line.strip():
-                continue
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                entry = None
-            if isinstance(entry, dict):
-                entries.append(entry)
-                continue
-            damaged.append(line)
-            if (path, line) not in self._named_damage:
-                self._named_damage.add((path, line))
-                print(f"WARNING: {path} line {number} isn't a JSON object, so that entry is missing from every answer. "
-                      "It's kept as it is; repair the line by hand", file=sys.stderr)
+        with path.open("r", encoding="utf-8") as handle:
+            for number, raw in enumerate(handle, 1):
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    entry = None
+                if isinstance(entry, dict):
+                    entries.append(entry)
+                    continue
+                damaged.append(line)
+                if (path, line) not in self._named_damage:
+                    self._named_damage.add((path, line))
+                    print(f"WARNING: {path} line {number} isn't a JSON object, so that entry is missing from every "
+                          "answer. It's kept as it is; repair the line by hand", file=sys.stderr)
         return entries, damaged
 
     def _write_rows(self, path: Path, entries: list[dict]) -> None:

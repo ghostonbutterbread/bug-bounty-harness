@@ -9,6 +9,11 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import httpx
 
 try:
+    from agents.untested import UntestedLog
+except ModuleNotFoundError:  # run with agents/ itself on the path
+    from untested import UntestedLog
+
+try:
     from bs4 import BeautifulSoup
 except ImportError:  # pragma: no cover
     BeautifulSoup = None
@@ -92,7 +97,7 @@ class DOMFinding:
     evidence: str = ""
 
 
-class DOMXSS:
+class DOMXSS(UntestedLog):
     """DOM XSS scanner via static JS analysis + URL fuzzing."""
 
     def __init__(self, target_url: str, session: httpx.Client | None = None):
@@ -108,7 +113,8 @@ class DOMXSS:
         try:
             resp = self.session.get(self.target_url)
             resp.raise_for_status()
-        except Exception:
+        except Exception as exc:
+            self.not_tested(self.target_url, exc)
             return []
 
         sinks = self.collect_sinks(resp)

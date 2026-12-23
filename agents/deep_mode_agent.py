@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import os
 import re
+import sys
 
 import httpx
 
@@ -149,7 +150,9 @@ class DeepModeAgent:
                 response.raise_for_status()
                 data = response.json()
                 return data["choices"][0]["message"]["content"]
-        except Exception:
+        except Exception as exc:
+            print(f"[deep-mode] the model gave no answer ({type(exc).__name__}); using built-in payloads only",
+                  file=sys.stderr)
             return ""
 
     def _extract_payloads(self, response_text: str) -> list[str]:

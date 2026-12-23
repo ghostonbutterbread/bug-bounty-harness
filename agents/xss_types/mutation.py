@@ -7,6 +7,11 @@ from dataclasses import dataclass, field
 
 import httpx
 
+try:
+    from agents.untested import UntestedLog
+except ModuleNotFoundError:  # run with agents/ itself on the path
+    from untested import UntestedLog
+
 
 # Payloads keyed by sanitizer. Each exploits a known parser differential.
 MUTATION_PAYLOADS: dict[str, list[str]] = {
@@ -91,7 +96,7 @@ class MutationFinding:
     evidence: str = ""
 
 
-class MutationXSS:
+class MutationXSS(UntestedLog):
     """Detects mutation XSS via sanitizer fingerprinting and parser differentials."""
 
     def __init__(self, target_url: str, session: httpx.Client | None = None):
@@ -107,7 +112,8 @@ class MutationXSS:
         try:
             resp = self.session.get(self.target_url, params=params or {})
             resp.raise_for_status()
-        except Exception:
+        except Exception as exc:
+            self.not_tested(self.target_url, exc)
             return []
 
         sanitizer = self.detect_sanitizer(resp)
@@ -154,7 +160,8 @@ class MutationXSS:
         try:
             resp = self.session.get(self.target_url, params={param: payload})
             resp.raise_for_status()
-        except Exception:
+        except Exception as exc:
+            self.not_tested(f"{sanitizer.name} payload on {param}: {payload[:60]}", exc)
             return None
 
         if self.detect_parser_differential(payload, resp.text):

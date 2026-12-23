@@ -7,6 +7,11 @@ from dataclasses import dataclass
 
 import httpx
 
+try:
+    from agents.untested import UntestedLog
+except ModuleNotFoundError:  # run with agents/ itself on the path
+    from untested import UntestedLog
+
 
 # Multi-context polyglots — each fires in HTML, attribute, JS string, and URL contexts
 POLYGLOT_PAYLOADS = [
@@ -113,7 +118,7 @@ class PolyglotFinding:
     severity: str = "P1"
 
 
-class Polyglot:
+class Polyglot(UntestedLog):
     """Runs polyglot payloads, using context detection to prioritise candidates."""
 
     def __init__(self, session: httpx.Client | None = None):
@@ -135,7 +140,8 @@ class Polyglot:
         try:
             resp = self.session.get(url, params={param: "POLYCANARY"})
             body = resp.text
-        except Exception:
+        except Exception as exc:
+            self.not_tested(f"context probe on {param}", exc)
             return "unknown"
         idx = body.find("POLYCANARY")
         if idx < 0:
@@ -156,7 +162,8 @@ class Polyglot:
     def _test(self, url: str, param: str, payload: str, context: str) -> PolyglotFinding | None:
         try:
             resp = self.session.get(url, params={param: payload})
-        except Exception:
+        except Exception as exc:
+            self.not_tested(f"{context} polyglot on {param}: {payload[:60]}", exc)
             return None
         body = resp.text
         indicators = ["alert(", "onerror=", "onload=", "<script", "onfocus=", "onmouseover="]

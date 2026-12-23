@@ -1188,3 +1188,17 @@ Critical escalations. It also sends its probes without the shared rate limiter.
 **Impact:** false confirmations. Direction: compare against a baseline probe to a
 closed port and require service-specific content. No skill names this script; the
 `ssrf-impact-escalation` skill covers the same job.
+
+## XSS payload testers count markup the page already had as a hit
+
+**Location:** `_test` in `agents/xss_bypasses/attribute_injection.py`,
+`dangling_markup.py`, `encoding.py`, `polyglot.py` and `script_context.py`.
+
+**Evidence (2026-12-22, from reading the code):** a payload counts as reflected when
+the response contains `<script`, `onerror`, `onload` or similar anywhere. Nearly
+every normal page has a `<script` tag, so nearly every payload is returned as a
+finding, whether or not it was echoed.
+
+**Impact:** false candidates for anyone importing these classes. Direction: look for
+the payload itself, and compare with the same page without it. No skill or script
+calls them today; prompts only use the payload lists.

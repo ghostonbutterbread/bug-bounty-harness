@@ -13,6 +13,7 @@ import contextlib
 import json
 import re
 import shutil
+import sqlite3
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -321,8 +322,10 @@ def _latest_import_id(program: str) -> int:
         with url_ingest.get_conn(program) as conn:
             row = conn.execute("SELECT MAX(id) AS id FROM imports").fetchone()
             return int(row["id"] or 0)
-    except Exception:
-        return 0
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc):  # a new program: nothing was imported yet
+            return 0
+        raise
 
 
 def _latest_import_row(program: str, *, after_id: int) -> dict | None:

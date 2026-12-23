@@ -11,6 +11,11 @@ from uuid import uuid4
 import httpx
 
 try:
+    from agents.untested import UntestedLog
+except ModuleNotFoundError:  # run with agents/ itself on the path
+    from untested import UntestedLog
+
+try:
     from bs4 import BeautifulSoup
 except ImportError:  # pragma: no cover
     BeautifulSoup = None
@@ -101,7 +106,7 @@ class WebhookFinding:
     note: str = ""  # e.g., "Third-party delivery — verify in-scope notification view"
 
 
-class WebhookXSS:
+class WebhookXSS(UntestedLog):
     """Tests XSS via webhook payload injection and notification delivery tracing."""
 
     def __init__(
@@ -184,7 +189,10 @@ class WebhookXSS:
             return endpoints
 
         service = self._detect_service(resp.text)
-        baseline = self._catch_all_baseline()
+        try:
+            baseline = self._catch_all_baseline()
+        except Exception:  # already recorded
+            return endpoints
         suppressed = 0
         failed: list[str] = []
         for path in WEBHOOK_PATH_HINTS:
@@ -230,8 +238,10 @@ class WebhookXSS:
         probe_path = f"xss-webhook-probe-{uuid4().hex[:12]}"
         try:
             probe = self.session.get(urljoin(self.base_url, probe_path))
-        except Exception:
-            return None
+        except Exception as exc:
+            # Without this baseline a site that answers every path looks like it is all webhooks.
+            self.not_tested("missing-page baseline, so no path was treated as a webhook", exc)
+            raise
         if probe.status_code in (404, 410):
             return None  # the host distinguishes missing paths; trust its 404s
         return (probe.status_code, len(probe.text or ""))
@@ -259,13 +269,15 @@ class WebhookXSS:
             try:
                 resp = self.session.post(endpoint.url, content=data, headers=headers)
                 return resp.status_code < 400
-            except Exception:
+            except Exception as exc:
+                self.not_tested(f"payload to {endpoint.url}: {payload[:60]}", exc)
                 return False
         else:
             try:
                 resp = self.session.post(endpoint.url, data={body_field: payload})
                 return resp.status_code < 400
-            except Exception:
+            except Exception as exc:
+                self.not_tested(f"payload to {endpoint.url}: {payload[:60]}", exc)
                 return False
 
     def _trace_delivery(self, endpoint: WebhookEndpoint, payload: str) -> DeliveryTrace:

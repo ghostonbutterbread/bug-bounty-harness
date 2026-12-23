@@ -7,6 +7,11 @@ from dataclasses import dataclass
 
 import httpx
 
+try:
+    from agents.untested import UntestedLog
+except ModuleNotFoundError:  # run with agents/ itself on the path
+    from untested import UntestedLog
+
 
 # javascript: pseudo-protocol in href / src / action
 JAVASCRIPT_PROTOCOL_PAYLOADS = [
@@ -69,7 +74,7 @@ class AttributeFinding:
     severity: str = "P1"
 
 
-class AttributeInjection:
+class AttributeInjection(UntestedLog):
     """Detects attribute-injection and javascript: protocol sinks."""
 
     def __init__(self, session: httpx.Client | None = None):
@@ -101,7 +106,8 @@ class AttributeInjection:
     def _test(self, url: str, param: str, payload: str, technique: str) -> AttributeFinding | None:
         try:
             resp = self.session.get(url, params={param: payload})
-        except Exception:
+        except Exception as exc:
+            self.not_tested(f"{technique} on {param}: {payload[:60]}", exc)
             return None
         body = resp.text
         reflected = (

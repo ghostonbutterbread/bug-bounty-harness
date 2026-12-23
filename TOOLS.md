@@ -425,3 +425,4 @@ capture workflow, not these reports.
 ## XSS Modules (`agents/xss_types/`, `agents/xss_bypasses/`)
 
 XSS type detectors and bypass generators. See `agents/xss_types/` and `agents/xss_bypasses/` for individual modules.
+A scanner lists every request that got no answer in `scanner.untested`; an empty result with entries there was not tested.

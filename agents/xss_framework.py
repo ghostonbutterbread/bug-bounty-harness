@@ -558,7 +558,11 @@ class XSSScreener(_PacedPhase):
 
     def screen(self, target: str, params: list[DiscoveredParam]) -> list[ScreenResult]:
         candidates: list[ScreenResult] = []
-        baseline_html = self._fetch(target)
+        try:
+            baseline_html = self._fetch(target)
+        except Exception as exc:
+            self.partial_sources.append(f"screen:baseline page ({_fetch_problem(exc)})")
+            baseline_html = ""
 
         for param in params:
             marker = f"XSS{uuid4().hex[:10].upper()}"
@@ -650,12 +654,9 @@ class XSSScreener(_PacedPhase):
 
     def _fetch(self, url: str) -> str:
         self._pace(url)
-        try:
-            resp = self.session.get(url, timeout=12)
-            self._observe(resp)
-            return resp.text
-        except Exception:
-            return ""
+        resp = self.session.get(url, timeout=12)
+        self._observe(resp)
+        return resp.text
 
 
 # ---------------------------------------------------------------------------
@@ -847,7 +848,8 @@ class ReflectedTester(_PacedPhase):
         
         try:
             return get_all_bypass_payloads(f"<{base_payload}>")
-        except Exception:
+        except Exception as exc:
+            print(f"  [warn] extra bypass payloads are unavailable: {type(exc).__name__}: {exc}")
             return {}
 
 
@@ -951,7 +953,8 @@ class StoredTester(_PacedPhase):
             reflected = payload in body
             executed = False  # Raw HTTP response is not browser execution.
             return {"reflected": reflected, "executed": executed, "evidence": _snippet(body, token)}
-        except Exception:
+        except Exception as exc:
+            self.partial_sources.append(f"stored:payload check on {url} ({_fetch_problem(exc)})")
             return {"reflected": False, "executed": False, "evidence": ""}
 
 

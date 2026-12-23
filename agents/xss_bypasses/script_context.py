@@ -7,6 +7,11 @@ from dataclasses import dataclass
 
 import httpx
 
+try:
+    from agents.untested import UntestedLog
+except ModuleNotFoundError:  # run with agents/ itself on the path
+    from untested import UntestedLog
+
 
 # Break out of single-quoted JS string  var x = 'USER_INPUT';
 SINGLE_QUOTE_ESCAPE = [
@@ -102,7 +107,7 @@ class ScriptFinding:
     severity: str = "P1"
 
 
-class ScriptContext:
+class ScriptContext(UntestedLog):
     """Identifies JS context and tests targeted escape payloads."""
 
     def __init__(self, session: httpx.Client | None = None):
@@ -131,13 +136,15 @@ class ScriptContext:
         try:
             resp = self.session.get(url, params={param: "XSSCTXPROBE"})
             return detect_js_context(resp.text)
-        except Exception:
+        except Exception as exc:
+            self.not_tested(f"context probe on {param}", exc)
             return "unknown"
 
     def _test(self, url: str, param: str, payload: str, context: str) -> ScriptFinding | None:
         try:
             resp = self.session.get(url, params={param: payload})
-        except Exception:
+        except Exception as exc:
+            self.not_tested(f"{context} payload on {param}: {payload[:60]}", exc)
             return None
         body = resp.text
         triggered = any(t in body for t in ["alert(", "onerror=", "onload=", "<script"])

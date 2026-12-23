@@ -251,13 +251,20 @@ def wait_for_spa(page: Page, timeout_ms: int = 5000) -> None:
         pass
 
 
-def navigate_spa(page: Page, url: str, timeout_ms: int = 15000) -> int:
-    """Navigate and wait for SPA hydration. Returns HTTP status code."""
+def navigate_spa(page: Page, url: str, timeout_ms: int = 15000, result: TestResult | None = None) -> int:
+    """Navigate and wait for SPA hydration. Returns HTTP status code.
+
+    A page that didn't load is recorded on ``result`` and returns 0: a dialog may
+    already have fired, so the caller still checks. Without ``result`` it raises.
+    """
     try:
         resp = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
         wait_for_spa(page)
         return resp.status if resp else 0
-    except Exception:
+    except Exception as exc:
+        if result is None:
+            raise
+        result.error = f"page did not load: {str(exc)[:250] or type(exc).__name__}"
         return 0
 
 # ---------------------------------------------------------------------------
@@ -312,7 +319,7 @@ def test_url_param(
     result = TestResult(payload=payload, category=category, vector="url_param", param=param, test_url=test_url)
 
     try:
-        result.status_code = navigate_spa(page, test_url)
+        result.status_code = navigate_spa(page, test_url, result=result)
         content = page.content()
         result.blocked = is_waf_block(content, result.status_code)
 
@@ -353,7 +360,7 @@ def test_hash_fragment(
     result = TestResult(payload=payload, category=category, vector="hash_fragment", param="#", test_url=test_url)
 
     try:
-        result.status_code = navigate_spa(page, test_url)
+        result.status_code = navigate_spa(page, test_url, result=result)
         # Also try triggering hash-based routing by setting location.hash
         try:
             page.evaluate(f"location.hash = {json.dumps('#' + payload)}")
@@ -400,7 +407,7 @@ def test_postmessage(
     result = TestResult(payload=payload, category=category, vector="postmessage", param="postMessage", test_url=base_url)
 
     try:
-        result.status_code = navigate_spa(page, base_url)
+        result.status_code = navigate_spa(page, base_url, result=result)
 
         # Try common postMessage patterns used in labs
         pm_variants = [
@@ -421,7 +428,7 @@ def test_postmessage(
         if failed and not dialogs:
             problem = f"{len(failed)} of {len(pm_variants)} messages could not be sent ({failed[-1]})"
             if len(failed) == len(pm_variants):
-                result.error = problem
+                result.error = result.error or problem
             else:
                 result.notes = problem
 
@@ -461,7 +468,7 @@ def test_eval_inject(
     result = TestResult(payload=payload, category=category, vector="eval_inject", param=selector, test_url=base_url)
 
     try:
-        result.status_code = navigate_spa(page, base_url)
+        result.status_code = navigate_spa(page, base_url, result=result)
 
         # Use native input value setter to bypass React synthetic events
         js = f"""
@@ -501,7 +508,7 @@ def test_eval_inject(
                             break
                     except Exception:
                         continue
-                if not submitted:
+                if not submitted and not result.error:
                     result.error = "payload was filled in but the form was never submitted"
 
         if dialogs:
@@ -549,7 +556,7 @@ def test_form_input(
     result = TestResult(payload=payload, category=category, vector="form_input", param=param_name, test_url=base_url)
 
     try:
-        result.status_code = navigate_spa(page, base_url)
+        result.status_code = navigate_spa(page, base_url, result=result)
         page.wait_for_selector(selector, timeout=5000)
         page.fill(selector, payload)
 
@@ -572,7 +579,7 @@ def test_form_input(
                         break
                     except Exception:
                         continue
-        if not submitted:
+        if not submitted and not result.error:
             result.error = "payload was filled in but the form was never submitted"
 
         if dialogs:

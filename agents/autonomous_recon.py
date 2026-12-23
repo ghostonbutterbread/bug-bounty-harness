@@ -317,9 +317,11 @@ def _run_cmd(cmd: list[str], timeout: int = 120) -> str:
             success=False,
         )
         return ""
-    except FileNotFoundError:
-        return ""
-    except Exception:
+    except Exception as exc:
+        if _g_result is not None:
+            _g_result.discovery_status = "partial"
+            _g_result.errors.append(f"Discovery tool did not run: {cmd[0]} ({type(exc).__name__}: {exc})")
+        _log(f"{cmd[0]} did not run: {type(exc).__name__}: {exc}", "WARN")
         return ""
 
 _g_result = None

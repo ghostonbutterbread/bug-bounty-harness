@@ -2937,7 +2937,9 @@ def _event_counts(events: list[dict[str, Any]]) -> dict[str, int]:
 def _assignment_identities_for_status(spec_path: Path) -> list[dict[str, str]]:
     try:
         spec = _strict_parse_promoted_spec(spec_path)
-    except Exception:
+    except Exception as exc:
+        print(f"[status] promoted spec left out, it can't be read: {spec_path} ({type(exc).__name__}: {exc})",
+              file=sys.stderr)
         return []
     appmap_run_id = str(getattr(spec, "metadata", {}).get("AppMap run id") or "").strip()
     identities: list[dict[str, str]] = []
@@ -3326,7 +3328,9 @@ def _promoted_handoff_from_spec(
     try:
         spec = _strict_parse_promoted_spec(spec_path)
         metadata: dict[str, Any] = getattr(spec, "metadata", {})
-    except Exception:
+    except Exception as exc:
+        print(f"[handoff] promoted spec left out, it can't be read: {spec_path} ({type(exc).__name__}: {exc})",
+              file=sys.stderr)
         return None
     run_id = str(metadata.get("AppMap run id") or run_id_hint or "").strip()
     focus = sanitize_key(focus_hint, fallback="") if focus_hint else ""

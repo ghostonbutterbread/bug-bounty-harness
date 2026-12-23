@@ -21,6 +21,7 @@ import ipaddress
 import json
 import os
 import re
+import sys
 import tempfile
 import time
 import urllib.error
@@ -502,7 +503,9 @@ def _reparse_saved_page(base: Path) -> list[dict]:
         return []
     try:
         parsed = _puller().parse_intigriti_public_program(base.name, page.read_text(encoding="utf-8", errors="replace"))
-    except Exception:  # noqa: BLE001 - a stale or partial page just means no typed records
+    except Exception as exc:  # noqa: BLE001 - a stale or partial page just means no typed records
+        print(f"[scope-inventory] {page} can't be parsed, so its assets and exclusions are not in the inventory "
+              f"({type(exc).__name__}: {exc})", file=sys.stderr)
         return []
     records = []
     for record, group in iter_asset_records(parsed.get("assets") or []):

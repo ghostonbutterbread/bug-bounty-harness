@@ -449,9 +449,16 @@ class GoogleDorker:
             # Use DuckDuckGo HTML (less aggressive blocking than Google)
             url = f"https://html.duckduckgo.com/html/?q={quote_plus(query)}&kl=en-us"
             resp = httpx.get(url, headers=headers, timeout=15)
-            return self._parse_ddg_html(resp.text)
-        except Exception:
-            return []
+            # DuckDuckGo answers a blocked search with 202 or 403 and no results.
+            problem = f"HTTP {resp.status_code}" if resp.status_code != 200 else ""
+            if not problem:
+                return self._parse_ddg_html(resp.text)
+        except Exception as exc:
+            problem = f"error:{type(exc).__name__}"
+        self.provider_errors.append({"provider": "duckduckgo", "status": problem, "query": query,
+                                     "partial": False, "results_before_refusal": 0})
+        print(f"   ⚠️  not searched ({problem}): {query}")
+        return []
 
     def _parse_ddg_html(self, html: str) -> list[dict]:
         """Parse DuckDuckGo HTML results — extracts real URLs from uddg redirect links."""

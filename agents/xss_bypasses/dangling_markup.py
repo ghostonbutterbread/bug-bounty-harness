@@ -7,6 +7,11 @@ from dataclasses import dataclass
 
 import httpx
 
+try:
+    from agents.untested import UntestedLog
+except ModuleNotFoundError:  # run with agents/ itself on the path
+    from untested import UntestedLog
+
 
 # Escape out of noscript, select, textarea, template — browsers parse these differently
 DANGLING_PAYLOADS = [
@@ -69,7 +74,7 @@ class DanglingFinding:
     severity: str = "P2"
 
 
-class DanglingMarkup:
+class DanglingMarkup(UntestedLog):
     """Identifies raw-text element contexts and tests closure escapes."""
 
     def __init__(self, session: httpx.Client | None = None):
@@ -90,7 +95,8 @@ class DanglingMarkup:
         try:
             resp = self.session.get(url, params={param: "XSSCTXPROBE"})
             body = resp.text
-        except Exception:
+        except Exception as exc:
+            self.not_tested(f"context probe on {param}", exc)
             return "unknown"
         idx = body.find("XSSCTXPROBE")
         if idx < 0:
@@ -110,7 +116,8 @@ class DanglingMarkup:
     def _test(self, url: str, param: str, payload: str, context: str) -> DanglingFinding | None:
         try:
             resp = self.session.get(url, params={param: payload})
-        except Exception:
+        except Exception as exc:
+            self.not_tested(f"{context} escape on {param}: {payload[:60]}", exc)
             return None
         body = resp.text
         if payload not in body and "<script" not in body and "onerror" not in body:

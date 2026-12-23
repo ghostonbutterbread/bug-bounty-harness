@@ -8,6 +8,11 @@ from urllib.parse import quote
 
 import httpx
 
+try:
+    from agents.untested import UntestedLog
+except ModuleNotFoundError:  # run with agents/ itself on the path
+    from untested import UntestedLog
+
 
 # Unicode normalization / homoglyph
 UNICODE_PAYLOADS = [
@@ -69,7 +74,7 @@ class EncodingFinding:
     severity: str = "P2"
 
 
-class EncodingBypass:
+class EncodingBypass(UntestedLog):
     """Tests encoding-based filter bypasses on a reflected parameter."""
 
     def __init__(self, session: httpx.Client | None = None):
@@ -97,13 +102,15 @@ class EncodingBypass:
         try:
             resp = self.session.get(url, params={param: probe})
             return "<xsstest>" in resp.text
-        except Exception:
+        except Exception as exc:
+            self.not_tested(f"double-decode probe on {param}", exc)
             return False
 
     def _test(self, url: str, param: str, payload: str, technique: str) -> EncodingFinding | None:
         try:
             resp = self.session.get(url, params={param: payload})
-        except Exception:
+        except Exception as exc:
+            self.not_tested(f"{technique} on {param}: {payload[:60]}", exc)
             return None
         reflected = payload in resp.text or any(
             c in resp.text for c in ["<script", "<img", "<svg", "onerror", "onload"]

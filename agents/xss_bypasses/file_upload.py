@@ -8,6 +8,11 @@ from pathlib import Path
 
 import httpx
 
+try:
+    from agents.untested import UntestedLog
+except ModuleNotFoundError:  # run with agents/ itself on the path
+    from untested import UntestedLog
+
 
 # SVG payloads (rendered directly by browser as HTML when served with image/svg+xml or text/html)
 SVG_PAYLOADS = {
@@ -59,7 +64,7 @@ class FileUploadFinding:
     severity: str = "P1"
 
 
-class FileUploadXSS:
+class FileUploadXSS(UntestedLog):
     """Tests file upload endpoints for XSS via SVG, HTML, and content-type tricks."""
 
     def __init__(self, session: httpx.Client | None = None):
@@ -104,7 +109,8 @@ class FileUploadXSS:
         """Check if an uploaded file URL serves XSS-triggerable content."""
         try:
             resp = self.session.get(url)
-        except Exception:
+        except Exception as exc:
+            self.not_tested(f"uploaded file at {url}", exc)
             return False, ""
         ct = resp.headers.get("content-type", "")
         body = resp.text
@@ -119,7 +125,8 @@ class FileUploadXSS:
         files = {file_param: (filename, content, content_type)}
         try:
             resp = self.session.post(upload_url, files=files, data=extra_fields)
-        except Exception:
+        except Exception as exc:
+            self.not_tested(f"{technique} upload of {filename}", exc)
             return None
         if resp.status_code >= 400:
             return None

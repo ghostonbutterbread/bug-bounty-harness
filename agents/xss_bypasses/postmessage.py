@@ -7,6 +7,11 @@ from dataclasses import dataclass, field
 
 import httpx
 
+try:
+    from agents.untested import UntestedLog
+except ModuleNotFoundError:  # run with agents/ itself on the path
+    from untested import UntestedLog
+
 try:  # canonical pace owner
     from agents.rate_limiter import RateLimiter, DEFAULT_TARGET_RPS
 except ImportError:  # pragma: no cover - standalone script path
@@ -87,7 +92,7 @@ class PostMessageFinding:
     severity: str = "P1"
 
 
-class PostMessageBypass:
+class PostMessageBypass(UntestedLog):
     """Analyses JS for unsafe postMessage handlers and generates PoC."""
 
     def __init__(
@@ -102,7 +107,8 @@ class PostMessageBypass:
     def scan(self, url: str) -> list[PostMessageFinding]:
         try:
             resp = self.session.get(url)
-        except Exception:
+        except Exception as exc:
+            self.not_tested(url, exc)
             return []
         js_sources = self._collect_js(url, resp.text)
         findings: list[PostMessageFinding] = []

@@ -138,7 +138,7 @@ Rules:
   `.js` bodies. Requires `@babel/parser`, `traverse` and `generator`; webcrack's
   `node_modules` satisfies it.
 - **Outputs:** one row per listener (file, target class, gate verdict, handler location)
-  plus counters `files`, `parse_fail`, `notjs_css`, `listen_literal`, `listen_var`,
+  plus counters `files`, `parse_fail`, `unreadable`, `notjs_css`, `listen_literal`, `listen_var`,
   `onmessage`. CSS batches misnamed `.js` are reported as `notjs_css`, never as parse
   failures. Handlers that are member expressions or wrapper-built resolve as
   `unresolved` and must be read by hand.
@@ -405,9 +405,11 @@ listener is same-origin by construction and is not a bug — on one measured bui
 node msglisteners.js <dir-of-js-files>
 ```
 
-Reports `unresolved` honestly (member-expression handlers like `this.onMessage`, wrapper
-registrations); does **not** match `.onmessage=` or `addEventListener(<var>,…)`. Treat
-those as instrument gaps, never as zeros.
+It also matches `.onmessage=` and `addEventListener(<var>,…)` when the variable is the
+constant `"message"`. Handlers it can't follow (`this.onMessage`, wrapper registrations)
+come out as `unresolved`: read those by hand, never count them as zeros. It reads only
+the `.js` files directly in the directory. Exit 1 and `NOT MEASURED` means it read none;
+exit 3 and `INCOMPLETE` means some would not parse.
 
 ## `enforcer_harness.py`
 

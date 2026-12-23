@@ -43,6 +43,7 @@
  *     reads as gated/ungated depending on f, so trace the caller.
  *
  * Usage: node msglisteners.js <dir-of-js-files>
+ * Exit: 0 every file was read, 3 some could not be, 1 none were (so nothing was measured).
  * Requires @babel/parser+traverse+generator (webcrack's node_modules is fine).
  */
 
@@ -50,7 +51,9 @@ const NM='/home/ryushe/.npm-global/lib/node_modules/webcrack/node_modules/';
 const parser=require(NM+'@babel/parser'),traverse=require(NM+'@babel/traverse').default,gen=require(NM+'@babel/generator').default;
 const fs=require('fs'),path=require('path');
 const root=process.argv[2];
-const S={files:0,parse_fail:0,notjs_css:0,listen_literal:0,listen_var:0,onmessage:0};
+if(!root||!fs.existsSync(root)||!fs.statSync(root).isDirectory()){
+  console.error('NOT MEASURED: '+(root?root+' is not a directory':'usage: node msglisteners.js <dir-of-js-files>'));process.exit(1);}
+const S={files:0,parse_fail:0,unreadable:0,notjs_css:0,listen_literal:0,listen_var:0,onmessage:0};
 const rows=[];
 function fnOf(n){return n&&(n.type==='FunctionExpression'||n.type==='ArrowFunctionExpression'||n.type==='FunctionDeclaration'||n.type==='ClassMethod'||n.type==='ObjectMethod')?n:null;}
 function resolveFn(p,name){const b=p.scope.getBinding(name);if(!b)return null;const q=b.path;
@@ -78,7 +81,7 @@ function record(kind,file,tgt,fn,raw){
   const st=!fn?'unresolved':(GATE.test(code)?'gated':'ungated');
   rows.push({kind:kind,file:file,tgt:tgt,st:st,raw:raw,code:code.slice(0,240)});}
 for(const f of fs.readdirSync(root).filter(function(x){return x.endsWith('.js');})){
-  let src;try{src=fs.readFileSync(path.join(root,f),'utf8');}catch(e){continue;}
+  let src;try{src=fs.readFileSync(path.join(root,f),'utf8');}catch(e){S.unreadable++;continue;}
   if(/^\s*\/\*\s*__FILE_CONTENT_FOR__:[^*]*\.css/.test(src)){S.notjs_css++;continue;}
   let ast;try{ast=parser.parse(src,{sourceType:'unambiguous',errorRecovery:true,plugins:['jsx','classProperties']});}catch(e){S.parse_fail++;continue;}
   S.files++;
@@ -106,6 +109,11 @@ for(const f of fs.readdirSync(root).filter(function(x){return x.endsWith('.js');
   });
 }
 console.log(JSON.stringify(S));
+const missed=S.parse_fail+S.unreadable;
+if(!S.files){
+  console.log('\nNOT MEASURED: no JavaScript was read in '+root+' ('+missed+' file(s) could not be read or parsed, '+S.notjs_css+' were CSS). Only *.js files directly in the directory are read.');
+  process.exit(1);}
+if(missed){console.log('\nINCOMPLETE: '+missed+' of '+(S.files+missed)+' files could not be read or parsed; their listeners are not counted below.');process.exitCode=3;}
 const m={};rows.forEach(function(r){const k=r.kind+' | '+r.tgt+'/'+r.st;m[k]=(m[k]||0)+1;});
 console.log('\n=== kind | target/status ===');
 Object.keys(m).sort().forEach(function(k){console.log('  '+k+'  '+m[k]);});

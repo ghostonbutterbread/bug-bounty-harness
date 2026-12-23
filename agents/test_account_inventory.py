@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -435,3 +436,33 @@ def test_link_pwnfox_refuses_an_unknown_account_and_empty_color_clears_it(tmp_pa
     assert module.main(["add-account", "demo", "--alias", "victim", "--pwnfox-color", ""]) == 0
     data = module.load_inventory("demo")
     assert "pwnfox_color" not in data["accounts"][0] and data["pwnfox_lanes"] == []
+
+
+@pytest.mark.parametrize("writer", ["account_inventory", "auth_resolver"])
+def test_a_write_that_overlaps_another_keeps_both_changes(tmp_path, monkeypatch, writer):
+    module = load_inventory_module()
+    script = Path(module.__file__)
+    resolver = load_module("resolver_overlap", script.with_name("auth_resolver.py"))
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    assert module.main(["add-account", "demo", "--alias", "blue"]) == 0
+    started = []
+
+    def overlap():
+        """Start a second writer after the first one loaded, and give it time to finish if nothing stops it."""
+        started.append(subprocess.Popen([sys.executable, str(script), "add-account", "demo", "--alias", "green"],
+                                        stdout=subprocess.DEVNULL))
+        try:
+            started[0].wait(timeout=1.5)
+        except subprocess.TimeoutExpired:
+            pass
+
+    if writer == "account_inventory":
+        save = module.save_inventory
+        monkeypatch.setattr(module, "save_inventory", lambda *args: (overlap(), save(*args))[1])
+        assert module.main(["add-account", "demo", "--alias", "blue", "--role", "owner"]) == 0
+    else:
+        assert resolver.update_account_record("demo", "blue", lambda row: (overlap(), row.update(role="owner"))[0] is None)
+
+    assert started[0].wait(timeout=30) == 0
+    accounts = {row["alias"]: row for row in module.load_inventory("demo")["accounts"]}
+    assert set(accounts) == {"blue", "green"} and accounts["blue"]["role"] == "owner"

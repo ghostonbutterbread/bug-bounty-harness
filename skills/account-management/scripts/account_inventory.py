@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from inventory_paths import inventory_path, program_key
+from inventory_paths import inventory_lock, inventory_path, program_key
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
@@ -742,7 +742,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return args.func(args)
+    if args.command == "show":
+        return args.func(args)
+    with inventory_lock():
+        return args.func(args)
 
 
 if __name__ == "__main__":

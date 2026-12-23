@@ -20,7 +20,7 @@ from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import Any, Callable
 
-from inventory_paths import inventory_path, shared_base
+from inventory_paths import inventory_lock, inventory_path, shared_base
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
@@ -351,21 +351,22 @@ def update_account_record(
     if not account_alias:
         return False
     path = inventory_path(program)
-    data = load_inventory(program)
-    for account in data.get("accounts", []):
-        if isinstance(account, dict) and str(account.get("alias", "")) == account_alias:
-            if not mutate(account):
-                return False
-            break
-    else:
-        return False
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as handle:
-        json.dump(data, handle, indent=2, sort_keys=True)
-        handle.write("\n")
-        tmp_name = handle.name
-    Path(tmp_name).replace(path)
-    return True
+    with inventory_lock():
+        data = load_inventory(program)
+        for account in data.get("accounts", []):
+            if isinstance(account, dict) and str(account.get("alias", "")) == account_alias:
+                if not mutate(account):
+                    return False
+                break
+        else:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+            json.dump(data, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+            tmp_name = handle.name
+        Path(tmp_name).replace(path)
+        return True
 
 
 def ensure_auth_seed_ref(

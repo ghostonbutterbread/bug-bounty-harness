@@ -432,7 +432,7 @@ def test_source_map_packet_rows_carry_individual_sites(tmp_path: Path):
     assert json.loads(json.dumps(rows))[0]["module_path"].endswith(".js")
 
 
-def _run_offline_inventory(tmp_path: Path, body: bytes, *extra: str) -> dict:
+def _run_offline_inventory(tmp_path: Path, body: bytes, *extra: str, expected: int = 0) -> dict:
     url = "https://app.example.com/static/app.js"
     tmp_path.mkdir(parents=True, exist_ok=True)
     js_list = tmp_path / "jsfiles.txt"
@@ -443,7 +443,7 @@ def _run_offline_inventory(tmp_path: Path, body: bytes, *extra: str) -> dict:
             "--target-host", "example.com", "--output-root", str(tmp_path / "out"),
             "--library-root", str(tmp_path / "library"), "--run-id", "site-cap",
             "--chunk-size", "200", "--chunk-overlap", "0", *extra,
-        ]) == 0
+        ]) == expected
     return json.loads((tmp_path / "out" / "metadata.jsonl").read_text().splitlines()[0])
 
 
@@ -456,11 +456,11 @@ def test_inventory_sink_site_limits_are_tunable_from_the_cli(tmp_path: Path):
     assert len([s for s in default["sink_sites"] if s["signature"] == "Element.innerHTML"]) == 6
     assert default["sink_sites_truncated"] is False
 
-    tightened = _run_offline_inventory(tmp_path / "tight", body, "--sink-per-rule", "2")
+    tightened = _run_offline_inventory(tmp_path / "tight", body, "--sink-per-rule", "2", expected=3)
     assert len([s for s in tightened["sink_sites"] if s["signature"] == "Element.innerHTML"]) == 2
     assert tightened["sink_sites_truncated"] is True
 
-    capped = _run_offline_inventory(tmp_path / "capped", body, "--sink-max-hits", "1")
+    capped = _run_offline_inventory(tmp_path / "capped", body, "--sink-max-hits", "1", expected=3)
     assert len(capped["sink_sites"]) == 1
     assert capped["sink_sites_truncated"] is True
 

@@ -1332,7 +1332,7 @@ class SurfaceBuilder:
             loc_id, _ = self._ensure_route_location(
                 parts["host"], method, row.get("path") or parts["path"] or "/", "app.routes",
                 confidence="high", confidence_basis="runtime route map",
-                freshness=row.get("observed_at"),
+                freshness=row.get("last_observed_at") or row.get("observed_at"),
                 details={k: row.get(k) for k in ("id", "title", "status", "auth_state", "source", "notes", "tags", "observed_at", "query_keys")},
             )
             if loc_id:

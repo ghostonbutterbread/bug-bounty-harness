@@ -13,6 +13,7 @@ from agents.live_map import (
     dom_control_id,
     ensure_map,
     ingest_observations,
+    main,
     map_paths,
     read_jsonl,
     surface_node_id,
@@ -76,6 +77,62 @@ def test_live_map_dedupes_same_route_auth_state(tmp_path: Path) -> None:
     lanes = {row["lane"] for row in hypotheses}
     assert "access-control:horizontal" in lanes
     assert "access-control:tenant" in lanes
+
+
+def _route(url: str, **extra) -> dict:
+    return {"type": "route", "method": "GET", "url": url, "auth_state": "user:a", **extra}
+
+
+def test_later_sighting_updates_the_known_route(tmp_path: Path) -> None:
+    url = "https://target.example/api/profile?userId="
+    ingest_observations("demo", [_route(url + "1", status=403, notes="blocked", observed_at="2026-12-01T00:00:00Z")],
+                        source="proxy", shared_base=tmp_path)
+    counts = ingest_observations(
+        "demo", [_route(url + "2", status=200, notes="opens after invite", observed_at="2026-12-02T00:00:00Z")],
+        source="proxy", shared_base=tmp_path)
+
+    paths = map_paths("demo", shared_base=tmp_path)
+    (route,) = read_jsonl(paths.routes)
+    assert counts["routes_updated"] == 1
+    assert (route["status"], route["earlier_statuses"]) == (200, [403])
+    assert route["notes"] == "blocked\nopens after invite"
+    assert (route["observed_at"], route["last_observed_at"]) == ("2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z")
+    assert {row["value_hint"] for row in read_jsonl(paths.objects)} == {"1", "2"}
+    (packet,) = build_handoffs("demo", shared_base=tmp_path)
+    assert {row["value_hint"] for row in json.loads(packet.read_text())["objects"]} == {"1", "2"}
+
+    # An older sighting that arrives late does not replace the current status, and a repeat changes nothing.
+    ingest_observations("demo", [_route(url + "2", status=500, observed_at="2026-11-30T00:00:00Z")],
+                        source="proxy", shared_base=tmp_path)
+    (route,) = read_jsonl(paths.routes)
+    assert (route["status"], route["earlier_statuses"]) == (200, [403, 500])
+    before = paths.routes.read_text()
+    ingest_observations("demo", [_route(url + "2", status=200, observed_at="2026-12-02T00:00:00Z")],
+                        source="proxy", shared_base=tmp_path)
+    assert paths.routes.read_text() == before
+
+
+@pytest.mark.parametrize("key,lanes", [
+    ("userId", {"access-control:horizontal"}),
+    ("accountID", {"access-control:horizontal"}),
+    ("workspaceId", {"access-control:horizontal", "access-control:tenant"}),
+    ("isAdmin", {"access-control:vertical"}),
+    ("valid", set()),
+    ("gridSize", set()),
+])
+def test_camel_case_keys_are_recognised(tmp_path: Path, key: str, lanes: set) -> None:
+    ingest_observations("demo", [_route(f"https://target.example/x?{key}=7")], source="proxy", shared_base=tmp_path)
+    assert {row["lane"] for row in read_jsonl(map_paths("demo", shared_base=tmp_path).hypotheses)} == lanes
+
+
+def test_every_candidate_gets_a_packet_unless_limited(tmp_path: Path, capsys) -> None:
+    ingest_observations("demo", [_route(f"https://target.example/p{i}?id=1") for i in range(12)],
+                        source="proxy", shared_base=tmp_path)
+    assert len(build_handoffs("demo", shared_base=tmp_path)) == 12
+    assert main(["--shared-base", str(tmp_path), "build-handoffs", "demo", "--limit", "5"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["candidates"] == 12
+    assert "wrote 5 of 12" in captured.err
 
 
 def test_live_map_accepts_manual_flow_records(tmp_path: Path) -> None:

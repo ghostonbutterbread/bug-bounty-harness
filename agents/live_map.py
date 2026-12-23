@@ -812,8 +812,14 @@ def strip_blind_hint_fields(row: dict[str, Any]) -> None:
         row["summary"] = "Blind-mode candidate generated from runtime observations."
 
 
+def snake_key(key: str) -> str:
+    """userId and workspaceID name the same thing as user_id and workspace_id."""
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key)
+
+
 def infer_route_tags(*, method: str, path: str, query_keys: list[str]) -> list[str]:
     tags: set[str] = set()
+    query_keys = [snake_key(key) for key in query_keys]
     path_l = path.lower()
     if method in {"POST", "PUT", "PATCH", "DELETE"}:
         tags.add("state-changing")
@@ -838,7 +844,7 @@ def derive_objects(route: dict[str, Any], existing: list[dict[str, Any]]) -> lis
     parsed = urlparse(route_url)
     seen: set[tuple[str, str]] = set()
     for key, value in parse_qsl(parsed.query, keep_blank_values=True):
-        if OBJECT_KEY_RE.search(key):
+        if OBJECT_KEY_RE.search(snake_key(key)):
             seen.add((key, value))
     for match in OBJECT_PATH_RE.finditer(parsed.path or ""):
         segment = match.group(0).split("/")[1]
@@ -982,10 +988,49 @@ def _link_surface_route_locked(
     return str(result["routes"][0]["id"]), result, True
 
 
+def _update_route_locked(paths: LiveMapPaths, known: dict[str, Any], seen: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """Fold a later sighting of a known route into its row; what it adds is kept, nothing is dropped."""
+    row = dict(known)
+    last = str(known.get("last_observed_at") or known.get("observed_at") or "")
+    newest = str(seen["observed_at"]) >= last
+    if str(seen["observed_at"]) > last:
+        row["last_observed_at"] = seen["observed_at"]
+    if seen.get("status") not in (None, known.get("status")):
+        old, new = (known.get("status"), seen["status"]) if newest else (seen["status"], known.get("status"))
+        row["status"] = seen["status"] if new is None else new
+        if old is not None and new is not None and old not in (known.get("earlier_statuses") or []):
+            row["earlier_statuses"] = [*(known.get("earlier_statuses") or []), old]
+    if seen.get("title") and not known.get("title"):
+        row["title"] = seen["title"]
+    notes = str(known.get("notes") or "")
+    if seen.get("notes") and str(seen["notes"]) not in notes:
+        row["notes"] = f"{notes}\n{seen['notes']}".strip()
+    new_tags = sorted(set(seen.get("tags") or []) - set(known.get("tags") or []))
+    row["tags"] = sorted({*(known.get("tags") or []), *new_tags})
+    if row != known:
+        with _exclusive_file_lock(paths.routes.with_name(paths.routes.name + ".lock")):
+            lines = [json.loads(line) for line in paths.routes.read_text(encoding="utf-8").splitlines() if line.strip()]
+            _write_text_atomic(paths.routes, "".join(
+                json.dumps(row if line.get("id") == known.get("id") else line, sort_keys=True) + "\n" for line in lines))
+    existing_objects = read_jsonl(paths.objects)
+    have = {(obj.get("kind"), obj.get("value_hint")) for obj in existing_objects if obj.get("source_route_id") == known["id"]}
+    objects = [obj for obj in derive_objects({**seen, "id": known["id"]}, existing_objects)
+               if (obj["kind"], obj["value_hint"]) not in have]
+    append_jsonl(paths.objects, objects)
+    hypotheses = derive_hypotheses({**seen, "id": known["id"], "tags": new_tags}, objects, read_jsonl(paths.hypotheses))
+    append_jsonl(paths.hypotheses, hypotheses)
+    if new_tags or objects:
+        touch_manifest(paths)
+        write_summary(paths, program=paths.root.parents[1].name)
+    return {"routes": [], "routes_updated": [row] if row != known else [], "objects": objects, "state_actions": [], "hypotheses": hypotheses}
+
+
 def _ingest_route_locked(paths: LiveMapPaths, route: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     existing_routes = read_jsonl(paths.routes)
-    if any(row.get("identity") == route["identity"] and row.get("auth_state") == route["auth_state"] for row in existing_routes):
-        return {"routes": [], "objects": [], "state_actions": [], "hypotheses": []}
+    known = next((row for row in existing_routes if row.get("identity") == route["identity"]
+                  and row.get("auth_state") == route["auth_state"]), None)
+    if known is not None:
+        return _update_route_locked(paths, known, route)
     route = dict(route)
     if any(str(row.get("id") or "") == str(route.get("id") or "") for row in existing_routes):
         route["id"] = next_id(existing_routes, "R")
@@ -1240,24 +1285,27 @@ def write_summary(paths: LiveMapPaths, *, program: str) -> None:
     _write_text_atomic(paths.summary, "\n".join(lines).rstrip() + "\n")
 
 
+def handoff_candidates(paths: LiveMapPaths, skill: str) -> list[dict[str, Any]]:
+    return [
+        row
+        for row in read_jsonl(paths.hypotheses)
+        if str(row.get("recommended_skill") or "") == skill and str(row.get("status") or "candidate") == "candidate"
+    ]
+
+
 def build_handoffs(
     program: str,
     *,
     skill: str = "access-control",
-    limit: int = 10,
+    limit: int | None = None,
     shared_base: str | Path | None = None,
     blind_mode: bool = False,
 ) -> list[Path]:
     paths = ensure_map(program, shared_base=shared_base)
     routes = {row["id"]: row for row in read_jsonl(paths.routes)}
     objects = {row["id"]: row for row in read_jsonl(paths.objects)}
-    hypotheses = [
-        row
-        for row in read_jsonl(paths.hypotheses)
-        if str(row.get("recommended_skill") or "") == skill and str(row.get("status") or "candidate") == "candidate"
-    ]
     written: list[Path] = []
-    for hypothesis in hypotheses[:limit]:
+    for hypothesis in handoff_candidates(paths, skill)[:limit]:
         packet_routes = [routes[rid] for rid in hypothesis.get("source_route_ids", []) if rid in routes]
         if blind_mode:
             packet_routes = [blind_route_record(route) for route in packet_routes]
@@ -1268,7 +1316,9 @@ def build_handoffs(
             "skill": skill,
             "hypothesis": hypothesis,
             "routes": packet_routes,
-            "objects": [objects[oid] for oid in hypothesis.get("source_object_ids", []) if oid in objects],
+            # Objects seen on the route after the hypothesis was written belong to it too.
+            "objects": [obj for oid, obj in objects.items() if oid in hypothesis.get("source_object_ids", [])
+                        or obj.get("source_route_id") in hypothesis.get("source_route_ids", [])],
             "instructions": [
                 "Do not assume the vulnerability class is proven.",
                 "Use the routes and objects as exploration leads only.",
@@ -1370,7 +1420,7 @@ def build_parser() -> argparse.ArgumentParser:
     handoffs = sub.add_parser("build-handoffs", help="Build bounded child-agent context packets")
     handoffs.add_argument("program")
     handoffs.add_argument("--skill", default="access-control")
-    handoffs.add_argument("--limit", type=int, default=10)
+    handoffs.add_argument("--limit", type=int, help="write only the first N packets (default: all)")
     handoffs.add_argument(
         "--blind-mode",
         action="store_true",
@@ -1426,7 +1476,10 @@ def main(argv: list[str] | None = None) -> int:
             shared_base=args.shared_base,
             blind_mode=args.blind_mode,
         )
-        print(json.dumps({"handoffs": [str(path) for path in packet_paths]}, indent=2, sort_keys=True))
+        candidates = len(handoff_candidates(map_paths(args.program, shared_base=args.shared_base), args.skill))
+        print(json.dumps({"handoffs": [str(path) for path in packet_paths], "candidates": candidates}, indent=2, sort_keys=True))
+        if len(packet_paths) < candidates:
+            print(f"wrote {len(packet_paths)} of {candidates} {args.skill} candidates (--limit)", file=sys.stderr)
         return 0
     if args.command == "summary":
         paths = ensure_map(args.program, shared_base=args.shared_base)

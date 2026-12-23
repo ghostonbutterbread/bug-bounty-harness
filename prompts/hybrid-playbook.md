@@ -117,7 +117,7 @@ Workers must write at least:
 
 Vulnerability class, payload family, target, parameter, and input location are
 redacted event metadata, not path taxonomy. Use
-`read_attempt_bucket(program, where=..., limit=...)` for bounded cross-run
+`read_attempt_bucket(program, lane=..., where=..., limit=...)` for bounded cross-run
 discovery; use `read_attempts(exact_path, ...)` only for exact-run forensic
 review.
 

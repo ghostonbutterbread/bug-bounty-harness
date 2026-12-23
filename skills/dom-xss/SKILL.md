@@ -130,7 +130,7 @@ compact source-to-sink map:
   metadata
 
 Resolve the stream with `resolve_attempts_path(...)`. For bounded discovery
-across runs use `read_attempt_bucket(program, where=..., limit=...)`; use
+across runs use `read_attempt_bucket(program, lane=..., where=..., limit=...)`; use
 `read_attempts(exact_path, ...)` only for forensic review of a known run. If the
 route is browser-only because of a challenge or client rendering, raw HTTP isn't
 enough evidence to close the DOM lane.

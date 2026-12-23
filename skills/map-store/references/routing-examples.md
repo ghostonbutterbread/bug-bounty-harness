@@ -75,7 +75,7 @@ in the resolved lane's canonical Attempts stream:
 Create or locate that path through `resolve_attempts_path(...)` and write via
 `append_attempt(...)`. Keep vulnerability class, payload family, target,
 parameter, and input location as redacted event metadata—not path taxonomy.
-For bounded discovery across runs, use `read_attempt_bucket(program,
+For bounded discovery across runs, use `read_attempt_bucket(program, lane=...,
 where=..., limit=...)`; once a run is identified, use
 `read_attempts(exact_path, ...)` for its forensic record.
 

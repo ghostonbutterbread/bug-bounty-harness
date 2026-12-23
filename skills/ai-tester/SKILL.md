@@ -68,7 +68,7 @@ Resolve the run's canonical Attempts stream with `resolve_attempts_path(...)`
 and write exact probes through `append_attempt(...)` to
 `<lane>/attempts/_runs/<run-id>/attempts.jsonl`. Class, payload family, target,
 parameter, and input location are redacted event metadata. Use
-`read_attempt_bucket(program, where=..., limit=...)` for bounded cross-run
+`read_attempt_bucket(program, lane=..., where=..., limit=...)` for bounded cross-run
 discovery and `read_attempts(exact_path, ...)` for one known run's forensic
 record. Durable notes get stable facts and pointers; Bounty Notes gets the
 narrative and handoff.

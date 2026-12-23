@@ -1044,3 +1044,33 @@ into an unrelated change.
 
 **Fix:** the preflight, `js-hunt` and `js-pull` are back under their unchanged budgets.
 Measurements and the queue SQL moved to references; `bug-goals` was already under.
+
+## Bounty Core evidence writer and reader: three defects BBH works around
+
+**Location:** `bounty_core` `redact_event_value`, `read_events` and
+`append_event` (pinned library; needs a Core change and a pin bump).
+
+**Evidence (2026-12-22):**
+- `redact_event_value` wipes a value by its key name whatever it says, so an
+  Attempt axis such as `token=missing` is stored as redacted and the grid loses
+  the label. `append_attempt.py` now names the wiped fields and suggests a
+  spelling that survives.
+- `read_events(limit=N)` returns the oldest N matches. `read_attempt_bucket`
+  reads them all and keeps the newest.
+- `append_event` doesn't end a last line that lacks its newline, so a
+  hand-written row swallows the next one. `append_attempt` ends it first.
+
+**Impact:** callers that use Core directly still lose labels, get old rows, or
+hide a row.
+
+## Attempts path and findings-ledger reads still guess or create a lane
+
+**Location:** `agents/attempts.py` `resolve_attempts_path` (default lane
+`recon`); `agents/me_ledger.py` reads through the ledger adapter.
+
+**Evidence (2026-12-22):** a caller that omits the lane writes to `recon`. An
+`me_ledger.py` read with a wrong family or lane creates
+`<lane>/ledgers/ledger.lock`.
+
+**Impact:** attempts filed in the wrong lane, and stray lane directories after a
+typo.

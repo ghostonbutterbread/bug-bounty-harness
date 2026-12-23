@@ -322,6 +322,8 @@ def index_stop_release(args: argparse.Namespace) -> dict[str, Any]:
             *value_args({"agent_id": args.agent_id or ""}),
         ],
     )
+    if stop.get('status') == 'dry-run':
+        return {'status': 'dry-run', 'stop': stop}
     if stop.get('status') != 'stopped' or stop.get('alive'):
         return {'status': 'stop-failed', 'stop': stop}
     index = run_remote_legacy(

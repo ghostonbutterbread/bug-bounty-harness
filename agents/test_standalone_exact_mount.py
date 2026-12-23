@@ -276,3 +276,9 @@ def test_every_ancestor_walk_gives_the_same_verdict(modes, trusted):
         } == dict.fromkeys(('proxy_store', 'mitm_lane', 'browser_provisioner', 'site_contract'), trusted)
     finally:
         shutil.rmtree(base)
+
+
+def test_hoster_dry_run_does_not_report_a_failed_stop(monkeypatch):
+    m = load('hoster_mitm_lane')
+    monkeypatch.setattr(m, 'run_remote_legacy', lambda a, cmd: {'status': 'dry-run', 'ssh_command': cmd})
+    assert m.index_stop_release(argparse.Namespace(lane='lane', agent_id='agent'))['status'] == 'dry-run'

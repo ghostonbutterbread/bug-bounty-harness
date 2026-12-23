@@ -21,6 +21,8 @@ def test_auto_uses_baseline_full_without_comparable_receipt() -> None:
 
     assert plan["mode"] == "baseline-full"
     assert lane(plan, "recon-ry")["status"] == "planned"
+    # Recon-Ry's own default (snap) applies; the full profile needs its own approval.
+    assert "--profile" not in lane(plan, "recon-ry")["command"]
     assert lane(plan, "runtime-live-collection")["status"] == "planned"
     assert lane(plan, "developer-docs")["owner"] == "/recon-docs → /docs"
     assert "completion handler owns" in str(lane(plan, "recon-ry")["purpose"])

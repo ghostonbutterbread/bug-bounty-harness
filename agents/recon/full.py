@@ -72,7 +72,7 @@ def build_plan(config: FullReconConfig) -> dict[str, Any]:
             trigger="full collection" if collection else "existing collector only",
             status="planned" if collection else "not-requested",
             writes=("recon-ry run capsule", "aggregated evidence via existing completion handler"),
-            command=("python3", "agents/recon_ry.py", "start", config.program, "--url", target, "--profile", "full") if collection else (),
+            command=("python3", "agents/recon_ry.py", "start", config.program, "--url", target) if collection else (),
             account_required=False,
         ),
         ReconLane(

@@ -26,8 +26,9 @@ the Attempt fields are in `attempt-recording-policy`. This is what the tools do 
 
 `add` and the Attempt's `control` field join the card with the same name (a card ID works as the name)
 and file a stub only when there is none. The stub's evidencing MapStore observation is written for you,
-and layer, consumer and payoff stay `unknown` until `record` fills them. Joining fills only empty or
-`unknown` fields and reports any value it left alone. Shared words never join cards on their own: a new
+and layer, consumer and payoff stay `unknown` until `record` fills them. Joining adds an observation too,
+once per run and URL, so the card shows up under the new host and run; it fills only empty or `unknown`
+fields and reports any value it left alone. Shared words never join cards on their own: a new
 card lists same-host cards that may be the same control, so you can log on that one next time and retire
 the duplicate.
 

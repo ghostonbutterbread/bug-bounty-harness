@@ -83,7 +83,8 @@ open is single-tier.
   `board["tiers"]["single"]` and `board["tiers"]["multi"]`. Passed hops stay in
   a chain entry as context (`bypassed` and `retired` are closed), and closed or
   buys-nothing cards stay out of the tiers while remaining in the full table
-  under the existing rules. When a chain card is set to `bypassed`, `record`
+  under the existing rules. A card that buys nothing alone still counts as a hop
+  when `--next-control` links it to one that pays. When a chain card is set to `bypassed`, `record`
   prints the next hop to work.
 - **Unsure.** Cards logged `--unsure` (not yet sure they are security
   controls) are listed apart and never ranked or suggested, so they keep the

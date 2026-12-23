@@ -590,17 +590,19 @@ class ControlStore:
         what it stopped and what getting past it gets (``bypass``); this writes the evidencing
         MapStore observation itself and leaves every other field ``unknown`` for ``record`` to fill
         later. Joining fills only empty or ``unknown`` fields; a different stored value is left
-        alone and reported. A new card lists cards on the same host that may be the same control.
-        Everything is validated before anything is written.
+        alone and reported. Joining also writes an observation, so the card gains the new URL, stops
+        and run; a run that already logged this card at this URL adds none. A new card lists cards on
+        the same host that may be the same control. Everything is validated before anything is written.
         """
         want = self.check_add(url=url, stops=stops, bypass=bypass, name=name, next_hop=next_hop,
                               next_control=next_control, layer=layer, vuln_class=vuln_class, gives=gives,
                               raw_control=raw_control)
         key = want["id"]
-        if self._read_record(key):
+        card = self._read_record(key)
+        if card and self._logged_here(card, want["url"], run_id):
             return self._join(key, want, unsure=unsure, extra_paths=[], agent=agent, run_id=run_id,
                               model_id=model_id)
-        similar = self.similar(name=want["name"], url=want["url"], stops=want["stops"])
+        similar = [] if card else self.similar(name=want["name"], url=want["url"], stops=want["stops"])
         body = "\n".join([f"A control stopped a test here: {want['stops']}.",
                           f"Getting past it: {want['bypass']}"
                           + (f"; next hop: {want['next_hop']}" if want["next_hop"] else "") + ".",
@@ -624,7 +626,7 @@ class ControlStore:
                               model_id=model_id)
 
         try:
-            if self._read_record(key):  # another agent filed it meanwhile: join it with this evidence
+            if self._read_record(key):  # filed before, or by another agent meanwhile: join it with this evidence
                 return join()
             try:
                 path = self.record(name=want["name"], observation_paths=[relative], anchors=None, fields=fields,
@@ -640,6 +642,12 @@ class ControlStore:
             raise
         return {"id": key, "filed": True, "reasons": [], "filled": [], "kept": {}, "path": path,
                 "similar": similar, "status": "open"}
+
+    def _logged_here(self, card: dict, url: str, run_id: str | None) -> bool:
+        """Whether this run already has an observation at this URL behind the card."""
+        cited, url = set(card.get("observation_paths", [])), normalize_url(url)
+        return any(entry.get("path") in cited and entry.get("url") == url
+                   for entry in self.store.query(run_id=run_id or "", include_archived=True))
 
     def _join(self, key: str, want: dict, *, unsure: bool, extra_paths: list[str], agent: str,
               run_id: str | None, model_id: str | None) -> dict:
@@ -669,7 +677,7 @@ class ControlStore:
                                fields=filled, mechanisms=None, summary=None, reason=None, agent=agent,
                                run_id=run_id, model_id=model_id)
         return {"id": key, "filed": False, "reasons": ["same name"], "filled": sorted(filled), "kept": kept,
-                "path": path, "similar": [], "status": record.get("status", "open")}
+                "path": path, "similar": [], "status": record.get("status", "open"), "logged": bool(extra_paths)}
 
     def chains(self) -> list[dict]:
         """Every multi-hop chain the cards' ``next_control`` links make, head first.
@@ -2133,6 +2141,11 @@ def _chain_entry(chain: dict, rows_by_id: dict[str, dict], record_reader=None) -
     if truncated:
         missing.append(f"chain truncated at {MAX_CHAIN_HOPS} hops; more may remain")
     remaining_rows = [rows_by_id[hop["id"]] for hop in open_hops if hop["id"] in rows_by_id]
+    buys_nothing = bool(rank_row.get("bottom"))
+    if buys_nothing and first_open and first_open is not last:
+        # Alone the next hop buys nothing; linked, it buys whatever the end of the chain does.
+        end_row = rows_by_id.get(last["id"]) or _default_rank_row(last, record_reader)
+        buys_nothing = bool(end_row.get("bottom"))
     best_tier = min((row["tier"] for row in remaining_rows), default=rank_row["tier"])
     closed_hops = sum(hop.get("status") in CLOSED_STATUSES for hop in hops)
     return {
@@ -2145,7 +2158,7 @@ def _chain_entry(chain: dict, rows_by_id: dict[str, dict], record_reader=None) -
         "missing": missing, "next": first_open["id"] if first_open else "",
         "severity": rank_row.get("severity", ""), "tier": best_tier,
         "state": rank_row.get("state", ""), "rank_state": rank_row.get("rank_state", "candidate"),
-        "bottom": bool(rank_row.get("bottom")), "not_target": bool(rank_row.get("not_target")),
+        "bottom": buys_nothing, "not_target": bool(rank_row.get("not_target")),
         "difficulty": rank_row.get("difficulty", ""), "chance": rank_row.get("chance", UNCLASSIFIED_CHANCE),
         "cost": rank_row.get("cost", (0, FEEDBACK_RANK["unknown"])),
         "origin": rank_row.get("origin", ""), "visibility": rank_row.get("visibility", ""),
@@ -2717,6 +2730,8 @@ def add_text(controls: ControlStore, result: dict) -> str:
                  + (f"; filled {', '.join(result['filled'])}" if result["filled"] else "")]
         lines += [f"kept the card's {key}: {value} (change it with controls.py record --reason)"
                   for key, value in result["kept"].items()]
+        if not result["logged"]:
+            lines.append("this run already logged it at this URL, so no new observation was written")
     if record.get("status") in CLOSED_STATUSES:
         lines.append(f"this card is {record['status']}; if the control is back, reopen it: controls.py record --name"
                      f" {result['id']} --status open --reason \"<what changed>\"")

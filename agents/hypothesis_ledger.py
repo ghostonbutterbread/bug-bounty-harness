@@ -114,25 +114,28 @@ def _ledger(args: argparse.Namespace) -> HypothesisLedger:
 
 
 def _public_lead(args: argparse.Namespace, lead_id: str) -> tuple[dict[str, Any], tuple[str, ...]]:
-    """Resolve one exact public MapStore lead card for a deliberate follow-up."""
+    """Resolve one exact public MapStore lead for a deliberate follow-up.
+
+    Creating a lead again replaces its card, so this returns the current card and
+    the IDs of every card it replaced: a hypothesis may be linked to any of them.
+    """
     store = MapStore(args.program, family=args.family, lane=args.lane, root=args.root, create=False)
-    lead = next(
-        (
-            entry
-            for entry in store.query(include_archived=True)
-            if "lead" in entry.get("tags", [])
-            and (
-                entry.get("path") == lead_id
-                or str(store.maps_root / entry.get("path", "")) == lead_id
-            )
-        ),
-        None,
-    )
-    if lead is None:
+    leads = {
+        str(entry["path"]): entry
+        for entry in store.query(include_archived=True)
+        if entry.get("path") and "lead" in entry.get("tags", [])
+    }
+    current = next((path for path in leads if lead_id in (path, str(store.maps_root / path))), None)
+    if current is None:
         raise ValueError("lead-followup requires an exact public MapStore lead ID/path")
-    canonical_relative_id = str(lead["path"])
-    canonical_absolute_id = str(store.maps_root / canonical_relative_id)
-    return lead, tuple(dict.fromkeys((canonical_relative_id, canonical_absolute_id)))
+    seen: set[str] = set()
+    while current not in seen and leads[current].get("superseded_by") in leads:
+        seen.add(current)
+        current = leads[current]["superseded_by"]
+    paths = [current]
+    for path in paths:  # grows while it runs: each replaced card may have replaced others
+        paths.extend(old for old in leads[path].get("supersedes") or [] if old in leads and old not in paths)
+    return leads[current], tuple(lead for path in paths for lead in (path, str(store.maps_root / path)))
 
 
 def run(args: argparse.Namespace) -> dict[str, Any]:

@@ -70,8 +70,8 @@ bbh agents/map_store.py query --program <program> --family web_bounty --lane web
   --status active,candidate,needs_recheck
 ```
 
-`--class` is optional: a lead is class-neutral and may concern XSS, IDOR, SSRF,
-authz, CSRF, race, upload, AI, or another scoped class. Use only concrete
+`--class` is optional: a lead is class-neutral and may concern XSS, IDOR, SSRF, authz, CSRF, race,
+upload, AI, or another scoped class. It takes in the class's aliases (`xss` finds `stored-xss`). Use only concrete
 surface, class, URL, role, feature, or blocker filters; do not preload a broad
 historical queue at the start of a new live hunt. Goal and campaign starts are
 the exception: `goal_router.py plan` carries the ranked backlog (ten at most)

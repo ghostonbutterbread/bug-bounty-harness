@@ -100,6 +100,7 @@ from agents.gadget_chain import (  # noqa: E402
     suppliers_for, term_word, unclear_needs, unlocked_chains, write_chain_summary,
 )
 from agents.storage_resolver import resolve_storage  # noqa: E402
+from agents.vuln_classes import class_labels  # noqa: E402
 from bounty_core.provenance import AI_REVIEWED_BY_FIELD, merge_ai_reviewers, reviewer_labels  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -332,6 +333,9 @@ def _entry_tags(entry: dict) -> set[str]:
 # ignores them: a re-write with or without a marker still replaces the current
 # entry instead of sitting beside it.
 MARKER_TAGS = frozenset({"close-to-bug"})
+# Ratings, ignored by the supersede identity for the same reason: a lead created again with
+# another --impact is the same lead re-rated, not a second open one.
+IMPACT_TAGS = frozenset({"impact-high", "impact-medium", "impact-low"})
 
 
 def _require_gadget_for_markers(tags: set[str]) -> None:
@@ -395,7 +399,7 @@ def _title_key(title: str) -> str:
 
 
 def _observation_identity(entry: dict) -> tuple:
-    """Identify one current titled fact: scope, surface, location, title and exact tags (markers aside).
+    """Identify one current titled fact: scope, surface, location, title and exact tags (markers and impact aside).
 
     Run, agent and body are deliberately excluded so a corrected re-write of the
     same fact from a later run supersedes the earlier entry instead of sitting
@@ -407,7 +411,7 @@ def _observation_identity(entry: dict) -> tuple:
         slugify(str(entry.get("surface") or ""), fallback=""),
         url.rstrip("/") if url != "/" else url,
         _title_key(str(entry.get("title") or "")),
-        tuple(sorted(_entry_tags(entry) - MARKER_TAGS)),
+        tuple(sorted(_entry_tags(entry) - MARKER_TAGS - IMPACT_TAGS)),
     )
 
 
@@ -438,27 +442,7 @@ def _entry_test_labels(entry: dict) -> set[str]:
     for tag in _entry_tags(entry):
         if tag in generic_tags:
             continue
-        if any(
-            tag == prefix or tag.startswith(f"{prefix}-")
-            for prefix in [
-                "access-control",
-                "auth",
-                "bac",
-                "csrf",
-                "dom-xss",
-                "idor",
-                "lfi",
-                "oauth",
-                "open-redirect",
-                "parser",
-                "race",
-                "reflected-xss",
-                "sqli",
-                "ssrf",
-                "stored-xss",
-                "xss",
-            ]
-        ):
+        if _is_class_tag(tag):
             labels.add(tag)
     return labels
 
@@ -472,13 +456,74 @@ def _on_host(url: str, wanted: str) -> bool:
     return bool(host) and host == wanted
 
 
+def _on_surface(entry: dict, surface: str) -> bool:
+    """Filed on this surface, tagged with it or ``{surface}-...`` (``xss-relevant``, ``xss-stored``), or app-wide."""
+    wanted = slugify(surface)
+    return (entry.get("scope") == APP_SCOPE or slugify(str(entry.get("surface") or ""), fallback="") == wanted
+            or any(tag == wanted or tag.startswith(f"{wanted}-") for tag in _entry_tags(entry)))
+
+
+def _is_class_tag(tag: str) -> bool:
+    return any(
+        tag == prefix or tag.startswith(f"{prefix}-")
+        for prefix in [
+            "access-control",
+            "auth",
+            "bac",
+            "csrf",
+            "dom-xss",
+            "idor",
+            "lfi",
+            "oauth",
+            "open-redirect",
+            "parser",
+            "race",
+            "reflected-xss",
+            "sqli",
+            "ssrf",
+            "stored-xss",
+            "xss",
+        ]
+    )
+
+
+# What an entry's tags say about testing. A lead, a mapped fact and a class
+# declined before any probe all name a class without a test behind it.
+_TEST_TAG = re.compile(r"investigated|confirmed|false-positive|control-log|(?!not-)(?:.*-)?(?:tested|negative)(?:-.*)?")
+_NO_TEST_TAGS = frozenset({"app-facts", "class-derivation", "lead", "recon", "untested"})
+NO_TEST_RECORDED = "no test recorded"
+
+
+def _records_test(entry: dict) -> bool:
+    """Whether the entry records a test, not just an open lead or a recon fact."""
+    status, tags = _entry_status(entry), _entry_tags(entry)
+    surface = slugify(str(entry.get("surface") or ""), fallback="")
+    if entry.get("superseded_by"):
+        return False  # the entry that replaced it answers instead
+    if status in {FAILED_STATUS, DEFENDED_STATUS, ARCHIVED_STATUS} or any(map(_TEST_TAG.fullmatch, tags)):
+        return True
+    if status == CANDIDATE_STATUS or surface == "recon" or tags & _NO_TEST_TAGS:
+        return False
+    return any(_is_class_tag(tag) or tag in class_labels() for tag in {surface, *tags})
+
+
 def build_query_intent_summary(
     results: list[dict],
     *,
     intent: str = DEFAULT_QUERY_INTENT,
+    limit: int | None = None,
 ) -> dict[str, Any]:
-    """Build a bounded MapStore answer for intent-based agent queries."""
+    """Build a bounded MapStore answer for intent-based agent queries.
+
+    The verdict, labels and counts cover every result; ``limit`` only cuts the
+    listed observations.
+    """
     intent = normalize_query_intent(intent)
+    if intent == GADGET_INTENT:
+        results = [entry for entry in results if "gadget" in _entry_tags(entry)]
+    elif intent == OLD_LEADS_INTENT:
+        results = [entry for entry in results if "lead" in _entry_tags(entry)
+                   or _entry_status(entry) in {CANDIDATE_STATUS, NEEDS_RECHECK_STATUS}]
     tested_for: set[str] = set()
     statuses: dict[str, int] = {}
     observations: list[dict[str, Any]] = []
@@ -486,7 +531,8 @@ def build_query_intent_summary(
     for entry in results:
         status = _entry_status(entry)
         statuses[status] = statuses.get(status, 0) + 1
-        tested_for.update(_entry_test_labels(entry))
+        if _records_test(entry):
+            tested_for.update(_entry_test_labels(entry))
         observations.append({
             "title": entry.get("title", ""),
             "url": entry.get("url", ""),
@@ -503,22 +549,12 @@ def build_query_intent_summary(
 
     if not results:
         tested_state = "unknown"
+    elif not any(map(_records_test, results)):
+        tested_state = NO_TEST_RECORDED
     elif any(status in statuses for status in [FAILED_STATUS, NEEDS_RECHECK_STATUS, STALE_STATUS]):
         tested_state = "partial"
     else:
         tested_state = "yes"
-
-    if intent == GADGET_INTENT:
-        observations = [
-            obs for obs in observations
-            if "gadget" in {slugify(tag) for tag in obs.get("tags", [])}
-        ]
-    elif intent == OLD_LEADS_INTENT:
-        observations = [
-            obs for obs in observations
-            if "lead" in {slugify(tag) for tag in obs.get("tags", [])}
-            or obs.get("status") in {CANDIDATE_STATUS, NEEDS_RECHECK_STATUS}
-        ]
 
     return {
         "intent": intent,
@@ -526,7 +562,7 @@ def build_query_intent_summary(
         "tested_for": sorted(tested_for),
         "observation_count": len(results),
         "status_counts": statuses,
-        "observations": observations,
+        "observations": observations[:limit],
     }
 
 
@@ -1293,7 +1329,7 @@ class MapStore:
             ]
         dropped_markers = sorted({
             tag for old in self._read_index() if str(old.get("path") or "") in superseded
-            for tag in _entry_tags(old) & MARKER_TAGS
+            for tag in _entry_tags(old) & (MARKER_TAGS | IMPACT_TAGS)
         } - set(entry["tags"]))
         if dropped_markers:
             print(
@@ -1627,8 +1663,8 @@ class MapStore:
 
         Args:
             url: Exact normalised URL. App- and surface-wide entries always pass.
-            surface: Filter to this surface type. Also includes entries
-                tagged ``{surface}-relevant`` from other surfaces.
+            surface: Filter to this surface type. Also includes entries from
+                other surfaces tagged ``{surface}`` or ``{surface}-...``.
             scope: Filter to ``app``, ``surface``, or ``url``.
             tags: Filter to entries that contain every listed tag.
             statuses: Filter to entries with any listed lifecycle status.
@@ -1691,7 +1727,6 @@ class MapStore:
 
         for entry in entries:
             entry_url = entry.get("url", "")
-            entry_surface = entry.get("surface", "")
             entry_scope = entry.get("scope", "")
             entry_tags = entry.get("tags", [])
             entry_status = _entry_status(entry)
@@ -1748,20 +1783,8 @@ class MapStore:
                 continue
 
             # --- Surface filtering --------------------------------------------
-            if surface:
-                # Same surface → always include
-                same_surface = entry_surface == surface
-                # Cross-surface relevance: explicit tag or prefix match
-                # "xss-relevant" or "xss-reflected" both match for surface="xss"
-                cross_relevant = any(
-                    tag == f"{surface}-relevant" or tag.startswith(f"{surface}-")
-                    for tag in entry_tags
-                )
-                # App-wide entries always included
-                app_wide = entry_scope == APP_SCOPE
-
-                if not (same_surface or cross_relevant or app_wide):
-                    continue
+            if surface and not _on_surface(entry, surface):
+                continue
 
             results.append(entry)
 
@@ -2053,12 +2076,7 @@ class MapStore:
                     continue
 
         if surface:
-            results = [
-                e for e in results
-                if e.get("surface") == surface
-                or f"{surface}-relevant" in e.get("tags", [])
-                or e.get("scope") == APP_SCOPE
-            ]
+            results = [e for e in results if _on_surface(e, surface)]
 
         return results
 
@@ -2066,6 +2084,20 @@ class MapStore:
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
+
+
+def split_tags(value: str) -> list[str]:
+    """Argparse type for a tag option that repeats and also takes a comma-separated list."""
+    return [tag.strip() for tag in value.split(",") if tag.strip()]
+
+
+class _Once(argparse.Action):
+    """An option that takes one value: a repeat is an error, where argparse would keep only the last."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, self.default) != self.default:
+            raise argparse.ArgumentError(self, "takes one value and was given twice; run the command once per value")
+        setattr(namespace, self.dest, values)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -2090,7 +2122,7 @@ def _build_parser() -> argparse.ArgumentParser:
     behavior_body.add_argument("--body")
     behavior_body.add_argument("--body-file")
     behavior_body.add_argument("--body-stdin", action="store_true")
-    behavior_write_p.add_argument("--tags", default="")
+    behavior_write_p.add_argument("--tags", "--tag", type=split_tags, action="extend", default=[], help="Comma-separated or repeated")
     behavior_write_p.add_argument("--anchor", action="append", default=None, help="Feature/component/field identifier at which to retrieve this behavior; repeat")
     behavior_write_p.add_argument("--summary", default=None, help="One-line observed source-to-consumer map (unknown edges explicitly unknown)")
     behavior_write_p.add_argument("--agent", "--agent-id", dest="agent", default="ghost")
@@ -2099,9 +2131,9 @@ def _build_parser() -> argparse.ArgumentParser:
     behavior_query_p = behavior_sub.add_parser("query", aliases=["search", "list"], help="Query named application behaviors")
     _add_common(behavior_query_p)
     behavior_query_p.add_argument("--kind", default=None)
-    behavior_query_p.add_argument("--url", default=None)
+    behavior_query_p.add_argument("--url", action=_Once, default=None)
     behavior_query_p.add_argument("--location", default=None, help="Exact feature/component/field anchor or behavior name; combine with --kind")
-    behavior_query_p.add_argument("--tags", default="")
+    behavior_query_p.add_argument("--tags", "--tag", type=split_tags, action="extend", default=[], help="Comma-separated or repeated")
     behavior_query_p.add_argument("--limit", type=int, default=10)
     behavior_query_p.add_argument("--json", action="store_true")
     behavior_show_p = behavior_sub.add_parser("show", help="Read one selected behavior and linked observation state")
@@ -2116,14 +2148,14 @@ def _build_parser() -> argparse.ArgumentParser:
     # write
     write_p = sub.add_parser("write", aliases=["add", "record"], help="Write a surface observation")
     _add_common(write_p)
-    write_p.add_argument("--url", default="", help="Normalised URL (empty for app/surface-wide)")
+    write_p.add_argument("--url", action=_Once, default="", help="Normalised URL (empty for app/surface-wide)")
     write_p.add_argument("--surface", required=True, help="Surface type: js, xss, auth, etc.")
     body_group = write_p.add_mutually_exclusive_group(required=True)
     body_group.add_argument("--body", help="Markdown observation content. Prefer --body-file or --body-stdin for content with shell metacharacters.")
     body_group.add_argument("--body-file", help="Read Markdown observation content from file")
     body_group.add_argument("--body-stdin", action="store_true", help="Read Markdown observation content from stdin")
     write_p.add_argument("--scope", default=URL_SCOPE, choices=sorted(VALID_SCOPES))
-    write_p.add_argument("--tags", default="", help="Comma-separated tags")
+    write_p.add_argument("--tags", "--tag", type=split_tags, action="extend", default=[], help="Tags; comma-separated or repeated")
     write_p.add_argument("--behavior", action="append", default=[], help="Existing application behavior name/ID to link; repeat for multiple")
     write_p.add_argument("--crossfamily", default="", help="Comma-separated family/program/lane refs")
     write_p.add_argument("--agent", "--agent-id", dest="agent", default="ghost")
@@ -2143,12 +2175,12 @@ def _build_parser() -> argparse.ArgumentParser:
     # query
     query_p = sub.add_parser("query", aliases=["search", "list"], help="Find observations by URL, surface, tags or words")
     _add_common(query_p)
-    query_p.add_argument("--url", default=None, help="Entries for exactly this URL, plus app-wide ones; use --host for a whole host")
-    query_p.add_argument("--host", default=None, help="Every entry on this host at any path; *.example.com takes subdomains")
+    query_p.add_argument("--url", action=_Once, default=None, help="Entries for exactly this URL, plus app-wide ones; use --host for a whole host")
+    query_p.add_argument("--host", action=_Once, default=None, help="Every entry on this host at any path; *.example.com takes subdomains")
     query_p.add_argument("--surface", default=None, help="Surface filter")
     query_p.add_argument("--text", "--query", "--search", dest="text", default=None, help="Only entries whose title, URL, tags or body contain every one of these words")
     query_p.add_argument("--scope", default=None, choices=sorted(VALID_SCOPES))
-    query_p.add_argument("--tags", default="", help="Comma-separated required tags")
+    query_p.add_argument("--tags", "--tag", type=split_tags, action="extend", default=[], help="Required tags; comma-separated or repeated")
     query_p.add_argument("--status", default="", help="Comma-separated lifecycle statuses to include")
     query_p.add_argument("--agent-id", default=None, help="Only show observations written by this agent ID")
     query_p.add_argument("--run-id", default=None, help="Only show observations written by this run ID")
@@ -2298,7 +2330,7 @@ def _run_write(store: MapStore, args: argparse.Namespace) -> int:
         body = Path(args.body_file).read_text(encoding="utf-8").strip()
     elif args.body_stdin:
         body = sys.stdin.read().strip()
-    tags = [t.strip() for t in args.tags.split(",") if t.strip()]
+    tags = args.tags
     crossfamily = [c.strip() for c in args.crossfamily.split(",") if c.strip()]
     if "gadget" in {slugify(t) for t in tags} and not (str(args.needs or "").strip() and str(args.gives or "").strip()):
         print("ERROR: a gadget write needs --needs and --gives (see the map-store skill, Gadget Entries); "
@@ -2359,7 +2391,7 @@ def _run_behavior(store: MapStore, args: argparse.Namespace) -> int:
             body = sys.stdin.read().strip()
         path = store.write_behavior(
             name=args.name, kinds=args.kind, observation_paths=args.observation, body=body,
-            tags=[tag.strip() for tag in args.tags.split(",") if tag.strip()],
+            tags=args.tags,
             anchors=args.anchor, summary=args.summary,
             agent=args.agent, run_id=args.run_id, model_id=args.model_id,
         )
@@ -2381,7 +2413,7 @@ def _run_behavior(store: MapStore, args: argparse.Namespace) -> int:
     try:
         entries = store.query_behaviors(
             kind=args.kind, url=args.url, location=args.location,
-            tags=[tag.strip() for tag in args.tags.split(",") if tag.strip()],
+            tags=args.tags,
             limit=args.limit + 1,
         )
     except ValueError as exc:
@@ -2434,7 +2466,7 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
     if intent == GADGET_INTENT and args.limit is not None and args.limit < 1:
         print("ERROR: gadget query limit must be positive", file=sys.stderr)
         return 2
-    requested_tags = [t.strip() for t in args.tags.split(",") if t.strip()]
+    requested_tags = list(args.tags)
     needs_term = None
     gives_term = None
     for flag, raw in (("--needs", str(args.needs or "").strip().lower()),
@@ -2460,19 +2492,23 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
         requested_tags.append("gadget")
     if intent == GADGET_INTENT and "gadget" not in {slugify(t) for t in requested_tags}:
         requested_tags.append("gadget")
-    # Fetch one extra gadget to distinguish a complete view from a truncated one.
-    query_limit = args.limit + 1 if intent == GADGET_INTENT and args.limit is not None else args.limit
     # Dedupe answers are an exact tested-state check for the requested URL.
     # Broad app/surface observations belong to app-facts or coverage queries;
     # including them here makes unrelated coverage look URL-specific.
     effective_scope = URL_SCOPE if intent == DEDUPE_INTENT and args.url else args.scope
+    statuses = [s.strip() for s in args.status.split(",") if s.strip()]
+    # A closed dead end is still a test we ran, so dedupe reads archived entries too. A superseded
+    # copy adds nothing: the entry that replaced it is listed.
+    add_closed = intent == DEDUPE_INTENT and not statuses and not args.include_archived
+    # Cut last: the verdict and counts must not depend on --limit.
+    limit = args.limit if args.limit is not None and args.limit >= 0 else None
     filters = dict(
         surface=args.surface,
         tags=requested_tags,
-        statuses=[s.strip() for s in args.status.split(",") if s.strip()],
+        statuses=statuses,
         agent_id=args.agent_id,
         run_id=args.run_id,
-        include_archived=args.include_archived,
+        include_archived=args.include_archived or add_closed,
         since=since,
         until=until,
         cross_family=args.cross_family,
@@ -2482,47 +2518,44 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
         vuln_class=getattr(args, "vuln_class", None),
         text=args.text,
     )
-    results = store.query(url=args.url, host=args.host, scope=effective_scope, limit=query_limit, **filters)
+    results = store.query(url=args.url, host=args.host, scope=effective_scope, **filters)
     if args.url and not args.host:
         # An exact lookup that misses must not read as "nothing known about this host".
         asked = normalize_url(args.url)
         host = urlsplit(asked).hostname
-        elsewhere = sum(normalize_url(entry["url"]) != asked for entry in store.query(host=host, **filters)) if host else 0
+        elsewhere = sum(normalize_url(entry["url"]) != asked and not entry.get("superseded_by")
+                        for entry in store.query(host=host, **filters)) if host else 0
         if elsewhere and (urlsplit(asked).path == "/" or not any(entry.get("scope") == URL_SCOPE for entry in results)):
             print(f"{elsewhere} more on {host} at other URLs: use --host {host} instead of --url",
                   file=sys.stderr if args.json else sys.stdout)
-    has_more = intent == GADGET_INTENT and args.limit is not None and len(results) > args.limit
-    if has_more:
-        results = results[: args.limit]
+    if add_closed:
+        results = [entry for entry in results if not entry.get("superseded_by")]
+    summary = build_query_intent_summary(results, intent=intent, limit=limit) if intent != DEFAULT_QUERY_INTENT else None
+    total = summary["observation_count"] if summary else len(results)
+    shown = total if limit is None else min(limit, total)
 
     # "What gives me X?" is about what we have today, so it also counts findings and bypassed controls.
     supply = (store.suppliers_for(gives_term) if gives_term and intent == GADGET_INTENT and not args.status.strip()
               else None)
     if args.json:
-        payload: Any = results
-        if intent != DEFAULT_QUERY_INTENT:
-            payload = build_query_intent_summary(results, intent=intent)
-            if intent == GADGET_INTENT:
-                payload["has_more"] = has_more
+        payload: Any = summary or results[:limit]
+        if intent == GADGET_INTENT:
+            payload["has_more"] = shown < total
             if supply is not None:
                 payload["supply"] = supply
         print(json.dumps(payload, indent=2))
-        if has_more:
-            print("WARNING: gadget query truncated; narrow filters or raise --limit", file=sys.stderr)
     else:
         if supply is not None:
             _print_supply(supply, gives_term)
-        if not results:
+        if not total:
             print("(no observations found)")
             return 0
-        if intent != DEFAULT_QUERY_INTENT:
-            summary = build_query_intent_summary(results, intent=intent)
+        if summary:
             print(f"Intent: {summary['intent']}")
             print(f"Tested: {summary['tested']}")
             tested_for = ", ".join(summary["tested_for"]) or "(none inferred)"
             print(f"Tested for: {tested_for}")
-            count_label = "Returned observations" if intent == GADGET_INTENT else "Observations"
-            print(f"{count_label}: {summary['observation_count']}")
+            print(f"Observations: {total}")
             if summary["status_counts"]:
                 statuses = ", ".join(
                     f"{status}={count}"
@@ -2530,8 +2563,8 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
                 )
                 print(f"Statuses: {statuses}")
             print("Pointers:")
-            display_limit = args.limit or 10
-            for obs in summary["observations"][:display_limit]:
+            shown = min(10 if limit is None else limit, total)
+            for obs in summary["observations"][:shown]:
                 labels = ", ".join(obs.get("tested_for", [])) or "unclassified"
                 successor = f" | superseded by {obs['superseded_by']}" if obs.get("superseded_by") else ""
                 close = " [close-to-bug]" if "close-to-bug" in {slugify(t) for t in obs.get("tags", [])} else ""
@@ -2540,10 +2573,10 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
                     f"- {obs.get('status')} | {labels} | "
                     f"{obs.get('title')}{close}{chain} | {obs.get('path')}{successor}"
                 )
-            if intent == GADGET_INTENT and (has_more or len(summary["observations"]) > display_limit):
-                print("(more matches; narrow filters or raise --limit)")
+            if shown < total:
+                print(f"(showing {shown} of {total}: more matches; narrow filters or raise --limit)")
             return 0
-        for entry in results:
+        for entry in results[:limit]:
             ts = entry.get("timestamp", "")
             surface_name = entry.get("surface", "")
             scope = entry.get("scope", "")
@@ -2568,6 +2601,8 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
                 print(f"  From: {cf_source} (cross-family)")
             print()
 
+    if shown < total:
+        print(f"showing {shown} of {total} observations; narrow filters or raise --limit", file=sys.stderr)
     return 0
 
 

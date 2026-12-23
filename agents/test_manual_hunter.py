@@ -840,6 +840,15 @@ class ManualHunterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must be a string"):
             main([self.program, "--lane", "apk", "--edit-finding", "D01", "--patch-file", str(patch_file)])
         self.assertEqual(self._ledger_path().read_bytes(), before)
+        for bad in ('{"status":"archived"}', '{"review_tier":"banana"}'):
+            patch_file.write_text(bad, encoding="utf-8")
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "is not valid; use one of .*(archive|CONFIRMED)"):
+                main([self.program, "--lane", "apk", "--edit-finding", "D01", "--patch-file", str(patch_file)])
+            self.assertEqual(self._ledger_path().read_bytes(), before)
+        for good in ("pending-review", "archive", "older-status", "confirmed"):  # an archived finding can be restored as it was
+            patch_file.write_text(json.dumps({"status": good}), encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main([self.program, "--lane", "apk", "--edit-finding", "D01", "--patch-file", str(patch_file)]), 0)
 
     def test_edit_finding_is_lane_scoped_and_keeps_hand_edited_report(self) -> None:
         note = self.tmp / "finding.md"
@@ -1427,6 +1436,46 @@ class ManualHunterTests(unittest.TestCase):
                 finding = parse_finding_text(note, source_label="severity", family="binaries", lane="apk", manual_note=True).finding
                 self.assertEqual(finding["severity"], "UNKNOWN")
 
+    PROOF_NOTE = (
+        "File: /api/v1/invoices\nClass: idor\nDescription: Owned fixture.\nAttacker gets: another account's invoice.\n"
+        "Attacker needs: one free account.\nProof: account A sent the request below.\n"
+    )
+
+    def parse_web(self, note: str) -> dict:
+        return parse_finding_text(note, source_label="proof", family="web_bounty", lane="web", manual_note=True).finding
+
+    def test_labels_inside_proof_stay_evidence_and_do_not_move_the_finding(self) -> None:
+        plain = self.parse_web(self.PROOF_NOTE)
+        evidence = "URL: https://app.example.test/login\nType: text/html\nLine: 9\nStatus: 200\nBody: marker B"
+        with patch("sys.stderr", new_callable=io.StringIO) as warning:
+            finding = self.parse_web(self.PROOF_NOTE + evidence + "\nSeverity: High\n")
+        for key in ("file", "line", "type", "title", "class_name", "review_tier"):
+            self.assertEqual(finding[key], plain[key], key)
+        self.assertEqual(finding["poc"], "account A sent the request below.\n" + evidence)
+        self.assertEqual(finding["severity"], "HIGH")
+        self.assertEqual(warning.getvalue().count("as Proof text"), 4)
+
+    def test_identity_after_proof_still_counts_when_the_note_has_no_other(self) -> None:
+        note = self.PROOF_NOTE.replace("File: /api/v1/invoices\n", "") + "URL: https://app.example.test/api/v1/invoices\n"
+        self.assertEqual(self.parse_web(note)["file"], "https://app.example.test/api/v1/invoices")
+
+    def test_impact_and_attacker_gets_are_both_kept(self) -> None:
+        note = self.PROOF_NOTE.replace("Attacker gets:", "Impact: billing data of any customer.\nAttacker gets:")
+        self.assertEqual(self.parse_web(note)["impact"], "billing data of any customer.\nanother account's invoice.")
+        repeated = self.PROOF_NOTE + "\nImpact: another account's invoice.\n"
+        self.assertEqual(self.parse_web(repeated)["impact"], "another account's invoice.")
+
+    def test_direct_cli_unusable_tier_is_one_line_without_traceback(self) -> None:
+        note = self.tmp / "tier.md"
+        note.write_text("Status: 200\n" + self.PROOF_NOTE, encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "-m", "agents.manual_hunter", self.program, "--lane", "web", "--root", str(self.tmp / "cli-root"), "--from-file", str(note)],
+            text=True, capture_output=True, env=os.environ.copy(), check=False,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(result.stderr.strip().splitlines()), 1, result.stderr)
+        self.assertIn("Invalid Review Tier", result.stderr)
+
     def test_direct_cli_missing_file_is_one_line_without_traceback(self) -> None:
         note = self.tmp / "hostname.md"
         note.write_text("Class: idor\nAsset: examplecloud.com\nDescription: Owned fixture.\n", encoding="utf-8")
@@ -1646,9 +1695,19 @@ class ManualHunterTests(unittest.TestCase):
         self.assertIn("session_handoff.md", bundle)
         self.assertIn("Child-agent rules", bundle)
 
+    def test_a_call_without_a_mode_prints_usage_and_starts_nothing(self) -> None:
+        for extra in ([], ["--fresh"], ["--from-file", ""]):
+            with self.subTest(extra=extra), patch("agents.manual_hunter.ManualHunter") as hunter, \
+                    patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit) as stopped:
+                main([self.program, "--lane", "apk", *extra])
+            self.assertEqual(stopped.exception.code, 2)
+            self.assertIn("usage:", err.getvalue())
+            self.assertIn("--hunt to start a Codex hunt", err.getvalue())
+            hunter.assert_not_called()
+
     @patch("agents.sync_reports.sync_reports_main", return_value=0)
     @patch("agents.manual_hunter._run_codex_hunt")
-    def test_default_mode_runs_hunt_then_sync_reports(
+    def test_hunt_mode_runs_hunt_then_sync_reports(
         self,
         mock_run_codex_hunt: patch,
         mock_sync_reports_main: patch,
@@ -1660,7 +1719,7 @@ class ManualHunterTests(unittest.TestCase):
 
         stdout = io.StringIO()
         with redirect_stdout(stdout):
-            rc = main([self.program, "--lane", "apk"])
+            rc = main([self.program, "--lane", "apk", "--hunt"])
 
         self.assertEqual(rc, 0, stdout.getvalue())
         mock_run_codex_hunt.assert_called_once()

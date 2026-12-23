@@ -1313,3 +1313,29 @@ def test_missing_caido_project_tool_is_not_reported_as_unresponsive(monkeypatch)
     monkeypatch.setattr(module, "mcp_call", fake_mcp)
     route = {"ryushe_proxy_mode": "direct", "ryushe_proxy_endpoint": "http://proxy.invalid/mcp"}
     assert module.fetch_proxy_items(route, "blue", None, None, [], 5) == {"status": "items", "items": [], "project": None}
+
+
+@pytest.mark.parametrize("lifecycle,expected", [
+    ("deleted", "account-not-active"), ("suspended", "account-not-active"), ("inactive", "account-not-active"),
+    ("unknown", "ready"), ("active", "ready"), (None, "ready"),
+])
+def test_resolve_is_not_ready_for_an_account_recorded_as_closed(tmp_path, monkeypatch, capsys, lifecycle, expected):
+    module = load_resolver_module()
+    shared = tmp_path / "shared"
+    route_table = tmp_path / "proxy_routes.json"
+    write_route_table(route_table)
+    seed = seed_file(tmp_path, {"cookies": [{"name": "sid", "value": "synthetic-cookie-value"}]})
+    account = {"alias": "blue", "auth_seed_ref": f"auth-seed:{seed}"}
+    if lifecycle:
+        account["lifecycle"] = lifecycle
+    write_inventory(shared, "demo", {"accounts": [account]})
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(shared))
+
+    assert module.main(["resolve", "--program", "demo", "--account", "blue", "--route-table", str(route_table)]) == 0
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == expected
+    assert result["account"].get("lifecycle") == lifecycle
+    if expected != "ready":
+        assert "--lifecycle active" in result["safe_next"]
+        assert "auth_seed_status" not in read_account(shared)

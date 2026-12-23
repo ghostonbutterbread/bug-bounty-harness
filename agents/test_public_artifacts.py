@@ -166,3 +166,25 @@ def test_cli_moves_a_renamed_artifact_with_previous_url(tmp_path):
 
     assert moved["url"].endswith("/42-renamed") and moved["previous_url"].endswith("/posts/42")
     assert run_cli(tmp_path, "current", "--program", "community-signal")["artifacts"] == [moved]
+
+
+def test_current_limit_keeps_the_newest_and_counts_the_rest(tmp_path):
+    created = []
+    for number in range(4):
+        args = record_args(event="created")
+        args[args.index("--url") + 1] = f"https://community.example.test/posts/{number}"
+        created.append(run_cli(tmp_path, *args))
+    events = next(tmp_path.rglob("*.jsonl"))
+    rows = [json.loads(line) for line in events.read_text(encoding="utf-8").splitlines()]
+    for number, row in enumerate(rows):  # the first artifact is the one updated last
+        row["timestamp"] = f"2026-12-0{number or 9}T00:00:00Z"
+    events.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    def current(*flags):
+        result = run_cli(tmp_path, "current", "--program", "community-signal", *flags)
+        return [row["artifact_id"] for row in result["artifacts"]], result["returned_count"], result["older_not_shown"]
+
+    ids = [row["artifact_id"] for row in created]
+    assert current("--limit", "2") == ([ids[3], ids[0]], 2, 2)
+    assert current("--limit", "0") == ([], 0, 4)
+    assert current() == ([*ids[1:], ids[0]], 4, 0)

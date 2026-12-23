@@ -139,7 +139,7 @@ class LazySnapshotIdentityTests(_LaneCase):
                 patch.object(snap, "_manifest_hash", side_effect=_forbidden), \
                 patch.object(snap, "_manifest_entries", side_effect=_forbidden), \
                 patch("bounty_core.ledger.get_snapshot_identity", side_effect=_forbidden):
-            rc, out, err = self.edit(fid, {"status": "triaged", "severity": "P3"})
+            rc, out, err = self.edit(fid, {"status": "pending-review", "severity": "P3"})
             self.assertEqual(rc, 0, out + err)
             rc, out, err = self.run_main("--source-root", str(self.source), "--edit-finding", fid,
                                          "--patch-file", str(self.tmp / "patch.json"))
@@ -154,8 +154,8 @@ class LazySnapshotIdentityTests(_LaneCase):
                 main(["--help"])
             self.assertEqual(help_exit.exception.code, 0)
         finding = next(item for item in self.findings() if item["fid"] == fid)
-        self.assertEqual(finding["status"], "triaged")
-        self.assertEqual(finding["current"]["status"], "triaged")
+        self.assertEqual(finding["status"], "pending-review")
+        self.assertEqual(finding["current"]["status"], "pending-review")
         self.assertEqual(finding["submission"]["state"], "submitted")
 
     def test_identity_resolved_once_before_the_ledger_lock(self) -> None:
@@ -300,17 +300,17 @@ class RelativeReportDirTests(_LaneCase):
         # Base behaviour: Bounty Core refuses the whole lane.
         from bounty_core.ledger import patch_finding_by_fid as core_patch
         with self.assertRaisesRegex(ValueError, "exact-FID packet"):
-            core_patch(PROGRAM, self.d2, {"status": "triaged"}, family="binaries", lane="apk",
+            core_patch(PROGRAM, self.d2, {"status": "pending-review"}, family="binaries", lane="apk",
                        root_override=self.root, refresh=True)
-        rc, out, err = self.edit(self.d2, {"status": "triaged"})
+        rc, out, err = self.edit(self.d2, {"status": "pending-review"})
         self.assertEqual(rc, 0, out + err)
         self.assertIn("normalized 2 legacy packet pointer(s)", err)
         by_fid = {item["fid"]: item for item in self.findings()}
         self.assertEqual(by_fid[self.d1]["report_dir"], self.canonical[self.d1])
         self.assertEqual(by_fid[self.d1]["evidence_path"], str(Path(self.canonical[self.d1]) / "EVIDENCE.md"))
-        self.assertEqual(by_fid[self.d2]["status"], "triaged")
+        self.assertEqual(by_fid[self.d2]["status"], "pending-review")
         # The record itself is editable too, and set-submission works.
-        rc, out, err = self.edit(self.d1, {"status": "triaged"})
+        rc, out, err = self.edit(self.d1, {"status": "pending-review"})
         self.assertEqual(rc, 0, out + err)
         self.make_relative(self.d1, evidence=False)
         rc, out, err = self.run_main("--set-submission", self.d1, "--submission-state", "dropped")
@@ -319,7 +319,7 @@ class RelativeReportDirTests(_LaneCase):
     def test_bare_fid_relative_to_reports_root_is_accepted(self) -> None:
         name = Path(self.canonical[self.d1]).name
         self.make_relative(self.d1, name, evidence=False)
-        rc, out, err = self.edit(self.d2, {"status": "triaged"})
+        rc, out, err = self.edit(self.d2, {"status": "pending-review"})
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(self.findings()[0]["report_dir"], self.canonical[self.d1])
 
@@ -336,7 +336,7 @@ class RelativeReportDirTests(_LaneCase):
 
     def _patch(self) -> Path:
         path = self.tmp / "status.json"
-        path.write_text(json.dumps({"status": "triaged"}), encoding="utf-8")
+        path.write_text(json.dumps({"status": "pending-review"}), encoding="utf-8")
         return path
 
     def test_repair_dry_run_lists_without_writing_then_apply_rewrites(self) -> None:

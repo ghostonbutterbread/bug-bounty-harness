@@ -191,7 +191,7 @@ def test_hoster_does_not_release_when_stop_unverified(monkeypatch):
     m = load('hoster_mitm_lane')
     calls = []
     monkeypatch.setattr(m, 'run_remote_legacy', lambda a, cmd: calls.append(cmd) or {'status':'stop-failed', 'alive':True})
-    assert m.index_stop_release(argparse.Namespace(lane='lane'))['status'] == 'stop-failed'
+    assert m.index_stop_release(argparse.Namespace(lane='lane', agent_id='agent'))['status'] == 'stop-failed'
     assert len(calls) == 1
 
 

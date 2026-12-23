@@ -40,6 +40,22 @@ subcommands, but they still print errors only to stderr. The workflow lives in
   no spaces or parentheses), for example `bunny-hunter:w7`. It is required
   unless `ME_AGENT` is set. Nothing is attributed to a hard-coded default.
 
+## What a close needs
+
+`bounded_review` is refused, and nothing is written, unless the call has:
+
+- `--boundary`, at least one `--axis`, and evidence;
+- `--reopen-when`: a new build or browser, a gadget that supplies the missing
+  link, another consumer, account or role. If you can't name one yet, save
+  `in_progress`;
+- the browser and version, such as `Chrome 159`, in `--boundary`, `--reason`,
+  an `--axis` or `--reviewed-version`, when the boundary names a browser rule
+  (CSP, `strict-dynamic`, Trusted Types, SameSite, CORB/ORB, same-origin policy,
+  a sandboxed iframe). "No CSP" doesn't count as one.
+
+This is a wording check, so it can't tell whether the test was any good. Older
+rows without these fields stay readable and unchanged.
+
 ## Evidence references
 
 - Typed forms: `attempt:<attempt-run-id>:<A-id>` and `map:<maps-relative-path>`.

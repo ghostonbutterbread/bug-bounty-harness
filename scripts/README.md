@@ -116,12 +116,15 @@ checkout-local interpreter.
   `web`), `--root` (default `~/Shared`), repeatable `--program P` filter
   (default scans every program with that lane's store), `--max-axes` (default
   `2`), comma-separated `--class CLASS[,CLASS...]`, and `--json` for JSON
-  output. Each scanned program store is
+  output. `--browser "Chrome 156"` instead lists closures that rest on a browser
+  rule and don't record a test in that browser (newest first, `--limit` default
+  `20`), for when an app or client ships another engine. Each scanned program store is
   `<root>/<family>/<program>/<lane>/ledgers/surface_coverage.sqlite`, opened
   read-only (`?mode=ro`).
 - **Outputs:** Markdown by default (coverage note, summary counts, candidate
   table); with `--json`, `{coverage: {exhaustive: false, ...}, summary, counts,
-  candidates}`. Candidates are closed rows with reasoning/enforcer
+  candidates}`, plus `browser_recheck: {browser, total, limit, shown}` with
+  `--browser`. Candidates are closed rows with reasoning/enforcer
   classification and `axes_count <= max_axes`, sorted by `(program, host,
   class_name, surface_key, input_key)` and uncapped. JSON parse failures in
   `axes_json` count as `axes_count: 0`. Missing/empty family root, missing

@@ -38,7 +38,8 @@ class ClosureAuditTests(unittest.TestCase):
 
     def _row(self, store: SurfaceCoverageStore, *, host: str, surface_key: str,
              class_name: str, status: str, boundary: str, reason: str,
-             axes: list[str] | None = None, input_key: str = "q", consumer: str = "html") -> None:
+             axes: list[str] | None = None, input_key: str = "q", consumer: str = "html",
+             reviewed_version: str = "Chrome 159") -> None:
         surface_id = store.discover(
             kind="route", host=host, surface_key=surface_key, input_key=input_key,
             consumer=consumer, class_name=class_name, source_ref="map/routes.jsonl",
@@ -48,7 +49,8 @@ class ClosureAuditTests(unittest.TestCase):
             # Legacy writer alias writes bounded_review; force legacy stored spelling below.
             store.assess(surface_id, class_name=class_name, status="bounded_review",
                          expected_fingerprint="v1", evidence_refs=["A-1"], reason=reason,
-                         boundary=boundary, axes=axes or [], agent="tester", run_id="review-1")
+                         boundary=boundary, axes=axes or [], agent="tester", run_id="review-1",
+                         reopen_when="a new build", reviewed_version=reviewed_version)
             with sqlite3.connect(store.path) as db:
                 db.execute("UPDATE assessments SET status='exhausted' WHERE surface_id=? AND class_name=?",
                            (surface_id, class_name))
@@ -61,7 +63,8 @@ class ClosureAuditTests(unittest.TestCase):
         else:
             store.assess(surface_id, class_name=class_name, status=status,
                          expected_fingerprint="v1", evidence_refs=["A-1"], reason=reason,
-                         boundary=boundary, axes=axes or [], agent="tester", run_id="review-1")
+                         boundary=boundary, axes=axes or [], agent="tester", run_id="review-1",
+                         reopen_when="a new build", reviewed_version=reviewed_version)
 
     def test_classification_categories_and_precedence(self) -> None:
         self.assertEqual(classify_closure("parser", "payload can never arrive in this context"), "reasoning")
@@ -218,6 +221,29 @@ class ClosureAuditTests(unittest.TestCase):
         self.assertEqual(row["agent"], "")
         self.assertEqual(row["status"], "exhausted")
         self.assertEqual(row["axes_count"], 1)
+
+    def test_browser_recheck_lists_only_browser_closures_not_tested_there(self) -> None:
+        for key, boundary, version in (
+            ("GET /csp-159", "CSP strict-dynamic blocks the handler", "Chrome 159"),
+            ("GET /csp-156", "CSP strict-dynamic blocks the handler", "Chromium/156.0.8078.49"),
+            ("GET /encoded", "quote stays encoded", "Chrome 159"),
+            ("GET /no-csp", "quote stays encoded; no CSP on this page", "Chrome 159"),
+        ):
+            self._row(self.alpha, host="a.example", surface_key=key, class_name="xss", status="bounded_review",
+                      boundary=boundary, reason="reviewed", axes=["quote"], reviewed_version=version)
+        with sqlite3.connect(self.alpha.path) as db:  # a close saved before versions were required
+            db.execute("UPDATE assessments SET reviewed_version='' WHERE reviewed_version='Chrome 159'")
+        before = self.alpha.path.read_bytes()
+        common = ["--root", str(self.root), "--program", "alpha"]
+        recheck = json.loads(_invoke(*common, "--browser", "Chrome 156", "--json").stdout)["browser_recheck"]
+        self.assertEqual((recheck["total"], [row["surface_key"] for row in recheck["shown"]]), (1, ["GET /csp-159"]))
+        text = _invoke(*common, "--browser", "Chrome 157", "--limit", "1").stdout
+        self.assertIn("2 found by keyword, showing 1", text)
+        self.assertIn("1 more; raise --limit", text)
+        bad = _invoke(*common, "--browser", "the desktop app")
+        self.assertEqual((bad.returncode, bad.stdout), (2, ""))
+        self.assertIn("name and major version", bad.stderr)
+        self.assertEqual(self.alpha.path.read_bytes(), before)
 
     def test_cli_json_markdown_and_errors(self) -> None:
         self._row(self.alpha, host="a.example", surface_key="GET /one", class_name="xss",

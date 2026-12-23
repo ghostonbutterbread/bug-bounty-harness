@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from agents.storage_resolver import normalize_family, normalize_lane
+from agents.surface_coverage import is_browser_rule
 
 CLASSIFICATIONS = ("reasoning", "absence", "enforcer", "unclassified")
 REOPEN_CLASSIFICATIONS = frozenset({"reasoning", "enforcer"})
@@ -112,6 +113,7 @@ def _read_store(path: Path, program: str) -> list[dict[str, Any]]:
             for name, default in (
                 ("class_name", ""), ("status", ""), ("boundary", ""), ("reason", ""),
                 ("axes_json", "[]"), ("evidence_json", "[]"), ("agent", ""),
+                ("reviewed_version", ""), ("reopen_when", ""), ("updated_at", ""),
             )
         )
         rows = db.execute(
@@ -142,6 +144,9 @@ def _read_store(path: Path, program: str) -> list[dict[str, Any]]:
             "axes_json": axes_json,
             "evidence_json": item.get("evidence_json") or "[]",
             "agent": item.get("agent") or "",
+            "reviewed_version": item.get("reviewed_version") or "",
+            "reopen_when": item.get("reopen_when") or "",
+            "updated_at": item.get("updated_at") or "",
             "classification": classify_closure(boundary, reason),
             "axes_count": axes_count,
         })
@@ -165,6 +170,29 @@ def _parse_classes(values: Iterable[str] | None) -> set[str]:
     return classes
 
 
+def _browser_pattern(browser: str) -> re.Pattern[str]:
+    match = re.fullmatch(r"\s*([A-Za-z]+)[\s/]*v?(\d+)(?:\.\d+)*\s*", browser or "")
+    if not match:
+        raise ClosureAuditError(f"--browser needs a name and major version such as 'Chrome 156': {browser!r}")
+    name, major = match[1].lower(), match[2]
+    names = "chrome|chromium" if name in {"chrome", "chromium"} else name
+    return re.compile(rf"\b(?:{names})\b[\s/]*v?{major}\b", re.IGNORECASE)
+
+
+def browser_recheck(rows: Iterable[dict[str, Any]], browser: str, limit: int = 20) -> dict[str, Any]:
+    """Closures that rest on a browser rule and don't record a test in ``browser``, newest first."""
+    if limit < 1:
+        raise ClosureAuditError("--limit must be positive")
+    tested = _browser_pattern(browser)
+    found = [
+        row for row in rows
+        if is_browser_rule(row["boundary"]) and not tested.search(
+            " ".join((row["boundary"], row["reason"], row["axes_json"], row["reviewed_version"])))
+    ]
+    found.sort(key=lambda row: row["updated_at"], reverse=True)
+    return {"browser": browser.strip(), "total": len(found), "limit": limit, "shown": found[:limit]}
+
+
 def audit(
     *,
     family: str = "web_bounty",
@@ -173,6 +201,8 @@ def audit(
     programs: Iterable[str] | None = None,
     max_axes: int = 2,
     classes: Iterable[str] | None = None,
+    browser: str | None = None,
+    limit: int = 20,
 ) -> dict[str, Any]:
     try:
         family = _plain_name(normalize_family(str(family or "web_bounty")), "family")
@@ -253,11 +283,28 @@ def audit(
         },
         "counts": by_classification,
         "candidates": candidates,
+        **({"browser_recheck": browser_recheck(rows, browser, limit)} if browser is not None else {}),
     }
 
 
 def _cell(value: Any) -> str:
     return str(value if value is not None else "").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
+def render_browser_recheck(recheck: dict[str, Any]) -> str:
+    lines = [
+        f"# Closures that rest on a browser rule and don't record a test in {recheck['browser']}",
+        "",
+        f"{recheck['total']} found by keyword, showing {len(recheck['shown'])}, newest first. "
+        "Each is a place to look, not a proven gap.",
+        "",
+    ]
+    for row in recheck["shown"]:
+        lines.append(f"- {row['updated_at'][:10]} {row['program']} {row['class_name']} {row['host']} "
+                     f"{_cell(row['surface_key'])}: {_cell(row['boundary'])}")
+    if recheck["total"] > len(recheck["shown"]):
+        lines.append(f"- {recheck['total'] - len(recheck['shown'])} more; raise --limit or narrow --class")
+    return "\n".join(lines) + "\n"
 
 
 def render_markdown(result: dict[str, Any]) -> str:

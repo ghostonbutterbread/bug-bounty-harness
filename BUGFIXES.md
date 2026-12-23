@@ -666,6 +666,22 @@ host's mount) still writes program state into the real shared tree. Fix in Bount
 Core's resolver (honor the variable when no `root_override` is given) or correct
 the skills to name `--root`; pick one owner.
 
+## Most stores ignore program aliases, so one program's data sits in two trees
+
+**Location:** every caller of `resolve_storage()` directly (`map_store`, `leads`,
+`controls`, `coverage`, `blockers`, `me_ledger` and others).
+`agents/storage_resolver.py` has `canonical_program()`, which follows a
+`scopes/<alias>` symlink, but only `resolve()` applies it.
+
+**Evidence:** `scopes/anduril` links to `anduril_industries` and
+`scopes/livenation` to `live_nation`. `~/Shared/web_bounty/` has separate
+`anduril` and `anduril_industries` trees, and Live Nation's data is under the
+alias `livenation` (checked 2026-12-22).
+
+**Impact:** an agent that uses the other spelling sees none of the program's
+leads, controls or coverage. Merge the split trees first: turning the alias on
+before that would hide whatever is in the tree it stops reading.
+
 ## JS deep-review packets name Canva as the in-scope owner for every program
 
 **Location:** `agents/js_analyzer.py`, `build_packet` Review Goals ("Keep scope

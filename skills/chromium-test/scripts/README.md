@@ -223,7 +223,8 @@ still `active` but ran out also counts, and the browser must be proven dead: its
 recorded root process is gone, or no root was recorded and the node restarted
 after the row last changed. Anything less is `browser-death-unproven`; a
 person has to check that row, or repeat this after the next restart. Such a
-browser's own leftover SingletonLock and reused PID don't block it. **Expired is not evidence of shutdown**: the
+browser's own leftover SingletonLock and reused PID don't block it, nor does its
+old CDP port once another live browser is recorded on that port. **Expired is not evidence of shutdown**: the
 runtime probe still requires inactive units, terminated owner/root where known,
 no profile lock/process and a closed CDP port. Reconstructed shifted rows and
 verified ordinary `idle-stopped` rows become `stopped` after proof. Sparse or

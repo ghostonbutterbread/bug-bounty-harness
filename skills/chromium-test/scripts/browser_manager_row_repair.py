@@ -102,7 +102,22 @@ def browser_dead(row, receipt):
     return row['updated'] < booted
 
 
-def runtime_quiescent(row, receipt, lease, metadata):
+def port_reused(conn, row, port):
+    """Whether a different browser that is alive now is recorded on this CDP port."""
+    from urllib.parse import urlparse
+    for other in conn.execute("SELECT launch_file FROM browsers WHERE lease_id!=? AND profile_dir!=? "
+                              "AND state='running'", (row['lease_id'], row['profile_dir'])):
+        try:
+            receipt = json.loads(Path(other['launch_file']).read_text())
+            if (urlparse(receipt['cdp_url']).port == port and
+                    owner_state(receipt['process_identity']) == 'active'):
+                return True
+        except (OSError, ValueError, LookupError, TypeError, AttributeError):
+            continue  # says nothing about the port
+    return False
+
+
+def runtime_quiescent(row, receipt, lease, metadata, conn):
     """Fail closed on uncertain live state, including unavailable systemd."""
     unfinished = row['state'] in UNFINISHED
     if not lease_over(lease, unfinished):
@@ -154,7 +169,10 @@ def runtime_quiescent(row, receipt, lease, metadata):
             raise Refused('cdp-url-unknown')
         try:
             with socket.create_connection((parsed.hostname, parsed.port), timeout=2):
-                raise Refused('cdp-active-or-unknown')
+                # Ports are handed out again: a browser proven dead above does
+                # not answer on one that a live browser is recorded on.
+                if not (unfinished and port_reused(conn, row, parsed.port)):
+                    raise Refused('cdp-active-or-unknown')
         except ConnectionRefusedError:
             pass  # only positive refused connection is evidence of closed port
         except OSError:
@@ -241,7 +259,7 @@ def inspect(conn, program, account, *, probe=None):
             if probe:
                 meta_row = conn.execute('SELECT metadata FROM lifecycle WHERE lease_id=?', (lid,)).fetchone()
                 metadata = json.loads(meta_row['metadata']) if meta_row else {}
-                probe(row, receipt, lease, metadata)
+                probe(row, receipt, lease, metadata, conn)
             candidates.append((row, repaired))
             evidence[digest(lid)[:16]] = (row['state'] if idle or unfinished else 'missing' if not text else
                                            'complete' if all(k in receipt for k in fields) and receipt.get('process_identity') else

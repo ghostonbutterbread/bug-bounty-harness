@@ -100,6 +100,7 @@ from agents.gadget_chain import (  # noqa: E402
     suppliers_for, term_word, unclear_needs, unlocked_chains, write_chain_summary,
 )
 from agents.storage_resolver import resolve_storage  # noqa: E402
+from agents.vuln_classes import class_labels  # noqa: E402
 from bounty_core.provenance import AI_REVIEWED_BY_FIELD, merge_ai_reviewers, reviewer_labels  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -438,38 +439,79 @@ def _entry_test_labels(entry: dict) -> set[str]:
     for tag in _entry_tags(entry):
         if tag in generic_tags:
             continue
-        if any(
-            tag == prefix or tag.startswith(f"{prefix}-")
-            for prefix in [
-                "access-control",
-                "auth",
-                "bac",
-                "csrf",
-                "dom-xss",
-                "idor",
-                "lfi",
-                "oauth",
-                "open-redirect",
-                "parser",
-                "race",
-                "reflected-xss",
-                "sqli",
-                "ssrf",
-                "stored-xss",
-                "xss",
-            ]
-        ):
+        if _is_class_tag(tag):
             labels.add(tag)
     return labels
+
+
+def _on_surface(entry: dict, surface: str) -> bool:
+    """Filed on this surface, tagged with it or ``{surface}-...`` (``xss-relevant``, ``xss-stored``), or app-wide."""
+    wanted = slugify(surface)
+    return (entry.get("scope") == APP_SCOPE or slugify(str(entry.get("surface") or ""), fallback="") == wanted
+            or any(tag == wanted or tag.startswith(f"{wanted}-") for tag in _entry_tags(entry)))
+
+
+def _is_class_tag(tag: str) -> bool:
+    return any(
+        tag == prefix or tag.startswith(f"{prefix}-")
+        for prefix in [
+            "access-control",
+            "auth",
+            "bac",
+            "csrf",
+            "dom-xss",
+            "idor",
+            "lfi",
+            "oauth",
+            "open-redirect",
+            "parser",
+            "race",
+            "reflected-xss",
+            "sqli",
+            "ssrf",
+            "stored-xss",
+            "xss",
+        ]
+    )
+
+
+# What an entry's tags say about testing. A lead, a mapped fact and a class
+# declined before any probe all name a class without a test behind it.
+_TEST_TAG = re.compile(r"investigated|confirmed|false-positive|control-log|(?!not-)(?:.*-)?(?:tested|negative)(?:-.*)?")
+_NO_TEST_TAGS = frozenset({"app-facts", "class-derivation", "lead", "recon", "untested"})
+NO_TEST_RECORDED = "no test recorded"
+
+
+def _records_test(entry: dict) -> bool:
+    """Whether the entry records a test, not just an open lead or a recon fact."""
+    status, tags = _entry_status(entry), _entry_tags(entry)
+    surface = slugify(str(entry.get("surface") or ""), fallback="")
+    if entry.get("superseded_by"):
+        return False  # the entry that replaced it answers instead
+    if status in {FAILED_STATUS, DEFENDED_STATUS, ARCHIVED_STATUS} or any(map(_TEST_TAG.fullmatch, tags)):
+        return True
+    if status == CANDIDATE_STATUS or surface == "recon" or tags & _NO_TEST_TAGS:
+        return False
+    return any(_is_class_tag(tag) or tag in class_labels() for tag in {surface, *tags})
 
 
 def build_query_intent_summary(
     results: list[dict],
     *,
     intent: str = DEFAULT_QUERY_INTENT,
+    limit: int | None = None,
 ) -> dict[str, Any]:
-    """Build a bounded MapStore answer for intent-based agent queries."""
+    """Build a bounded MapStore answer for intent-based agent queries.
+
+    The verdict, labels and counts cover every result; ``limit`` only cuts the
+    listed observations.
+    """
     intent = normalize_query_intent(intent)
+    if intent == GADGET_INTENT:
+        results = [entry for entry in results if "gadget" in _entry_tags(entry)]
+    elif intent == OLD_LEADS_INTENT:
+        results = [entry for entry in results if "lead" in _entry_tags(entry)
+                   or _entry_status(entry) in {CANDIDATE_STATUS, NEEDS_RECHECK_STATUS}]
     tested_for: set[str] = set()
     statuses: dict[str, int] = {}
     observations: list[dict[str, Any]] = []
@@ -477,7 +519,8 @@ def build_query_intent_summary(
     for entry in results:
         status = _entry_status(entry)
         statuses[status] = statuses.get(status, 0) + 1
-        tested_for.update(_entry_test_labels(entry))
+        if _records_test(entry):
+            tested_for.update(_entry_test_labels(entry))
         observations.append({
             "title": entry.get("title", ""),
             "url": entry.get("url", ""),
@@ -494,22 +537,12 @@ def build_query_intent_summary(
 
     if not results:
         tested_state = "unknown"
+    elif not any(map(_records_test, results)):
+        tested_state = NO_TEST_RECORDED
     elif any(status in statuses for status in [FAILED_STATUS, NEEDS_RECHECK_STATUS, STALE_STATUS]):
         tested_state = "partial"
     else:
         tested_state = "yes"
-
-    if intent == GADGET_INTENT:
-        observations = [
-            obs for obs in observations
-            if "gadget" in {slugify(tag) for tag in obs.get("tags", [])}
-        ]
-    elif intent == OLD_LEADS_INTENT:
-        observations = [
-            obs for obs in observations
-            if "lead" in {slugify(tag) for tag in obs.get("tags", [])}
-            or obs.get("status") in {CANDIDATE_STATUS, NEEDS_RECHECK_STATUS}
-        ]
 
     return {
         "intent": intent,
@@ -517,7 +550,7 @@ def build_query_intent_summary(
         "tested_for": sorted(tested_for),
         "observation_count": len(results),
         "status_counts": statuses,
-        "observations": observations,
+        "observations": observations[:limit],
     }
 
 
@@ -1618,8 +1651,8 @@ class MapStore:
         Args:
             url: Normalised URL to match (fuzzy: matches if the index entry
                 URL contains this value, or vice versa).
-            surface: Filter to this surface type. Also includes entries
-                tagged ``{surface}-relevant`` from other surfaces.
+            surface: Filter to this surface type. Also includes entries from
+                other surfaces tagged ``{surface}`` or ``{surface}-...``.
             scope: Filter to ``app``, ``surface``, or ``url``.
             tags: Filter to entries that contain every listed tag.
             statuses: Filter to entries with any listed lifecycle status.
@@ -1680,7 +1713,6 @@ class MapStore:
 
         for entry in entries:
             entry_url = entry.get("url", "")
-            entry_surface = entry.get("surface", "")
             entry_scope = entry.get("scope", "")
             entry_tags = entry.get("tags", [])
             entry_status = _entry_status(entry)
@@ -1735,20 +1767,8 @@ class MapStore:
                 continue
 
             # --- Surface filtering --------------------------------------------
-            if surface:
-                # Same surface → always include
-                same_surface = entry_surface == surface
-                # Cross-surface relevance: explicit tag or prefix match
-                # "xss-relevant" or "xss-reflected" both match for surface="xss"
-                cross_relevant = any(
-                    tag == f"{surface}-relevant" or tag.startswith(f"{surface}-")
-                    for tag in entry_tags
-                )
-                # App-wide entries always included
-                app_wide = entry_scope == APP_SCOPE
-
-                if not (same_surface or cross_relevant or app_wide):
-                    continue
+            if surface and not _on_surface(entry, surface):
+                continue
 
             results.append(entry)
 
@@ -2040,12 +2060,7 @@ class MapStore:
                     continue
 
         if surface:
-            results = [
-                e for e in results
-                if e.get("surface") == surface
-                or f"{surface}-relevant" in e.get("tags", [])
-                or e.get("scope") == APP_SCOPE
-            ]
+            results = [e for e in results if _on_surface(e, surface)]
 
         return results
 
@@ -2425,24 +2440,27 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
         requested_tags.append("gadget")
     if intent == GADGET_INTENT and "gadget" not in {slugify(t) for t in requested_tags}:
         requested_tags.append("gadget")
-    # Fetch one extra gadget to distinguish a complete view from a truncated one.
-    query_limit = args.limit + 1 if intent == GADGET_INTENT and args.limit is not None else args.limit
     # Dedupe answers are an exact tested-state check for the requested URL.
     # Broad app/surface observations belong to app-facts or coverage queries;
     # including them here makes unrelated coverage look URL-specific.
     effective_scope = URL_SCOPE if intent == DEDUPE_INTENT and args.url else args.scope
+    statuses = [s.strip() for s in args.status.split(",") if s.strip()]
+    # A closed dead end is still a test we ran, so dedupe reads archived entries too. A superseded
+    # copy adds nothing: the entry that replaced it is listed.
+    add_closed = intent == DEDUPE_INTENT and not statuses and not args.include_archived
+    # Cut last: the verdict and counts must not depend on --limit.
+    limit = args.limit if args.limit is not None and args.limit >= 0 else None
     results = store.query(
         url=args.url,
         surface=args.surface,
         scope=effective_scope,
         tags=requested_tags,
-        statuses=[s.strip() for s in args.status.split(",") if s.strip()],
+        statuses=statuses,
         agent_id=args.agent_id,
         run_id=args.run_id,
-        include_archived=args.include_archived,
+        include_archived=args.include_archived or add_closed,
         since=since,
         until=until,
-        limit=query_limit,
         cross_family=args.cross_family,
         cross_family_entries=cross_entries,
         needs=needs_term,
@@ -2450,38 +2468,34 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
         vuln_class=getattr(args, "vuln_class", None),
         text=args.text,
     )
-    has_more = intent == GADGET_INTENT and args.limit is not None and len(results) > args.limit
-    if has_more:
-        results = results[: args.limit]
+    if add_closed:
+        results = [entry for entry in results if not entry.get("superseded_by")]
+    summary = build_query_intent_summary(results, intent=intent, limit=limit) if intent != DEFAULT_QUERY_INTENT else None
+    total = summary["observation_count"] if summary else len(results)
+    shown = total if limit is None else min(limit, total)
 
     # "What gives me X?" is about what we have today, so it also counts findings and bypassed controls.
     supply = (store.suppliers_for(gives_term) if gives_term and intent == GADGET_INTENT and not args.status.strip()
               else None)
     if args.json:
-        payload: Any = results
-        if intent != DEFAULT_QUERY_INTENT:
-            payload = build_query_intent_summary(results, intent=intent)
-            if intent == GADGET_INTENT:
-                payload["has_more"] = has_more
+        payload: Any = summary or results[:limit]
+        if intent == GADGET_INTENT:
+            payload["has_more"] = shown < total
             if supply is not None:
                 payload["supply"] = supply
         print(json.dumps(payload, indent=2))
-        if has_more:
-            print("WARNING: gadget query truncated; narrow filters or raise --limit", file=sys.stderr)
     else:
         if supply is not None:
             _print_supply(supply, gives_term)
-        if not results:
+        if not total:
             print("(no observations found)")
             return 0
-        if intent != DEFAULT_QUERY_INTENT:
-            summary = build_query_intent_summary(results, intent=intent)
+        if summary:
             print(f"Intent: {summary['intent']}")
             print(f"Tested: {summary['tested']}")
             tested_for = ", ".join(summary["tested_for"]) or "(none inferred)"
             print(f"Tested for: {tested_for}")
-            count_label = "Returned observations" if intent == GADGET_INTENT else "Observations"
-            print(f"{count_label}: {summary['observation_count']}")
+            print(f"Observations: {total}")
             if summary["status_counts"]:
                 statuses = ", ".join(
                     f"{status}={count}"
@@ -2489,8 +2503,8 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
                 )
                 print(f"Statuses: {statuses}")
             print("Pointers:")
-            display_limit = args.limit or 10
-            for obs in summary["observations"][:display_limit]:
+            shown = min(10 if limit is None else limit, total)
+            for obs in summary["observations"][:shown]:
                 labels = ", ".join(obs.get("tested_for", [])) or "unclassified"
                 successor = f" | superseded by {obs['superseded_by']}" if obs.get("superseded_by") else ""
                 close = " [close-to-bug]" if "close-to-bug" in {slugify(t) for t in obs.get("tags", [])} else ""
@@ -2499,10 +2513,10 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
                     f"- {obs.get('status')} | {labels} | "
                     f"{obs.get('title')}{close}{chain} | {obs.get('path')}{successor}"
                 )
-            if intent == GADGET_INTENT and (has_more or len(summary["observations"]) > display_limit):
-                print("(more matches; narrow filters or raise --limit)")
+            if shown < total:
+                print(f"(showing {shown} of {total}: more matches; narrow filters or raise --limit)")
             return 0
-        for entry in results:
+        for entry in results[:limit]:
             ts = entry.get("timestamp", "")
             surface_name = entry.get("surface", "")
             scope = entry.get("scope", "")
@@ -2527,6 +2541,8 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
                 print(f"  From: {cf_source} (cross-family)")
             print()
 
+    if shown < total:
+        print(f"showing {shown} of {total} observations; narrow filters or raise --limit", file=sys.stderr)
     return 0
 
 

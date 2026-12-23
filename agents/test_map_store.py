@@ -1921,3 +1921,95 @@ class TestMapStore:
         entries = store._read_index()
         timestamps = [e["timestamp"] for e in entries]
         assert timestamps == sorted(timestamps, reverse=True)
+
+
+# ---------------------------------------------------------------------------
+# What a query tells an agent
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def cli(tmp_path: Path, capsys):
+    """Run map_store.py on a temporary program; returns (exit code, stdout, stderr)."""
+    def run(command: str, *args: str) -> tuple[int, str, str]:
+        code = map_store_main([command, "--program", "testprog", "--root", str(tmp_path), *args])
+        captured = capsys.readouterr()
+        return code, captured.out, captured.err
+
+    return run
+
+
+def _note(cli, title: str, url: str = "https://app.com/x", surface: str = "xss", tags: str = "", status: str = "active"):
+    assert cli("write", "--url", url, "--surface", surface, "--title", title, "--tags", tags, "--status", status,
+               "--body", f"{title}; reopen on a new build")[0] == 0
+
+
+def _dedupe(cli, *args: str) -> dict:
+    return json.loads(cli("query", "--url", "https://app.com/x", "--intent", "dedupe", "--json", *args)[1])
+
+
+@pytest.mark.parametrize("surface, tags, status", [
+    ("idor", "lead,idor", "candidate"),
+    ("idor", "lead,idor", "needs_recheck"),
+    ("recon", "nginx", "active"),
+    ("xss", "xss,app-facts", "active"),
+    ("api", "graphql", "active"),
+    ("xss", "xss,untested", "active"),
+])
+def test_dedupe_says_no_test_recorded_for_a_lead_or_a_recon_fact(cli, surface, tags, status):
+    _note(cli, "seen", surface=surface, tags=tags, status=status)
+    answer = _dedupe(cli)
+    assert (answer["tested"], answer["tested_for"], answer["observation_count"]) == ("no test recorded", [], 1)
+    _note(cli, "quote is encoded", tags="xss,negative")
+    assert _dedupe(cli)["tested_for"] == ["xss"] and _dedupe(cli)["tested"] in ("yes", "partial")
+
+
+@pytest.mark.parametrize("tags, status", [
+    ("xss,app-facts,control-tested", "active"), ("lead,xss", "failed"), ("xss", "defended"), ("auth", "active"),
+    ("control-log", "active"),
+])
+def test_dedupe_still_counts_a_recorded_test(cli, tags, status):
+    _note(cli, "tried", surface="controls", tags=tags, status=status)
+    assert _dedupe(cli)["tested"] in ("yes", "partial")
+
+
+def test_dedupe_shows_an_archived_dead_end_but_not_superseded_copies(cli):
+    _note(cli, "dead end", tags="xss,dead-end", status="archived")
+    _, out, _ = cli("query", "--url", "https://app.com/x", "--intent", "dedupe")
+    assert "Tested: yes" in out and "- archived | xss | dead end" in out
+    assert cli("query", "--url", "https://app.com/x")[1].strip() == "(no observations found)"
+    _note(cli, "encoder", tags="xss,negative")
+    _note(cli, "encoder", tags="xss,negative")
+    assert [row["title"] for row in _dedupe(cli)["observations"]] == ["encoder", "dead end"]
+    assert len(_dedupe(cli, "--include-archived")["observations"]) == 3
+
+
+def test_limit_cuts_the_list_and_not_the_verdict(cli):
+    _note(cli, "old miss", tags="xss", status="failed")
+    for index in range(3):
+        _note(cli, f"encoded {index}", tags="xss,negative")
+    answer = _dedupe(cli, "--limit", "2")
+    assert answer == {**_dedupe(cli), "observations": answer["observations"]} and answer["tested"] == "partial"
+    assert len(answer["observations"]) == 2 and answer["observation_count"] == 4
+    query = ("query", "--url", "https://app.com/x", "--limit", "2")
+    assert "(showing 2 of 4: " in cli(*query, "--intent", "dedupe")[1]
+    _, out, err = cli(*query, "--json")
+    assert len(json.loads(out)) == 2 and "showing 2 of 4 observations" in err
+    assert "showing" not in cli("query", "--url", "https://app.com/x", "--limit", "4")[2]
+
+
+def test_old_leads_limit_counts_leads_only(cli):
+    _note(cli, "open question", tags="lead,xss", status="candidate")
+    for index in range(3):
+        _note(cli, f"fact {index}", tags="xss,negative")
+    answer = json.loads(cli("query", "--intent", "old-leads", "--limit", "2", "--json")[1])
+    assert [row["title"] for row in answer["observations"]] == ["open question"] and answer["observation_count"] == 1
+
+
+def test_surface_filter_takes_the_plain_tag_and_any_spelling(cli):
+    _note(cli, "object ids", surface="api", tags="idor")
+    _note(cli, "pin renderer", surface="rich_pins")
+    titles = {surface: [entry["title"] for entry in json.loads(cli("query", "--surface", surface, "--json")[1])]
+              for surface in ("idor", "IDOR", "rich_pins", "rich-pins", "ssrf")}
+    assert titles == {"idor": ["object ids"], "IDOR": ["object ids"], "rich_pins": ["pin renderer"],
+                      "rich-pins": ["pin renderer"], "ssrf": []}

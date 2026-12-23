@@ -131,8 +131,8 @@ If a component anchor occurs on multiple hosts, location-only lookup refuses
 to mix them; add the exact `--url` for the current host/route. Existing behavior
 updates that omit `--anchor` and `--summary` retain those fields; supply new
 values explicitly when the mapping changes.
-Lifecycle status is not a coverage verdict. If results are truncated, narrow
-the location/kind/URL or deliberately raise the limit.
+Lifecycle status is not a coverage verdict. A cut list says `showing N of M`;
+narrow the location/kind/URL or deliberately raise the limit.
 
 ## Class-Derivation Decisions
 
@@ -275,9 +275,9 @@ Use intent modes to keep MapStore as lazy retrieval instead of prompt baggage.
 - `app-facts`: "What is true about this app/URL/surface?" Use for technology
   stack, JavaScript/app behavior, auth/session model, defenses, framework
   quirks, consumers, and trust boundaries.
-- `dedupe`: "Have we tested this, and what did we test it for?" Return bounded
-  tested-state, tested-for labels, status counts, and pointers instead of
-  full historical writeups.
+- `dedupe`: "Have we tested this, and what did we test it for?" Returns the tested-state, tested-for
+  labels, status counts and pointers, closed (archived) entries included. `no test recorded` means all
+  we have is an open lead or a recon fact, so it still needs testing.
 - `coverage`: "What is thin or already covered for this chosen surface?" Use
   after the agent selected a current surface or route cluster.
 - `gadget`: "What confirmed gadgets and observed residuals could compose?" Use

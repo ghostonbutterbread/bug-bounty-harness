@@ -86,8 +86,8 @@ bbh agents/zero_day_team.py evernote ~/source/
 # 2. Run retard_collaboration on the findings
 bbh agents/retard_collaboration.py evernote --source ~/Shared/bounty_recon/evernote/0day_team/
 
-# 3. Run chainer on the collaborative output (optional)
-bbh agents/chainer.py evernote --source ~/Shared/bounty_recon/evernote/ghost/collaboration/
+# 3. Develop the program's dormant and novel ledger findings (optional; it does not read step 2's chains)
+bbh agents/chainer.py evernote --source ~/source/
 ```
 
 For interactive MapStore-routed hunts, query confirmed gadgets directly:

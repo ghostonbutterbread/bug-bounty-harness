@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 from agents import chainer
+from agents.ledger import update_team_finding
 from agents.report_paths import status_report_path_for_read
 from agents.storage_resolver import resolve_family_lane, resolve_storage
 
@@ -314,6 +319,97 @@ class ChainerStorageRoutingTests(unittest.TestCase):
         output_dir = chainer._default_output_dir(self.program, "apk", str(explicit_root))
 
         self.assertEqual(output_dir, storage.reports_root / "chained")
+
+
+# --- whole runs, with a stand-in for codex
+
+REPORT = """# D01
+
+**Severity:** HIGH
+
+## Verdict
+CONFIRMED
+
+## PoC Code
+```code
+const run = require('child_process')
+```
+"""
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch, capsys):
+    """Chain the given rows; `answers` maps a finding id to what codex prints, or to an exception."""
+    (tmp_path / "src").mkdir()
+
+    def go(answers, *flags, main=chainer.main):
+        def fake_codex(command, **_):
+            answer = next(value for fid, value in answers.items() if f"# {fid} " in command[-1])
+            if isinstance(answer, Exception):
+                raise answer
+            return subprocess.CompletedProcess(command, 0, stdout=answer, stderr="")
+
+        rows = [{"fid": fid, "type": "exec", "file": "a.js", "description": "input reaches exec"} for fid in answers]
+        (tmp_path / "rows.json").write_text(json.dumps(rows), encoding="utf-8")
+        monkeypatch.setattr(chainer.subprocess, "run", fake_codex)
+        code = main(["demo", "--source", str(tmp_path / "src"), "--output-dir", str(tmp_path / "chained"),
+                     "--storage-root", str(tmp_path / "store"), "--findings-json", str(tmp_path / "rows.json"), *flags])
+        output = capsys.readouterr()
+        [index] = (tmp_path / "chained").glob("*/hypothetical/index.md")
+        return code, output.err, index.read_text(encoding="utf-8")
+
+    return go
+
+
+def test_exit_code_and_count_of_a_good_run(run):
+    assert run({"D01": REPORT})[0] == 0
+    result, _, _ = run({"D01": REPORT, "D02": REPORT.replace("CONFIRMED", "NOT EXPLOITABLE")}, main=chainer.run_chainer)
+    assert result == {"findings": 2, "developed": 1, "failed": {}}
+
+
+@pytest.mark.parametrize("failure", [subprocess.TimeoutExpired("codex", 300), ""])
+def test_a_finding_codex_did_not_analyse_is_named_not_called_hypothetical(run, failure):
+    code, error, index = run({"D01": REPORT, "D02": failure})
+    assert code == 3 and "1 of 2 finding(s) were not analysed: D02: " in error
+    assert "**Total hypothetical chains:** 0" in index and "## Not Analysed" in index and "[D02]" in index
+    assert run({"D02": failure})[0] == 1
+
+
+def test_a_report_from_an_earlier_run_is_not_read_as_this_one(run, tmp_path):
+    (tmp_path / "chained").mkdir()
+    (tmp_path / "chained/D01_exec_report.md").write_text(REPORT, encoding="utf-8")
+    code, error, _ = run({"D01": ""})
+    assert code == 1 and "codex gave no report" in error
+    assert (tmp_path / "chained/D01_exec_report.md").read_text(encoding="utf-8") == REPORT
+
+
+def test_skipping_codex_makes_no_claim_about_the_findings(run):
+    code, _, index = run({"D01": REPORT}, "--skip-codex")
+    assert code == 0 and "**Total hypothetical chains:** 0" in index and "codex was skipped" in index
+
+
+def test_the_documented_command_reads_the_ledger(tmp_path, capsys):
+    (tmp_path / "src").mkdir()
+    family, lane = resolve_family_lane(hunt_type="0day_team")
+    for number, (name, row) in enumerate({
+        "dormant": {"status": "dormant"},
+        "new": {"status": "confirmed", "category": "novel"},
+        "confirmed": {"status": "confirmed"},
+        "archived": {"status": "archive", "review_tier": "DORMANT"},
+    }.items(), 1):
+        update_team_finding("demo", {"fid": f"D{number:02}", "type": name, "class_name": name, "file": f"{name}.js", "description": "d", **row},
+                            family=family, lane=lane, root_override=tmp_path / "store")
+    args = ["demo", "--source", str(tmp_path / "src"), "--storage-root", str(tmp_path / "store"), "--skip-codex"]
+    assert chainer.run_chainer(args)["findings"] == 2
+    assert chainer.run_chainer([*args, "--dormant-only"])["findings"] == 1
+    assert chainer.run_chainer([*args, "--novel-only"])["findings"] == 1
+    assert "reports/chained" in capsys.readouterr().out
+
+
+def test_a_mistyped_findings_file_is_an_error(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        chainer.main(["demo", "--output-dir", str(tmp_path / "out"), "--storage-root", str(tmp_path / "store"),
+                      "--findings-json", str(tmp_path / "typo.json")])
 
 
 if __name__ == "__main__":

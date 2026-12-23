@@ -300,7 +300,7 @@ def _storage_layout(
         family=resolved_family,
         lane=resolved_lane,
         root_override=root_override,
-        create=True,
+        create=False,  # a lookup for a mistyped program must not leave a lane behind
     )
 
 

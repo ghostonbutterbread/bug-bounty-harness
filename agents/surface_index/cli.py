@@ -35,6 +35,8 @@ def _resolve_root(args) -> str:
             root_override=args.root,
             create=False,
         )
+        if not layout.lane_root.is_dir():
+            raise FileNotFoundError(f"{layout.lane_root} doesn't exist, so there is nothing to index; check --program and --lane")
         return str(layout.lane_root)
     return str(Path(args.root or ".").resolve())
 

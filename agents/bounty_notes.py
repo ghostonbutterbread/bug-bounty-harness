@@ -96,15 +96,16 @@ def read_body(args: argparse.Namespace) -> str:
     return "\n\n".join(part for part in parts if part).rstrip() + "\n"
 
 
-def layout_from_args(args: argparse.Namespace):
+def layout_from_args(args: argparse.Namespace, *, create: bool = True):
     layout = resolve_storage(
         args.program,
         family=args.family,
         lane=args.lane,
         root_override=args.root,
-        create=True,
+        create=create,
     )
-    ensure_layout(layout)
+    if create:
+        ensure_layout(layout)
     return layout
 
 
@@ -358,8 +359,10 @@ def write_note(layout, args: argparse.Namespace, *, title: str, body: str) -> in
 
 
 def cmd_search(args: argparse.Namespace) -> int:
-    layout = layout_from_args(args)
-    ensure_note_index(layout)
+    layout = layout_from_args(args, create=False)
+    if not layout.notes_root.is_dir():
+        print(f"no notes to search: {layout.notes_root} doesn't exist; check the program name and --lane", file=sys.stderr)
+        return 1
     entries = read_note_index(layout)
     if args.url:
         url_key = normalize_url(args.url)
@@ -382,6 +385,8 @@ def cmd_search(args: argparse.Namespace) -> int:
             if needle in haystack:
                 matches.append(entry)
         entries = matches
+    if len(entries) > args.limit:
+        print(f"showing {args.limit} of {len(entries)} matching notes; use --limit {len(entries)} for all", file=sys.stderr)
     entries = entries[: args.limit]
     if args.json:
         print(json.dumps(entries, indent=2))

@@ -23,6 +23,7 @@ def bbh(*args: str) -> subprocess.CompletedProcess[str]:
     ("search mapstore", "agents/map_store.py"),
     ("diff json snapshots", "scripts/state_diff.py"),
     ("known blocker", "agents/blockers.py"),
+    ("is this host in scope", "agents/scope_validator.py"),
     ("release browser", "skills/chromium-test/scripts/browser_provisioner.py"),
     ("test account inventory", "skills/account-management/scripts/account_inventory.py"),
 ])

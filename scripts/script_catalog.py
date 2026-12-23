@@ -17,6 +17,7 @@ from pathlib import Path
 SHELL_SUFFIXES = (".sh", ".js", ".mjs")
 FIND_DISPLAY = 8
 STOPWORDS = frozenset("a an and any are at by do does for from get how i in into is it my of on or our "
+                      "have already need this that was we "
                       "script scripts the there to tool tools what where which with".split())
 # Words agents use for a job that the code names differently.
 SYNONYMS = {
@@ -74,7 +75,7 @@ def index_purposes(root: Path) -> dict[str, str]:
 DOCSTRING = re.compile(r"""\A(?:[ \t]*#[^\n]*\n|\s*\n)*[rR]?(\"\"\"|\'\'\')(.*?)\1""", re.DOTALL)
 MAIN_GUARD = re.compile(r"""^if __name__ == ['"]__main__['"]""", re.MULTILINE)
 RELATIVE_IMPORT = re.compile(r"^from \.+[\w.]* import|^from \. import", re.MULTILINE)
-SUBCOMMAND = re.compile(r"""\.add_parser\(\s*['"]([\w-]+)['"]""")
+SUBCOMMAND = re.compile(r"""\.add_parser\(\s*(?:prefix \+ )?['"]([\w-]+)['"]""")
 
 
 def python_facts(source: str) -> tuple[bool, str, list[str]]:
@@ -126,7 +127,8 @@ def build(root: Path) -> list[Tool]:
 
 def words(text: str) -> list[str]:
     out = []
-    for word in re.findall(r"[a-z0-9]+", text.lower().replace("_", " ")):
+    # "non-secret inventory" is not about secrets.
+    for word in re.findall(r"[a-z0-9]+", re.sub(r"\bnon-\w+", "", text.lower()).replace("_", " ")):
         if word in STOPWORDS:
             continue
         if len(word) > 4 and word.endswith("ies"):

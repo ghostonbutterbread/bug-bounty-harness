@@ -1,5 +1,5 @@
 """
-Scope Validator — Ensures recon and testing stays within program scope.
+Check whether a host or URL is in a program's saved scope, and which rule decides it.
 
 Supports:
   - Exact domains:         example.com

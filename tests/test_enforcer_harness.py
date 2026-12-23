@@ -90,7 +90,7 @@ def test_strict_escaper_yields_no_hits_on_generated_set(tmp_path, sandbox_flag):
     code.write_text(eh.SELFTEST_STRICT)
     out = tmp_path / "out"
     r = _run(["run", "--code", str(code), "--call", "clean(input)", "--max", "600", "--out", str(out), *sandbox_flag])
-    assert r.returncode == 0, r.stderr
+    assert r.returncode == 3, r.stderr  # 600 of the generated candidates is part of them
     summary = json.loads((out / "summary.json").read_text())
     assert summary["counts"]["fired"] == 0 and summary["counts"]["structural"] == 0
 
@@ -117,7 +117,7 @@ def test_partly_errored_and_capped_run_says_how_much_was_tested(tmp_path, monkey
                 ], {"sandbox": "on", "blocked_requests": [], "code_load_errors": []}
     monkeypatch.setattr(eh, "fuzz", fake)
     assert eh.main(["run", "--code", str(code), "--call", "f(input)", "--no-generate", "--candidates", str(cands),
-                    "--max", "2", "--out", str(tmp_path / "o")]) == 0
+                    "--max", "2", "--out", str(tmp_path / "o")]) == 3
     text = capsys.readouterr().out
     assert "1 of 3 candidates tested: 1 cut by --max, 1 errored (first: Error: rejected)" in text
 
@@ -158,7 +158,7 @@ def test_sandbox_refusal_asks_for_explicit_flag(tmp_path, monkeypatch, capsys):
         raise eh.SandboxUnavailable("Chromium sandboxing failed!")
     monkeypatch.setattr(eh, "fuzz", refuse)
     rc = eh.main(["run", "--code", str(code), "--call", "f(input)", "--no-generate", "--out", str(tmp_path / "o")])
-    assert rc == 3
+    assert rc == 1  # nothing was tested
     assert "--no-sandbox" in capsys.readouterr().err
 
 

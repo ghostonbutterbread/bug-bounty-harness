@@ -437,7 +437,7 @@ exit 3 and `INCOMPLETE` means some would not parse.
   css, error, blocked requests) and `summary.json` (status, counts, top hits, sandbox state,
   blocked-request count, code-load errors, coverage with `exhaustive: false`).
   `INVALID RUN` with exit 1 means every candidate errored (usually a wrong `--call`), so
-  nothing was tested.
+  nothing was tested. Exit 3 means some candidates errored or `--max` cut them.
 - **Mutates:** Local output directory only. The extract is copied into a fresh temp
   directory and runs in a non-persistent Chromium context with `offline=True` and every
   non-`data:`/`about:` request aborted and recorded. No live traffic.
@@ -450,7 +450,7 @@ exit 3 and `INCOMPLETE` means some would not parse.
   Sandbox: on Ubuntu, Chromium's sandbox needs an AppArmor profile granting `userns` to
   `~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell`
   (Playwright's current layout; the older `chrome-linux/headless_shell` path no longer
-  matches). Without it the run exits 3 and suggests `--no-sandbox`. Other limits: no
+  matches). Without it the run exits 1 and suggests `--no-sandbox`. Other limits: no
   per-call timeout, so an extract that loops forever hangs the run; interaction-only
   events are structural only; `--sink none` origin checks need target-specific
   `--candidates`.

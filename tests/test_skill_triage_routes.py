@@ -1,5 +1,6 @@
 """Focused regression checks for the canonical BBH skill triage."""
 from pathlib import Path
+import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -131,13 +132,20 @@ def test_mixed_scope_broad_profiles_are_not_implicitly_safe() -> None:
     assert "exact-urls` per approved origin" not in entry
 
 
+# Skills can't hardcode Hoster's home (647991dd, test_skill_hygiene), so the skill
+# uses the form that expands on Hoster and the playbook may spell the path out.
+# `--source` takes `~`, not `$HOME`: the local shell would expand `$HOME` here.
+SOURCE_HOME = r"(?:~|/home/ryushe)"
+PROJECT_HOME = r"(?:\$HOME|/home/ryushe)"
+
+
 def test_exact_host_ingest_uses_its_own_project_and_distinct_target(tmp_path: Path) -> None:
     playbook = text("prompts/recon-ry-playbook.md")
     child = text("skills/recon-ry/SKILL.md")
     exact_project = "/home/ryushe/bounties/<program>/exact/<host-key>"
     assert f"--remote-project {exact_project}" in playbook
     for route in (playbook, child):
-        assert f"--source ryushe@hoster:{exact_project}" in route
+        assert re.search(rf"--source ryushe@hoster:{SOURCE_HOME}/bounties/<program>/exact/<host-key>\s", route)
         assert "--target <approved-host>" in route
         assert "program root" in route
 
@@ -155,16 +163,16 @@ def test_exact_host_ingest_uses_its_own_project_and_distinct_target(tmp_path: Pa
 
 def test_recon_current_data_routes_select_the_completed_project() -> None:
     parent = text("prompts/recon-playbook.md")
-    recon = text("skills/recon/SKILL.md")
+    recon = " ".join(text("skills/recon/SKILL.md").split())
     playbook = text("prompts/recon-ry-playbook.md")
     child = text("skills/recon-ry/SKILL.md")
     assert "select each completed run's recorded `project=` path" in parent
     assert "Do not substitute the program root" in parent
     assert "Ingest each completed exact-host project with its own host target" in recon
     for route in (playbook, child):
-        assert "PROJECT=/home/ryushe/bounties/<program>/exact/<host-key>" in route
+        assert re.search(rf"^PROJECT={PROJECT_HOME}/bounties/<program>/exact/<host-key>$", route, re.M)
         assert 'ls -1t "$PROJECT/history"' in route
-        assert "PROJECT=/home/ryushe/bounties/<program>` instead" in route
+        assert re.search(rf"PROJECT={PROJECT_HOME}/bounties/<program>`\s+instead", route)
         assert "project=` path" in route
         assert "program root" in route
     assert "ls -1t /home/ryushe/bounties/<program>/history" not in playbook

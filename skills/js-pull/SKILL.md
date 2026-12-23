@@ -101,9 +101,8 @@ old/new sha; changed/new hashes are unobserved in `js_observations`, so review t
 `offset`/`line`/`column`, signature and provenance; cite it instead of stale notes. If `js_profile`
 is `chunked` (or you observe a chunk runtime), prefer live-driving routes/flows with the task
 browser/proxy to collect initial, lazy and route chunks; pass observed URLs with `--input` plus
-`--provenance-input` (`--page` sees only initial scripts/preloads). Read
-`skills/js/references/chunked-profile.md`; profile is auto-detected and persisted in
-`<library-root>/profile.json` (override `--js-profile` only when evidence differs).
+`--provenance-input`. Read `skills/js/references/chunked-profile.md`; profile is auto-detected and
+persisted in `<library-root>/profile.json` (override `--js-profile` only when evidence differs).
 
 ### Missing maps and Wayback recovery
 
@@ -129,21 +128,18 @@ The fallback checks exact declared map URLs, then archived versions of the exact
 bundle for historical declarations. It validates retrieved map bodies and skips
 invalid captures to try other returned snapshots within the existing limits;
 a 200 response alone is not a valid source map. It does not crawl the whole
-domain or prove a historical map matches the current build. It sends no program
-headers to the archive, retains the normal proxy/TLS transport, and stops further
-archive requests on 429. The default run budget is 20 requests, with two captures
-per lookup; read help before raising budgets. Repeated failures that exhaust a
-budget remain an explicit coverage gap, not a reason to disable fallback or
-claim the archive was exhausted.
+domain. It sends no program headers to the archive, retains the normal proxy/TLS
+transport, and stops further archive requests on 429. The default run budget is
+20 requests, with two captures per lookup; read help before raising budgets.
 
 Read `source_map_history`, manifest `source_map_wayback` diagnostics, and
 `historical_source_maps_*` counters. Historical rows and packets are labelled;
-preserve capture timestamps, retrieval/original URLs, and hashes. Map-only
-recovery does not verify a match to current bundle bytes. Even equal archived
-and current JS hashes do not independently verify the map-to-build binding.
-Names without `sourcesContent` are not recovered source text. Report blocked,
-capped, or unattempted archive work as a gap, not an empty archive. Canonical
-limits and examples are in `prompts/js-playbook.md`.
+preserve capture timestamps, retrieval/original URLs, and hashes. A historical
+map is never proof of a match to the current build, even when the archived and
+current JS hashes are equal. Names without `sourcesContent` are not recovered
+source text. Report blocked, capped, budget-exhausted, or unattempted archive
+work as a gap, not an empty archive or a reason to disable the fallback.
+Canonical limits and examples are in `prompts/js-playbook.md`.
 
 ## Handoff and Verification
 
@@ -180,12 +176,10 @@ limits and examples are in `prompts/js-playbook.md`.
   other unrecognized statuses remain unfinished until their evidence is checked;
   do not silently reinterpret or rewrite the append-only record. Distinct
   observations may cover different lenses of the same hash: one deep review is
-  not proof that every lens/flow was exhausted. Keying on sha256 makes a re-pull
-  cheap to reason about: unchanged bytes retain their observations at their
-  recorded depth, while changed bytes get a new hash with no observation and
-  reappear as unobserved. Deep claims may also be reopened on new evidence.
-  Content addressing also means a chunk resurfacing at a rotated URL adds an
-  alias row, not a second copy.
+  not proof that every lens/flow was exhausted. After a re-pull, unchanged bytes
+  keep their recorded depth and changed bytes come back as unobserved; a chunk at
+  a rotated URL is a new alias row, not a second copy. New evidence can reopen a
+  deep claim.
 - If the user requested only collection, report the artifact root, manifest counts, provenance quality,
   and gaps. For a standalone JS hunt, return the run root to `/js-hunt`. For a current investigation,
   load `/js` and its `skills/js/references/analysis-lens.md` (from the BBH repository root) and return
@@ -194,12 +188,8 @@ limits and examples are in `prompts/js-playbook.md`.
 
 ## Script map
 
-- `~/Shared/tools/unify_corpus.py` — **run after collection.** Peels every
-  container (`.js`/`.mjs`/`.cjs` plus the `.md` review-packet fences this skill
-  writes) into one content-addressed, deduplicated corpus with provenance in
-  `manifest.jsonl`. A `--ext .js` census cannot read a packet body, so without
-  this step the packets this skill produces are invisible to every later sink
-  pass: **22 of 40 local programs** are affected, and on Canva the `.js` and
-  packet corpora were **near-disjoint** (overlap 1 of ~100k bodies). Indexed in
-  [`../xss/scripts/README.md`](../xss/scripts/README.md).
-
+- `~/Shared/tools/unify_corpus.py` — **run it after collection, before any sink pass.** It peels
+  every container (`.js`/`.mjs`/`.cjs`, plus the `.md` review packets this skill writes) into one
+  deduplicated corpus with provenance in `manifest.jsonl`. A `--ext .js` census can't read a packet
+  body, so if you skip this, every later sink pass misses the packets and still looks complete.
+  Measurements: [`../xss/scripts/README.md`](../xss/scripts/README.md).

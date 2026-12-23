@@ -10,6 +10,7 @@ from agents import scope_puller
 import program_config
 import pytest
 from agents.scope_validator import ScopeValidator
+from agents.skill_text import raw, together
 
 
 def test_scope_puller_imports_as_package() -> None:
@@ -17,9 +18,13 @@ def test_scope_puller_imports_as_package() -> None:
 
 
 def test_duplicate_chart_guidance_preserves_inferred_count_meanings() -> None:
-    skill = (Path(__file__).resolve().parents[1] / "skills/pullscope/references/duplicate-intelligence.md").read_text()
-    for phrase in ("labels override layout", "larger count", "inferred", "not the duplicate count", "ambiguous"):
-        assert phrase in skill
+    skill = Path(__file__).resolve().parents[1] / "skills/pullscope"
+    # The chart rules live in the reference; SKILL.md has to send the agent there
+    # when the operator hands over duplicate facts.
+    together(raw(skill / "SKILL.md"), "operator supplies", "references/duplicate-intelligence.md",
+             "none of it is scope authorization")
+    together(raw(skill / "references/duplicate-intelligence.md"), "labels override layout",
+             "larger count", "inferred", "not the duplicate count", "ambiguous")
 
 
 def test_scope_directory_for_owner_handle_uses_final_handle(monkeypatch, tmp_path: Path) -> None:

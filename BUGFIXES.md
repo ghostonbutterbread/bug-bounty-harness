@@ -679,7 +679,7 @@ during feat/close-to-bug-plan.
 **Impact:** the full suite reports a false failure on hosts without `TMPDIR`. Fix:
 use `tempfile.gettempdir()` or `os.environ.get('TMPDIR')`.
 
-## manual-places-to-hunt skill test expects removed wording
+## manual-places-to-hunt skill test expects removed wording — resolved
 
 **Location:** `agents/test_manual_places_to_hunt_skill.py` line 30 and
 `skills/manual-places-to-hunt/SKILL.md`.
@@ -688,6 +688,8 @@ for "perform it only after\nthe user requests it", which the skill no longer
 contains; fails on beta e6de1b81.
 **Impact:** a red skill test hides real regressions in that skill. Decide whether
 the live-action gate wording moved on purpose, then update the test or the skill.
+**Fix:** it moved on purpose (`d8c49d36`, live-first validation), so the test now
+checks the current gate.
 
 ## `HARNESS_SHARED_BASE` is documented but the storage resolver ignores it
 
@@ -1012,7 +1014,7 @@ process rather than by record, which is a riskier change than the record fix:
 the port is the only link back to the lane, and ports are reused. Needs an
 explicit decision before anything stops a process by port.
 
-## Four skill-metadata tests fail on beta, unrelated to any one change
+## Four skill-metadata tests fail on beta, unrelated to any one change — three resolved
 
 **Location:** `tests/test_skill_hygiene.py::test_skill_size_does_not_regress`,
 `tests/test_run_timeline.py::test_lane_and_situational_skills_count_as_the_class_technique`,
@@ -1032,6 +1034,10 @@ branch that touches a skill gets the same four failures and has no baseline to
 compare against. Deliberately not fixed alongside an unrelated change; each
 needs its own look at whether the skill grew or the expected route moved.
 
+**Fix:** the size and recon-ry tests are repaired. Recon-ry's paths moved on
+purpose (`647991dd`); the sizes are covered in the budget entry below. The
+`test_run_timeline` one has its own entry next.
+
 ## `test_run_timeline` pins the xss class-skill count, so every class-table addition breaks it
 
 **Location:** `tests/test_run_timeline.py::test_lane_and_situational_skills_count_as_the_class_technique`.
@@ -1045,7 +1051,7 @@ moves the rendered text to `+7 more`.
 Fix by computing the expected overflow count from `class-skills.json` instead of
 hardcoding it. Do not bundle into a skill change.
 
-## Three skill-route tests are red on beta `3e20dd54` and not logged elsewhere
+## Three skill-route tests are red on beta `3e20dd54` and not logged elsewhere — resolved
 
 **Location:** `tests/test_lead_closure_guidance.py::test_closure_owner_route_and_negative_cases[coverage]`,
 `tests/test_methodology_promotion.py::MethodologyPromotionTest::test_research_synthesis_is_on_demand_and_recon_schedule_is_inactive`,
@@ -1064,7 +1070,10 @@ Each skill's text moved, and its test still pins the old wording.
 whether the route itself was lost (restore it) or only reworded (update the test). Do not
 bundle into an unrelated skill change.
 
-## Four more SKILL.md files are over their size budget on beta `ae2941e8`
+**Fix:** no route was lost. `1cc505cd` put the owning skill in each path, and the tests now
+expect that form.
+
+## Four more SKILL.md files are over their size budget on beta `ae2941e8` — resolved
 
 **Location:** `tests/skill_size_budget.json`; `skills/artifact-decomposition-preflight/`,
 `skills/bug-goals/`, `skills/js-hunt/`, `skills/js-pull/` (`xss` is logged above).
@@ -1077,3 +1086,6 @@ building `feat/bypass-board`, which does not touch those five files.
 **Impact:** the ratchet is permanently red, so a new regression reads as noise. Move depth into
 `references/` (preferred, per the xss entry above) or re-ratchet deliberately. Do not bundle
 into an unrelated change.
+
+**Fix:** the preflight, `js-hunt` and `js-pull` are back under their unchanged budgets.
+Measurements and the queue SQL moved to references; `bug-goals` was already under.

@@ -58,3 +58,20 @@ def absent(text: str, *fragments: str) -> None:
     """Assert each fragment does not appear, comparing normalised forms."""
     present = [f for f in fragments if norm(f) in text]
     assert not present, f"should no longer appear: {present}"
+
+
+_BLOCK = re.compile(r"\n\s*\n|\n(?=\s*(?:[-*]|\d+\.)\s)")
+
+
+def together(markdown: str, *terms: str) -> None:
+    """Assert one paragraph or list item contains every term, ignoring case.
+
+    Use this for a rule that gets reworded: name its few load-bearing terms (the
+    trigger, the route, the prohibition) instead of a whole sentence. Requiring
+    them in the same block stops unrelated mentions elsewhere in the skill from
+    passing. Takes raw markdown, because `norm` removes the block boundaries.
+    """
+    wanted = [norm(term).lower() for term in terms]
+    blocks = [norm(block).lower() for block in _BLOCK.split(markdown)]
+    assert any(all(term in block for term in wanted) for block in blocks), (
+        f"no single paragraph or list item has all of: {list(terms)}")

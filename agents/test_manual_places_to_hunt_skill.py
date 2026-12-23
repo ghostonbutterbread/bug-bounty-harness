@@ -4,6 +4,8 @@
 from pathlib import Path
 import unittest
 
+from agents.skill_text import raw, together
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,12 +25,16 @@ class ManualPlacesToHuntSkillTests(unittest.TestCase):
         self.assertIn("`/manual {program} [--run <run-id>] [--historical]`", registry)
 
     def test_skill_preserves_canonical_owners_and_live_action_gate(self) -> None:
-        text = (ROOT / "skills" / "manual-places-to-hunt" / "SKILL.md").read_text()
+        text = raw(ROOT / "skills" / "manual-places-to-hunt" / "SKILL.md")
 
         for owner in ("Attempts", "MapStore", "Hypothesis Ledger", "Bounty Notes"):
             self.assertIn(owner, text)
-        self.assertIn("perform it only after\nthe user requests it", text)
-        self.assertIn("normal live/account/payment/social/device policies", text)
+        # d8c49d36 dropped "only after the user requests it": the hunting run now
+        # does permitted live actions before the queue exists. This skill itself
+        # still sends nothing and only presents what is left.
+        together(text, "live action", "hunting run performs it",
+                 "normal live/account/payment/social/device policies",
+                 "this skill performs nothing", "operator-only")
 
 
 if __name__ == "__main__":

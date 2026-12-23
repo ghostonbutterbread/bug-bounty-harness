@@ -89,39 +89,18 @@ consumer; live-drive lazy/route chunks rather than reviewing chunks alone.
   and can silently drop whole in-scope hosts while the totals still look large;
   group by host and state per-host never-observed, shallow/unknown, and
   deep-claimed counts before
-  calling a queue scoped. Use the following two **disjoint** content queues;
-  multiple observations may exist for a hash, so a shallow row must not put a
-  hash with a deep claim in both queues:
+  calling a queue scoped. Split the content into two queues that never overlap
+  (SQL for all three lists: [`references/coverage-queue.md`](references/coverage-queue.md)):
+  - **Tier 1:** hashes with no observation at all.
+  - **Tier 2:** hashes with observations, none of them `deep_reviewed` or `exhausted`.
+    A hash can have several rows, so a shallow row never puts a deep-claimed hash here.
 
-  ```sql
-  -- tier 1: no observations for this content
-  SELECT DISTINCT a.js_url, a.sha256 FROM js_url_aliases a
-  WHERE NOT EXISTS (SELECT 1 FROM js_observations o WHERE o.sha256 = a.sha256);
-
-  -- tier 2: observed, but no deep-review status claim (evidence unchecked)
-  -- includes swept, triaged, legacy observed, and unrecognized statuses
-  SELECT DISTINCT a.js_url, a.sha256 FROM js_url_aliases a
-  WHERE EXISTS (SELECT 1 FROM js_observations o WHERE o.sha256 = a.sha256)
-    AND NOT EXISTS (
-      SELECT 1 FROM js_observations o WHERE o.sha256 = a.sha256
-        AND o.status IN ('deep_reviewed', 'exhausted')
-    );
-  ```
-  Audit unrecognized statuses **independently** of those two queues: a hash may
-  have both a deep claim and an unknown-status observation, so the tier 2 query
-  alone cannot reveal every legacy/unknown row.
-
-  ```sql
-  SELECT DISTINCT a.js_url, a.sha256, o.status FROM js_url_aliases a
-  JOIN js_observations o ON o.sha256 = a.sha256
-  WHERE o.status IS NULL OR o.status NOT IN
-    ('swept', 'triaged', 'deep_reviewed', 'exhausted');
-  ```
-  Inspect evidence behind `deep_reviewed`/`exhausted` before excluding that
-  content from a **specific lens/flow** queue; these content-level queries are
-  coarse status summaries, not evidence checks. Exclusion from tier 2 is not
-  verification of complete coverage across features or lenses. Reconcile
-  unknown statuses; do not count them as completed coverage.
+  List unrecognized statuses (empty, or anything but `swept`, `triaged`, `deep_reviewed`
+  or `exhausted`) **separately**: a hash can have both a deep claim and an unknown-status
+  row, so tier 2 alone won't show them all. Reconcile them; don't count them as
+  completed coverage. Check the evidence behind `deep_reviewed`/`exhausted`
+  before you leave that content out of a **specific lens/flow** queue. These lists are
+  coarse status summaries: being out of tier 2 doesn't prove every feature or lens was covered.
 - Default **broad hunt**: survey all meaningful application-owned feature
   families represented in the inventory, including a classless anomaly pass.
   Rank then deep-review selected flows. When inventory is too large, declare
@@ -201,22 +180,16 @@ runs that comparison and records the disposition; offline mode stays **requires 
 
 ## Script map
 
-Reachability helpers for the stage between a ranked static lead and live
-validation. Canonical copies live in `~/Shared/tools/`, indexed with their
-measurements in [`../xss/scripts/README.md`](../xss/scripts/README.md).
+Helpers in `~/Shared/tools/` for getting from a ranked static lead to live validation.
+[`../xss/scripts/README.md`](../xss/scripts/README.md) has what each one answers and measured.
 
-- `unify_corpus.py` — one deduplicated corpus from every container; run it
-  before any census, or `.md` packet bodies stay unsearchable.
-- `sink_targets.py` — `run` funnels a census by sink class and converts byte
-  offset to (line, column), which minified bodies require. `shape` finds where a
-  rule SET co-occurs: a behavioural shape's rules routinely sit in different
-  families, so filtering within one family cannot find it, and a family named
-  for a pattern it cannot match yields neither findings nor a negative.
-- `string_index.py` — i18n keys, telemetry names, messages and CSS-module
-  hashes: the vocabulary minifiers cannot rename, and the only practical bridge
-  from a label on screen back to a body.
-- `module_graph.py` — module define/require edges, and which ids were never
+- `unify_corpus.py` — run it before any census, or `.md` packet bodies stay unsearchable.
+- `sink_targets.py` — `run` turns byte offsets into (line, column), which minified bodies need.
+  `shape` finds rules that occur together across sink families, which filtering inside one family
+  can't. A family's name doesn't prove what it matches, so its zero isn't a negative either.
+- `string_index.py` — gets you from a label on screen back to a body, through the i18n keys,
+  telemetry names, messages and CSS-module hashes that minifiers can't rename.
+- `module_graph.py` — which modules define or require each other, and which ids were never
   collected. Index each build separately; ids are per-build.
-- `cdp/coverage_join.py` + `cdp/sink_recorder.js` — **live.** Which of those
-  sinks actually ran, on which route. Needs the normal live chain.
-
+- `cdp/coverage_join.py` + `cdp/sink_recorder.js` — **live.** Which of those sinks actually ran,
+  on which route. Needs the normal live chain.

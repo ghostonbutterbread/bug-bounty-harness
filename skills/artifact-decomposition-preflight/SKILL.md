@@ -51,19 +51,19 @@ table are in `references/instrument-failures.md`.
    search, and expect more than one layer. Five families each produce the same
    zero — compression, transport encoding, container nesting, encryption, and
    encoding width; `references/instrument-failures.md` has the per-family
-   table with what to run on each. Compression bites most often: decompress by
-   `Content-Encoding` *and* by magic-byte sniff, because the header lies, and
-   cover gzip, deflate (zlib and raw), br, zstd, xz. **Brotli has no magic
-   bytes**, so with the header missing a sniffing decoder calls it plain and
-   hands back compressed bytes. One CDN served brotli on 1187/1187 responses
-   while ignoring `accept-encoding: identity`; separately, 111 files sat
-   compressed on disk across 11 run directories and answered 0 for every
-   needle, control included. Two of the families carry their own boundary: an
-   encrypted or password-protected artifact with no key is *not yet measured*,
-   never clean; and a byte-wise grep over UTF-16LE text — Windows and .NET
-   binaries, some exports — reads zero silently, so reach for `strings -el` or
-   decode first. Confirm the decoder imports before trusting a "plain text"
-   verdict, and refuse to return opaque bytes.
+   table with what to run on each. Compression bites most often, in transit and
+   in files an earlier run saved: decompress by `Content-Encoding` *and* by
+   magic-byte sniff, because the header lies, and cover gzip, deflate (zlib and
+   raw), br, zstd, xz. **Brotli has no magic bytes**, so with the header missing
+   a sniffing decoder calls it plain and hands back compressed bytes. **A `.md`
+   review packet is a wrapper too:** `/js-pull` writes JS bodies inside code
+   fences that no `--ext .js` census can read, so run `unify_corpus.py`
+   (*Tooling*) before you search or count them. Two of the families carry their
+   own boundary: an encrypted or password-protected artifact with no key is *not
+   yet measured*, never clean; and a byte-wise grep over UTF-16LE text — Windows
+   and .NET binaries, some exports — reads zero silently, so reach for
+   `strings -el` or decode first. Confirm the decoder imports before trusting a
+   "plain text" verdict, and refuse to return opaque bytes.
 2. **Does the extension match your filter — and your tool's assumptions?**
    Modern chunks are `.mjs`, so a `*.js` glob or `\.js$` filter matches nothing.
    `grep` on dex or binary needs `-a` or it suppresses output silently.
@@ -72,13 +72,10 @@ table are in `references/instrument-failures.md`.
    with `rg -o | wc -l`. Third-party tools share the blind spot silently
    (retire.js `.js` versus `.mjs`: `references/instrument-failures.md`).
 3. **Is it minified — and is your needle an assignment?** This one is
-   decisive, not cosmetic: **assignment forms are invisible in minified code.**
-   The same 1187 chunks, before and after unminifying — `.src =` 0 → 366,
-   `.href =` 0 → 312, `location =` 0 → 48, `.innerHTML =` 0 → 24,
-   `.srcdoc =` 0 → 6, `= Function(` 0 → 6. Seven needles were
-   unminified-only, none minified-only, and 40 of 46 shared needles matched
-   identically. A minified scan is therefore right about **sinks** and silent
-   about **writers**: bare `innerHTML` also matches a read or a prop name, while
+   decisive, not cosmetic: **assignment forms are invisible in minified code**
+   (`.src =` went from 0 to 366 hits once the same chunks were unminified). A
+   minified scan is therefore right about **sinks** and silent about
+   **writers**: bare `innerHTML` also matches a read or a prop name, while
    `.innerHTML =` matches a write. Where the writer is the binding constraint,
    the unminified corpus is not optional. Minified text also defeats AST tools,
    makes line numbers worthless as evidence, and hides control flow.
@@ -91,15 +88,13 @@ table are in `references/instrument-failures.md`.
    source silently bounds every later claim. A bundled SPA has at least three
    disjoint sources: the loader manifest (dynamic chunks only), the HTML's
    `<script>`/`<link>` tags (entry chunks go straight there), and an embedded
-   route-to-dependency map. Measured on one build: manifest 800, page refs 471,
-   overlap only 84, **union 1187**. Assets loaded by hardcoded URL literal
+   route-to-dependency map. Assets loaded by hardcoded URL literal
    (`new Worker(`, `workerSrc`, `importScripts`) are in no manifest at all, and
    one product may ship several independent builds whose manifests are not
    subsets of one another. Take the union, then state it.
 5. **Is the encoding being mistaken for binary?** Searchability is UTF-8
    validity, not ASCII printability. An ASCII-ratio test rejected 14 real i18n
-   locale bundles (Bulgarian, Telugu, Korean, Bengali; ratio 0.48–0.81) as "not
-   text" — precisely where a translated string reaching a sink would live.
+   locale bundles, exactly where a translated string reaching a sink would live.
 6. **Is the needle spelled the way the artifact spells it?** A needle list is
    itself an instrument and needs its own control. `new Function` read 0 while
    `Function(` read 103 across 41 files of the same corpus, a one-token gap that
@@ -108,7 +103,10 @@ table are in `references/instrument-failures.md`.
    substring traps run both ways (`wasm-unsafe-eval` contains `unsafe-eval`;
    `toSVG` matched `toSVGPath` and produced a false *positive* caller). Anchor
    the needle or classify the preceding token; the measured counts per trap are
-   in `references/instrument-failures.md` *Needle spelling*.
+   in `references/instrument-failures.md` *Needle spelling*. **A signature
+   family's name doesn't prove it matches the pattern it's named for:** without a
+   control, its hits may be something else and its zero isn't a negative
+   (`sink_targets.py shape` lists `rules_that_never_fired` for this).
 
 Before trusting a tool you did not write, or unminifying anything, read
 `references/scanner-controls.md`: it owns control construction, the four-step
@@ -159,32 +157,14 @@ six bugs in its own implementation — one of which would have corrupted a whole
 corpus on first use. Read its header for the edge-case list a change must not
 remove, and fix the canonical copy rather than forking it.
 
-`~/Shared/tools/unify_corpus.py` answers question 1 for a container this
-skill did not previously name: **a `.md` review packet**. `/js-pull` writes JS
-bodies inside ```` ```javascript ```` fences, and a `--ext .js` census cannot
-read one — the same silent zero as gzip, from a file that looks like prose.
-Measured across the local Shared tree, **22 of 40 programs** have JS no census
-can see (spacex **100%**, linktree 99.3%, anduril 91.2%, launchdarkly 50.9%),
-and on one estate the `.js` and packet corpora were **near-disjoint**: 81,650
-bodies as `.js`, 18,230 in packets, **overlap 1**. It also answers question 4 by
-construction, since it unions every container into one content-addressed corpus
-and reports the unique-body denominator.
+`~/Shared/tools/unify_corpus.py` puts every container, `.md` review packets
+included, into one deduplicated corpus and reports how many unique bodies it
+holds. That covers questions 1 and 4 for JS.
 
-A note on question 6, from the same corpus: **a signature family's name is not
-evidence that it matches the pattern it is named for.** A `script_revival`
-family of six rules produced 47,413 sites, while the one real revival — found by
-hand — matched **none** of them (`appendChild(` 0, `cloneNode(` 0,
-`MutationObserver` 0, `.nonce` 0 in that body). Both readings failed at once:
-the hits were not the pattern, and a zero would not have been a negative. The
-control is what distinguishes those, and `sink_targets.py shape` reports
-`rules_that_never_fired` for exactly that reason.
-
-Reach it from a per-program directory through a **real-file shim that execs it,
-never a symlink**. In a Syncthing- or Resilio-backed shared tree, sync
+Reach either one from a per-program directory through a **real-file shim that
+execs it, never a symlink**. In a Syncthing- or Resilio-backed shared tree, sync
 materializes a symlink into a frozen copy: a stale snapshot of the scanner
-reports success while every needle added after the snapshot silently reads
-zero. That cost three wrong scans — the same confident zero, one level up, in
-the instrument built to prevent it.
+reports success while every needle added after the snapshot silently reads zero.
 
 ## JavaScript Lens
 

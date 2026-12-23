@@ -35,10 +35,16 @@ def _resolve_root(args) -> str:
             root_override=args.root,
             create=False,
         )
-        if not layout.lane_root.is_dir():
-            raise FileNotFoundError(f"{layout.lane_root} doesn't exist, so there is nothing to index; check --program and --lane")
         return str(layout.lane_root)
     return str(Path(args.root or ".").resolve())
+
+
+def _existing_root(args) -> str:
+    """The lane to read. Building an index for a mistyped program would leave a folder behind."""
+    root = _resolve_root(args)
+    if not Path(root).is_dir():
+        raise FileNotFoundError(f"{root} doesn't exist, so there is nothing to index; check --program and --lane")
+    return root
 
 
 def _print_json(obj):
@@ -204,7 +210,7 @@ def main(argv=None) -> int:
     try:
         if args.command == "build":
             from .build import build_index
-            root = _resolve_root(args)
+            root = _existing_root(args)
             res = build_index(
                 root=root,
                 out_dir=args.out,
@@ -215,7 +221,7 @@ def main(argv=None) -> int:
             _print_json(res)
             return 0
         if args.command == "query":
-            index = q.ensure_index(_resolve_root(args), args.index, refresh=not args.no_refresh)
+            index = q.ensure_index(_existing_root(args), args.index, refresh=not args.no_refresh)
             data = q.query_locations(
                 index,
                 view=args.view,
@@ -235,7 +241,7 @@ def main(argv=None) -> int:
                 _print_json(data)
             return 0
         if args.command == "packet":
-            index = q.ensure_index(_resolve_root(args), args.index, refresh=not args.no_refresh)
+            index = q.ensure_index(_existing_root(args), args.index, refresh=not args.no_refresh)
             data = q.packet(index, location_id=args.location_id, seed=args.seed, limit=args.limit)
             if args.format == "md" and not args.json:
                 print(_packet_md(data))
@@ -243,14 +249,14 @@ def main(argv=None) -> int:
                 _print_json(data)
             return 0
         if args.command == "brief":
-            index = q.ensure_index(_resolve_root(args), args.index, refresh=not args.no_refresh)
+            index = q.ensure_index(_existing_root(args), args.index, refresh=not args.no_refresh)
             if args.json:
                 _print_json(q.brief(index))
             else:
                 print(q.brief_markdown(index))
             return 0
         if args.command == "csp":
-            index = q.ensure_index(_resolve_root(args), args.index, refresh=not args.no_refresh)
+            index = q.ensure_index(_existing_root(args), args.index, refresh=not args.no_refresh)
             data = q.query_csp_headers(
                 index, host=args.host, url=args.url, csp_class=args.csp_class, limit=args.limit,
             )
@@ -260,7 +266,7 @@ def main(argv=None) -> int:
                 _print_json(data)
             return 0
         if args.command == "sources":
-            root = _resolve_root(args)
+            root = _existing_root(args)
             if args.index:
                 index = q.resolve_index(root, args.index)
             else:

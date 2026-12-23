@@ -66,7 +66,9 @@ def site(tmp_path):
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            seen.append(self.headers["Host"].split(":")[0] + self.path.split("?")[0])
+            host = self.headers["Host"].split(":")[0]
+            if host.endswith(".localhost"):  # other programs on this machine may poke at a new port
+                seen.append(host + self.path.split("?")[0])
             self.send_response(302 if self.path.startswith("/leave") else 200)
             if self.path.startswith("/leave"):
                 self.send_header("Location", f"http://away.localhost:{self.server.server_port}/")

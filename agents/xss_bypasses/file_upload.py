@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from pathlib import Path
+from urllib.parse import urljoin
 
 import httpx
 
 try:
-    from agents.untested import UntestedLog
+    from agents.own_payload import PayloadTester, live_count, mark, renders
 except ModuleNotFoundError:  # run with agents/ itself on the path
-    from untested import UntestedLog
+    from own_payload import PayloadTester, live_count, mark, renders
 
 
 # SVG payloads (rendered directly by browser as HTML when served with image/svg+xml or text/html)
@@ -64,7 +64,7 @@ class FileUploadFinding:
     severity: str = "P1"
 
 
-class FileUploadXSS(UntestedLog):
+class FileUploadXSS(PayloadTester):
     """Tests file upload endpoints for XSS via SVG, HTML, and content-type tricks."""
 
     def __init__(self, session: httpx.Client | None = None):
@@ -105,26 +105,24 @@ class FileUploadXSS(UntestedLog):
 
         return findings
 
-    def check_served_url(self, url: str) -> tuple[bool, str]:
-        """Check if an uploaded file URL serves XSS-triggerable content."""
+    def check_served_url(self, url: str, uploaded: str) -> tuple[bool, str]:
+        """Check if this URL serves the script in ``uploaded`` as a page a browser would run."""
         try:
-            resp = self.session.get(url)
+            resp = self.paced("get", url)
         except Exception as exc:
             self.not_tested(f"uploaded file at {url}", exc)
             return False, ""
         ct = resp.headers.get("content-type", "")
-        body = resp.text
-        dangerous_ct = any(t in ct for t in ["text/html", "image/svg", "application/xml"])
-        has_xss_marker = any(t in body for t in ["<script", "onerror", "onload", "javascript:"])
-        return dangerous_ct and has_xss_marker, ct
+        return bool(ct) and renders(resp) and live_count(resp.text, uploaded) > 0, ct
 
     def _upload_and_check(
         self, upload_url: str, file_param: str, extra_fields: dict,
         filename: str, content: bytes, content_type: str, technique: str,
     ) -> FileUploadFinding | None:
-        files = {file_param: (filename, content, content_type)}
+        uploaded = mark(content.decode())
+        files = {file_param: (filename, uploaded.encode(), content_type)}
         try:
-            resp = self.session.post(upload_url, files=files, data=extra_fields)
+            resp = self.paced("post", upload_url, files=files, data=extra_fields)
         except Exception as exc:
             self.not_tested(f"{technique} upload of {filename}", exc)
             return None
@@ -132,8 +130,10 @@ class FileUploadXSS(UntestedLog):
             return None
         served_url = self._extract_served_url(resp.text, resp.headers)
         if not served_url:
+            self.not_tested(f"{technique} upload of {filename}", "accepted, but the reply names no URL to read it back from")
             return None
-        triggered, served_ct = self.check_served_url(served_url)
+        served_url = urljoin(upload_url, served_url)
+        triggered, served_ct = self.check_served_url(served_url, uploaded)
         if triggered:
             return FileUploadFinding(
                 upload_url=upload_url, served_url=served_url,

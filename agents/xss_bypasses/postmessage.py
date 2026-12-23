@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from urllib.parse import urljoin
 
 import httpx
 
@@ -74,7 +75,7 @@ POC_TEMPLATE = """\
 class PostMessageHandler:
     """A message event listener extracted from page JS."""
     origin_check: bool
-    origin_check_strict: bool   # uses === not ==
+    origin_check_strict: bool   # compares the whole origin, not part of it
     sinks: list[str]
     snippet: str
 
@@ -110,7 +111,7 @@ class PostMessageBypass(UntestedLog):
         except Exception as exc:
             self.not_tested(url, exc)
             return []
-        js_sources = self._collect_js(url, resp.text)
+        js_sources = self._collect_js(str(getattr(resp, "url", "") or url), resp.text)
         findings: list[PostMessageFinding] = []
         for js in js_sources:
             handlers = self._parse_handlers(js)
@@ -132,18 +133,20 @@ class PostMessageBypass(UntestedLog):
                         dangerous_sinks=handler.sinks,
                         poc_payloads=poc_payloads,
                         poc_html=poc_html,
+                        # Without a sink in view this is a handler to read, not an XSS.
+                        severity="P1" if handler.sinks else "info",
                     ))
         return findings
 
     def _parse_handlers(self, js: str) -> list[PostMessageHandler]:
         handlers = []
         for m in re.finditer(
-            r'addEventListener\s*\(\s*["\']message["\'].*?(?=addEventListener|$)',
+            r'addEventListener\s*\(\s*["\'`]message["\'`].*?(?=addEventListener|$)',
             js, re.S | re.I,
         ):
             block = m.group(0)[:600]
             has_origin = bool(re.search(r'\.origin', block, re.I))
-            strict = bool(re.search(r'\.origin\s*===', block, re.I))
+            strict = bool(re.search(r'\.origin\s*[!=]==?|[!=]==?\s*\w+\.origin\b|\.(?:includes|has)\(\s*\w+\.origin\b', block, re.I))
             sinks = []
             for pat_name, pat in [
                 ("eval", re.compile(r'\beval\s*\(')),
@@ -166,9 +169,11 @@ class PostMessageBypass(UntestedLog):
         for src in src_urls:
             if self.limiter:
                 self.limiter.wait()
-            full = src if src.startswith("http") else base_url.rstrip("/") + "/" + src.lstrip("/")
+            full = urljoin(base_url, src)
             try:
-                js_blobs.append(self.session.get(full, timeout=10).text)
+                script = self.session.get(full, timeout=10)
+                script.raise_for_status()
+                js_blobs.append(script.text)
             except Exception as exc:
                 failed.append(f"{full} ({type(exc).__name__})")
         if failed:

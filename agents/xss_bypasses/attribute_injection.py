@@ -8,9 +8,9 @@ from dataclasses import dataclass
 import httpx
 
 try:
-    from agents.untested import UntestedLog
+    from agents.own_payload import PayloadTester
 except ModuleNotFoundError:  # run with agents/ itself on the path
-    from untested import UntestedLog
+    from own_payload import PayloadTester
 
 
 # javascript: pseudo-protocol in href / src / action
@@ -74,7 +74,7 @@ class AttributeFinding:
     severity: str = "P1"
 
 
-class AttributeInjection(UntestedLog):
+class AttributeInjection(PayloadTester):
     """Detects attribute-injection and javascript: protocol sinks."""
 
     def __init__(self, session: httpx.Client | None = None):
@@ -101,29 +101,19 @@ class AttributeInjection(UntestedLog):
 
     def is_javascript_href_reflected(self, html: str, payload: str) -> bool:
         hrefs = self.find_href_sinks(html)
-        return any("javascript" in h.lower() or payload in h for h in hrefs)
+        return any(payload in h for h in hrefs)
 
     def _test(self, url: str, param: str, payload: str, technique: str) -> AttributeFinding | None:
         try:
-            resp = self.session.get(url, params={param: payload})
+            resp = self.ask(url, param, payload)
         except Exception as exc:
             self.not_tested(f"{technique} on {param}: {payload[:60]}", exc)
             return None
-        body = resp.text
-        reflected = (
-            payload in body
-            or "javascript:" in body.lower()
-            or "onerror" in body.lower()
-            or "onfocus" in body.lower()
-            or "onmouseover" in body.lower()
-        )
-        if not reflected:
+        if not self.own_payload(url, param, payload, resp):
             return None
-        sink_match = _ATTR_SINK_PATTERN.search(body)
-        sink = sink_match.group(0)[:80] if sink_match else "unknown"
-        idx = body.find(payload[:15]) if payload[:15] in body else 0
-        evidence = body[max(0, idx - 50): idx + 120].replace("\n", "\\n")
+        body = resp.text
+        sink = next((m.group(0)[:80] for m in _ATTR_SINK_PATTERN.finditer(body) if payload[:15] in m.group(0)), "unknown")
         return AttributeFinding(
             url=url, param=param, payload=payload,
-            technique=technique, sink=sink, evidence=evidence,
+            technique=technique, sink=sink, evidence=self.snippet(body, payload),
         )

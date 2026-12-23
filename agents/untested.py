@@ -12,7 +12,8 @@ class UntestedLog:
     def untested(self) -> list[str]:
         return self.__dict__.setdefault("_untested", [])
 
-    def not_tested(self, what: str, exc: BaseException) -> None:
-        entry = f"{what} ({type(exc).__name__})"
+    def not_tested(self, what: str, why: BaseException | str) -> None:
+        failed = isinstance(why, BaseException)
+        entry = f"{what} ({type(why).__name__ if failed else why})"
         self.untested.append(entry)
-        print(f"[{type(self).__name__}] not tested, the request failed: {entry}", file=sys.stderr)
+        print(f"[{type(self).__name__}] not tested{', the request failed' if failed else ''}: {entry}", file=sys.stderr)

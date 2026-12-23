@@ -496,6 +496,8 @@ def test_smali_pattern_matches_a_near_pair_and_not_a_distant_one() -> None:
 
 
 class _WebhookProbe:
+    headers = {"content-type": "text/html"}
+
     def __init__(self, status: int, text: str) -> None:
         self.status_code = status
         self.text = text

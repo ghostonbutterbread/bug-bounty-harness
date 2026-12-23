@@ -8,9 +8,9 @@ from dataclasses import dataclass
 import httpx
 
 try:
-    from agents.untested import UntestedLog
+    from agents.own_payload import PayloadTester
 except ModuleNotFoundError:  # run with agents/ itself on the path
-    from untested import UntestedLog
+    from own_payload import PayloadTester
 
 
 # Multi-context polyglots — each fires in HTML, attribute, JS string, and URL contexts
@@ -118,7 +118,7 @@ class PolyglotFinding:
     severity: str = "P1"
 
 
-class Polyglot(UntestedLog):
+class Polyglot(PayloadTester):
     """Runs polyglot payloads, using context detection to prioritise candidates."""
 
     def __init__(self, session: httpx.Client | None = None):
@@ -138,7 +138,7 @@ class Polyglot(UntestedLog):
 
     def _detect_context(self, url: str, param: str) -> str:
         try:
-            resp = self.session.get(url, params={param: "POLYCANARY"})
+            resp = self.ask(url, param, "POLYCANARY")
             body = resp.text
         except Exception as exc:
             self.not_tested(f"context probe on {param}", exc)
@@ -161,17 +161,13 @@ class Polyglot(UntestedLog):
 
     def _test(self, url: str, param: str, payload: str, context: str) -> PolyglotFinding | None:
         try:
-            resp = self.session.get(url, params={param: payload})
+            resp = self.ask(url, param, payload)
         except Exception as exc:
             self.not_tested(f"{context} polyglot on {param}: {payload[:60]}", exc)
             return None
-        body = resp.text
-        indicators = ["alert(", "onerror=", "onload=", "<script", "onfocus=", "onmouseover="]
-        if not any(ind in body for ind in indicators):
+        if not self.own_payload(url, param, payload, resp):
             return None
-        idx = body.find(payload[:20]) if payload[:20] in body else 0
-        evidence = body[max(0, idx - 50): idx + 120].replace("\n", "\\n")
         return PolyglotFinding(
             url=url, param=param, payload=payload,
-            detected_context=context, reflected=True, evidence=evidence,
+            detected_context=context, reflected=True, evidence=self.snippet(resp.text, payload),
         )

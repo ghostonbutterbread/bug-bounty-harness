@@ -45,7 +45,7 @@ def scanners():
     from agents.untested import UntestedLog
     for module in (attribute_injection, dangling_markup, encoding, polyglot, script_context):
         yield next(value for value in vars(module).values() if isinstance(value, type)
-                   and issubclass(value, UntestedLog) and value is not UntestedLog)
+                   and issubclass(value, UntestedLog) and hasattr(value, "scan"))
 
 
 @pytest.mark.parametrize("scanner", list(scanners()), ids=lambda cls: cls.__name__)

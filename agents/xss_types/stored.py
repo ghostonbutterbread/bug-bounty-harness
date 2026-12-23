@@ -9,6 +9,11 @@ from urllib.parse import urljoin
 import httpx
 
 try:
+    from agents.own_payload import PayloadTester, live_count, mark, marked_call, renders
+except ModuleNotFoundError:  # run with agents/ itself on the path
+    from own_payload import PayloadTester, live_count, mark, marked_call, renders
+
+try:
     from bs4 import BeautifulSoup
 except ImportError:  # pragma: no cover
     BeautifulSoup = None
@@ -76,8 +81,8 @@ class InjectResult:
 
 @dataclass
 class RetrieveResult:
-    found: bool
-    executed: bool
+    found: bool  # this payload is on the page
+    live: bool  # and a browser would run it there
     display_url: str
     evidence: str
 
@@ -96,7 +101,7 @@ class StoredFinding:
     evidence: str = ""
 
 
-class StoredXSS:
+class StoredXSS(PayloadTester):
     """Tests stored XSS with proper inject/retrieve flow."""
 
     def __init__(self, base_url: str, session: httpx.Client | None = None):
@@ -113,33 +118,38 @@ class StoredXSS:
             mappings = self.map_storage_points()
         findings: list[StoredFinding] = []
         for mapping in mappings:
-            for payload in STORED_PAYLOADS:
+            for payload in map(mark, STORED_PAYLOADS):  # an earlier or neighbouring copy must not count
                 inject_result = self.inject(mapping.storage, mapping.data_field, payload)
                 if not inject_result.success:
                     continue
+                seen = False
                 for display in mapping.displays:
                     retrieve_result = self.retrieve(display, payload)
-                    if retrieve_result.found or retrieve_result.executed:
+                    seen = seen or retrieve_result.found
+                    if retrieve_result.live:
                         findings.append(StoredFinding(
                             inject_url=mapping.storage.submit_url,
                             inject_field=mapping.data_field,
                             display_url=display.display_url,
                             payload=payload,
                             sanitized_on_save=inject_result.sanitized_on_save,
-                            sanitized_on_display=not retrieve_result.executed,
                             poc=f"POST {mapping.storage.submit_url} {{{mapping.data_field}: {payload!r}}}",
                             evidence=retrieve_result.evidence,
                         ))
                         break
+                if not seen:
+                    self.not_tested(f"where {mapping.storage.submit_url} shows {mapping.data_field}",
+                                    f"accepted, but on none of the {len(mapping.displays)} display page(s) read")
         return findings
 
     def map_storage_points(self) -> list[StorageMapping]:
         """Discover forms on the target and infer display locations."""
         mappings: list[StorageMapping] = []
         try:
-            resp = self.session.get(self.base_url)
+            resp = self.paced("get", self.base_url)
             resp.raise_for_status()
-        except Exception:
+        except Exception as exc:
+            self.not_tested(f"forms on {self.base_url}", exc)
             return mappings
 
         forms = self._extract_forms(resp.text, resp.url)
@@ -169,14 +179,17 @@ class StoredXSS:
         try:
             method = storage_point.submit_method.upper()
             if method in ("POST", "PUT", "PATCH"):
-                resp = self.session.request(method, storage_point.submit_url, data=data)
+                resp = self.paced(method.lower(), storage_point.submit_url, data=data)
             else:
-                resp = self.session.get(storage_point.submit_url, params=data)
+                resp = self.paced("get", storage_point.submit_url, params=data)
         except Exception as exc:
+            self.not_tested(f"{field} at {storage_point.submit_url}: {payload[:60]}", exc)
             return InjectResult(success=False, status_code=0, sanitized_on_save=False, response_snippet=str(exc))
 
         snippet = resp.text[:500]
-        sanitized = payload not in resp.text
+        sanitized = marked_call(payload) in resp.text and payload not in resp.text
+        if resp.status_code >= 400:
+            self.not_tested(f"{field} at {storage_point.submit_url}: {payload[:60]}", f"refused with HTTP {resp.status_code}")
         return InjectResult(
             success=resp.status_code < 400,
             status_code=resp.status_code,
@@ -185,19 +198,18 @@ class StoredXSS:
         )
 
     def retrieve(self, display_point: DisplayPoint, payload: str) -> RetrieveResult:
-        """Navigate to display point and check if payload is present/executed."""
+        """Read the display point and check if this payload is there, and live."""
         try:
-            resp = self.session.get(display_point.display_url)
+            resp = self.paced("get", display_point.display_url)
             resp.raise_for_status()
-        except Exception:
-            return RetrieveResult(found=False, executed=False, display_url=display_point.display_url, evidence="")
+        except Exception as exc:
+            self.not_tested(f"display page {display_point.display_url}", exc)
+            return RetrieveResult(found=False, live=False, display_url=display_point.display_url, evidence="")
 
-        found = payload in resp.text
-        executed = found and any(
-            token in payload.lower() for token in ("onerror", "onload", "ontoggle", "onfocus", "javascript:")
-        )
-        evidence = self._snippet(resp.text, payload)
-        return RetrieveResult(found=found, executed=executed, display_url=display_point.display_url, evidence=evidence)
+        live = renders(resp) and live_count(resp.text, payload) > 0
+        found = live or marked_call(payload) in resp.text
+        evidence = self._snippet(resp.text, marked_call(payload)) if found else ""
+        return RetrieveResult(found=found, live=live, display_url=display_point.display_url, evidence=evidence)
 
     def _extract_forms(self, html_text: str, base_url) -> list[tuple[str, str, dict]]:
         forms = []
@@ -217,7 +229,7 @@ class StoredXSS:
         for hint in DISPLAY_PATH_HINTS:
             candidate = urljoin(self.base_url, hint)
             displays.append(DisplayPoint(display_url=candidate, content_selectors=["*"], render_trigger="page_load"))
-        return displays[:3]
+        return displays
 
     def _snippet(self, text: str, value: str, radius: int = 80) -> str:
         idx = text.find(value)

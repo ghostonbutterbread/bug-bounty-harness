@@ -8,9 +8,9 @@ from dataclasses import dataclass
 import httpx
 
 try:
-    from agents.untested import UntestedLog
+    from agents.own_payload import PayloadTester
 except ModuleNotFoundError:  # run with agents/ itself on the path
-    from untested import UntestedLog
+    from own_payload import PayloadTester
 
 
 # Escape out of noscript, select, textarea, template — browsers parse these differently
@@ -74,7 +74,7 @@ class DanglingFinding:
     severity: str = "P2"
 
 
-class DanglingMarkup(UntestedLog):
+class DanglingMarkup(PayloadTester):
     """Identifies raw-text element contexts and tests closure escapes."""
 
     def __init__(self, session: httpx.Client | None = None):
@@ -93,7 +93,7 @@ class DanglingMarkup(UntestedLog):
     def _detect_context(self, url: str, param: str) -> str:
         """Probe to find which raw-text element the param is reflected inside."""
         try:
-            resp = self.session.get(url, params={param: "XSSCTXPROBE"})
+            resp = self.ask(url, param, "XSSCTXPROBE")
             body = resp.text
         except Exception as exc:
             self.not_tested(f"context probe on {param}", exc)
@@ -109,22 +109,19 @@ class DanglingMarkup(UntestedLog):
     def _payloads_for_context(self, context: str) -> list[str]:
         if context in ("textarea", "select", "noscript", "template", "style", "title", "script"):
             prefix = f"</{context}>"
-            targeted = [p for p in DANGLING_PAYLOADS if p.startswith(prefix)]
-            return targeted or DANGLING_PAYLOADS
+            # The context is a guess from the first echo, so the others still run after the best fit.
+            return sorted(DANGLING_PAYLOADS, key=lambda p: not p.startswith(prefix))
         return DANGLING_PAYLOADS
 
     def _test(self, url: str, param: str, payload: str, context: str) -> DanglingFinding | None:
         try:
-            resp = self.session.get(url, params={param: payload})
+            resp = self.ask(url, param, payload)
         except Exception as exc:
             self.not_tested(f"{context} escape on {param}: {payload[:60]}", exc)
             return None
-        body = resp.text
-        if payload not in body and "<script" not in body and "onerror" not in body:
+        if not self.own_payload(url, param, payload, resp):
             return None
-        idx = body.find(payload[:20]) if payload[:20] in body else 0
-        evidence = body[max(0, idx - 50): idx + 120].replace("\n", "\\n")
         return DanglingFinding(
             url=url, param=param, payload=payload,
-            context=context, evidence=evidence,
+            context=context, evidence=self.snippet(resp.text, payload),
         )

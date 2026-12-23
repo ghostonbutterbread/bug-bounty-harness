@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from agents.storage_resolver import normalize_family, normalize_lane
-from agents.surface_coverage import is_browser_rule
+from agents.gadget_chain import class_filter_value
+from agents.surface_coverage import REVIEW_STATUS_SQL, is_browser_rule
 
 CLASSIFICATIONS = ("reasoning", "absence", "enforcer", "unclassified")
 REOPEN_CLASSIFICATIONS = frozenset({"reasoning", "enforcer"})
@@ -116,8 +117,11 @@ def _read_store(path: Path, program: str) -> list[dict[str, Any]]:
                 ("reviewed_version", ""), ("reopen_when", ""), ("updated_at", ""),
             )
         )
+        # Older stores lack the version columns; there the stored status is all there is.
+        review = REVIEW_STATUS_SQL if ("assessed_fingerprint" in assessment_cols
+                                       and {"fingerprint", "run_id"} <= surface_cols) else "a.status"
         rows = db.execute(
-            f"SELECT {surface_select}, {assessment_select} "
+            f"SELECT {surface_select}, {assessment_select}, {review} AS review_status "
             "FROM assessments a JOIN surfaces s ON s.id = a.surface_id"
         ).fetchall()
     finally:
@@ -125,7 +129,7 @@ def _read_store(path: Path, program: str) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for row in rows:
         item = dict(row)
-        if str(item.get("status") or "") not in CLOSED_STATUSES:
+        if str(item.get("review_status") or "") not in CLOSED_STATUSES:  # stale is open again, as brief says
             continue
         axes_json = item.get("axes_json") or "[]"
         axes_count = _axes_count(axes_json)
@@ -164,7 +168,7 @@ def _parse_classes(values: Iterable[str] | None) -> set[str]:
     classes: set[str] = set()
     for value in values or ():
         for part in str(value).split(","):
-            name = part.strip().lower()
+            name = class_filter_value(part)
             if name:
                 classes.add(name)
     return classes
@@ -246,7 +250,7 @@ def audit(
         except sqlite3.Error as exc:
             raise ClosureAuditError(f"cannot read {store}: {exc}") from None
         for record in records:
-            if class_filter and record["class_name"].lower() not in class_filter:
+            if class_filter and class_filter_value(record["class_name"]) not in class_filter:
                 continue
             rows.append(record)
 

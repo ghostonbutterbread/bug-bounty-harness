@@ -23,6 +23,7 @@ class _CoverageCliBase(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.common = ["--program", "sample", "--family", "web_bounty", "--lane", "web",
                        "--root", self.tmp.name]
+        (Path(self.tmp.name) / "web_bounty/sample/web").mkdir(parents=True)  # discover needs an existing lane
         # assess requires an attributed agent; subprocesses inherit this identity.
         environment = mock.patch.dict(os.environ, {"ME_AGENT": "coverage-test"})
         environment.start()
@@ -511,6 +512,24 @@ class CoverageCliContractTests(_CoverageCliBase):
                          ("web_bounty", "api", False, 0))
         self.assertEqual(other.stderr, "")  # Stays parseable under `2>&1 | jq`.
         self.assertTrue(self.invoke("coverage.py", "brief")["ledger_exists"])
+
+    def test_discover_refuses_a_program_or_lane_that_does_not_exist(self) -> None:
+        for program, lane in (("smaple", "web"), ("sample", "wbe")):
+            result = self.run_cli("discover", "--kind", "route", "--host", "shop.example", "--surface-key", "GET /",
+                                  "--source-ref", "map.jsonl", "--run-id", "m1",
+                                  common=["--program", program, "--family", "web_bounty", "--lane", lane,
+                                          "--root", self.tmp.name])
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn("program lane not found", json.loads(result.stdout)["error"])
+            self.assertFalse((Path(self.tmp.name) / "web_bounty" / program / lane).exists())
+
+    def test_brief_unclassified_lists_surfaces_and_refuses_a_class(self) -> None:
+        self.discover_one()
+        self.invoke("coverage.py", "discover", "--kind", "route", "--host", "shop.example",
+                    "--surface-key", "GET /help", "--source-ref", "map/routes.jsonl", "--run-id", "map-1")
+        listed = self.invoke("coverage.py", "brief", "--unclassified")
+        self.assertEqual([row["surface_key"] for row in listed["items"]], ["GET /help"])
+        self.assertEqual(self.run_cli("brief", "--unclassified", "--class-name", "xss").returncode, 2)
 
     def test_repeated_class_name_registers_every_class(self) -> None:
         surface_id = self.discover_one("--class-name", "upload")

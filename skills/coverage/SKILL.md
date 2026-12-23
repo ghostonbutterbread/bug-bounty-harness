@@ -93,10 +93,10 @@ not a reason to load the findings `/ledger` skill.
    A previously seen older unversioned mapper run cannot replace the current run.
 
 2. **Brief** after observing/selecting a current path, not as a broad historical
-   opening move. Filter by class/host, or `--surface-id S-...` for one surface's
-   identity, current `fingerprint` and class rows; follow `next_offset` for more
-   pages (`--limit` 1–200). `--family`/`--lane` are required; `ledger_exists: false`
-   means that lane has no store (check the selectors), not that nothing was mapped.
+   opening move. Filter by class (any spelling or alias) and host, or `--surface-id S-...`
+   for one surface's identity, current `fingerprint` and class rows; `--unclassified` lists
+   surfaces with no class question yet. Follow `next_offset` for more pages (`--limit` 1–200). `--family`/`--lane`
+   are required; `ledger_exists: false` means that lane has no store (check the selectors), not that nothing was mapped.
 
    ```bash
    bbh agents/coverage.py brief --program {program} --family web_bounty \
@@ -177,8 +177,8 @@ normalization, identifier rules, and legacy files: `references/cli-contract.md`.
 For deliberate source-file/class review in the matching shared-brain snapshot,
 the existing compatibility command is `bbh agents/me_ledger.py cover --program
 {program} --family <family> --lane <lane> --file <indexed-relative-path>
---class-name <class> --agent <agent>`. It writes `coverage.json`; do not pass a
-URL or use it for live app behavior. Finding import through `manual_hunter.py`
+--class-name <class> --agent <agent>`. It writes `coverage.json` and exits 2 when the
+file isn't in that index; do not pass a URL or use it for live app behavior. Finding import through `manual_hunter.py`
 or `sync_reports.py` does **not** complete a static file/class review: a
 single vulnerability proves a finding, not that the entire class was examined.
 Legacy entries with `method=manual-hunter` or `method=sync-reports` may still

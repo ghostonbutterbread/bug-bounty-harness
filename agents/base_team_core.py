@@ -98,20 +98,31 @@ def _normalize_text_list(value: Any) -> list[str]:
     return [str(item).strip() for item in value if str(item).strip()]
 
 
-def _read_jsonl_records(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
+def _read_jsonl_records(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    """Return the records, and the lines that are not one, so a rewrite can keep them."""
     rows: list[dict[str, Any]] = []
-    try:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
+    unreadable: list[str] = []
+    if not path.exists():
+        return rows, unreadable
+    for line in path.read_text(encoding="utf-8", errors="surrogateescape").splitlines():
+        if not line.strip():
+            continue
+        try:
             payload = json.loads(line)
-            if isinstance(payload, dict):
-                rows.append(payload)
-    except (OSError, json.JSONDecodeError):
-        return []
-    return rows
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, dict):
+            rows.append(payload)
+        else:
+            unreadable.append(line)
+    return rows, unreadable
+
+
+def _write_jsonl_records(path: Path, rows: Sequence[dict[str, Any]], unreadable: Sequence[str]) -> None:
+    lines = [*unreadable, *(json.dumps(row, sort_keys=True) for row in rows)]
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    tmp_path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8", errors="surrogateescape")
+    tmp_path.replace(path)
 
 
 def _amplifier_finding_key(finding: dict[str, Any]) -> str:
@@ -674,7 +685,8 @@ class BaseTeam(abc.ABC):
         reports_dir.mkdir(parents=True, exist_ok=True)
         jsonl_path = reports_dir / "amplifier_findings.jsonl"
         markdown_path = reports_dir / "amplifier.md"
-        rows_by_key = {_amplifier_finding_key(row): row for row in _read_jsonl_records(jsonl_path)}
+        existing_rows, unreadable = _read_jsonl_records(jsonl_path)
+        rows_by_key = {_amplifier_finding_key(row): row for row in existing_rows}
         for finding in findings:
             row = dict(finding)
             row["finding_role"] = str(row.get("finding_role") or "amplifier").strip().lower() or "amplifier"
@@ -682,8 +694,11 @@ class BaseTeam(abc.ABC):
             row["reportability"] = str(row.get("reportability") or "hold_for_chain").strip().lower() or "hold_for_chain"
             rows_by_key[_amplifier_finding_key(row)] = row
         rows = list(rows_by_key.values())
-        jsonl_path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows), encoding="utf-8")
-        markdown_path.write_text(_render_amplifier_findings(rows), encoding="utf-8")
+        _write_jsonl_records(jsonl_path, rows, unreadable)
+        report = _render_amplifier_findings(rows)
+        if unreadable:
+            report += f"\n{len(unreadable)} unreadable lines were kept in `{jsonl_path.name}` and are not shown here.\n"
+        markdown_path.write_text(report, encoding="utf-8")
 
     def _select_specs(
         self,

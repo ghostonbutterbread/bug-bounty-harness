@@ -268,3 +268,16 @@ def test_base_team_review_prompt_uses_shared_normalize_relpath(tmp_path: Path) -
     assert f"Resolved source path: {source_file}" in prompt
     assert "Source excerpt:" in prompt
     assert "1: console.log('demo');" in prompt
+
+
+def test_a_bad_line_in_held_findings_does_not_wipe_the_others(tmp_path: Path) -> None:
+    (tmp_path / "app").mkdir()
+    team = DummyTeam("demo", "0day_team", tmp_path / "app", output_root=tmp_path / "out")
+    jsonl = team.storage.reports_root / "findings/amplifier_findings.jsonl"
+    team._route_amplifier_findings([{"hypothesis_id": "HP-1", "type": "first"}])
+    with jsonl.open("a", encoding="utf-8") as handle:
+        handle.write('{"hypothesis_id": "HP-2", "type": "cut o\n')
+    team._route_amplifier_findings([{"hypothesis_id": "HP-3", "type": "third"}])
+    text = jsonl.read_text(encoding="utf-8")
+    assert '"type": "first"' in text and '"type": "third"' in text and '"type": "cut o' in text
+    assert "1 unreadable lines were kept" in jsonl.with_name("amplifier.md").read_text(encoding="utf-8")

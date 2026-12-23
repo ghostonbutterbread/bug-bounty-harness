@@ -20,14 +20,16 @@ try:
 except ImportError:
     RateLimiter = None
 
+import base64
 import fcntl
 import json
 import math
 import os
-import re
+import shutil
 import subprocess
 import tempfile
 import time
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,7 +44,7 @@ except ImportError:  # pragma: no cover
     SubagentLogger = None
 
 
-FFUF_PATH = "/home/linuxbrew/.linuxbrew/bin/ffuf"
+FFUF_PATH = shutil.which("ffuf") or "/home/linuxbrew/.linuxbrew/bin/ffuf"
 # Wordlists come from the documented HARNESS_WORDLISTS contract (README), not a
 # hardcoded root. A SecLists checkout keeps these names under
 # Discovery/Web-Content while a flat curated root keeps them at the top, so look
@@ -76,13 +78,7 @@ INTERESTING_KEYWORDS = (
     "swagger",
     "metrics",
 )
-ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
-RESULT_LINE_RE = re.compile(
-    r"^(?P<path>\S.*?)\s+\[Status:\s*(?P<status>\d{3})"
-    r"(?:,\s*Size:\s*(?P<size>\d+))?"
-    r"(?:,\s*Words:\s*(?P<words>\d+))?"
-    r"(?:,\s*Lines:\s*(?P<lines>\d+))?.*$"
-)
+SIGNAL_STATUSES = {301, 302, 307, 401, 403, 405, 500, 429}
 
 
 def _ffuf_base_url(target: str) -> str:
@@ -170,7 +166,9 @@ class FuzzAgent:
             "interesting_findings": 0,
             "rate_limited": False,
             "deferred": False,
+            "not_sent": [],
         }
+        error = None
         commit_message = f"Fuzz agent: session completed for {self.campaign_id}"
 
         with self._campaign_lock():
@@ -201,9 +199,11 @@ class FuzzAgent:
                 fuzz_state["wordlist_paths"] = [str(path) for path in wordlists]
                 targets = self._resolve_targets(campaign)
                 findings = []
+                start_idx = fuzz_state["wordlist_idx"]
 
                 with open(raw_path, "w", encoding="utf-8") as raw_file:
                     for target in targets:
+                        fuzz_state["wordlist_idx"] = start_idx  # every target starts at the same list
                         target_result = self._run_target(
                             campaign=campaign,
                             constraints=constraints,
@@ -215,8 +215,9 @@ class FuzzAgent:
                         summary["requests_planned"] += target_result["requests_used"]
                         summary["interesting_findings"] += len(target_result["findings"])
                         findings.extend(target_result["findings"])
+                        summary["not_sent"].extend(target_result["not_sent"])
 
-                        if target not in fuzz_state["targets_tested"]:
+                        if target_result["answered"] and target not in fuzz_state["targets_tested"]:
                             fuzz_state["targets_tested"].append(target)
 
                         if target_result["rate_limited"]:
@@ -226,6 +227,11 @@ class FuzzAgent:
                             )
                             break
 
+                        error = target_result["error"]
+                        if error:
+                            commit_message = f"Fuzz agent: ffuf failed for {self.campaign_id}"
+                            break
+
                         if summary["requests_planned"] >= max_requests:
                             break
 
@@ -233,7 +239,12 @@ class FuzzAgent:
                 self._finalize_fuzz_state(fuzz_state, findings)
                 self._sync_constraint_state(campaign, constraints)
                 self._persist_campaign(campaign)
-                self._write_findings_summary(findings_path, findings, fuzz_state)
+                self._write_findings_summary(findings_path, findings, fuzz_state,
+                                             summary_note=error, not_sent=summary["not_sent"])
+                for item in summary["not_sent"]:
+                    print(f"[NOT TESTED] {item}")
+                if error:
+                    raise operator_error(RuntimeError(error))
 
                 if findings:
                     commit_message = (
@@ -304,18 +315,22 @@ class FuzzAgent:
         max_requests: int,
         raw_file,
     ) -> dict:
-        result = {"findings": [], "requests_used": 0, "rate_limited": False}
+        result = {"findings": [], "requests_used": 0, "rate_limited": False,
+                  "answered": 0, "error": None, "not_sent": []}
         if max_requests <= 0:
+            result["not_sent"].append(f"{target}: nothing sent, the run's request limit was reached")
             return result
 
         if not self.is_in_scope(target):
             print(f"[SKIP] Out of scope: {target}")
+            result["not_sent"].append(f"{target}: nothing sent, out of scope")
             return result
         if not constraints.check_scope(target):
             raise operator_error(HarnessViolation(f"SCOPE VIOLATION: {target} is not in scope"))
         if not constraints.check_budget():
             raise operator_error(HarnessViolation("BUDGET EXHAUSTED: no requests remaining"))
         if constraints.should_defer(target):
+            result["not_sent"].append(f"{target}: nothing sent, the per-minute rate limit is used up")
             return result
 
         wordlists = [Path(p) for p in fuzz_state["wordlist_paths"]]
@@ -334,10 +349,9 @@ class FuzzAgent:
             run_remaining = max_requests - result["requests_used"]
             budget_remaining = constraints.max_requests_session - constraints.state["stats"]["requests_this_session"]
             rate_remaining = constraints.rate_limit_rpm - self._current_rate_count(constraints, target)
-            if run_remaining <= 0 or budget_remaining <= 0 or rate_remaining <= 0:
-                break
             batch_size = min(run_remaining, budget_remaining, rate_remaining, len(remaining))
             if batch_size <= 0:
+                result["not_sent"].append(f"{target}: {len(remaining)} paths of {wordlist.name} (rate or request limit)")
                 break
 
             # Gate each concrete request URL, not only the target, so a path
@@ -360,11 +374,6 @@ class FuzzAgent:
                 print(f"[SKIP] No in-scope paths left under {target} in {wordlist.name}")
                 continue
             batch_size = len(batch)
-            # Mark ALL batch paths as tested BEFORE ffuf runs — even if ffuf crashes
-            # or exits early due to rate limit, we don't retry these paths
-            for path in batch:
-                self._mark_path_tested(target, path, fuzz_state)
-
             batch_start_time = time.time()
             run_result = self._execute_ffuf(
                 target=target,
@@ -372,20 +381,29 @@ class FuzzAgent:
                 batch=batch,
                 rate_sensitive=fuzz_state.get("rate_limit_events", 0) > 0,
                 raw_file=raw_file,
+                rps=constraints.rate_limit_rps,
             )
             fuzz_state["last_wordlist"] = str(wordlist)
             result["findings"].extend(run_result["findings"])
-            result["requests_used"] += batch_size
+            # Tested means the target answered. A 429 or no answer tested nothing.
+            for path in run_result["answered"]:
+                self._mark_path_tested(target, path, fuzz_state)
+            result["answered"] += len(run_result["answered"])
+            left = len(remaining) - refused - len(run_result["answered"])
+            if left:
+                result["not_sent"].append(f"{target}: {left} paths of {wordlist.name}")
+            result["requests_used"] += run_result["sent"]
+            self._record_attempts(constraints, target, run_result["sent"])
 
             if run_result["rate_limited"]:
                 fuzz_state["rate_limit_events"] += 1
                 fuzz_state["backoff_until"] = time.time() + 60
                 fuzz_state["wordlist_idx"] = max(0, wordlist_idx - 1)
                 result["rate_limited"] = True
-                self._record_attempts(constraints, target, min(len(run_result["findings"]) or 1, batch_size))
                 break
-
-            self._record_attempts(constraints, target, batch_size)
+            if run_result["error"]:
+                result["error"] = run_result["error"]
+                break
 
             # Pace at the program's allowed rate: sleep if we completed faster than the rate limit
             if constraints.rate_limit_rps > 0:
@@ -434,31 +452,21 @@ class FuzzAgent:
         batch: list[str],
         rate_sensitive: bool,
         raw_file,
+        rps: float = 0,
     ) -> dict:
-        findings = []
-        seen_paths = set()
+        """Send one batch. `answered` lists the paths that got a response other than 429."""
+        answers = []
         rate_limited = False
         output_bytes = 0
-        threads = "5" if rate_sensitive else "20"
-        ffuf_args = [
-            FFUF_PATH,
-            "-u",
-            _ffuf_base_url(target),
-            "-w",
-            "",
-            "-t",
-            threads,
-            "-mc",
-            "200-299,301,302,307,401,403,405,429,500",
-            "-fc",
-            "404",
-            "-fs",
-            "0",
-            "-c",
-            "-v",
-        ]
-        if rate_sensitive:
-            ffuf_args.append("-r")
+        error = None
+        # ffuf's -rate takes whole numbers, so a limit under 1 becomes a delay.
+        # No -r: ffuf would follow a redirect to a host nobody checked. Every
+        # status is matched, so an answer can be told from a request that failed.
+        threads = 5 if rate_sensitive else 20
+        if 0 < rps < 1:
+            pace = ["-t", "1", "-p", f"{1 / rps:.3f}"]
+        else:
+            pace = ["-t", str(threads)] + (["-rate", str(int(rps))] if rps >= 1 else [])
 
         with tempfile.NamedTemporaryFile(
             mode="w",
@@ -472,7 +480,8 @@ class FuzzAgent:
             temp_wordlist.write("\n")
             temp_wordlist_path = temp_wordlist.name
 
-        ffuf_args[4] = temp_wordlist_path
+        ffuf_args = [FFUF_PATH, "-u", _ffuf_base_url(target), "-w", temp_wordlist_path,
+                     *pace, "-mc", "all", "-json", "-s"]
 
         _start = time.time()
         _input_bytes = len(" ".join(ffuf_args).encode("utf-8", errors="replace")) + sum(
@@ -492,19 +501,18 @@ class FuzzAgent:
                 raw_file.write(line)
                 raw_file.flush()
                 output_bytes += len(line.encode("utf-8", errors="replace"))
-                finding = self._parse_ffuf_line(target, line)
-                if finding:
-                    if finding["status"] == 429:
+                answer = self._parse_ffuf_line(target, line)
+                if answer:
+                    answers.append(answer)
+                    if answer["status"] == 429 and not rate_limited:
                         rate_limited = True
-                    if finding["path"] not in seen_paths and self._is_interesting(finding):
-                        seen_paths.add(finding["path"])
-                        findings.append(finding)
-                elif "429" in line or "Too Many Requests" in line:
-                    rate_limited = True
+                        process.terminate()
             return_code = process.wait()
             if return_code not in (0,):
                 raw_file.write(f"[ffuf exited with code {return_code}]\n")
                 raw_file.flush()
+        except FileNotFoundError:
+            error = "ffuf is not installed or not on PATH; nothing was sent"
         finally:
             os.unlink(temp_wordlist_path)
             _safe_log_span(
@@ -521,21 +529,42 @@ class FuzzAgent:
                 success=return_code == 0,
             )
 
-        return {"findings": findings, "rate_limited": rate_limited}
+        answered = [answer["path"] for answer in answers if answer["status"] != 429]
+        sent = 0 if error else len(batch)
+        if rate_limited:  # stopped early: what was answered, and what was still in flight
+            sent = min(len(batch), len(answers) + threads)
+        elif not error and return_code != 0:
+            error = f"ffuf exited with code {return_code} after {len(answers)} of {len(batch)} answers; its output is in the raw file"
+        elif not error and not answers:
+            error = f"no response from {target} to any of {len(batch)} requests"
+        return {"findings": self._findings_from(answers), "answered": answered, "sent": sent,
+                "rate_limited": rate_limited, "error": error}
+
+    def _findings_from(self, answers: list[dict]) -> list[dict]:
+        """Answers worth a look, without the one the target gives to most paths."""
+        def shape(answer: dict) -> tuple:
+            return answer["status"], answer["content_length"], answer["words"], answer["lines"]
+
+        usual = None
+        if len(answers) >= 5:
+            top, count = Counter(map(shape, answers)).most_common(1)[0]
+            if count > len(answers) / 2:
+                usual = top
+        findings = {}
+        for answer in answers:
+            if answer["status"] == 429 or (self._is_interesting(answer) and shape(answer) != usual):
+                findings.setdefault(answer["path"], answer)
+        return list(findings.values())
 
     def _parse_ffuf_line(self, target: str, line: str) -> dict | None:
-        clean_line = ANSI_ESCAPE_RE.sub("", line).strip()
-        match = RESULT_LINE_RE.match(clean_line)
-        if not match:
+        """One `ffuf -json` record; None for any other output."""
+        try:
+            record = json.loads(line)
+            word = base64.b64decode(record["input"]["FUZZ"]).decode("utf-8", errors="replace")
+            status, size = int(record["status"]), int(record.get("length") or 0)
+        except (ValueError, KeyError, TypeError):
             return None
-
-        path = match.group("path").strip()
-        if not path.startswith("/"):
-            path = f"/{path.lstrip('/')}"
-
-        status = int(match.group("status"))
-        size_text = match.group("size")
-        size = int(size_text) if size_text else 0
+        path = f"/{word.lstrip('/')}"
         return {
             "type": "fuzz",
             "category": "fuzz",
@@ -544,24 +573,18 @@ class FuzzAgent:
             "url": _candidate_url(target, path),
             "status": status,
             "content_length": size,
-            "raw": clean_line,
+            "words": record.get("words"),
+            "lines": record.get("lines"),
+            "redirect_location": record.get("redirectlocation") or None,
             "signal": self._signal_for(path, status, size),
         }
 
     def _is_interesting(self, finding: dict) -> bool:
+        if finding["status"] in SIGNAL_STATUSES:
+            return True
         path = finding["path"].lower()
-        status = finding["status"]
-        size = finding.get("content_length", 0)
-        keyword_hit = any(keyword in path for keyword in INTERESTING_KEYWORDS)
-        if status in {301, 302, 307, 401, 403, 405, 500, 429}:
-            return True
-        if status == 200 and keyword_hit:
-            return True
-        if status == 200 and any(token in path for token in (".env", ".git", "backup", "config")) and size > 0:
-            return True
-        if keyword_hit and size > 0:
-            return True
-        return False
+        return (200 <= finding["status"] < 300 and finding["content_length"] > 0
+                and any(keyword in path for keyword in INTERESTING_KEYWORDS))
 
     def _signal_for(self, path: str, status: int, size: int) -> str:
         lowered = path.lower()
@@ -631,6 +654,7 @@ class FuzzAgent:
         findings: list[dict],
         fuzz_state: dict,
         summary_note: str | None = None,
+        not_sent: list[str] = (),
     ) -> None:
         lines = [
             f"campaign_id: {self.campaign_id}",
@@ -642,6 +666,7 @@ class FuzzAgent:
         ]
         if summary_note:
             lines.append(f"note: {summary_note}")
+        lines += [f"not tested: {item}" for item in not_sent]
         lines.append("")
         if not findings:
             lines.append("No interesting findings.")
@@ -649,6 +674,7 @@ class FuzzAgent:
             for finding in findings:
                 lines.append(
                     f"[{finding['status']}] {finding['url']} signal={finding['signal']} size={finding['content_length']}"
+                    + (f" location={finding['redirect_location']}" if finding.get("redirect_location") else "")
                 )
         with open(findings_path, "w", encoding="utf-8") as handle:
             handle.write("\n".join(lines))

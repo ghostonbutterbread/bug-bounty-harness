@@ -73,7 +73,7 @@ Default lane root: `~/Shared/{family}/{program}/{lane}/`
 
 - `notes/timeline/YYYY-MM-DD.md` - chronology and decisions
 - `notes/hypotheses/<slug>.md` - deliberately published human hypothesis or coordination decisions, linked to ledger IDs
-- `notes/handoffs/<run-id>.md` - takeover-ready summaries; `/manual-places-to-hunt`
+- `notes/handoffs/<run-id>.md` - takeover-ready summaries (pass `--slug <run-id>`; without it the title names the file); `/manual-places-to-hunt`
   ranks the run's evidence into a manual inspection queue for the handoff
 - `notes/faq/<slug>.md` - stable solved target facts
 - `notes/_index/` and `notes/index.md` - generated lookup/pointers
@@ -99,4 +99,4 @@ bbh agents/bounty_notes.py link <program> --family web_bounty --lane web --sourc
 ```
 
 Open `references/bounty-notes-reference.md` for examples, load order, artifact
-rules, and the exit checklist.
+rules, and the exit checklist. A name another note or artifact already uses is refused, not replaced: pick another `--slug` or file name, or pass the first note's `--run-id` to update it.

@@ -799,7 +799,9 @@ evidence of absence, and the four directive-text rules make the catalog look
 broader than it behaves. Fix each as its own task; sequence the Svelte 5 and
 `createHTMLDocument` additions first, since both are cheap and corpus-bounded.
 
-## test_proxy_reconcile_regressions: 3 failures on the beta tip
+## test_proxy_reconcile_regressions: 3 failures on the beta tip — resolved
+
+**Resolved:** the whole file passes (checked 2026-12-22).
 
 `agents/test_proxy_reconcile_regressions.py` fails 3 of 4 cases on the beta tip
 (`465c55dd`), independent of any pending change:
@@ -1100,3 +1102,30 @@ paths without a scheme when it saves exclusions. `_candidates` doesn't build
 those forms, so the inventory can call such an exclusion unenforced.
 
 **Impact:** a false warning in the inventory. The saved scope is right.
+
+## Dead browser rows keep their port and account
+
+**Location:** the provisioner's manager DB; `browser_manager_row_repair.py`.
+
+**Evidence (2026-12-22):** four rows still say `running` or `starting` though
+their browser is gone: `2b2c5762` (vimeo primary, port 8088), `ac65a71d` (sumsub
+blue, port 8083), `18de97e5` (canva blue) and `435398d7`. The repair script only
+takes the old shifted-column damage and `idle-stopped` rows with no tabs, so it
+refuses all four.
+
+**Impact:** those ports and account slots look taken. Clearing them needs the
+same decision as the released-lease entry above.
+
+## A capture stops matching its record when the drive is mounted again
+
+**Location:** `capture_dev` in `browser_provisioner.py`, `mitm_lane.py`,
+`proxy_store.py` and `raw_history_search.py`.
+
+**Evidence (2026-12-22):** a capture is identified by device number and inode.
+The device number can change on a remount or reboot, and the file is then refused
+as a different one.
+
+**Impact:** older proxy history can't be searched after a remount. New captures
+could record the filesystem UUID instead. Old records hold only the device
+number, so they need a one-time migration that a person confirms; accepting any
+device would also accept a replaced file.

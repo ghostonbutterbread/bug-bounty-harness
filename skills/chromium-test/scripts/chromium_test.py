@@ -447,6 +447,10 @@ def default_ephemeral_profile_dir(program: str, run_id: str | None) -> Path:
     )
 
 
+def run_scoped_profile(profile_dir: Path) -> bool:
+    return profile_dir.parts[-3:-1] == ("browser-profiles", "runs")
+
+
 def shared_base() -> Path:
     return Path(os.environ.get("HARNESS_SHARED_BASE", "~/Shared/web_bounty")).expanduser()
 
@@ -666,8 +670,13 @@ def cleanup_profile_dir(profile_dir: Path) -> dict[str, Any]:
     profile_dir = profile_dir.expanduser().resolve()
     if not profile_dir.exists():
         return {"status": "not-found", "profile_dir": str(profile_dir)}
-    if profile_dir in {Path("/"), Path.home()}:
-        return {"status": "refused", "profile_dir": str(profile_dir)}
+    if not run_scoped_profile(profile_dir):
+        return {"status": "refused", "profile_dir": str(profile_dir),
+                "reason": "only a profile made by --ephemeral-profile (browser-profiles/runs/<run>) is disposable; "
+                          "an account profile can hold a login"}
+    if clear_stale_singleton(profile_dir)["status"] in {"retained", "partial"}:
+        return {"status": "refused", "profile_dir": str(profile_dir),
+                "reason": "a browser may still be using it; stop that browser first"}
     shutil.rmtree(profile_dir)
     return {"status": "deleted", "profile_dir": str(profile_dir)}
 
@@ -1468,7 +1477,7 @@ def main() -> int:
         if args.json:
             print(json.dumps(result, indent=2, sort_keys=True))
         else:
-            print(f"{result['status']}: {result['profile_dir']}")
+            print(f"{result['status']}: {result['profile_dir']}" + (f" ({result['reason']})" if "reason" in result else ""))
         return 0 if result["status"] in {"deleted", "not-found"} else 2
 
     assert_browser_launch_authorization(args)
@@ -1622,7 +1631,7 @@ def main() -> int:
                 str(profile_dir),
                 "--json",
             ]
-            if args.ephemeral_profile
+            if args.ephemeral_profile and run_scoped_profile(profile_dir)
             else None
         ),
         "runtime": runtime,

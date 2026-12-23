@@ -738,6 +738,39 @@ def test_ephemeral_profile_dry_run_includes_cleanup_command(monkeypatch, tmp_pat
     assert result["cleanup_command"][-2].endswith("/demo/web/browser-profiles/runs/run-123")
 
 
+@pytest.mark.parametrize("folder,lock,status", [
+    ("demo/web/browser-profiles/runs/run-123", None, "deleted"),
+    ("demo/web/browser-profiles/runs/run-123", "dead", "deleted"),
+    ("demo/web/browser-profiles/runs/run-123", "alive", "refused"),
+    ("demo/web/browser-profiles/example.com/primary", None, "refused"),
+    ("projects/notes", None, "refused"),
+])
+def test_cleanup_deletes_only_a_run_profile_no_browser_uses(monkeypatch, tmp_path, capsys, folder, lock, status):
+    module = load_launcher_module()
+    profile = tmp_path / folder
+    profile.mkdir(parents=True)
+    (profile / "Cookies").write_text("session")
+    if lock:
+        pid = os.getpid() if lock == "alive" else 2 ** 22 + 1  # above the largest possible PID
+        (profile / "SingletonLock").symlink_to(f"{module.socket.gethostname()}-{pid}")
+    monkeypatch.setattr(sys, "argv", ["chromium_test.py", "cleanup-profile", "--profile-dir", str(profile), "--json"])
+    code = module.main()
+    result = json.loads(capsys.readouterr().out)
+    assert (result["status"], code) == (status, 0 if status == "deleted" else 2)
+    assert (profile / "Cookies").exists() == (status == "refused")
+    assert bool(result.get("reason")) == (status == "refused")
+
+
+def test_ephemeral_launch_in_a_chosen_folder_offers_no_cleanup_command(monkeypatch, tmp_path, capsys):
+    module = load_launcher_module()
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    monkeypatch.setattr(module, "pick_port", lambda requested=None: 9444)
+    monkeypatch.setattr(sys, "argv", ["chromium_test.py", "demo", "smoke", "--ephemeral-profile", "--dry-run",
+                                      "--profile-dir", str(tmp_path / "chosen"), "--json"])
+    assert module.main() == 0
+    assert json.loads(capsys.readouterr().out)["cleanup_command"] is None
+
+
 def test_launcher_defaults_to_mitm_route_only(monkeypatch, tmp_path, capsys):
     module = load_launcher_module()
     monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))

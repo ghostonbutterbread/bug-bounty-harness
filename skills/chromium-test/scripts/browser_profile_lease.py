@@ -269,7 +269,25 @@ def reservation_conflict(conn, *, program=None, domain=None, alias=None, lease_i
     return False
 
 
-def stopped_legacy_profile(conn, args, alias, domain, key):
+def closed_pre_domain_endpoints(conn, args, alias):
+    """Probe pre-domain history before the write transaction: a port that accepts
+    but never answers takes the full timeout, and other writers would wait for it."""
+    if not getattr(args, 'stopped_legacy_lease_id', None):
+        return set()
+    closed = set()
+    for row in conn.execute(
+            "SELECT lease_id, cdp_url FROM browser_profile_leases WHERE program=? AND account_alias=? "
+            "AND auth_domain IS NULL AND instance_key='' AND status IN ('released','expired') "
+            "AND service_unit IS NULL AND cdp_url IS NOT NULL", (slug(args.program), slug(alias))).fetchall():
+        try:
+            if local_cdp_version(row['cdp_url'])['status'] != 'ready':
+                closed.add((row['lease_id'], row['cdp_url']))
+        except SystemExit:  # not a loopback endpoint: cannot classify
+            pass
+    return closed
+
+
+def stopped_legacy_profile(conn, args, alias, domain, key, closed_endpoints):
     """Resolve a stopped manager record against the entire canonical unkeyed history."""
     old_id = getattr(args, 'stopped_legacy_lease_id', None)
     old_path = getattr(args, 'stopped_legacy_profile_dir', None)
@@ -313,12 +331,7 @@ def stopped_legacy_profile(conn, args, alias, domain, key):
                 or row['status'] not in ('released', 'expired') or row['service_unit'] is not None
                 or physical_profile(row['profile_dir']) == identity):
             return False
-        if row['cdp_url'] is None:
-            return True
-        try:
-            return local_cdp_version(row['cdp_url'])['status'] != 'ready'
-        except SystemExit:  # not a loopback endpoint: cannot classify
-            return False
+        return row['cdp_url'] is None or (row['lease_id'], row['cdp_url']) in closed_endpoints
 
     def consistent_history(row):
         if retired_pre_domain(row):
@@ -1112,6 +1125,7 @@ def cmd_acquire(args: argparse.Namespace) -> dict[str, Any]:
     alias = str(account["alias"])
     with connect(state_db(args)) as conn:
         init_db(conn)
+        closed_endpoints = closed_pre_domain_endpoints(conn, args, alias)
         conn.execute("BEGIN IMMEDIATE")
         expire_leases(conn, timestamp)
         requested_path = instance_profile(args.program, auth_domain, alias, key)
@@ -1216,7 +1230,8 @@ def cmd_acquire(args: argparse.Namespace) -> dict[str, Any]:
                 return {'status': 'locked', 'reason': 'legacy-profile-history-mismatch'}
             return {'status': 'profile-unavailable', 'next': 'Conflicting recorded profile paths; inspect lease history before resuming.'}
         recorded_path = Path(next(iter(recorded))) if recorded else None
-        inherited_path, requested_inheritance = stopped_legacy_profile(conn, args, alias, auth_domain, key)
+        inherited_path, requested_inheritance = stopped_legacy_profile(
+            conn, args, alias, auth_domain, key, closed_endpoints)
         if requested_inheritance and inherited_path is None:
             return {'status': 'locked', 'reason': 'legacy-profile-history-mismatch'}
         if inherited_path and reservation_conflict(conn, path=inherited_path):

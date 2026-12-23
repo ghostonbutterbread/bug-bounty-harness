@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import threading
 
 import pytest
@@ -150,6 +151,45 @@ def test_stopped_named_profile_with_pre_manager_history(monkeypatch, tmp_path, p
             assert result['lease']['lease_id'] == 'pre-manager'
         else:
             assert result['reason'] == 'legacy-profile-history-mismatch'
+
+
+@pytest.mark.parametrize('silent', [True, False])
+def test_legacy_history_probe_leaves_the_lease_store_writable(monkeypatch, tmp_path, silent):
+    m, c, row, owner, manager = fixture(monkeypatch, tmp_path)
+    c.execute("UPDATE browsers SET state='stopped'")
+    c.commit()
+    store = m.STATE.parent / 'browser_profile_leases.sqlite'
+    with profiles.connect(store) as db:
+        db.execute("UPDATE browser_profile_leases SET status='released',released_at=1,profile_health='healthy' "
+                   "WHERE lease_id=?", (row['lease_id'],))
+        db.execute("""INSERT INTO browser_profile_leases
+            (lease_id,program,account_alias,auth_domain,owner_agent_id,owner_run_id,purpose,
+             profile_dir,status,browser_status,cdp_url,created_at,heartbeat_at,expires_at,released_at)
+            SELECT 'pre-domain',program,account_alias,NULL,owner_agent_id,owner_run_id,purpose,
+             ?,'released','stopped','http://127.0.0.1:9',created_at-1,heartbeat_at,expires_at,1
+            FROM browser_profile_leases WHERE lease_id=?""", (str(tmp_path / 'elsewhere'), row['lease_id']))
+        db.execute("UPDATE browser_profile_leases SET auth_domain='example.com' WHERE lease_id=?", (row['lease_id'],))
+    path = profiles.profile_dir('demo', 'example.com', 'anon')
+    path.mkdir(parents=True)
+    with profiles.connect(store) as db:
+        db.execute('UPDATE browser_profile_leases SET profile_dir=? WHERE lease_id=?', (str(path), row['lease_id']))
+    probes = []
+
+    def probe(url):
+        # A port that accepts but never answers takes the whole probe timeout.
+        probes.append(url)
+        with sqlite3.connect(store, timeout=0) as other:
+            other.execute('BEGIN IMMEDIATE')
+        return {'status': 'unreachable' if silent else 'ready'}
+    monkeypatch.setattr(profiles, 'local_cdp_version', probe)
+    request = argparse.Namespace(**{**vars(owner), 'auth_domain': 'example.com'})
+    request.agent_id = request.run_id = 'first'
+    request.stopped_legacy_lease_id = row['lease_id']
+    request.stopped_legacy_profile_dir = str(path)
+    request.stopped_legacy_agent_id, request.stopped_legacy_run_id = owner.agent_id, owner.run_id
+    got = profiles.cmd_acquire(request)
+    assert probes == ['http://127.0.0.1:9']
+    assert got['status'] == ('leased' if silent else 'locked'), got
 
 
 @pytest.mark.parametrize('peer_status,peer_browser,shared', [

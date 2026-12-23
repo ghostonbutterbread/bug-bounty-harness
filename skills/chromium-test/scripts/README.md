@@ -334,7 +334,9 @@ No host environment, sandbox, installed package or existing route is changed.
   metadata under the supplied state directory.
 - **Inputs:** `start`, `status`, or `stop`, display/port controls, and the
   task-owned state directory.
-- **Outputs:** JSON session status and loopback KasmVNC metadata.
+- **Outputs:** JSON session status and loopback KasmVNC metadata. `stop` only
+  stops a display recorded in its `--state-dir`; otherwise it answers
+  `not-recorded` and exits 2.
 - **Mutates:** The selected task-owned display process and state directory for
   `start` and `stop`; `status` is read-only.
 - **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest agents/test_chromium_test_launcher.py -q`

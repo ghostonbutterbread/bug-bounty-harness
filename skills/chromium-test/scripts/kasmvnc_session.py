@@ -201,8 +201,14 @@ def start_session(
     # `-fg` keeps Xvnc in the task-owned cgroup. Fail early and clean up only
     # the display this call created if its local web listener never appears.
     if not wait_for_web_listener(selected_port):
-        if proc.poll() is None:
-            proc.terminate()
+        if proc.poll() is not None:
+            # Our foreground server is gone already, so a display that still
+            # exists under this number is somebody else's.
+            raise KasmVNCSessionError(
+                f"KasmVNC exited before it was ready; display {display_name(display)} may already be in use. "
+                "Choose another --display"
+            )
+        proc.terminate()
         subprocess.run(
             [server_executable(), "-kill", display_name(display)],
             check=False,
@@ -221,6 +227,13 @@ def stop_session(display: int, state_dir: Path = DEFAULT_STATE_DIR) -> dict[str,
     """Stop only the specified task display and remove its local state record."""
     display = validate_display(display)
     record = _read_state(display, state_dir)
+    if not record:
+        return {
+            "display": display_name(display),
+            "status": "not-recorded",
+            "detail": f"no session for this display is recorded in {state_dir}, so it was left alone. "
+                      "Use the --state-dir it was started with",
+        }
     proc = subprocess.run(
         [server_executable(), "-kill", display_name(display)],
         check=False,
@@ -231,10 +244,7 @@ def stop_session(display: int, state_dir: Path = DEFAULT_STATE_DIR) -> dict[str,
     if proc.returncode != 0:
         return {"display": display_name(display), "status": "stop-failed"}
     state_path(display, state_dir).unlink(missing_ok=True)
-    result: dict[str, Any] = {"display": display_name(display), "status": "stopped"}
-    if record:
-        result["web_port"] = record["web_port"]
-    return result
+    return {"display": display_name(display), "status": "stopped", "web_port": record["web_port"]}
 
 
 def parse_args() -> argparse.Namespace:

@@ -1307,6 +1307,39 @@ def test_kasmvnc_start_reports_a_clean_error_when_vncserver_is_not_installed(mon
         raise AssertionError("Expected a clean KasmVNC startup error")
 
 
+@pytest.mark.parametrize("own_server_runs", [True, False])
+def test_kasmvnc_failed_start_kills_only_its_own_display(monkeypatch, tmp_path, own_server_runs):
+    module = load_kasmvnc_session_module()
+    killed, terminated = [], []
+
+    class Server:
+        # The real server exits at once with "already running" when someone else has the display.
+        def poll(self):
+            return None if own_server_runs else 255
+
+        def terminate(self):
+            terminated.append(True)
+
+    monkeypatch.setattr(module, "can_bind_localhost", lambda _port: True)
+    monkeypatch.setattr(module, "wait_for_web_listener", lambda _port: False)
+    monkeypatch.setattr(module.subprocess, "Popen", lambda *_a, **_k: Server())
+    monkeypatch.setattr(module.subprocess, "run", lambda command, **_k: killed.append(command[1:]))
+    with pytest.raises(module.KasmVNCSessionError, match="did not open" if own_server_runs else "already"):
+        module.start_session(display=20, web_port=8463, state_dir=tmp_path)
+    assert killed == ([["-kill", ":20"]] if own_server_runs else [])
+    assert len(terminated) == own_server_runs
+
+
+def test_kasmvnc_stop_leaves_a_display_it_has_no_record_of(monkeypatch, tmp_path, capsys):
+    module = load_kasmvnc_session_module()
+    monkeypatch.setattr(module.subprocess, "run", lambda *_a, **_k: pytest.fail("not this helper's display"))
+    monkeypatch.setattr(sys, "argv", ["kasmvnc_session.py", "stop", "--display", "20",
+                                             "--state-dir", str(tmp_path), "--json"])
+    assert module.main() == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "not-recorded" and str(tmp_path) in result["detail"]
+
+
 def test_default_backend_starts_kasmvnc_and_passes_display_to_chromium(monkeypatch, tmp_path, capsys):
     module = load_launcher_module()
     monkeypatch.setattr(module, "detect_nvk_device", lambda: None)

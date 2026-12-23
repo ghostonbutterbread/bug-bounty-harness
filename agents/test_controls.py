@@ -830,6 +830,20 @@ def test_add_joins_the_existing_card_and_only_fills_what_is_empty(controls: Cont
     assert len(list(controls._cards(include_closed=True))) == 1
 
 
+def test_joining_from_another_host_or_run_puts_the_card_on_that_board(controls: ControlStore, store: MapStore):
+    _add(controls, run_id="run-1")
+    other = _add(controls, url="https://shop.example.com/search", stops="onerror in the answer html", run_id="run-2")
+    assert not other["filed"] and other["kept"] == {}
+    for filters in ({"run_ids": ["run-2"]}, {"host": "shop.example.com"}, {"run_ids": ["run-1"]}):
+        assert [row["id"] for row in controls.board(**filters)["rows"]] == ["help-answer-sanitizer"]
+    evidence = controls.require("help-answer-sanitizer")["observation_paths"]
+    assert len(evidence) == 2 and "onerror in the answer html" in (store.read_obs(evidence[1]) or "")
+    # Every canary of a batch joins this way; one observation per run and URL is enough.
+    again = _add(controls, url="https://shop.example.com/search", stops="onload in the answer html", run_id="run-2")
+    assert controls.require("help-answer-sanitizer")["observation_paths"] == evidence
+    assert "no new observation was written" in controls_cli.add_text(controls, again)
+
+
 def test_add_joins_only_by_name_and_lists_lookalikes_on_the_same_host(controls: ControlStore):
     _add(controls, layer="sanitizer")
     lookalike = _add(controls, name="answer sanitizer on help", stops="strips script tags from answer html")

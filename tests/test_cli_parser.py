@@ -48,3 +48,11 @@ def test_wrong_verb_suggests_the_matching_one(capsys) -> None:
 
 def test_no_suggestion_when_nothing_is_close() -> None:
     assert closest("--zzz", ["--program", "--text"], FLAG_GROUPS) is None
+
+
+def test_the_whole_error_is_one_line(capsys) -> None:
+    for argv in (["query"], ["query", "--program", "p", "--nope"], ["qury"]):
+        with pytest.raises(SystemExit):
+            build().parse_args(argv)
+        error = capsys.readouterr().err
+        assert error.count("\n") == 1 and error.startswith("tool.py") and "--help" in error

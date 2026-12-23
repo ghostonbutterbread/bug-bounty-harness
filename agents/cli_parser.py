@@ -78,6 +78,10 @@ class AgentParser(argparse.ArgumentParser):
             parser.error(parser._unknown(extra))
         return parsed
 
+    def error(self, message: str):  # type: ignore[override]
+        """One line, no usage dump: agents read errors through ``| head`` and ``| tail``."""
+        self.exit(2, f"{self.prog}: error: {message} (all options: --help)\n")
+
     def _unknown(self, extra: list[str]) -> str:
         options = self._long_options()
         message = f"unrecognized arguments: {' '.join(extra)}"

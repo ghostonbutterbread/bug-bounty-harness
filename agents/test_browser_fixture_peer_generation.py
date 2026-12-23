@@ -3,7 +3,7 @@ import json
 import threading
 
 import pytest
-from test_browser_manager_transfer_gate import candidates, manager, lease
+from agents.test_browser_manager_transfer_gate import candidates, manager, lease
 from agents.test_browser_auth_site_contract import write_fixture_contract
 
 ORIGIN = 'http://localhost:31337'

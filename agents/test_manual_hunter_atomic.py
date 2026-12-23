@@ -12,6 +12,8 @@ from pathlib import Path
 from bounty_core.ledger import ledger_add
 from bounty_core.storage import resolve_storage
 
+ROOT = Path(__file__).resolve().parents[1]
+
 
 class AtomicManualImportCLI(unittest.TestCase):
     def setUp(self):
@@ -22,7 +24,7 @@ class AtomicManualImportCLI(unittest.TestCase):
         self.layout = resolve_storage('synthetic_manual', family='binaries', lane='apk', root_override=self.storage, create=False)
         self.env = {**os.environ, 'HOME': str(self.root), 'XDG_CONFIG_HOME': str(self.root / 'config'),
                     'XDG_CACHE_HOME': str(self.root / 'cache'), 'XDG_DATA_HOME': str(self.root / 'data'),
-                    'TMPDIR': str(self.root)}
+                    'TMPDIR': str(self.root), 'PYTHONPATH': str(ROOT)}
         self.note = self.root / 'note.md'
         self.note.write_text('Title: Fixture finding\nClass: xss\nFile: src/app.js\nAttacker gets: a record owned by the second test account.\nAttacker needs: one owned test account.\nProof: the response returned the second account record.\nDescription: Synthetic observation.\n')
         self.command = [sys.executable, '-m', 'agents.manual_hunter', 'synthetic_manual', '--lane', 'apk',

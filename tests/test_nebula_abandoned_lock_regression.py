@@ -7,14 +7,14 @@ import subprocess
 import sys
 import time
 
-from test_nebula_disconnect_lock import available, fixture_env, line_with_timeout, stop, wait_until
+from test_nebula_disconnect_lock import READY_TIMEOUT, available, fixture_env, line_with_timeout, stop, wait_until
 
 
 def invoke(env, *args):
     launcher = Path(env['HOME']) / 'checkout/scripts/bbh'
     return subprocess.run([sys.executable, str(launcher),
                            'skills/nebula-browser-lane/scripts/hold_lane.py', *args],
-                          env=env, capture_output=True, text=True, timeout=5)
+                          env=env, capture_output=True, text=True, timeout=READY_TIMEOUT)
 
 
 def start(env, receipt, timeout='0.7', slot='1'):

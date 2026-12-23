@@ -15,7 +15,7 @@ import task_proxy_incident as incident
 
 class CapturePreflight(unittest.TestCase):
     def test_managed_capture_must_be_private_and_held_for_write(self):
-        with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as root:
+        with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             flow = provisioner._capture_file(root / 'capture')
             identity = provisioner._capture_identity(flow)

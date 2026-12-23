@@ -10,6 +10,8 @@ import sys
 import time
 
 
+# Hang guard only: holders start several interpreters, slowly on a loaded host.
+READY_TIMEOUT = 30
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "skills/nebula-browser-lane/scripts/hold_lane.py"
 
@@ -81,7 +83,7 @@ def start(env):
 
 
 def line_with_timeout(process):
-    assert select.select([process.stdout], [], [], 5)[0], "holder did not report readiness"
+    assert select.select([process.stdout], [], [], READY_TIMEOUT)[0], "holder did not report readiness"
     return process.stdout.readline()
 
 
@@ -91,7 +93,7 @@ def available(env):
 
 
 def wait_until(predicate):
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + READY_TIMEOUT
     while time.monotonic() < deadline:
         if predicate():
             return

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 import pytest
-from test_task_proxy_mount_selection import setup, args
+from agents.test_task_proxy_mount_selection import setup, args
 
 
 def test_mounted_lane_mkdir_eacces_uses_private_fallback(monkeypatch, tmp_path):

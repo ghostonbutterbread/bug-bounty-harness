@@ -36,7 +36,7 @@ def write_fixture_contract(directory, origin):
 
 class ContractTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=os.environ['TMPDIR'])
+        self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / 'contract.json'
         self.data = json.loads(json.dumps(FIXTURE))

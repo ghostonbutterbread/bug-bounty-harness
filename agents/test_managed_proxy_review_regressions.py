@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from test_task_proxy_mount_selection import setup, args
+from agents.test_task_proxy_mount_selection import setup, args
 
 
 def test_finish_capture_disappears_after_verification(monkeypatch, tmp_path, capsys):

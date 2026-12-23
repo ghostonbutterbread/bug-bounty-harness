@@ -4,8 +4,8 @@ import json
 
 import httpx
 import pytest
-from test_browser_fixture_peer_generation import ORIGIN, setup
-from test_browser_manager_transfer_gate import lease, manager
+from agents.test_browser_fixture_peer_generation import ORIGIN, setup
+from agents.test_browser_manager_transfer_gate import lease, manager
 
 SECRET = 'session=private-canary'
 COOKIE = {'name': '__Host-session', 'domain': 'localhost', 'path': '/',

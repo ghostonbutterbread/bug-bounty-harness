@@ -3,10 +3,13 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
+import shutil
 import sqlite3
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -222,3 +225,54 @@ def test_hoster_reports_index_failure(monkeypatch):
         proxy_host=None, proxy_port=None, transport=None, browser_profile_id=None, session_source=None, note=None)
     assert m.index_stop_release(a)['status'] == 'index-failed'
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize('modes,trusted', [
+    ([0o755, 0o700], True),
+    ([0o1777, 0o700], True),          # like /tmp: others can't replace entries they don't own
+    ([0o700, 0o777, 0o700], True),    # nobody else gets past the 0700 directory
+    ([0o777, 0o700], False),
+    ([0o775, 0o700], False),
+    ([0o755, 0o777], False),
+    ([0o755, 'symlink'], False),
+])
+def test_every_ancestor_walk_gives_the_same_verdict(modes, trusted):
+    """Four scripts own a copy of this rule. A correction to one has to reach the others."""
+    base = Path(tempfile.mkdtemp(prefix='bbh-ancestors-', dir='/tmp'))
+    try:
+        leaf = base
+        for number, mode in enumerate(modes):
+            leaf /= f'd{number}'
+            if mode == 'symlink':
+                target = base / 'target'
+                target.mkdir(mode=0o700)
+                leaf.symlink_to(target)
+            else:
+                leaf.mkdir()
+                leaf.chmod(mode)
+        contract = leaf / 'contract.json'
+        contract.write_text('{}')
+        contract.chmod(0o600)
+        base.chmod(0o755)  # mkdtemp made it 0700, which would vouch for everything below it
+
+        def opens(walk):
+            try:
+                os.close(walk())
+            except (OSError, ValueError):
+                return False
+            return True
+
+        def reads_contract():
+            from agents.browser_auth_site_contract import SiteContractError, _safe_read
+            try:
+                return _safe_read(contract) == {}
+            except (OSError, SiteContractError):
+                return False
+        assert {
+            'proxy_store': opens(lambda: load('proxy_store')._open_private_parent(leaf, default_store=False)),
+            'mitm_lane': load('mitm_lane')._safe_existing_directories(leaf),
+            'browser_provisioner': opens(lambda: load('browser_provisioner')._capture_open_dir(leaf)),
+            'site_contract': reads_contract(),
+        } == dict.fromkeys(('proxy_store', 'mitm_lane', 'browser_provisioner', 'site_contract'), trusted)
+    finally:
+        shutil.rmtree(base)

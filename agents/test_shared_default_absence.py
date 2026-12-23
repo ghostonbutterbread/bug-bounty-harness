@@ -181,14 +181,17 @@ def test_changing_state_during_observation_is_unknown(absent, monkeypatch):
     assert m.classify_default_absence(args(root))['status'] == 'unknown-state'
 
 
-def test_fenced_cli_unavailable_supervisor_returns_unknown():
+def test_fenced_cli_unavailable_supervisor_returns_unknown(tmp_path):
     import sys
     from pathlib import Path
     script = Path(__file__).resolve().parents[1] / 'skills/chromium-test/scripts/mitm_lane.py'
+    # HOME locates the lane state and PATH the systemctl: with the caller's own,
+    # this reads the host's shared lane instead of an unavailable supervisor.
     result = subprocess.run([sys.executable, str(script), '--json', '--lane',
                              'hoster-default-8080', 'classify-default-absence'],
+                            env={'HOME': str(tmp_path), 'PATH': str(tmp_path)},
                             capture_output=True, text=True, check=False)
-    assert result.returncode == 2
+    assert result.returncode == 2, result.stderr
     assert json.loads(result.stdout)['status'] == 'unknown-state'
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BBH CLI for known external blockers and end-of-run blocker briefs."""
+"""Record a known external blocker (account, login, access), check for one before retrying, and brief what is still open."""
 
 from __future__ import annotations
 

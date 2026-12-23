@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Control records: one canonical MapStore card per defense.
+"""Record a defense you hit (filter, WAF, CSP, sanitizer, access check) as one card, and see which are weak or untested.
 
 A control is a filter, sanitizer, encoder, validator, allowlist, WAF rule, CSP,
 or other enforcement point that stopped a test. Its card is a MapStore

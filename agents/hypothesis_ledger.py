@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BBH CLI for the private-first, heartbeat-backed hypothesis ledger."""
+"""Claim, update and hand over attack ideas (hypotheses) so two agents don't work the same one."""
 from __future__ import annotations
 
 import argparse

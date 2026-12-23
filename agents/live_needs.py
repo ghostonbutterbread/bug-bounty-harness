@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lane-local durable queue for live evidence needs.
+"""Queue a question that needs a live browser or request, for another agent to claim and answer.
 
 Agents file a need when a static/offline pass is blocked on missing live
 evidence (a source or writer, a DOM state/control, a route trigger, a chunk

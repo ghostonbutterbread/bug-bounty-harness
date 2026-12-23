@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dedicated CLI for mapped live-surface/class coverage."""
+"""Track which mapped surfaces were tested for which vulnerability class, and what is still open."""
 from __future__ import annotations
 
 import argparse

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import working report markdown into the Ghost pipeline."""
+"""Import written report Markdown files into the findings ledger."""
 
 from __future__ import annotations
 

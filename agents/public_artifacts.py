@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BBH CLI for Bounty Core's owned public-artifact registry."""
+"""Record public test artifacts we own (posts, pages, files, repos) so they can be reused and cleaned up."""
 
 from __future__ import annotations
 

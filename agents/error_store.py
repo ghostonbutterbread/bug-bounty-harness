@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BBH CLI for Bounty Core's lane-scoped Error Store."""
+"""Record and look up error messages, stack traces and parser responses a target returned."""
 
 from __future__ import annotations
 

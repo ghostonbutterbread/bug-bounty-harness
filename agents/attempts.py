@@ -1,4 +1,4 @@
-"""BBH compatibility facade for Bounty Core evidence events.
+"""Python API for the Attempts log of payloads and outcomes; from a shell use scripts/append_attempt.py.
 
 Attempts are deliberate, append-only observations. Bounty Core owns their
 product-neutral envelope, redaction, persistence, and bounded read mechanics;

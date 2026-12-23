@@ -1,4 +1,4 @@
-"""Runtime application map for browser and proxy observations.
+"""Map an app's routes, flows, objects and roles from browser and proxy observations, and build handoffs from it.
 
 The static AppMap pipeline owns source-tree maps. This module owns live web
 maps built from browser navigation, proxy traffic, and manual observations.

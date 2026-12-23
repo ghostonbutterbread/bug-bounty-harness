@@ -1,4 +1,4 @@
-"""Main XSS harness implementation.
+"""Scan one URL's parameters for reflected XSS with payloads chosen for each context.
 
 Exit codes: 0 candidates found, 1 none, 2 the target never answered so nothing was measured.
 """

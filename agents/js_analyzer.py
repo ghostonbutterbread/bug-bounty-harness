@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic JavaScript inventory and chunk packet builder.
+"""Download a page's JavaScript bundles and source maps, extract endpoints, sources and sinks, and cut review packets.
 
 This helper handles deterministic high-volume work for the /js skill:
 collecting JS URLs from pages or files, downloading bodies, hashing/deduping,

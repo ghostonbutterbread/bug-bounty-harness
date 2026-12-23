@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create, search, and lifecycle-update public MapStore lead projections."""
+"""Create, search, rank and update leads: promising but unproven bugs other agents can pick up."""
 from __future__ import annotations
 
 import argparse

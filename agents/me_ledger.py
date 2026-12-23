@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real-time Ghost ledger coordination for hunting agents."""
+"""Check whether a finding is already in the ledger (dedupe), add a verified one, and mark files covered."""
 
 from __future__ import annotations
 

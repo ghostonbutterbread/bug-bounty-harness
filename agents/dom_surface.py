@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture DOM surface nodes and controls into the live-map runtime map."""
+"""Capture the current browser page into the live map: its controls, frames and loaded JavaScript chunks."""
 
 from __future__ import annotations
 

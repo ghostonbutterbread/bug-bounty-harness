@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-url_ingest.py — SQLite-backed URL ingestor and review tracker.
+Import recon URLs, pick the next ones to review, and mark which were reviewed per lane.
 
 Usage:
     bbh agents/url_ingest.py ingest   <program> [--source <file>] [--run-id <id>]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ingest manual findings into the shared Ghost pipeline."""
+"""Add your own findings: ingest a written finding note, or import a file, into the ledger and reports."""
 
 from __future__ import annotations
 

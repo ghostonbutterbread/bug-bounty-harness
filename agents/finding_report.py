@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Register an existing Bunny report against its exact finding FID.
+"""Attach an existing written report to its finding (FID) in the ledger.
 
 Registration updates navigation, not readiness or external submission state.
 The standalone reporting skill creates and reviews the file; this command never

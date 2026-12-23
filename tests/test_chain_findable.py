@@ -76,8 +76,18 @@ def test_doors_that_all_hang_on_a_missing_host_point_at_the_host_not_at_proving_
     for number in range(4):
         _sh(tmp_path, _gadget(f"Waiter {number}", f"xss@{APP}", "ato", f"w{number}"))
     last = _sh(tmp_path, _gadget("XSS somewhere", "one-click", "xss", "x"), "2>&1 | tail -1")
-    assert last.startswith("OPENS 4 doors, but only as guesses") and "XSS somewhere first" in last
+    assert last.startswith("OPENS 4 doors, but only as guesses: you left the host off `xss`") and f"xss@{APP}" in last
     assert "Prove it next" not in last
+
+
+def test_a_gadget_with_no_host_gets_the_command_that_puts_its_own_host_on(waiting: Path) -> None:
+    last = _sh(waiting, _gadget("Stored XSS in profile", "one-click", "xss", "profile"), "2>&1 | tail -1")
+    assert last.startswith("OPENS 7 doors, but only as guesses: you left the host off `xss`"), last
+    fix = shlex.split(last.split("bbh ", 1)[1].replace("--reason ...", "--reason seen-there"))
+    line = shlex.join([sys.executable, *fix, "--root", str(waiting)])
+    after = subprocess.run(["bash", "-c", f"{line} 2>&1 | tail -1"], cwd=ROOT, text=True, capture_output=True,
+                           env=os.environ.copy(), timeout=60).stdout
+    assert after.startswith("OPENS 7 doors (7 NEW); best: Email change skips OTP -> ato, host-confirmed"), after
 
 
 def test_gives_other_says_nobody_can_find_it(tmp_path: Path) -> None:
@@ -145,7 +155,7 @@ def _import(root: Path, cls: str, pipe: str) -> str:
                           capture_output=True, timeout=60).stdout
 
 
-@pytest.mark.parametrize("pipe", ["2>&1 | tail -2", "2>&1 | tail -8", "2>&1 | tail -20", "2>/dev/null"])
+@pytest.mark.parametrize("pipe", ["2>&1 | tail -2", "2>&1 | tail -8", "2>&1 | head -40", "| head -25", "2>/dev/null"])
 def test_recording_a_finding_says_what_it_opens(waiting: Path, pipe: str) -> None:
     seen = _sh(waiting, _add("xss"), pipe, tool=LEDGER)
     assert "OPENS 7 doors (7 NEW); best: Email change skips OTP -> ato" in seen, seen
@@ -160,7 +170,8 @@ def test_importing_a_finding_note_says_what_it_opens(waiting: Path, pipe: str) -
 
 def test_the_ledger_receipt_is_still_json(waiting: Path) -> None:
     receipt = json.loads(_sh(waiting, _add("xss"), tool=LEDGER))
-    assert receipt["added"] is True and list(receipt)[-1] == "opens"
+    assert receipt["added"] is True
+    assert list(receipt)[0] == "opens" and list(receipt)[-1] == "next" and receipt["opens"] == receipt["next"]
 
 
 @pytest.mark.parametrize(("cls", "where", "why"), [

@@ -97,7 +97,7 @@ from agents.cli_parser import AgentParser, run_cli  # noqa: E402
 from agents.gadget_chain import (  # noqa: E402
     ANY_SUPPLIER, CHAIN_RESULTS, PRECONDITIONS, WORDS as CHAIN_WORDS, ChainResults, chain_states, class_filter_value,
     entry_classes, entry_live, feeding, fold_guesses, format_gives, format_needs, parse_gives, parse_needs, parse_term, satisfies,
-    suppliers_for, term_word, unclear_needs, unlocked_chains, write_chain_summary,
+    suppliers_for, term_host, term_word, unclear_needs, unlocked_chains, write_chain_summary,
 )
 from agents.storage_resolver import resolve_storage  # noqa: E402
 from agents.vuln_classes import class_labels  # noqa: E402
@@ -2683,7 +2683,7 @@ def _show_chain_summary(store: MapStore, path: str, *, program: str, cls: str | 
     try:
         summary = store.chain_summary(path, vuln_class=cls)
         _print_chain_summary(summary, program=program, cls=cls, action=action)
-        return _chain_headline(summary, path)
+        return _chain_headline(summary, path, where=_where(program, store._family, store._lane))
     except Exception as exc:  # noqa: BLE001 - an exit 1 here would make the agent write the same card again
         print(f"WARNING: the entry is saved; only its chain summary failed ({type(exc).__name__}: {exc})",
               file=sys.stderr)
@@ -2694,7 +2694,28 @@ def _short(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _chain_headline(summary: dict, path: str) -> str:
+def _where(program: str, family: str, lane: str) -> str:
+    """The flags that point a suggested command at this program; the defaults are left out."""
+    return (f"--program {shlex.quote(program or '<program>')}" + (f" --family {family}" if family != "web_bounty" else "")
+            + (f" --lane {lane}" if lane != "web" else ""))
+
+
+def _own_host_fix(written: dict, path: str, where: str) -> str:
+    """How to put the host on a gadget that says what it gives but not where, though its own URL names a host.
+
+    98 of 373 live gadgets were saved that way on 2026-12-22, and every door they open is only a guess.
+    """
+    host = (urlsplit(str(written.get("url") or "")).hostname or "").lower()
+    gives = written.get("gives") or []
+    bare = [term for term in gives if not term_host(term) and term_word(term) not in ("ato", "other")]
+    if not host or not bare:
+        return ""
+    full = " + ".join(f"{term}@{host}" if term in bare else term for term in gives)
+    return (f"you left the host off `{format_gives(bare)}`. If that's on {host}: bbh agents/map_store.py chain {where}"
+            f" --path {shlex.quote(path)} --gives {shlex.quote(full)} --reason ...")
+
+
+def _chain_headline(summary: dict, path: str, where: str = "") -> str:
     """The write's one-line answer to "what did I just open?".
 
     Agents mostly pipe a write through ``tail -1`` to ``tail -4``, often with a
@@ -2704,6 +2725,9 @@ def _chain_headline(summary: dict, path: str) -> str:
     written = summary.get("written") or {}
     listed, folded = fold_guesses(opens)
     doors = f"{len(opens)} door{'' if len(opens) == 1 else 's'}"
+    own_fix = "" if any(row["host_confirmed"] for row in opens) else _own_host_fix(written, path, where)
+    if opens and own_fix:
+        return f"OPENS {doors}, but only as guesses: {own_fix}"  # the command already names the saved path
     if opens and not listed:
         text = (f"OPENS {doors}, but only as guesses: a host is missing. Put the real host on"
                 f" {_short(folded[0]['title'], 80)} first")
@@ -2734,9 +2758,7 @@ def finding_headline(program: str, finding: dict, *, family: str, lane: str, roo
     fid = str(finding.get("fid") or "")
     if not fid:
         return ""
-    where = f"--program {shlex.quote(program)}"
-    where += f" --family {family}" if family != "web_bounty" else ""
-    where += f" --lane {lane}" if lane != "web" else ""
+    where = _where(program, family, lane)
     try:
         store = MapStore(program, family=family, lane=lane, root=str(root) if root else None, create=False)
         summary = store.chain_summary(f"finding:{fid}")
@@ -2975,9 +2997,9 @@ def _run_chain(store: MapStore, args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     if args.json:
-        print(json.dumps(entry, indent=2, sort_keys=True))
+        print(json.dumps(entry, indent=2, sort_keys=True), flush=True)  # flushed, so the doors line stays last in a pipe
     else:
-        print(f"{entry.get('path')}: {_chain_text(entry)}")
+        print(f"{entry.get('path')}: {_chain_text(entry)}", flush=True)
     if entry.get("needs") and entry.get("gives"):
         headline = _show_chain_summary(store, args.path, program=getattr(store, "_program", ""), cls=args.vuln_class,
                                        action="change")

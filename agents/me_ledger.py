@@ -469,11 +469,11 @@ def cmd_add(args: argparse.Namespace) -> int:
         "version_label": snapshot.get("version_label"),
         "finding": entry,
     }
-    # Last, because agents read this receipt through `tail`; inside the JSON, because some parse it.
+    # First and last, because agents read this 57-line receipt through `head` or `tail`; in the JSON, because some parse it.
     opens = finding_headline(args.program, {**finding, "fid": fid}, family=args.family, lane=args.lane,
                              root=root_override, added=bool(is_new_fid))
     if opens:
-        receipt["opens"] = opens
+        receipt = {"opens": opens, **receipt, "next": opens}
     print(json.dumps(receipt, indent=2))
     return 0
 

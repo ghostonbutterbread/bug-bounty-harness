@@ -1,4 +1,4 @@
-"""Python API for the Attempts log of payloads and outcomes; from a shell use scripts/append_attempt.py.
+"""Python API for the Attempts log of payloads and outcomes; from a shell use scripts/read_attempts.py or append_attempt.py.
 
 Attempts are deliberate, append-only observations. Bounty Core owns their
 product-neutral envelope, redaction, persistence, and bounded read mechanics;
@@ -10,8 +10,8 @@ from __future__ import annotations
 
 if __name__ == "__main__":
     raise SystemExit(
-        "agents.attempts is a Python library, not a CLI. To record an Attempt "
-        "from a shell, run: bbh scripts/append_attempt.py --help. For Python use, "
+        "agents.attempts is a Python library, not a CLI. From a shell, record an Attempt with "
+        "bbh scripts/append_attempt.py --help and read past ones with bbh scripts/read_attempts.py --help. For Python use, "
         "see docs/attempt-recording-contract.md in the selected BBH checkout "
         "(locate it with bbh --print-command docs/attempt-recording-contract.md)."
     )

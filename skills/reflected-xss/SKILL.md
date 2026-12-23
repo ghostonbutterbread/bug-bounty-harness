@@ -131,9 +131,9 @@ need source/sink accounting, not just payload attempts:
 
 Get that stream from `resolve_attempts_path(...)`; don't derive folders from
 class, payload family, target, parameter or input location, which are redacted
-event metadata. Use `read_attempt_bucket(program, lane=..., where=..., limit=...)` for
-bounded cross-run discovery and `read_attempts(exact_path, ...)` for forensic
-review of one known run.
+event metadata. See what was already tried, across runs, with
+`bbh scripts/read_attempts.py --program <program> --lane <lane> --host <host> --class <class>`;
+`--run-id <run> --json` gives one run's full records.
 
 ## Proof, stop, report
 

@@ -43,9 +43,9 @@ Minimum artifact expectation for these runs:
 If a worker cannot write these artifacts, the XSS lane is incomplete even when
 the raw log contains useful observations.
 
-Use `read_attempt_bucket(program, lane=..., where=..., limit=...)` for bounded cross-run
-discovery. Once a run is known, use `read_attempts(exact_path, ...)` for its
-forensic record.
+See what was already tried, across runs, with
+`bbh scripts/read_attempts.py --program <program> --lane <lane> --host <host> --class <class>`;
+`--run-id <run> --json` gives one run's full records.
 
 ## Pressure Mode
 

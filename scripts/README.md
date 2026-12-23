@@ -80,6 +80,17 @@ checkout-local interpreter.
   [`../docs/attempt-recording-contract.md`](../docs/attempt-recording-contract.md).
 - **Last verified:** 2026-12-11.
 
+## `read_attempts.py`
+
+- **Purpose:** Show what was already tried on a host, URL or class: past Attempts across every run in a lane, with payload and outcome.
+- **Inputs:** `--program` and `--lane` (required), then any of `--host`, `--url` (and everything under it), `--class` (aliases work), `--text`, `--run-id`; `--limit` (default 20, `0` for all), `--offset`, `--json`.
+- **Outputs:** Newest first, with `N of M recorded attempts match`. When the list is cut it also counts what was sent across all matches. It says how many rows were unreadable and how many had no class.
+- **Mutates:** Nothing. No target traffic. A lane with no Attempts store exits 2 instead of reading as empty.
+- **Example:** `scripts/bbh scripts/read_attempts.py --program example --lane web --host app.example --class xss`
+- **Verification:** `.venv/bin/python -m pytest tests/test_read_attempts_cli.py -q`
+- **Owner/scope:** Bug Bounty Harness / `data-store-guidance`; reads through `agents/attempts.py`.
+- **Last verified:** 2026-12-22.
+
 ## `bbh`
 
 - **Purpose:** Portable executable shim that forwards to `bbh.py` using the

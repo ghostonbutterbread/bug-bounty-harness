@@ -195,7 +195,9 @@ the card counts its sightings (`skills/map-store/references/control-records.md`)
 ## Reading without noise
 
 A run file is the forensic view for one execution. Agents do **not** need to
-know an exact run ID to review a program/lane broadly. In BBH, use
+know an exact run ID to review a program/lane broadly. From a shell, use
+`bbh scripts/read_attempts.py --program <program> --lane <lane> --host <host> --class <class>`
+(`--run-id <run> --json` for one run's full records). From Python, use
 `read_attempt_bucket(program, lane=..., where=..., limit=...)` for a bounded
 newest-first query across that lane's run files (add `family=` outside
 `web_bounty`), then use `read_attempts(exact_path, ...)` only when a

@@ -20,7 +20,7 @@ Commands, schemas and procedures belong to those owning skills.
 - **Controls** — one card per defense (filter, sanitizer, encoder, validator, WAF rule, CSP): its classification, input→outcome rows and bypass families walked and open, kept as MapStore Application Behaviors of kind `control`. Owner: `/map-store`.
 - **Public Leads** — evidence-backed cross-run leads stored in MapStore. Owner: `/leads`.
 - **Private hypotheses** — owner/run-private candidates and their lifecycle. Owner: `/hypothesis-ledger`.
-- **Attempts** — exact deliberate target-directed test history. Owner: `attempt-recording-policy`; BBH adapter: `agents/attempts.py`; shell interface: `scripts/append_attempt.py`.
+- **Attempts** — exact deliberate target-directed test history. Owner: `attempt-recording-policy`; BBH adapter: `agents/attempts.py`; shell interfaces: `scripts/read_attempts.py` to read past ones, `scripts/append_attempt.py` to record.
 - **Live Coverage** — mapped surface/input/consumer/class questions and scoped review assessments. Owner: `/coverage`.
 - **Static Coverage** — file/class review against a Shared Brain source snapshot. Owner: `/coverage`.
 - **Notes** — published coordination, timelines, handoffs and working-artifact pointers. Owner: `/bounty-notes`.

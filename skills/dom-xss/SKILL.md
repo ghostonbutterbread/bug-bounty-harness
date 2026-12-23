@@ -129,9 +129,9 @@ compact source-to-sink map:
   transformation result, browser result and stop reason stay redacted event
   metadata
 
-Resolve the stream with `resolve_attempts_path(...)`. For bounded discovery
-across runs use `read_attempt_bucket(program, lane=..., where=..., limit=...)`; use
-`read_attempts(exact_path, ...)` only for forensic review of a known run. If the
+Resolve the stream with `resolve_attempts_path(...)`. See what was already tried, across runs, with
+`bbh scripts/read_attempts.py --program <program> --lane <lane> --host <host> --class <class>`;
+`--run-id <run> --json` gives one run's full records. If the
 route is browser-only because of a challenge or client rendering, raw HTTP isn't
 enough evidence to close the DOM lane.
 

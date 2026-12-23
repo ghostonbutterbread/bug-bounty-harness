@@ -116,10 +116,9 @@ Workers must write at least:
 - optional `handoff.json`
 
 Vulnerability class, payload family, target, parameter, and input location are
-redacted event metadata, not path taxonomy. Use
-`read_attempt_bucket(program, lane=..., where=..., limit=...)` for bounded cross-run
-discovery; use `read_attempts(exact_path, ...)` only for exact-run forensic
-review.
+redacted event metadata, not path taxonomy. See what was already tried, across runs, with
+`bbh scripts/read_attempts.py --program <program> --lane <lane> --host <host> --class <class>`;
+`--run-id <run> --json` gives one run's full records.
 
 ### XSS Worker Standard
 

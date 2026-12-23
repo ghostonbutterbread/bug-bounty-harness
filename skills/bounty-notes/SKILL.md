@@ -78,9 +78,9 @@ Default lane root: `~/Shared/{family}/{program}/{lane}/`
 - `notes/faq/<slug>.md` - stable solved target facts
 - `notes/_index/` and `notes/index.md` - generated lookup/pointers
 - `<lane>/attempts/_runs/<run-id>/attempts.jsonl` - exact payload/probe attempts,
-  transformations, evidence, block reasons, and next mutations; use
-  `read_attempt_bucket(...)` to discover bounded cross-run history and
-  `read_attempts(exact_path, ...)` only for a known run's forensic record
+  transformations, evidence, block reasons, and next mutations; search them
+  across runs with `bbh scripts/read_attempts.py --program <program> --lane <lane>`
+  (`--host`, `--class`, `--text`, or `--run-id` for one run)
 - `working/scratch/<run-id>/` - durable-but-unpublished quick notes and
   sanitized artifacts promoted from `~/workdir/`
 - `scripts/` - reusable program-specific helper scripts, PoCs, repro tools, or

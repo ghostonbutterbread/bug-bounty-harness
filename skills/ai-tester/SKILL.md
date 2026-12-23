@@ -67,10 +67,9 @@ When a signal appears, keep pressure on that boundary until it is understood:
 Resolve the run's canonical Attempts stream with `resolve_attempts_path(...)`
 and write exact probes through `append_attempt(...)` to
 `<lane>/attempts/_runs/<run-id>/attempts.jsonl`. Class, payload family, target,
-parameter, and input location are redacted event metadata. Use
-`read_attempt_bucket(program, lane=..., where=..., limit=...)` for bounded cross-run
-discovery and `read_attempts(exact_path, ...)` for one known run's forensic
-record. Durable notes get stable facts and pointers; Bounty Notes gets the
+parameter, and input location are redacted event metadata. See what was already tried with
+`bbh scripts/read_attempts.py --program <program> --lane <lane> --host <host> --class <class>`;
+`--run-id <run> --json` gives one run's full records. Durable notes get stable facts and pointers; Bounty Notes gets the
 narrative and handoff.
 
 ## Workflow

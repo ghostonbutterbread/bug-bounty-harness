@@ -95,9 +95,9 @@ For a stateful/browser-backed capability, use the mapping evidence checklist in
    a defensible low/not-applicable conclusion, `declined` plus the relevant
    class/stack tags.
 10. Link relevant Attempts artifacts when the observation came from a deliberate
-    probe or mutation family. For broad, bounded discovery use
-    `read_attempt_bucket(program, lane=..., where=..., limit=...)`; for forensic review
-    of one known run, resolve its path and use `read_attempts(exact_path, ...)`.
+    probe or mutation family. Find them, across runs, with
+    `bbh scripts/read_attempts.py --program <program> --lane <lane> --host <host> --class <class>`;
+    `--run-id <run> --json` gives one run's full records.
 11. If the observation changes hunt direction, add the narrative/handoff to
     `/bounty-notes` too.
 

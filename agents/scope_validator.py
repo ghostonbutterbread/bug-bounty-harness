@@ -93,9 +93,9 @@ from urllib.parse import urlparse, urlsplit
 import idna
 
 try:
-    from agents.scope_seed_files import optional_host_variants, parse_scope_line
+    from agents.scope_seed_files import legacy_recon_base, optional_host_variants, parse_scope_line, scopes_base
 except ModuleNotFoundError:
-    from scope_seed_files import optional_host_variants, parse_scope_line
+    from scope_seed_files import legacy_recon_base, optional_host_variants, parse_scope_line, scopes_base
 
 # ---------------------------------------------------------------------------
 # Exceptions
@@ -475,8 +475,8 @@ class ScopeValidator:
         include_legacy: False reads only the canonical scope directory.
     """
 
-    SCOPES_BASE = Path.home() / "Shared" / "scopes"
-    LEGACY_RECON_BASE = Path.home() / "Shared" / "bounty_recon"
+    SCOPES_BASE = scopes_base()
+    LEGACY_RECON_BASE = legacy_recon_base()
 
     # Standard scope file locations (tried in order)
     SCOPE_FILE_NAMES = [

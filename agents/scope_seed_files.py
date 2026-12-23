@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from itertools import product
 from ipaddress import ip_address, ip_network
@@ -12,6 +13,27 @@ _OPT_GROUP_RE = re.compile(r"\(([^()]+)\)\?")
 MAX_OPTIONAL_GROUPS = 8
 MAX_OPTIONAL_PATTERN_LENGTH = 4096
 _DNS_SCOPE_RE = re.compile(r"^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$")
+
+
+def shared_root() -> Path:
+    """The folder that holds ``scopes/`` and ``web_bounty/``: ``~/Shared``, unless HARNESS_SHARED_BASE moves it.
+
+    The puller writes scope and the checker reads it, so both ask here. Same rule
+    as ``storage_resolver.default_scopes_base``, without needing bounty-core.
+    """
+    configured = os.environ.get("HARNESS_SHARED_BASE")
+    if not configured:
+        return Path.home() / "Shared"
+    base = Path(configured).expanduser()
+    return base.parent if base.name in ("web_bounty", "binaries") else base
+
+
+def scopes_base() -> Path:
+    return shared_root() / "scopes"
+
+
+def legacy_recon_base() -> Path:
+    return shared_root() / "bounty_recon"
 
 
 

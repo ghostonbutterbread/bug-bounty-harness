@@ -124,7 +124,7 @@ Paths are configured via `config.env` or environment variables.
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `HARNESS_ROOT` | Compatibility setting; setup always derives the BBH repository root from its own location | Auto-detected |
-| `HARNESS_SHARED_BASE` | Canonical shared bounty root, including Recon Bus aggregate reads and writes | `~/Shared/web_bounty` |
+| `HARNESS_SHARED_BASE` | Canonical shared bounty root, including Recon Bus aggregate reads and writes. Saved scope moves with it: `scopes/` and `bounty_recon/` sit next to this folder | `~/Shared/web_bounty` |
 | `HARNESS_WORDLISTS` | Wordlists (SecLists and other discovery lists) | `/usr/share/wordlists` |
 
 

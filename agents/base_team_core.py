@@ -59,6 +59,7 @@ from agents.hunter_memory_adapter import (
     build_hunter_memory_ref,
     harvest_hunter_memory_from_log,
 )
+from agents.scope_seed_files import legacy_recon_base, scopes_base
 from agents.snapshot_identity import get_snapshot_identity
 from agents.storage_resolver import TargetIdentity, resolve_family_lane
 
@@ -189,8 +190,8 @@ def _extract_json_object(text: str) -> dict[str, Any]:
 
 def _load_program_scope_prompt(program: str) -> str:
     """Render the canonical program-scope guardrail for spawned agents."""
-    scope_dir = Path.home() / "Shared" / "scopes" / program
-    legacy_scope_dir = Path.home() / "Shared" / "bounty_recon" / program / "scope"
+    scope_dir = scopes_base() / program
+    legacy_scope_dir = legacy_recon_base() / program / "scope"
     rules_path = scope_dir / "rules-of-engagement.json"
     in_scope_path = scope_dir / "in-scope.txt"
 

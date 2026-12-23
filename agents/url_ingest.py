@@ -41,7 +41,7 @@ except ModuleNotFoundError:
     from agents.scope_puller import UNPARSED_EXCLUSIONS_EXIT
     from agents.scope_validator import ScopeValidator
 
-SHARED_BASE = Path.home() / "Shared" / "web_bounty"
+SHARED_BASE = Path(os.environ.get("HARNESS_SHARED_BASE") or Path.home() / "Shared" / "web_bounty").expanduser()
 
 VALID_STATUSES = {"discovered", "surface_reviewed", "deep_reviewed", "validated_signal", "dismissed"}
 VALID_LANES = {

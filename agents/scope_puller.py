@@ -17,11 +17,11 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 try:
-    from scope_seed_files import is_scope_rule_token, recon_seed_lines
+    from scope_seed_files import is_scope_rule_token, legacy_recon_base, recon_seed_lines, scopes_base
     from scope_validator import _ScopeEntry
     import scope_inventory
 except ModuleNotFoundError:
-    from agents.scope_seed_files import is_scope_rule_token, recon_seed_lines
+    from agents.scope_seed_files import is_scope_rule_token, legacy_recon_base, recon_seed_lines, scopes_base
     from agents.scope_validator import _ScopeEntry
     from agents import scope_inventory
 
@@ -971,7 +971,7 @@ def bugcrowd_exclusion_entries(target: dict) -> set[str]:
 
 def load_scope_review(slug: str) -> dict | None:
     """Load the operator-reviewed scope resolution file for a program."""
-    path = Path.home() / "Shared" / "scopes" / slug / "scope-review.json"
+    path = scopes_root() / slug / "scope-review.json"
     if not path.exists():
         return None
     try:
@@ -1122,7 +1122,7 @@ def initialize_duplicate_intelligence(base: Path) -> bool:
 
 
 def scopes_root() -> Path:
-    return Path.home() / "Shared" / "scopes"
+    return scopes_base()
 
 
 def unsaved_in_scope_assets(scope_data: dict, saved: set[str]) -> list[str]:
@@ -1230,7 +1230,7 @@ def save_scope(program: str, scope_data: dict, *, legacy: bool = True, release_c
             files.append((raw_base / f"{scope_data.get('platform', 'source')}-brief.json", json.dumps(raw, indent=2, sort_keys=True) + "\n"))
 
     if legacy:
-        legacy_program_base = Path.home() / "Shared" / "bounty_recon" / slug
+        legacy_program_base = legacy_recon_base() / slug
         legacy_base = legacy_program_base / "scope"
         url_lines, wild_lines = recon_seed_lines(scope_data.get("domains", set()), scope_data.get("urls", set()))
         seed_counts = {"urls": len(url_lines), "wildcards": len(wild_lines)}

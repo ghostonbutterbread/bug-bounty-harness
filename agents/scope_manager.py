@@ -8,8 +8,10 @@ from textwrap import dedent
 from urllib.parse import urlparse
 
 try:
+    from agents.scope_seed_files import legacy_recon_base, scopes_base
     from agents.scope_validator import ScopeValidator, _extract_host, _safe_host, strip_tool_annotation
 except ModuleNotFoundError:
+    from scope_seed_files import legacy_recon_base, scopes_base
     from scope_validator import ScopeValidator, _extract_host, _safe_host, strip_tool_annotation
 
 
@@ -22,8 +24,8 @@ class ScopeManager:
     targets. An unreadable scope file raises ScopeFileReadError (an OSError).
     """
     
-    SCOPES_BASE = Path.home() / "Shared" / "scopes"
-    LEGACY_RECON_BASE = Path.home() / "Shared" / "bounty_recon"
+    SCOPES_BASE = scopes_base()
+    LEGACY_RECON_BASE = legacy_recon_base()
     # Set by __init__; only an instance that bypasses __init__ has none.
     _validator: ScopeValidator | None = None
     

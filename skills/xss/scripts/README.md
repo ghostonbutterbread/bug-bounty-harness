@@ -135,8 +135,8 @@ Rules:
   and need no gate. On one measured corpus a regex pass reported "124 un-gated" where the
   true answer was zero, and 35 of 37 remaining "un-gated" hits were `BroadcastChannel`.
 - **Inputs:** `node msglisteners.js <dir-of-js-files>` — a directory of already-pulled
-  `.js` bodies. Requires `@babel/parser`, `traverse` and `generator`; webcrack's
-  `node_modules` satisfies it.
+  `.js` bodies. Requires `@babel/parser`, `traverse` and `generator`; a global
+  `npm install -g webcrack` has them. Without them it exits 1 and says so.
 - **Outputs:** one row per listener (file, target class, gate verdict, handler location)
   plus counters `files`, `parse_fail`, `unreadable`, `notjs_css`, `listen_literal`, `listen_var`,
   `onmessage`. CSS batches misnamed `.js` are reported as `notjs_css`, never as parse

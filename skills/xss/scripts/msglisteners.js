@@ -20,8 +20,8 @@
  * Counting those as
  * findings would have been ~40 false positives.
  *
- * COVERS three registration shapes:
- *   X.addEventListener("message", H)
+ * COVERS three registration shapes, with or without the window in front:
+ *   X.addEventListener("message", H)  also with `message` in backticks, as Vite and esbuild write it
  *   X.addEventListener(VAR, H)        where VAR resolves to the constant "message"
  *   X.onmessage = H
  *
@@ -44,17 +44,32 @@
  *
  * Usage: node msglisteners.js <dir-of-js-files>
  * Exit: 0 every file was read, 3 some could not be, 1 none were (so nothing was measured).
- * Requires @babel/parser+traverse+generator (webcrack's node_modules is fine).
+ * Requires @babel/parser+traverse+generator: found next to this script, on NODE_PATH, or
+ * inside a global `npm install -g webcrack`.
  */
 
-const NM='/home/ryushe/.npm-global/lib/node_modules/webcrack/node_modules/';
-const parser=require(NM+'@babel/parser'),traverse=require(NM+'@babel/traverse').default,gen=require(NM+'@babel/generator').default;
 const fs=require('fs'),path=require('path');
+function babelFolders(){
+  let root='';try{root=require('child_process').execFileSync('npm',['root','-g'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();}catch(e){}
+  return root?[path.join(root,'webcrack'),root]:[];}
+function babel(name){
+  try{return require(name);}catch(e){if(e.code!=='MODULE_NOT_FOUND')throw e;}
+  return require(require.resolve(name,{paths:babel.folders=babel.folders||babelFolders()}));}
+let parser,traverse,gen;
+try{parser=babel('@babel/parser');traverse=babel('@babel/traverse').default;gen=babel('@babel/generator').default;}
+catch(e){console.error('NOT MEASURED: Babel is not installed ('+String(e.message).split('\n')[0]+'). Run: npm install -g webcrack');process.exit(1);}
 const root=process.argv[2];
 if(!root||!fs.existsSync(root)||!fs.statSync(root).isDirectory()){
   console.error('NOT MEASURED: '+(root?root+' is not a directory':'usage: node msglisteners.js <dir-of-js-files>'));process.exit(1);}
 const S={files:0,parse_fail:0,unreadable:0,notjs_css:0,listen_literal:0,listen_var:0,onmessage:0};
 const rows=[];
+// The text of "x" or `x`, else null.
+function text(n){return !n?null:n.type==='StringLiteral'?n.value:n.type==='TemplateLiteral'&&!n.expressions.length?n.quasis[0].value.cooked:null;}
+// The property a member expression names, or the name of a global used on its own.
+function named(p,n){
+  if(n.type==='MemberExpression'||n.type==='OptionalMemberExpression')return n.computed?text(n.property):n.property.name;
+  return n.type==='Identifier'&&!p.scope.getBinding(n.name)?n.name:null;}
+const GLOBAL={type:'Identifier',name:'window'};
 function fnOf(n){return n&&(n.type==='FunctionExpression'||n.type==='ArrowFunctionExpression'||n.type==='FunctionDeclaration'||n.type==='ClassMethod'||n.type==='ObjectMethod')?n:null;}
 function resolveFn(p,name){const b=p.scope.getBinding(name);if(!b)return null;const q=b.path;
  if(q.isFunctionDeclaration())return q.node;
@@ -86,26 +101,26 @@ for(const f of fs.readdirSync(root).filter(function(x){return x.endsWith('.js');
   let ast;try{ast=parser.parse(src,{sourceType:'unambiguous',errorRecovery:true,plugins:['jsx','classProperties']});}catch(e){S.parse_fail++;continue;}
   S.files++;
   traverse(ast,{
-    CallExpression:function(p){const c=p.node.callee;
-      if(!(c.type==='MemberExpression'&&c.property&&c.property.name==='addEventListener'))return;
+    'CallExpression|OptionalCallExpression':function(p){const c=p.node.callee;
+      if(named(p,c)!=='addEventListener')return;
       const a=p.node.arguments;if(!a||a.length<2)return;
-      const lit=a[0].type==='StringLiteral'?a[0].value:null;
+      const lit=text(a[0]);
       let kind;
       if(lit!==null){ if(lit!=='message')return; kind='addEventListener'; S.listen_literal++; }
       else { let nm=null;
         if(a[0].type==='Identifier'){const b=p.scope.getBinding(a[0].name);
-          if(b&&b.path&&b.path.node&&b.path.node.init&&b.path.node.init.type==='StringLiteral')nm=b.path.node.init.value;}
+          if(b&&b.path&&b.path.node&&b.path.node.init)nm=text(b.path.node.init);}
         if(nm!=='message')return; kind='addEventListener(VAR)'; S.listen_var++; }
       let fn=fnOf(a[1]);if(!fn&&a[1].type==='Identifier')fn=resolveFn(p,a[1].name);
       let raw='';try{raw=gen(a[1]).code.slice(0,40);}catch(e){}
-      record(kind,f,tgtClass(p,c.object),fn,raw);},
+      record(kind,f,tgtClass(p,c.object||GLOBAL),fn,raw);},
     AssignmentExpression:function(p){const l=p.node.left;
-      if(!(l.type==='MemberExpression'&&l.property&&l.property.name==='onmessage'))return;
+      if(named(p,l)!=='onmessage')return;
       S.onmessage++;
       let fn=fnOf(p.node.right);
       if(!fn&&p.node.right.type==='Identifier')fn=resolveFn(p,p.node.right.name);
       let raw='';try{raw=gen(p.node.right).code.slice(0,40);}catch(e){}
-      record('onmessage',f,tgtClass(p,l.object),fn,raw);}
+      record('onmessage',f,tgtClass(p,l.object||GLOBAL),fn,raw);}
   });
 }
 console.log(JSON.stringify(S));

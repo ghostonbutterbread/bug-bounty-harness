@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 import uuid
 
-from agents.app_mapper import iter_source_files, map_application, write_artifacts
+from agents.app_mapper import UNMAPPED_FILE_GAP, map_application, write_artifacts
 from agents.hunt_pipeline.appmap_loader import load_appmap_run
 from agents.hunt_pipeline.hypothesis_builder import build_hypothesis_packets
 from agents.hunt_pipeline.live_testing import build_live_testing_playbook
@@ -21,7 +21,7 @@ from agents.hunt_pipeline.map_cache import (
     write_map_cache_metadata,
     write_map_diff,
 )
-from agents.hunt_pipeline.models import PipelineDryRunArtifact
+from agents.hunt_pipeline.models import NormalizedMapResult, PipelineDryRunArtifact
 from agents.hunt_pipeline.operator_approval_schema import build_runtime_operator_approval_schema
 from agents.hunt_pipeline.promotion_readiness import (
     build_runtime_promotion_readiness_checklist,
@@ -87,8 +87,6 @@ def build_dry_run_plan(
     if appmap_resolution.source_mode == "generated-neutral":
         if not target.is_dir():
             raise FileNotFoundError(f"target is not a folder, so there is nothing to map: {target}")
-        if next(iter(iter_source_files(target)), None) is None:
-            raise FileNotFoundError(f"no source files to map under {target}; unpack the app first")
         map_result = map_application(program, target, target_kind=target_kind or "auto")
         paths = write_artifacts(
             map_result,
@@ -124,6 +122,7 @@ def build_dry_run_plan(
         "run_root": str(appmap_root),
         "map_cache_metadata": appmap_metadata,
         "map_reuse_decision": appmap_resolution.decision.to_dict(),
+        "unmapped_files": _unmapped_files(normalized),
     }
     if appmap_resolution.previous_appmap_root is not None:
         appmap_source["previous_run_root"] = str(appmap_resolution.previous_appmap_root)
@@ -401,6 +400,16 @@ def _static_team_handoffs(*, target_kind: str, ruleset_id: str, selected_ruleset
         "planned": planned,
         "placeholder": "static team handoffs are metadata only in this slice; no static team is invoked",
     }
+
+
+def _unmapped_files(normalized: NormalizedMapResult) -> list[str] | None:
+    """The source files the map left out. None when the map is too old to have recorded them."""
+
+    if "skipped_files" not in (normalized.manifest.get("counts") or {}):
+        return None
+    gaps_path = Path(normalized.appmap_root) / "baseline" / "coverage_gaps.jsonl"
+    gaps = [json.loads(line) for line in gaps_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [gap["reason"] for gap in gaps if gap.get("gap_type") == UNMAPPED_FILE_GAP]
 
 
 def _write_decision_artifacts(output_root: Path, scheduler_plan: dict[str, Any]) -> dict[str, Any]:

@@ -132,7 +132,7 @@ bbh agents/app_mapper.py <program> <target_path> \
 7. If research is requested, prefer `--research-mode local --research-query <terms> --research-seed <path>` for offline artifacts, or `--research-mode web --research-query <terms> --research-source-url <https-url>` for explicit online sources. Hybrid mode reads local seeds first and then fetches explicit HTTPS `--research-source-url` values only when `--research-online` is set; do not use search scraping, crawling, or target probing.
 8. Promote only on request with `--promote-to-brainstorm`. Canonical mode defaults to `{lane_root}/brainstorm`; standalone mode needs `--brainstorm-root`.
 9. For promoted specs, run `--list-handoffs`, `--validate-handoff`, or `--plan-handoff` as needed. These modes are read-only and must not write findings ledgers, raw map data, coverage, or reports.
-10. Report the output directory, manifest/index, baseline quality/readiness, candidate count, generated specs, promoted handoff paths when any, validation counts/errors, planned runtime command, research mode/query/provider/network status, and no-candidate reasons visible in rejected candidates.
+10. Report the output directory, manifest/index, source files not mapped, baseline quality/readiness, candidate count, generated specs, promoted handoff paths when any, validation counts/errors, planned runtime command, research mode/query/provider/network status, and no-candidate reasons visible in rejected candidates.
 
 ## Promotion
 

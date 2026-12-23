@@ -1465,6 +1465,26 @@ def test_plan_refuses_a_target_with_nothing_to_map(tmp_path: Path, target: str) 
     assert not (tmp_path / "out" / "pipeline_plan.json").exists()
 
 
+def test_plan_names_the_files_its_map_left_out(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from agents.hunt_pipeline.cli import main
+
+    target = tmp_path / "app"
+    target.mkdir()
+    (target / "main.js").write_text("require('child_process').exec(process.argv[2]);\n", encoding="utf-8")
+    (target / "bundle.js").write_text("x" * 8_000_001, encoding="utf-8")
+
+    assert main(["plan", "demo", str(target), "--output-dir", str(tmp_path / "out")]) == 0
+    assert json.loads(capsys.readouterr().out)["unmapped_files"] == [
+        "bundle.js was not mapped: 8.0 MB, over the 8 MB limit"
+    ]
+
+    # A map saved before skipped files were recorded can't say that none were.
+    old_map = _write_appmap_run(tmp_path, surface_count=1)
+    plan = ["plan", "demo", str(target), "--from-appmap-run", str(old_map), "--output-dir", str(tmp_path / "old")]
+    assert main(plan) == 0
+    assert json.loads(capsys.readouterr().out)["unmapped_files"] is None
+
+
 def test_max_hypotheses_records_what_it_dropped(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     from agents.hunt_pipeline.cli import main
 

@@ -205,6 +205,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
                 "hypotheses": len(artifact.hypotheses),
                 "hypotheses_dropped": dropped_hypotheses_count(artifact.to_dict()),
                 "map": artifact.appmap_source["map_reuse_decision"]["reason"],
+                "unmapped_files": artifact.appmap_source["unmapped_files"],
             },
             sort_keys=True,
         )

@@ -909,6 +909,8 @@ def _exclusion_line(value: str) -> str | None:
     if "*" in path.rstrip("*"):
         # The scope check compares a literal prefix, so stop at the first star (wider, not narrower).
         path = path.split("*", 1)[0]
+        if not path.strip("/"):
+            return None  # "/*/admin" has no prefix to deny short of the whole host
     if path.strip("/*"):
         return parsed._replace(scheme=parsed.scheme.lower(), netloc=parsed.netloc.lower(), path=path).geturl()
     # No path: deny the whole host (wider than any port or query qualifier).
@@ -928,6 +930,19 @@ def exclusion_scope_entries(value: str) -> tuple[set[str], bool]:
     if whole := exclusion_scope_entry(value):
         return {whole}, True
     return {entry for entry in entries if entry}, False
+
+
+def covers_exact_grant(line: str, grants: set[str]) -> bool:
+    """True when an exclusion line denies something in-scope.txt grants by exact name."""
+    rule = _ScopeEntry(line, exclusion=True)
+    for grant in grants:
+        if not grant.lower().startswith(("http://", "https://")):
+            if "/" in grant:  # a CIDR names a range
+                continue
+            grant = f"https://[{grant}]/" if ":" in grant else f"https://{grant}/"
+        if "*" not in (urlparse(grant).hostname or "*") and rule.matches(grant, exclusion=True):
+            return True
+    return False
 
 
 def bugcrowd_exclusion_entries(target: dict) -> set[str]:
@@ -1178,6 +1193,9 @@ def save_scope(program: str, scope_data: dict, *, legacy: bool = True, release_c
         for target in scope_data.get("out_of_scope", []):
             value = str(target.get("uri") or target.get("name") or "")
             entries, complete = exclusion_scope_entries(value)
+            if not complete:
+                # Prose often names the allowed host: "any system other than https://app.example.com".
+                entries = {entry for entry in entries if not covers_exact_grant(entry, strict_in_scope)}
             strict_out_of_scope |= entries
             if not complete and (entries or target.get("category") not in NON_HOST_CATEGORIES):
                 unparsed_exclusions.append(

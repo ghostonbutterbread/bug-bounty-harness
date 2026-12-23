@@ -672,7 +672,6 @@ def _h1_scope(*nodes: tuple[str, str, bool]) -> dict:
      ["c.example.test", "https://*.example.test/news", "https://example.test/blog"],
      "https://www.example.test/news/1", "https://www.example.test/"),
     ("s3://static.example.test", ["static.example.test"], "https://static.example.test/", "https://www.example.test/"),
-    ("https://www.example.test/*/admin", ["www.example.test"], "https://www.example.test/eu/admin", "https://api.example.test/"),
     ("https://www.example.test/api/*/admin", ["https://www.example.test/api/"],
      "https://www.example.test/api/eu/admin", "https://www.example.test/shop"),
     ("::1, 192.0.2.0/24", ["192.0.2.0/24", "::1"], "http://192.0.2.9/", "https://www.example.test/"),
@@ -693,6 +692,7 @@ def test_every_enforceable_exclusion_form_is_saved(monkeypatch, tmp_path: Path, 
     ("Mover (mover.example.test)", "mover.example.test\n"),
     ("192.0.2.0/*", ""),
     ("192.0.2.1-192.0.2.9", ""),
+    ("https://www.example.test/*/admin", ""),
 ])
 def test_unparsed_exclusion_is_named_and_the_pull_ends_non_zero(monkeypatch, tmp_path: Path, capsys, value, saved) -> None:
     monkeypatch.setattr(scope_puller.Path, "home", lambda: tmp_path)
@@ -714,6 +714,35 @@ def test_unparsed_exclusion_is_named_and_the_pull_ends_non_zero(monkeypatch, tmp
         {"platform_name": value, "entry": "mover-*.example.test"}]}))
     assert run() == 0
     assert (base / "out-of-scope.txt").read_text() == "mover-*.example.test\n"
+
+
+@pytest.mark.parametrize("prose,lines", [
+    ("Testing any other system than https://bounty.example.test, in particular *.example.test or *.other.test.",
+     ["*.other.test"]),
+    ("Everything except shop.example.test", []),
+    ("Everything except api.example.test/v1", []),
+    ("Legacy (old.example.test) and https://shop.example.test/admin", ["https://shop.example.test/admin", "old.example.test"]),
+])
+def test_prose_exclusion_never_blocks_a_host_granted_by_name(monkeypatch, tmp_path: Path, capsys, prose, lines) -> None:
+    monkeypatch.setattr(scope_puller.Path, "home", lambda: tmp_path)
+    grants = ["https://bounty.example.test", "shop.example.test", "https://api.example.test/v1/*"]
+    data = _h1_scope(*(("URL", grant, True) for grant in grants), ("OTHER", prose, False))
+    scope_puller.save_scope("demo", data, legacy=False)
+    assert (tmp_path / "Shared/scopes/demo/out-of-scope.txt").read_text().split() == lines
+    assert [value.split(" (saved only")[0] for value in data["unparsed_exclusions"]] == [prose]
+    assert f"- {prose}" in capsys.readouterr().out
+    validator = ScopeValidator("demo", scopes_base=tmp_path / "Shared/scopes", include_legacy=False)
+    for url in ("https://bounty.example.test/", "https://shop.example.test/", "https://api.example.test/v1/x"):
+        assert validator.is_in_scope(url)
+
+
+def test_complete_exclusion_still_wins_over_an_exact_grant(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(scope_puller.Path, "home", lambda: tmp_path)
+    data = _h1_scope(("URL", "shop.example.test", True), ("URL", "a.example.test", True),
+                     ("OTHER", "shop.example.test, b.example.test", False))
+    scope_puller.save_scope("demo", data, legacy=False)
+    assert (tmp_path / "Shared/scopes/demo/out-of-scope.txt").read_text().split() == ["b.example.test", "shop.example.test"]
+    assert data["unparsed_exclusions"] == []
 
 
 def test_grants_are_never_widened_and_unsaved_ones_are_named(monkeypatch, tmp_path: Path, capsys) -> None:

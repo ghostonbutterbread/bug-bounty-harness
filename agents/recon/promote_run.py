@@ -423,6 +423,11 @@ def promote_run(args: argparse.Namespace) -> dict[str, object]:
         parsed_by_kind[kind], file_coverage = url_candidates(discovered.get(kind, []))
         coverage.update(file_coverage)
     candidates = list(dict.fromkeys(url for kind in URL_BEARING_KINDS for url in parsed_by_kind[kind]))
+    # Crawlers write query-less URLs into params_raw.txt. They are kept above as
+    # URLs; only the ones with a query string are parameter URLs.
+    param_urls = [url for url in parsed_by_kind["param"] if bus.is_parameter_url(url)]
+    param_urls_without_query = len(parsed_by_kind["param"]) - len(param_urls)
+    parsed_by_kind["param"] = param_urls
 
     if parsed_by_kind["alive"]:
         appends["alive"] = append_kind(
@@ -487,6 +492,7 @@ def promote_run(args: argparse.Namespace) -> dict[str, object]:
         "discovered": {kind: [str(path) for path in files] for kind, files in discovered.items()},
         "excluded_internal_logs": [str(path) for path in _dedupe_paths(excluded_logs)],
         "coverage": coverage,
+        "param_urls_without_query": param_urls_without_query,
         "appends": appends,
         "services": services,
         "probe_urls": bool(getattr(args, "probe_urls", True)),

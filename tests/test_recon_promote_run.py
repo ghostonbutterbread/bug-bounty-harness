@@ -200,6 +200,21 @@ class PromoteRunTests(unittest.TestCase):
             ["https://example.com/search?q=1"],
         )
 
+    def test_query_less_urls_in_params_raw_are_kept_as_urls(self):
+        self.write("params_raw.txt", ["https://app.example.com/about", "https://app.example.com/s?q=1"])
+        self.write("hosts.txt", ["app.example.com"])
+
+        result = M.promote_run(args(self.run_root))
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["param_urls_without_query"], 1)
+        self.assertEqual(self.aggregate("params_raw.txt").read_text().splitlines(), ["https://app.example.com/s?q=1"])
+        self.assertEqual(
+            self.aggregate("urls.txt").read_text().splitlines(),
+            ["https://app.example.com/about", "https://app.example.com/s?q=1"],
+        )
+        self.assertEqual(self.aggregate("hosts.txt").read_text().splitlines(), ["app.example.com"])
+
     def test_prefers_params_raw_over_derived_params_view(self):
         raw = self.write("normalized/params_raw.txt", ["https://example.com/raw?q=1"])
         view = self.write("normalized/params.txt", ["https://example.com/view?q=1"])

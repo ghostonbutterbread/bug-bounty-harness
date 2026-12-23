@@ -64,12 +64,15 @@ lines without a mode skill.
   general method; MapStore and research carry target-specific tricks.
 - **Duplicates:** how deep to start here, from your `impact-fit-policy` read
   (*Duplicates set the depth*). Keep it to three short parts: how crowded this
-  class is on this surface, with the numbers and their date; what's probably
-  taken, marked as a guess unless a disclosed report or our own duplicate shows
-  it; and the control or setup to start at. Count the bugs, not the reports:
-  sixty reports of one XSS is one taken spot, and the rest is still open. With
-  no numbers, write `unknown` and say go wide first, then deep. The line only
-  sets the depth. The worker can still try the easy spot, and still proves and
+  class is on this surface, with the numbers and the date they were taken (not
+  the day we pulled them); what's probably taken, marked as a guess unless a
+  disclosed report or our own duplicate shows it; and the control or setup to
+  start at. Count the bugs, not the reports: sixty reports of one XSS is one
+  taken spot, and the rest is still open. A program total tells you how busy the
+  program is, not this class, so the class is still unknown. So is a feature
+  newer than the counts. Unknown means go wide first, then deep. None of a class
+  on a heavily hunted program usually means hard, not open. The line only sets
+  the depth. The worker can still try the easy spot, and still proves and
   captures an easy find, with `Duplicate risk` and a reason in the finding note.
 - **Lead switch:** a lead that takes the worker into another class: look that
   class up in `agents/class-skills.json` and load its set before testing it.

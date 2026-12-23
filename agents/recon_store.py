@@ -165,14 +165,19 @@ def should_index_artifact(path: Path) -> bool:
 
 def copy_artifact(source: Path, raw_dir: Path, parsed_dir: Path) -> ReconArtifact:
     """Copy one artifact into raw storage and optionally parsed URL-index input."""
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    # Two sources may share a name (a/urls.txt, b/urls.txt); keep both.
     raw_path = raw_dir / source.name
-    raw_path.parent.mkdir(parents=True, exist_ok=True)
+    number = 1
+    while raw_path.exists():
+        number += 1
+        raw_path = raw_dir / f"{source.stem}-{number}{source.suffix}"
     shutil.copy2(source, raw_path)
 
     parsed_path: Path | None = None
     url_indexed = False
     if should_index_artifact(source):
-        parsed_path = parsed_dir / source.name
+        parsed_path = parsed_dir / raw_path.name
         lines = extract_urlish_lines(source, parsed_path)
         url_indexed = lines > 0
     else:
@@ -347,12 +352,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Iterable[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    sources = [Path(item).expanduser() for item in args.source]
+    if missing := [str(path) for path in sources if not path.is_file()]:
+        parser.error(f"nothing recorded, --source is not a file: {', '.join(missing)}")
+    if unsupported := [str(path) for path in sources if path.suffix.lower() not in RAW_ARTIFACT_EXTENSIONS]:
+        parser.error(f"nothing recorded, --source must end in {', '.join(sorted(RAW_ARTIFACT_EXTENSIONS))}: "
+                     f"{', '.join(unsupported)}")
+    if not_indexed := [path.name for path in sources if not should_index_artifact(path)]:
+        print(f"stored but not URL-indexed: {', '.join(not_indexed)} (indexed names: "
+              f"{', '.join(sorted(URLISH_ARTIFACT_NAMES))})", file=sys.stderr)
     manifest = record_recon_artifacts(
         program=args.program,
         target=args.target,
         tool=args.tool,
-        source_paths=[Path(item).expanduser() for item in args.source],
+        source_paths=sources,
         family=args.family,
         lane=args.lane,
         root_override=args.root,

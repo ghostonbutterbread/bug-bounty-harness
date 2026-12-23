@@ -1,7 +1,25 @@
 # Platform-specific pull behaviour
 
 Load when a pull targets Bugcrowd or Intigriti, or when a pull fails naming a
-rendering or asset-shape requirement. Everyday pulls do not need this file.
+rendering or asset-shape requirement, or exits 3. Everyday pulls do not need this file.
+
+## Exclusions the pull can't read
+
+Programs also exclude things in prose ("Recent Acquisitions"). HackerOne and
+Intigriti pulls save the rest, print those by name and exit 3; a Bugcrowd pull
+names the first one and saves nothing. Settle each in
+`~/Shared/scopes/<program>/scope-review.json`, using the name exactly as printed:
+
+```json
+{"exclusions": [
+  {"platform_name": "Recent Acquisitions", "entry": "*.acquired.example", "reason": "why"},
+  {"platform_name": "Office buildings", "skip": true, "reason": "not a host"}
+]}
+```
+
+`skip` means nothing enforces it, so use it only when no host is meant. The same
+file can hold `grants`; one stops applying when the program stops listing its
+`platform_name`.
 
 ## Bugcrowd
 

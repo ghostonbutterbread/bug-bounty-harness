@@ -9,7 +9,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, TextIO
 from urllib.parse import urljoin, urlparse, urlunparse
 
 _AGENT_DIR = Path(__file__).resolve().parents[1]
@@ -20,6 +20,7 @@ if str(_AGENT_DIR) not in sys.path:
 
 from bounty_core.recon import start_run, write_manifest
 
+from .asset_intelligence import MAX_JSON_FILE_BYTES, lines_until_full, report_cut_files
 from .models import EvidenceSource, ReconSurfaceRecord, SURFACE_FAMILIES, utc_now
 
 
@@ -34,7 +35,6 @@ KNOWN_TEXT_FILES = {
     "urls.txt",
 }
 KNOWN_JSON_SUFFIXES = {".json", ".jsonl", ".ndjson"}
-MAX_LOCAL_FILE_BYTES = 1_000_000
 
 FAMILY_SKILLS = {
     "auth-session-flow": ["access-control", "csrf", "headers", "xss"],
@@ -74,6 +74,7 @@ class SurfaceMapStats:
     files_seen: int = 0
     files_parsed: int = 0
     files_skipped: int = 0
+    files_cut: list[str] = field(default_factory=list)
     asset_graph_records_seen: int = 0
     local_records_seen: int = 0
     surfaces_written: int = 0
@@ -83,6 +84,7 @@ class SurfaceMapStats:
             "files_seen": self.files_seen,
             "files_parsed": self.files_parsed,
             "files_skipped": self.files_skipped,
+            "files_cut": len(self.files_cut),
             "asset_graph_records_seen": self.asset_graph_records_seen,
             "local_records_seen": self.local_records_seen,
             "surfaces_written": self.surfaces_written,
@@ -158,6 +160,7 @@ def run_surface_map(config: SurfaceMapConfig) -> Path:
         ingest_asset_graph(path.expanduser(), surface_map, stats)
     for path in input_paths:
         ingest_local_path(path.expanduser(), surface_map, stats)
+    report_cut_files(stats)
 
     run = start_run(
         tool="surface-map",
@@ -212,17 +215,21 @@ def ingest_asset_graph(path: Path, surface_map: ReconSurfaceMap, stats: SurfaceM
     if not path.exists() or not path.is_file():
         return
     stats.files_seen += 1
-    if path.stat().st_size > MAX_LOCAL_FILE_BYTES:
-        stats.files_skipped += 1
-        return
     try:
-        text = path.read_text(encoding="utf-8", errors="ignore")
+        handle = path.open(encoding="utf-8", errors="ignore")
     except OSError:
         stats.files_skipped += 1
         return
+    with handle:
+        ingest_asset_graph_handle(handle, path, surface_map, stats)
+
+
+def ingest_asset_graph_handle(
+    handle: TextIO, path: Path, surface_map: ReconSurfaceMap, stats: SurfaceMapStats
+) -> None:
     stats.files_parsed += 1
     source = EvidenceSource(name=path.name, path=str(path), source_type="asset-graph", observed_at=utc_now())
-    for line in text.splitlines():
+    for line in lines_until_full(handle, path, surface_map.records, stats):
         line = clean_line(line)
         if not line:
             continue
@@ -283,23 +290,31 @@ def ingest_local_path(path: Path, surface_map: ReconSurfaceMap, stats: SurfaceMa
 
 def ingest_local_file(path: Path, surface_map: ReconSurfaceMap, stats: SurfaceMapStats) -> None:
     stats.files_seen += 1
-    if path.stat().st_size > MAX_LOCAL_FILE_BYTES:
-        stats.files_skipped += 1
-        return
     name = path.name.lower()
     suffix = path.suffix.lower()
     if name not in KNOWN_TEXT_FILES and suffix not in KNOWN_JSON_SUFFIXES:
         stats.files_skipped += 1
         return
+    # Line files are read line by line at any size; a .json file has to be parsed whole.
+    if suffix == ".json" and path.stat().st_size > MAX_JSON_FILE_BYTES:
+        print(f"not read, over {MAX_JSON_FILE_BYTES} bytes: {path}", file=sys.stderr)
+        stats.files_skipped += 1
+        return
     try:
-        text = path.read_text(encoding="utf-8", errors="ignore")
+        handle = path.open(encoding="utf-8", errors="ignore")
     except OSError:
         stats.files_skipped += 1
         return
+    with handle:
+        ingest_local_handle(handle, path, surface_map, stats)
+
+
+def ingest_local_handle(handle: TextIO, path: Path, surface_map: ReconSurfaceMap, stats: SurfaceMapStats) -> None:
+    suffix = path.suffix.lower()
     stats.files_parsed += 1
     source = EvidenceSource(name=path.name, path=str(path), observed_at=utc_now())
     if suffix == ".jsonl" or suffix == ".ndjson":
-        for line in text.splitlines():
+        for line in lines_until_full(handle, path, surface_map.records, stats):
             line = clean_line(line)
             if not line:
                 continue
@@ -311,13 +326,13 @@ def ingest_local_file(path: Path, surface_map: ReconSurfaceMap, stats: SurfaceMa
         return
     if suffix == ".json":
         try:
-            payload = json.loads(text)
+            payload = json.load(handle)
         except json.JSONDecodeError:
             stats.files_skipped += 1
             return
         stats.local_records_seen += ingest_json_payload(payload, surface_map, source)
         return
-    for line in text.splitlines():
+    for line in lines_until_full(handle, path, surface_map.records, stats):
         value = clean_line(line)
         if not value:
             continue

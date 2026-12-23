@@ -125,6 +125,30 @@ class ReconWatchRunsTests(unittest.TestCase):
         self.assertEqual(result["failed"][0]["error"], "promotion exploded")
         self.assertNotIn("promoted", self.read_manifest(manifest))
 
+    def test_one_refused_run_does_not_stop_the_next(self):
+        for name, host in (("run-1", "other.test"), ("run-2", "app.example.com")):
+            manifest = self.write_manifest(f"tool/{name}", {"status": "ok"})
+            (manifest.parent / "hosts.txt").write_text(f"{host}\n", encoding="utf-8")
+        refused = self.write_manifest("tool/run-0", {"status": "ok"})
+
+        def promote(**kwargs):
+            if kwargs["run_root"] == refused.parent:
+                raise SystemExit("no in-scope entries loaded")
+            return M.default_promote_run(**kwargs)
+
+        result = M.watch_runs(args(self.root, shared_base=str(self.shared_base), no_index=True), promote_func=promote)
+
+        self.assertEqual([Path(row["run_root"]).name for row in result["failed"]], ["run-0", "run-1"])
+        self.assertEqual([Path(row["run_root"]).name for row in result["updated_manifests"]], ["run-2"])
+
+    def test_run_without_known_outputs_is_skipped_not_marked(self):
+        manifest = self.write_manifest("tool/run-1", {"status": "ok"})
+        (manifest.parent / "stdout.txt").write_text("https://app.example.com/a\n", encoding="utf-8")
+        result = M.watch_runs(args(self.root, shared_base=str(self.shared_base), no_index=True))
+        self.assertEqual((result["promoted"], result["failed"]), (0, []))
+        self.assertEqual(result["skipped"], [{"manifest": str(manifest), "reason": "no-known-output-files"}])
+        self.assertNotIn("promoted", self.read_manifest(manifest))
+
     def test_default_promoter_calls_real_promote_run_module(self):
         manifest = self.write_manifest("tool/run-1", {"status": "ok"})
         normalized = manifest.parent / "normalized"

@@ -68,7 +68,6 @@ def test_related_target_without_scope_needs_human_review() -> None:
 def test_local_artifact_parsing_text_json_and_jsonl(tmp_path: Path) -> None:
     root = tmp_path / "input"
     root.mkdir()
-    (root / "in-scope.txt").write_text("*.example.com\n", encoding="utf-8")
     (root / "urls.txt").write_text("https://api.example.com/login\n", encoding="utf-8")
     (root / "assets.json").write_text(
         json.dumps({"out_of_scope": ["blocked.example.com"], "ips": ["203.0.113.10"]}),
@@ -80,6 +79,7 @@ def test_local_artifact_parsing_text_json_and_jsonl(tmp_path: Path) -> None:
     )
 
     graph = AssetIntelligenceGraph("demo", "example.com")
+    graph.add_scope_pattern("*.example.com", in_scope=True)
     stats = type("Stats", (), {"files_seen": 0, "files_parsed": 0, "files_skipped": 0, "local_records_seen": 0})()
     ingest_local_path(root, graph, stats)
     records = {record.normalized_value: record for record in graph.sorted_records()}
@@ -88,7 +88,68 @@ def test_local_artifact_parsing_text_json_and_jsonl(tmp_path: Path) -> None:
     assert records["https://api.example.com/login"].scope_status == "in-scope"
     assert records["blocked.example.com"].scope_status == "out-of-scope"
     assert records["203.0.113.10"].kind == "ip"
-    assert stats.files_parsed == 4
+    assert stats.files_parsed == 3
+
+
+def run_records(tmp_path: Path, input_dir: Path) -> tuple[dict[str, dict], dict]:
+    manifest = json.loads(run_asset_intelligence(AssetIntelligenceConfig(
+        program="demo", target="example.com", root=tmp_path / "shared", input_paths=[input_dir], run_id="r",
+    )).read_text(encoding="utf-8"))
+    rows = Path(manifest["next_builder_contract"]["jsonl"]).read_text(encoding="utf-8").splitlines()
+    return {row["normalized_value"]: row for row in map(json.loads, rows)}, manifest
+
+
+def test_only_the_saved_scope_grants(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    for name in ("in-scope.txt", "scope.txt", "wild.txt"):
+        (root / name).write_text("other.test\n", encoding="utf-8")
+    (root / "tool.json").write_text(json.dumps({"in_scope": ["*.third.test"]}), encoding="utf-8")
+    (root / "urls.txt").write_text(
+        "https://other.test/\nhttps://a.third.test/\nhttps://api.example.com/login\n", encoding="utf-8")
+    saved = tmp_path / "shared" / "scopes" / "demo"
+    saved.mkdir(parents=True)
+    (saved / "in-scope.txt").write_text("*.example.com\n", encoding="utf-8")
+    (saved / "out-of-scope.txt").write_text("blocked.example.com\n", encoding="utf-8")
+    (root / "alive.txt").write_text("https://blocked.example.com/\n", encoding="utf-8")
+
+    records, _manifest = run_records(tmp_path, root)
+
+    assert {value: row["scope_status"] for value, row in records.items() if value.startswith("http")} == {
+        "https://other.test/": "unknown",
+        "https://a.third.test/": "unknown",
+        "https://api.example.com/login": "in-scope",
+        "https://blocked.example.com/": "out-of-scope",
+    }
+    assert records["other.test"]["scope_status"] == "unknown"
+
+
+def test_large_line_files_are_read_and_large_json_is_named(tmp_path: Path, capsys) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    filler = "#" + "x" * 1_100_000 + "\n"
+    (root / "urls.txt").write_text(filler + "https://api.example.com/last\n", encoding="utf-8")
+    (root / "records.jsonl").write_text(filler + '{"url": "https://api.example.com/jsonl"}\n', encoding="utf-8")
+    (root / "tool.json").write_text(json.dumps({"url": "https://x.test/", "pad": "x" * 1_100_000}), encoding="utf-8")
+
+    records, manifest = run_records(tmp_path, root)
+
+    assert {"https://api.example.com/last", "https://api.example.com/jsonl"} <= set(records)
+    assert manifest["counts"]["files_skipped"] == 1
+    assert str(root / "tool.json") in capsys.readouterr().err
+
+
+def test_a_full_graph_stops_and_says_which_file_was_cut(tmp_path: Path, capsys, monkeypatch) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    (root / "hosts.txt").write_text("".join(f"h{number}.example.com\n" for number in range(9)), encoding="utf-8")
+    monkeypatch.setattr("agents.recon.asset_intelligence.MAX_RECORDS", 4)
+
+    records, manifest = run_records(tmp_path, root)
+
+    assert len(records) == 4
+    assert manifest["counts"]["files_cut"] == 1
+    assert f"1 file(s) not fully read, first {root / 'hosts.txt'}" in capsys.readouterr().err
 
 
 def test_discovered_domains_file_does_not_promote_scope(tmp_path: Path) -> None:

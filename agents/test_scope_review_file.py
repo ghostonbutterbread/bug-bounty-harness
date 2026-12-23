@@ -55,7 +55,8 @@ def test_apply_scope_review_grant_exclusion_and_skip(monkeypatch, tmp_path: Path
             {"name": "*.other.test", "uri": "", "group": "other"},
             {"name": "jobs.example.test", "uri": "", "group": "other"},
         ],
-        "assets": [],
+        "assets": [{"name": "Targets", "targets": [
+            {"name": "*.example.test", "uri": "https://www.example.test/", "in_scope": True}]}],
         "rules": {},
     }
     out = scope_puller.apply_scope_review("demo", data)
@@ -82,3 +83,19 @@ def test_apply_scope_review_rejects_invalid_grant(monkeypatch, tmp_path: Path) -
     }), encoding="utf-8")
     with pytest.raises(ValueError, match="invalid reviewed grant"):
         scope_puller.apply_scope_review("demo", {"domains": set(), "out_of_scope": []})
+
+
+def test_reviewed_grant_ends_when_the_program_drops_the_asset(monkeypatch, tmp_path: Path, capsys) -> None:
+    monkeypatch.setattr(scope_puller.Path, "home", lambda: tmp_path)
+    _review_path(tmp_path).write_text(json.dumps({"grants": [
+        {"platform_name": "listed.example.test", "entry": "www.listed.example.test"},
+        {"platform_name": "gone.example.test", "entry": "www.gone.example.test"},
+    ]}), encoding="utf-8")
+    out = scope_puller.apply_scope_review("demo", {
+        "domains": set(), "urls": {"https://listed.example.test/"},
+        "out_of_scope": [{"name": "gone.example.test", "uri": ""}],
+        "assets": [{"name": "Out", "targets": [{"name": "gone.example.test", "uri": "", "in_scope": False}]}],
+    })
+    assert out["domains"] == {"www.listed.example.test"}
+    assert [grant["entry"] for grant in out["scope_review_applied"]["grants"]] == ["www.listed.example.test"]
+    assert "'www.gone.example.test' not applied" in capsys.readouterr().out

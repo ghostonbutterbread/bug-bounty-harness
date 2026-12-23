@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests for url_ingest.py — URL Ingestor + Review Tracker."""
 
+import contextlib
+import io
 import unittest
 import tempfile
 import os
@@ -8,7 +10,7 @@ import sys
 import sqlite3
 import json
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 # Mock SHARED_BASE to a temp directory for tests
 TEMP_SHARED = Path(tempfile.mkdtemp())
@@ -437,6 +439,31 @@ class TestIngestRoundtrip(unittest.TestCase):
         finally:
             os.unlink(tf_path)
 
+    def test_repull_keeps_a_scope_saved_with_unparsed_exclusions(self):
+        saved = MagicMock(is_empty=lambda: False)
+        for code, pulled in ((0, True), (3, True), (1, False)):
+            with patch.object(M, "ScopeValidator", return_value=saved), patch.object(
+                M.subprocess, "run", return_value=MagicMock(returncode=code, stdout="", stderr="")
+            ):
+                ok, note = M._try_repull_scope(self.program)
+            self.assertEqual(ok, pulled)
+            self.assertEqual("no enforceable line" in note, code == 3)
+
+    def test_each_import_keeps_its_own_reject_file(self):
+        scope = MagicMock(is_empty=lambda: False, scope_summary=lambda: "saved")
+        scope.partition = lambda urls: ([], urls)
+        for url in ("https://one.test/", "https://two.test/"):
+            source = Path(self.db_path).parent / "reject-source.txt"
+            source.write_text(f"{url}\n", encoding="utf-8")
+            with patch.object(M, "ScopeValidator", return_value=scope):
+                M.ingest(self.program, source_file=str(source))
+        with M.get_conn(self.program) as conn:
+            paths = [Path(row[0]) for row in conn.execute("SELECT rejected_temp_path FROM imports ORDER BY id")]
+            scoped = [Path(row[0]) for row in conn.execute("SELECT scoped_temp_path FROM imports")]
+        self.addCleanup(lambda: [path.unlink(missing_ok=True) for path in (*paths, *scoped)])
+        self.assertEqual([path.read_text(encoding="utf-8") for path in paths],
+                         ["https://one.test/\n", "https://two.test/\n"])
+
     def test_ingest_scope_filter_auto_repulls_by_default(self):
         class EmptyScope:
             def __init__(self, program: str, strict: bool = True):
@@ -737,10 +764,55 @@ class TestMark(unittest.TestCase):
         sys.stdout = old_stdout
         self.assertIn("redirect=", output)
 
+    def _next(self, **filters):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            M.query_next(self.program, lane="xss", **{"limit": 10, **filters})
+        return out.getvalue(), err.getvalue()
+
+    def test_query_next_keeps_other_params_and_families_after_a_final_mark(self):
+        url = "https://example.com/page?q=test&redirect=https://example.net/"
+        M.mark(self.program, url, lane="xss", status="dismissed", skill="gf", test_family="dyn", param_key="q")
+        M.mark(self.program, url, lane="xss", status="deep_reviewed", skill="xss", test_family="reflected")
+        for filters in ({"param_key": "redirect"}, {"skill": "dom-xss", "test_family": "dom"}, {"test_family": "dom"}):
+            self.assertIn("redirect=", self._next(**filters)[0], filters)
+        for filters in ({}, {"param_key": "q"}, {"skill": "xss", "test_family": "reflected"}):
+            self.assertNotIn("redirect=", self._next(**filters)[0], filters)
+
+    def test_query_next_leaves_out_a_url_dismissed_as_a_whole(self):
+        M.mark(self.program, "https://example.com/logout?x=1", lane="xss", status="dismissed")
+        self.assertNotIn("logout", self._next(skill="dom-xss", test_family="dom")[0])
+
+    def test_query_next_says_how_many_it_left_out(self):
+        for number in range(5):
+            M.mark(self.program, f"https://example.com/p{number}?a=1", lane="recon", status="discovered")
+        out, err = self._next(limit=2, has_query=True)
+        self.assertEqual(len(out.splitlines()), 2)
+        self.assertIn("showing 2 of 5 candidate URLs", err)
+        self.assertEqual(self._next(limit=5, has_query=True)[1], "")
+
+    def test_query_next_has_query_counts_an_empty_value(self):
+        M.mark(self.program, "https://example.com/search?q=", lane="recon", status="discovered")
+        with M.get_conn(self.program) as conn:
+            self.assertEqual(
+                conn.execute("SELECT param_keys FROM urls WHERE path = '/search'").fetchone()[0], '["q"]')
+            conn.execute("UPDATE urls SET param_keys = '[]' WHERE path = '/search'")  # as older rows have it
+            conn.commit()
+        self.assertIn("/search?q=", self._next(has_query=True)[0])
+
     def test_mark_invalid_status_rejected(self):
         # Should not raise, just prints error and returns
-        M.mark(self.program, "https://example.com/page",
-               lane="xss", status="invalid_status")
+        self.assertIs(M.mark(self.program, "https://example.com/page",
+                             lane="xss", status="invalid_status"), False)
+
+    def test_cli_exits_non_zero_when_nothing_was_stored(self):
+        for argv in (
+            ["mark", self.program, "--url", "https://example.com/page", "--lane", "xss", "--status", "tested"],
+            ["ingest", self.program, "--source", "/nonexistent/urls.txt", "--scope-filter", "off"],
+        ):
+            with patch.object(sys, "argv", ["url_ingest.py", *argv]), self.assertRaises(SystemExit) as raised:
+                M.main()
+            self.assertEqual(raised.exception.code, 1)
 
     def test_mark_new_url_auto_ingests(self):
         M.mark(self.program, "https://new.example.com/path",
@@ -821,177 +893,18 @@ class TestStats(unittest.TestCase):
         self.assertIn("q:", output)
 
 
-class TestAggregateRecon(unittest.TestCase):
-    def setUp(self):
-        self.program = "aggprog"
-        M.SHARED_BASE = TEMP_SHARED
-        self.program_root = TEMP_SHARED / self.program / "web" / "recon"
-        self.source_root = self.program_root / "recon-ry" / "www.example.com" / "runs" / "2026-06-11" / "run1"
-        self.source_root.mkdir(parents=True, exist_ok=True)
-        (self.source_root / "urls.txt").write_text(
-            "https://www.example.com/a\n"
-            "https://www.example.com/assets/app.js\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "params_raw.txt").write_text(
-            "https://www.example.com/search?q=test\n"
-            "https://www.example.com/search?q=test\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "js_files.txt").write_text(
-            "https://www.example.com/assets/app.js\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "live.txt").write_text(
-            "https://live.example.com/\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "live-hosts.txt").write_text(
-            "https://docs.example.com\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "url_seed.txt").write_text(
-            "https://seed.example.com\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "baseline-wild.txt").write_text(
-            "seed.example.com\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "subdomains.txt").write_text(
-            "api.example.com\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "ffuf-results.tsv").write_text(
-            "docs.example.com\tadmin\t200\t12\t2\t1\thttps://docs.example.com/admin\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "selected-2000.jsonl").write_text(
-            '{"url":"https://www.example.com/apps/search?q=logo","source":"url-map"}\n'
-            '{"url":"https://www.example.com/static/runtime.js","source":"url-map"}\n',
-            encoding="utf-8",
-        )
-
-    def tearDown(self):
-        import shutil
-
-        shutil.rmtree(TEMP_SHARED / self.program, ignore_errors=True)
-
-    def test_aggregate_writes_central_files_deltas_and_imports(self):
-        from unittest.mock import Mock
-
-        with patch.object(M.subprocess, "run", return_value=Mock(returncode=1)):
-            manifest = M.aggregate_recon(
-                self.program,
-                source_roots=[str(self.source_root)],
-                run_id="agg-run",
-                ingest_outputs=True,
-                scope_filter="off",
-            )
-
-        aggregate_dir = self.program_root / "aggregated"
-        self.assertEqual(Path(manifest["aggregate_dir"]), aggregate_dir)
-        self.assertTrue((aggregate_dir / "urls.txt").exists())
-        self.assertTrue((aggregate_dir / "alive.txt").exists())
-        self.assertTrue((aggregate_dir / "params_raw.txt").exists())
-        self.assertTrue((aggregate_dir / "params.txt").exists())
-        self.assertTrue((aggregate_dir / "jsfiles.txt").exists())
-        self.assertTrue((aggregate_dir / "runs" / "agg-run" / "delta" / "urls.txt").exists())
-        self.assertIn(
-            "https://www.example.com/search?q=test",
-            (aggregate_dir / "params.txt").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "https://live.example.com/",
-            (aggregate_dir / "alive.txt").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "https://docs.example.com",
-            (aggregate_dir / "alive.txt").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "https://seed.example.com",
-            (aggregate_dir / "urls.txt").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "api.example.com",
-            (aggregate_dir / "wild.txt").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "https://docs.example.com/admin",
-            (aggregate_dir / "dirs.txt").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "https://www.example.com/apps/search?q=logo",
-            (aggregate_dir / "params_raw.txt").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "https://www.example.com/assets/app.js",
-            (aggregate_dir / "jsfiles.txt").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "https://www.example.com/static/runtime.js",
-            (aggregate_dir / "jsfiles.txt").read_text(encoding="utf-8"),
-        )
-
-        with M.get_conn(self.program) as conn:
-            total = conn.execute("SELECT COUNT(*) FROM urls").fetchone()[0]
-            imports = conn.execute("SELECT COUNT(*) FROM imports").fetchone()[0]
-        self.assertGreaterEqual(total, 3)
-        self.assertGreaterEqual(imports, 1)
-
-    def test_aggregate_cli_prefers_input_and_keeps_source_root_alias(self):
+class TestAggregateRetired(unittest.TestCase):
+    def test_aggregate_writes_nothing_and_names_the_recon_bus_command(self):
+        aggregated = TEMP_SHARED / "aggprog" / "web" / "recon" / "aggregated"
         for flag in ("--input", "--source-root"):
-            with self.subTest(flag=flag):
-                with patch.object(M, "aggregate_recon") as aggregate:
-                    with patch.object(
-                        sys,
-                        "argv",
-                        [
-                            "url_ingest.py",
-                            "aggregate",
-                            self.program,
-                            flag,
-                            str(self.source_root),
-                            "--run-id",
-                            f"cli-{flag.lstrip('-')}",
-                            "--no-ingest",
-                        ],
-                    ):
-                        M.main()
-
-                    aggregate.assert_called_once()
-                    kwargs = aggregate.call_args.kwargs
-                    self.assertEqual(kwargs["source_roots"], [str(self.source_root)])
-                    self.assertFalse(kwargs["ingest_outputs"])
-
-    def test_aggregate_cli_defaults_to_auto_filter_with_repull(self):
-        cases = [([], "auto", True), (["--scope-filter", "off"], "off", False),
-                 (["--no-repull-scope"], "auto", False),
-                 (["--scope-filter", "off", "--repull-scope"], "off", True)]
-        for flags, mode, repull in cases:
-            with self.subTest(flags=flags), patch.object(M, "aggregate_recon") as aggregate, patch.object(
-                sys, "argv", ["url_ingest.py", "aggregate", self.program, "--no-ingest", *flags]
-            ):
+            err = io.StringIO()
+            argv = ["url_ingest.py", "aggregate", "aggprog", flag, "/runs/one", "--run-id", "r", "--no-ingest"]
+            with patch.object(M, "SHARED_BASE", TEMP_SHARED), patch.object(sys, "argv", argv), \
+                    contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as raised:
                 M.main()
-                self.assertEqual(aggregate.call_args.kwargs["scope_filter"], mode)
-                self.assertIs(aggregate.call_args.kwargs["repull_scope"], repull)
-
-    def test_aggregate_default_filters_imports_and_pulls_once_for_open_scope(self):
-        from unittest.mock import Mock
-
-        with patch.object(M.ScopeValidator, "SCOPES_BASE", TEMP_SHARED / "agg-empty-scopes"), patch.object(
-            M.ScopeValidator, "LEGACY_RECON_BASE", TEMP_SHARED / "agg-empty-legacy"
-        ), patch.object(M.subprocess, "run", return_value=Mock(returncode=1)), patch.object(
-            M, "_try_repull_scope", return_value=(False, "mock: no scope")
-        ) as pull:
-            manifest = M.aggregate_recon(self.program, source_roots=[str(self.source_root)], run_id="agg-default")
-        self.assertEqual(pull.call_count, 1)
-        modes = [row["scope_mode"] for row in manifest["imports"]]
-        self.assertGreater(len(modes), 1)
-        # Imports run in order: the first pulls and fails, the rest skip.
-        self.assertEqual(sorted(set(modes)), ["no_scope_after_pull", "no_scope_pull_skipped"])
-        self.assertEqual(modes.count("no_scope_after_pull"), 1)
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn("scripts/recon_bus.py promote-run aggprog --run-root /runs/one", err.getvalue())
+        self.assertFalse(aggregated.exists())
 
 
 class TestQueryStatus(unittest.TestCase):
@@ -1037,6 +950,14 @@ class TestQueryStatus(unittest.TestCase):
         output = sys.stdout.getvalue()
         sys.stdout = old_stdout
         self.assertIn("deep_reviewed", output)
+
+    def test_status_shows_a_url_reviewed_only_in_another_lane(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            M.query_status(self.program, lane="ssrf", limit=10)
+        self.assertIn("https://target.com/api/v2/users?id=1", out.getvalue())
+        self.assertIn("discovered (no ssrf observations yet)", out.getvalue())
+        self.assertNotIn("[idor]", out.getvalue())
 
     def test_next_excludes_matching_test_family_only(self):
         with M.get_conn(self.program) as conn:

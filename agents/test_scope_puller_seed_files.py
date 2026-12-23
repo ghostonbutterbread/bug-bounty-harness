@@ -176,7 +176,8 @@ def test_bugcrowd_exclusion_keeps_both_uri_and_different_host_name(monkeypatch, 
             "out_of_scope": [{"name": "admin.example.test", "uri": "https://private.example.test/path"}]}
     scope_puller.save_scope("demo", data)
     validator = ScopeValidator("demo", scopes_base=tmp_path / "Shared/scopes")
-    assert not validator.is_in_scope("https://private.example.test/other")
+    assert not validator.is_in_scope("https://private.example.test/path/below")
+    assert validator.is_in_scope("https://private.example.test/other")  # only the path is excluded
     assert not validator.is_in_scope("https://admin.example.test/")
     assert validator.is_in_scope("https://public.example.test/")
 
@@ -651,6 +652,125 @@ def test_path_scoped_exclusion_stays_a_path_deny(monkeypatch, tmp_path: Path) ->
     assert validator.is_in_scope("https://www.example.test/")
     assert not validator.is_in_scope("https://www.example.test/blog/post")
     assert not validator.is_in_scope("https://cdn.example.test/x")
+
+
+def _h1_scope(*nodes: tuple[str, str, bool]) -> dict:
+    data = scope_puller.parse_hackerone_scope({"structured_scopes": {"edges": [
+        {"node": {"asset_type": kind, "asset_identifier": value, "eligible_for_submission": eligible}}
+        for kind, value, eligible in nodes
+    ]}})
+    return data | {"program": "demo", "platform": "hackerone"}
+
+
+@pytest.mark.parametrize("value,lines,denied,allowed", [
+    ("*bc.example.test", ["*bc.example.test"], "https://abc.example.test/", "https://www.example.test/"),
+    ("dev-*.example.test", ["dev-*.example.test"], "https://dev-eu.example.test/", "https://www.example.test/"),
+    ("api.zone.*.example.test", ["api.zone.*.example.test"], "https://api.zone.a.example.test/", "https://api.example.test/"),
+    ("http://dev*.example.test", ["dev*.example.test"], "https://dev1.example.test/", "https://www.example.test/"),
+    ("a.example.test,b.example.test", ["a.example.test", "b.example.test"], "https://b.example.test/", "https://c.example.test/"),
+    ("example.test/blog, *.example.test/news, c.example.test",
+     ["c.example.test", "https://*.example.test/news", "https://example.test/blog"],
+     "https://www.example.test/news/1", "https://www.example.test/"),
+    ("s3://static.example.test", ["static.example.test"], "https://static.example.test/", "https://www.example.test/"),
+    ("https://www.example.test/api/*/admin", ["https://www.example.test/api/"],
+     "https://www.example.test/api/eu/admin", "https://www.example.test/shop"),
+    ("::1, 192.0.2.0/24", ["192.0.2.0/24", "::1"], "http://192.0.2.9/", "https://www.example.test/"),
+])
+def test_every_enforceable_exclusion_form_is_saved(monkeypatch, tmp_path: Path, value, lines, denied, allowed) -> None:
+    monkeypatch.setattr(scope_puller.Path, "home", lambda: tmp_path)
+    data = _h1_scope(("WILDCARD", "*.example.test", True), ("OTHER", value, False))
+    scope_puller.save_scope("demo", data, legacy=False)
+    assert (tmp_path / "Shared/scopes/demo/out-of-scope.txt").read_text().split() == lines
+    assert data["unparsed_exclusions"] == []
+    validator = ScopeValidator("demo", scopes_base=tmp_path / "Shared/scopes", include_legacy=False)
+    assert not validator.is_in_scope(denied)
+    assert validator.is_in_scope(allowed)
+
+
+@pytest.mark.parametrize("value,saved", [
+    ("Recent Acquisitions", ""),
+    ("Mover (mover.example.test)", "mover.example.test\n"),
+    ("192.0.2.0/*", ""),
+    ("192.0.2.1-192.0.2.9", ""),
+    ("https://www.example.test/*/admin", ""),
+])
+def test_unparsed_exclusion_is_named_and_the_pull_ends_non_zero(monkeypatch, tmp_path: Path, capsys, value, saved) -> None:
+    monkeypatch.setattr(scope_puller.Path, "home", lambda: tmp_path)
+    nodes = [("WILDCARD", "*.example.test", True), ("OTHER", value, False), ("HARDWARE", "Charging case", False)]
+    team = {"structured_scopes": {"edges": [
+        {"node": {"asset_type": kind, "asset_identifier": text, "eligible_for_submission": eligible}}
+        for kind, text, eligible in nodes]}}
+    monkeypatch.setattr(scope_puller, "fetch_hackerone_team", lambda _handle: team)
+    run = lambda: scope_puller.run_pull("demo", "hackerone", use_api=False, release_check=False)  # noqa: E731
+    assert run() == scope_puller.UNPARSED_EXCLUSIONS_EXIT
+    out = capsys.readouterr().out
+    assert f"- {value}" in out
+    assert "Charging case" not in out  # hardware is never a host line
+    base = tmp_path / "Shared/scopes/demo"
+    assert (base / "out-of-scope.txt").read_text() == saved
+    assert (base / "in-scope.txt").read_text().endswith("*.example.test\n")
+    # The operator settles it once in scope-review.json.
+    (base / "scope-review.json").write_text(json.dumps({"exclusions": [
+        {"platform_name": value, "entry": "mover-*.example.test"}]}))
+    assert run() == 0
+    assert (base / "out-of-scope.txt").read_text() == "mover-*.example.test\n"
+
+
+@pytest.mark.parametrize("prose,lines", [
+    ("Testing any other system than https://bounty.example.test, in particular *.example.test or *.other.test.",
+     ["*.other.test"]),
+    ("Everything except shop.example.test", []),
+    ("Everything except api.example.test/v1", []),
+    ("Legacy (old.example.test) and https://shop.example.test/admin", ["https://shop.example.test/admin", "old.example.test"]),
+])
+def test_prose_exclusion_never_blocks_a_host_granted_by_name(monkeypatch, tmp_path: Path, capsys, prose, lines) -> None:
+    monkeypatch.setattr(scope_puller.Path, "home", lambda: tmp_path)
+    grants = ["https://bounty.example.test", "shop.example.test", "https://api.example.test/v1/*"]
+    data = _h1_scope(*(("URL", grant, True) for grant in grants), ("OTHER", prose, False))
+    scope_puller.save_scope("demo", data, legacy=False)
+    assert (tmp_path / "Shared/scopes/demo/out-of-scope.txt").read_text().split() == lines
+    assert [value.split(" (saved only")[0] for value in data["unparsed_exclusions"]] == [prose]
+    assert f"- {prose}" in capsys.readouterr().out
+    validator = ScopeValidator("demo", scopes_base=tmp_path / "Shared/scopes", include_legacy=False)
+    for url in ("https://bounty.example.test/", "https://shop.example.test/", "https://api.example.test/v1/x"):
+        assert validator.is_in_scope(url)
+
+
+def test_complete_exclusion_still_wins_over_an_exact_grant(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(scope_puller.Path, "home", lambda: tmp_path)
+    data = _h1_scope(("URL", "shop.example.test", True), ("URL", "a.example.test", True),
+                     ("OTHER", "shop.example.test, b.example.test", False))
+    scope_puller.save_scope("demo", data, legacy=False)
+    assert (tmp_path / "Shared/scopes/demo/out-of-scope.txt").read_text().split() == ["b.example.test", "shop.example.test"]
+    assert data["unparsed_exclusions"] == []
+
+
+def test_grants_are_never_widened_and_unsaved_ones_are_named(monkeypatch, tmp_path: Path, capsys) -> None:
+    monkeypatch.setattr(scope_puller.Path, "home", lambda: tmp_path)
+    scope_puller.save_scope("demo", _h1_scope(
+        ("URL", "https://*.wild.example.test/api/*", True),
+        ("WILDCARD", "api-*.example.test", True),
+        ("URL", "a.example.test,b.example.test", True),
+        ("OTHER", "Core Assets", True),
+        ("WILDCARD", "*evil.example.test", True),
+        ("GOOGLE_PLAY_APP_ID", "com.example.app", True),
+    ), legacy=False)
+    lines = (tmp_path / "Shared/scopes/demo/in-scope.txt").read_text().splitlines()[1:]
+    assert lines == ["a.example.test", "api-*.example.test", "b.example.test", "https://*.wild.example.test/api/*"]
+    validator = ScopeValidator("demo", scopes_base=tmp_path / "Shared/scopes", include_legacy=False)
+    assert validator.is_in_scope("https://x.wild.example.test/api/v1")
+    assert not validator.is_in_scope("https://x.wild.example.test/admin")
+    assert validator.is_in_scope("https://api-v2.example.test/")
+    out = capsys.readouterr().out
+    assert "Domains: 3\n" in out and "URLs: 1\n" in out
+    assert "Listed in scope but not saved, so the scope check refuses them: *evil.example.test; Core Assets\n" in out
+
+
+def test_save_scope_refuses_when_no_grant_is_usable(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(scope_puller.Path, "home", lambda: tmp_path)
+    with pytest.raises(RuntimeError, match="customer portal"):
+        scope_puller.save_scope("demo", {"domains": {"customer portal"}, "urls": set()}, legacy=False)
+    assert not (tmp_path / "Shared").exists()
 
 
 def test_html_to_text_drops_style_script_and_svg_text() -> None:

@@ -327,7 +327,7 @@ class RateLimiter:
 
         Detects:
         - 429 Too Many Requests → exponential backoff
-        - Retry-After header (seconds or HTTP date)
+        - Retry-After header (seconds or HTTP date) on a 429 or 503
         - X-RateLimit-Remaining: 0 → slow down
         - X-RateLimit-Limit / X-RateLimit-Reset → recalculate rate
         - Cloudflare 503 / cf-ray header → short cooldown
@@ -344,8 +344,12 @@ class RateLimiter:
         if status == 429:
             self._handle_429(h)
         elif status in (503, 520, 521, 522, 524):
-            # Cloudflare / upstream down
-            if "cf-ray" in h or "server" in h and "cloudflare" in h.get("server", "").lower():
+            # A 503's Retry-After says how long the service expects to be down
+            # (RFC 9110, 10.2.3). Without one: Cloudflare / upstream down.
+            wait = self._retry_after_seconds(h) if status == 503 else None
+            if wait is not None:
+                self._apply_cooldown(wait)
+            elif "cf-ray" in h or "server" in h and "cloudflare" in h.get("server", "").lower():
                 self._apply_cooldown(15.0)
         else:
             # Successful response — reset consecutive 429 counter
@@ -372,29 +376,34 @@ class RateLimiter:
             if safe_rps > 0:
                 self._set_rate(safe_rps)
 
+    @staticmethod
+    def _retry_after_seconds(headers: dict) -> float | None:
+        """Seconds to wait from Retry-After (seconds or HTTP date), or None."""
+        retry_after = headers.get("retry-after", "")
+        if not retry_after:
+            return None
+        try:
+            return float(retry_after)
+        except ValueError:
+            # HTTP-date format — try to parse
+            try:
+                from email.utils import parsedate_to_datetime
+                from datetime import timezone as _tz
+                dt = parsedate_to_datetime(retry_after)
+                return max(0, (dt.replace(tzinfo=_tz.utc).timestamp() - time.time()))
+            except Exception:
+                return None
+
     def _handle_429(self, headers: dict) -> None:
         """Handle a 429 response — parse Retry-After or apply exponential backoff."""
         with self._cooldown_lock:
             self._consecutive_429s += 1
             count = self._consecutive_429s
 
-        retry_after = headers.get("retry-after", "")
-        if retry_after:
-            try:
-                wait = float(retry_after)
-                self._apply_cooldown(wait)
-                return
-            except ValueError:
-                # HTTP-date format — try to parse
-                try:
-                    from email.utils import parsedate_to_datetime
-                    from datetime import timezone as _tz
-                    dt = parsedate_to_datetime(retry_after)
-                    wait = max(0, (dt.replace(tzinfo=_tz.utc).timestamp() - time.time()))
-                    self._apply_cooldown(wait)
-                    return
-                except Exception:
-                    pass
+        wait = self._retry_after_seconds(headers)
+        if wait is not None:
+            self._apply_cooldown(wait)
+            return
 
         # Exponential backoff: 5s, 10s, 20s, 40s … capped at 120s
         wait = min(5.0 * (2 ** (count - 1)), 120.0)

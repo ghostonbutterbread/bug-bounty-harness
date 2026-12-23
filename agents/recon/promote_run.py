@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Iterable
@@ -215,7 +216,12 @@ def append_kind(
         shared_base=shared_base,
         no_index=no_index,
     )
-    return bus.append(append_args)
+    try:
+        return bus.append(append_args)
+    except bus.AllOutOfScope as exc:
+        # One kind can be entirely third-party (CDN scripts); the others still count.
+        print(f"recon-bus: {exc}", file=sys.stderr)
+        return {"status": "all_out_of_scope", "quarantined": exc.quarantined}
 
 
 def url_candidates(files: Iterable[Path]) -> tuple[list[str], dict[str, dict[str, int]]]:
@@ -423,6 +429,11 @@ def promote_run(args: argparse.Namespace) -> dict[str, object]:
         parsed_by_kind[kind], file_coverage = url_candidates(discovered.get(kind, []))
         coverage.update(file_coverage)
     candidates = list(dict.fromkeys(url for kind in URL_BEARING_KINDS for url in parsed_by_kind[kind]))
+    # Crawlers write query-less URLs into params_raw.txt. They are kept above as
+    # URLs; only the ones with a query string are parameter URLs.
+    param_urls = [url for url in parsed_by_kind["param"] if bus.is_parameter_url(url)]
+    param_urls_without_query = len(parsed_by_kind["param"]) - len(param_urls)
+    parsed_by_kind["param"] = param_urls
 
     if parsed_by_kind["alive"]:
         appends["alive"] = append_kind(
@@ -480,16 +491,25 @@ def promote_run(args: argparse.Namespace) -> dict[str, object]:
         for kind, result in appends.items()
         if isinstance(result, dict)
     }
-    failed_appends = {kind: status for kind, status in append_statuses.items() if status != "ok"}
+    refused = {kind for kind, status in append_statuses.items() if status == "all_out_of_scope"}
+    failed_appends = {
+        kind: status for kind, status in append_statuses.items() if status != "ok" and kind not in refused
+    }
+    if refused and refused == set(append_statuses) and not services:
+        failed_appends = {kind: append_statuses[kind] for kind in sorted(refused)}
     return {
         "program": args.program,
         "run_root": str(run_root),
         "discovered": {kind: [str(path) for path in files] for kind, files in discovered.items()},
         "excluded_internal_logs": [str(path) for path in _dedupe_paths(excluded_logs)],
         "coverage": coverage,
+        "param_urls_without_query": param_urls_without_query,
         "appends": appends,
+        "quarantined": {
+            kind: result["quarantined"] for kind, result in appends.items() if result.get("quarantined")
+        },
         "services": services,
         "probe_urls": bool(getattr(args, "probe_urls", True)),
-        "status": "ok" if not failed_appends else "partial_promotion_failed",
+        "status": "partial_promotion_failed" if failed_appends else "ok" if appends or services else "nothing_to_promote",
         "failed_appends": failed_appends,
     }

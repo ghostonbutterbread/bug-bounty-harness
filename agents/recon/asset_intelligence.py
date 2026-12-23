@@ -12,7 +12,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator, TextIO
 from urllib.parse import urlparse
 
 _AGENT_DIR = Path(__file__).resolve().parents[1]
@@ -22,7 +22,7 @@ if str(_AGENT_DIR) not in sys.path:
 
 
 from bounty_core.recon import start_run, write_manifest
-from scope_validator import _ScopeEntry, _extract_host
+from scope_validator import ScopeValidator, _ScopeEntry, _extract_host
 
 from .models import AssetGraphRecord, EvidenceSource, GraphEdge, make_graph_id, utc_now
 
@@ -42,7 +42,10 @@ KNOWN_TEXT_FILES = {
     "wild.txt",
 }
 KNOWN_JSON_SUFFIXES = {".json", ".jsonl", ".ndjson"}
-MAX_LOCAL_FILE_BYTES = 1_000_000
+MAX_JSON_FILE_BYTES = 1_000_000
+# Every record stays in memory (about 2.4 KB each) until the run is written, and
+# some programs hold millions of URLs.
+MAX_RECORDS = 500_000
 
 
 @dataclass(slots=True)
@@ -64,6 +67,7 @@ class IngestStats:
     files_seen: int = 0
     files_parsed: int = 0
     files_skipped: int = 0
+    files_cut: list[str] = field(default_factory=list)
     local_records_seen: int = 0
     records_written: int = 0
 
@@ -72,6 +76,7 @@ class IngestStats:
             "files_seen": self.files_seen,
             "files_parsed": self.files_parsed,
             "files_skipped": self.files_skipped,
+            "files_cut": len(self.files_cut),
             "local_records_seen": self.local_records_seen,
             "records_written": self.records_written,
         }
@@ -255,9 +260,19 @@ def run_asset_intelligence(config: AssetIntelligenceConfig) -> Path:
     graph = AssetIntelligenceGraph(config.program, config.target)
     stats = IngestStats()
 
+    # Only the program's saved scope can grant. A file that is merely named
+    # in-scope.txt, or an in_scope list in a tool's JSON, is an observation.
+    base = shared_base(config)
+    scope = ScopeValidator(config.program, scopes_base=base / "scopes", legacy_recon_base=base / "bounty_recon")
+    for entry in scope._entries:
+        graph.add_scope_pattern(entry.raw, in_scope=True)
+    for entry in scope._out_of_scope:
+        graph.add_scope_pattern(entry.raw, in_scope=False)
+
     input_paths = config.input_paths or default_input_paths(config)
     for path in input_paths:
         ingest_local_path(path.expanduser(), graph, stats)
+    report_cut_files(stats)
 
     if config.allow_network and not config.offline:
         for provider in (DNSPassiveProvider(), RDAPPassiveProvider(), CTLogPassiveProvider()):
@@ -312,6 +327,24 @@ def run_asset_intelligence(config: AssetIntelligenceConfig) -> Path:
     return write_manifest(run, manifest)
 
 
+def lines_until_full(handle: TextIO, path: Path, records: dict, stats: Any) -> Iterator[str]:
+    """Yield lines until the run holds MAX_RECORDS, then note the file as cut."""
+    for line in handle:
+        if len(records) >= MAX_RECORDS:
+            stats.files_cut.append(str(path))
+            return
+        yield line
+
+
+def report_cut_files(stats: Any) -> None:
+    if stats.files_cut:
+        print(
+            f"stopped at {MAX_RECORDS} records: {len(stats.files_cut)} file(s) not fully read, "
+            f"first {stats.files_cut[0]}; pass --input with fewer or smaller files for the rest",
+            file=sys.stderr,
+        )
+
+
 def ingest_local_path(path: Path, graph: AssetIntelligenceGraph, stats: IngestStats) -> None:
     if not path.exists():
         return
@@ -325,39 +358,39 @@ def ingest_local_path(path: Path, graph: AssetIntelligenceGraph, stats: IngestSt
 
 def ingest_local_file(path: Path, graph: AssetIntelligenceGraph, stats: IngestStats) -> None:
     stats.files_seen += 1
-    if path.stat().st_size > MAX_LOCAL_FILE_BYTES:
-        stats.files_skipped += 1
-        return
     name = path.name.lower()
     suffix = path.suffix.lower()
     if name not in KNOWN_TEXT_FILES and suffix not in KNOWN_JSON_SUFFIXES:
         stats.files_skipped += 1
         return
+    # Line files are read line by line at any size; a .json file has to be parsed whole.
+    if suffix == ".json" and path.stat().st_size > MAX_JSON_FILE_BYTES:
+        print(f"not read, over {MAX_JSON_FILE_BYTES} bytes: {path}", file=sys.stderr)
+        stats.files_skipped += 1
+        return
     try:
-        text = path.read_text(encoding="utf-8", errors="ignore")
+        handle = path.open(encoding="utf-8", errors="ignore")
     except OSError:
         stats.files_skipped += 1
         return
+    with handle:
+        ingest_local_handle(handle, path, graph, stats)
+
+
+def ingest_local_handle(handle: TextIO, path: Path, graph: AssetIntelligenceGraph, stats: IngestStats) -> None:
+    name = path.name.lower()
+    suffix = path.suffix.lower()
     stats.files_parsed += 1
     source = EvidenceSource(name=path.name, path=str(path), observed_at=utc_now())
-    if name in {"in-scope.txt", "scope.txt", "wild.txt"}:
-        for line in text.splitlines():
-            value = clean_line(line)
-            if value:
-                if name == "wild.txt" and not value.startswith("*."):
-                    value = f"*.{value}"
-                graph.add_scope_pattern(value, in_scope=True)
-                stats.local_records_seen += 1
-        return
     if name in {"out-of-scope.txt"}:
-        for line in text.splitlines():
+        for line in handle:
             value = clean_line(line)
             if value:
                 graph.add_scope_pattern(value, in_scope=False)
                 stats.local_records_seen += 1
         return
     if suffix == ".jsonl" or suffix == ".ndjson":
-        for line in text.splitlines():
+        for line in lines_until_full(handle, path, graph.records, stats):
             value = clean_line(line)
             if not value:
                 continue
@@ -369,13 +402,13 @@ def ingest_local_file(path: Path, graph: AssetIntelligenceGraph, stats: IngestSt
         return
     if suffix == ".json":
         try:
-            payload = json.loads(text)
+            payload = json.load(handle)
         except json.JSONDecodeError:
             stats.files_skipped += 1
             return
         stats.local_records_seen += ingest_json_payload(payload, graph, source)
         return
-    for line in text.splitlines():
+    for line in lines_until_full(handle, path, graph.records, stats):
         value = clean_line(line)
         if not value:
             continue
@@ -394,8 +427,8 @@ def ingest_json_payload(payload: Any, graph: AssetIntelligenceGraph, source: Evi
 
     if isinstance(payload.get("in_scope"), list):
         for value in payload["in_scope"]:
-            graph.add_scope_pattern(str(value), in_scope=True)
-            count += 1
+            if graph.add_value(str(value), source=source):
+                count += 1
     if isinstance(payload.get("out_of_scope"), list):
         for value in payload["out_of_scope"]:
             graph.add_scope_pattern(str(value), in_scope=False)
@@ -478,9 +511,13 @@ def record_from_value(
     )
 
 
+def shared_base(config: AssetIntelligenceConfig) -> Path:
+    return Path(config.root).expanduser() if config.root else Path.home() / "Shared"
+
+
 def default_input_paths(config: AssetIntelligenceConfig) -> list[Path]:
     paths: list[Path] = []
-    base = Path(config.root).expanduser() if config.root else Path.home() / "Shared"
+    base = shared_base(config)
     if config.root:
         paths.extend(
             [

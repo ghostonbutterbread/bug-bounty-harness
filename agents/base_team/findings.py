@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -122,6 +123,15 @@ def normalize_finding(
     if is_placeholder_finding(raw) or is_placeholder_finding(normalized):
         return None
     return normalized
+
+
+def log_has_empty_result(log_path: Path) -> bool:
+    """True when the agent printed `{}` on its own line, which is how it says it found nothing."""
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(re.search(r"(?m)^\s*\{\s*\}\s*$", text))
 
 
 def extract_findings_from_log(log_path: Path, *, default_agent: str) -> list[dict[str, Any]]:

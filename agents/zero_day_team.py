@@ -453,6 +453,8 @@ CLASS_PROFILES: Dict[str, VulnerabilityClassProfile] = {
 class ZeroDayTeam(BaseTeam):
     """Class-based zero-day team built on the shared BaseTeam framework."""
 
+    asks_for_empty_result = True
+
     def get_static_profiles(self) -> list[TeamAgentSpec]:
         snapshot_id = self._snapshot_id() or "unspecified"
         created_at = _timestamp_iso()

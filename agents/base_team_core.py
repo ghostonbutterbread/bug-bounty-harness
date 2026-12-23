@@ -25,6 +25,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from agents.base_team.compat import hunter_memory_unavailable
 from agents.base_team.findings import (
     extract_findings_from_log,
     normalize_finding,
@@ -46,6 +47,7 @@ from agents.base_team.review import (
     stage2_review as shared_stage2_review,
 )
 from agents.base_team.runtime import (
+    AGENT_TIMEOUT_SECONDS,
     install_signal_handlers as shared_install_signal_handlers,
     orchestrate as shared_orchestrate,
     spawn_agent as shared_spawn_agent,
@@ -67,7 +69,9 @@ from agents.storage_resolver import TargetIdentity, resolve_family_lane
 LOGGER = logging.getLogger(__name__)
 
 LEDGER_VERSION = 2
-DEFAULT_AGENT_TIMEOUT_SECONDS = 1800
+DEFAULT_AGENT_TIMEOUT_SECONDS = AGENT_TIMEOUT_SECONDS
+EXIT_FAILED = 1  # no agent answered or left a finding
+EXIT_PARTIAL = 3  # some of the run failed; the output names what
 DEFAULT_REVIEW_TIMEOUT_SECONDS = 600
 FINDINGS_FILENAME = "findings.jsonl"
 TEAM_TYPES = ("0day_team", "apk", "web")
@@ -312,6 +316,8 @@ class AgentSpec:
 class BaseTeam(abc.ABC):
     """Common orchestration framework for team-based hunting pipelines."""
 
+    asks_for_empty_result = False  # set it when every prompt says to print `{}` for no finding
+
     @staticmethod
     def _storage_family_lane(team_type: str) -> tuple[str, str]:
         return resolve_family_lane(hunt_type=team_type)
@@ -421,6 +427,7 @@ class BaseTeam(abc.ABC):
         self._partial_findings: list[dict[str, Any]] = []
         self._last_loaded_ledger: dict[str, Any] | None = None
         self._last_review_error: str | None = None
+        self.agent_results: dict[str, str] = {}  # agent key -> why it failed, "" when it answered
         self._signal_handlers_installed = False
 
         for path in (
@@ -637,6 +644,7 @@ class BaseTeam(abc.ABC):
         agents_mode: str = "all",
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
         """Run the full team lifecycle."""
+        self.agent_results = {}
         return shared_orchestrate(
             parallel=parallel,
             agents_mode=agents_mode,
@@ -675,6 +683,8 @@ class BaseTeam(abc.ABC):
             persist_partial_results=self._persist_partial_results,
             render_prompt=self._render_prompt,
             route_amplifier_findings=self._route_amplifier_findings,
+            record_agent_result=self.agent_results.__setitem__,
+            asks_for_empty_result=self.asks_for_empty_result,
         )
 
     def _route_amplifier_findings(self, findings: list[dict[str, Any]]) -> None:
@@ -1248,11 +1258,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         "dormant": len(dormant),
         "novel": len(novel),
         "ledger_path": str(team.ledger_path),
+        "agents_failed": {key: reason for key, reason in team.agent_results.items() if reason},
     }
+    answered = len(team.agent_results) - len(output["agents_failed"])
+    incomplete = [f"{key}: {reason}" for key, reason in output["agents_failed"].items()]
+    if not team.agent_results:
+        incomplete.append("no agent was selected, so nothing was analysed")
+    if not_reviewed := sum(bool(finding.get("review_error")) for finding in [*confirmed, *dormant, *novel]):
+        incomplete.append(f"{not_reviewed} finding(s) were not reviewed because the reviewer failed")
+    if args.hunter_memory and (reason := hunter_memory_unavailable()):
+        incomplete.append(f"--hunter-memory was asked for but is off: {reason}")
+    output["incomplete"] = incomplete
     if team.hunting_policy.enabled:
         output["hunting_policy"] = team.hunting_policy.to_dict()
     print(json.dumps(output, indent=2, sort_keys=True))
-    return 0
+    for item in incomplete:
+        print(f"[base_team] INCOMPLETE: {item}", file=sys.stderr, flush=True)
+    if not answered and not (confirmed or dormant or novel):
+        print(f"[base_team] agent logs: {team.agents_dir}", file=sys.stderr, flush=True)
+        return EXIT_FAILED
+    return EXIT_PARTIAL if incomplete else 0
 
 
 if __name__ == "__main__":

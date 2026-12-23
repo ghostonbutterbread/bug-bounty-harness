@@ -143,6 +143,8 @@ APK_STATIC_PROFILE_DEFS: list[dict[str, Any]] = [
 class APKTeam(BaseTeam):
     """Class-based APK team built on the shared BaseTeam framework."""
 
+    asks_for_empty_result = True
+
     def get_static_profiles(self) -> list[TeamAgentSpec]:
         snapshot_id = self._snapshot_id() or "unspecified"
         created_at = datetime.utcnow().replace(microsecond=0).isoformat() + "Z"

@@ -10,6 +10,7 @@ import re
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import patch
 
@@ -601,6 +602,38 @@ class MeLedgerCliAdapterTests(unittest.TestCase):
         result = json.loads(stdout.getvalue())["classes"]["dom-xss"]
         self.assertEqual(result["examined_count"], 1)
         self.assertEqual(result["unexplored"], ["src/error.js"])
+
+    def test_cover_counts_a_non_git_target_and_refuses_a_file_it_cannot_store(self) -> None:
+        from agents.shared_brain import build_index
+        from agents.storage_resolver import resolve_storage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            shared, target = Path(tmp) / "shared", Path(tmp) / "target"
+            (target / "src").mkdir(parents=True)
+            for name in ("a", "b"):
+                (target / "src" / f"{name}.js").write_text("el.innerHTML = location.hash;", encoding="utf-8")
+            layout = resolve_storage("demo", family="web_bounty", lane="web", root_override=shared, create=True)
+            index = asdict(build_index(target, "demo"))
+            self.assertFalse(index["git_head"])
+            for record in index["files"].values():
+                record["signals"] = {"class_scores": {"dom-xss": 1}}
+            brain = layout.ledgers_root / "shared_brain"
+            brain.mkdir(parents=True, exist_ok=True)
+            (brain / "index.json").write_text(json.dumps(index), encoding="utf-8")
+            common = ["--program", "demo", "--family", "web_bounty", "--lane", "web", "--root", str(shared)]
+
+            def run(*command: str) -> dict:
+                args = me_ledger.build_parser().parse_args([command[0], *common, *command[1:]])
+                with redirect_stdout(io.StringIO()) as stdout:
+                    self.assertEqual(args.func(args), 0)
+                return json.loads(stdout.getvalue())
+
+            covered = run("cover", "--file", "src/a.js", "--class", "dom-xss", "--agent", "t")
+            self.assertEqual((covered["covered"], covered["remaining_unexplored"]), (True, 1))
+            self.assertEqual(run("unexplored", "--class", "dom-xss")["classes"]["dom-xss"]["unexplored"], ["src/b.js"])
+            for wrong in ("src/typo.js", "https://app.example/src/a.js"):
+                with self.subTest(file=wrong), self.assertRaisesRegex(ValueError, "nothing recorded"):
+                    run("cover", "--file", wrong, "--class", "dom-xss", "--agent", "t")
 
     def test_every_command_needs_a_family_and_lane(self) -> None:
         """A default lane read an empty ledger and said a recorded finding did not exist."""

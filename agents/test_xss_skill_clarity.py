@@ -11,6 +11,8 @@ unrewrappable.
 import re
 from pathlib import Path
 
+from agents.skill_text import together
+
 ROOT = Path(__file__).resolve().parents[1]
 XSS = ROOT / "skills/xss/SKILL.md"
 SOURCE = ROOT / "skills/xss/references/source-acquisition.md"
@@ -113,11 +115,12 @@ def test_xss_routes_live_js_loading_and_stack_specific_source_sink_review() -> N
     for route in ("browser-session-policy", "chromium-test", "js-pull"):
         claims(router, route)
         claims(reference, route)
-    js = read(ROOT / "skills/js/SKILL.md")
+    js = raw(ROOT / "skills/js/SKILL.md")
     lens = read(ROOT / "skills/js/references/analysis-lens.md")
     for text in (router, reference):
         claims(text, "skills/js/references/analysis-lens.md", "js → js-pull")
-    claims(js, "references/analysis-lens.md", "JS in an existing investigation")
+    together(js, "existing investigation", "references/analysis-lens.md",
+             "do not start a broad campaign")
     claims(lens, "caller to callee",
            "forward from the value and backward from its final consumer",
            "parsing, coercion, escaping")

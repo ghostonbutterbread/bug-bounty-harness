@@ -3,6 +3,8 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
+from agents.skill_text import raw, together
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills" / "credential-exposure-validation" / "SKILL.md"
@@ -44,10 +46,8 @@ class CredentialExposureValidationSkillTests(unittest.TestCase):
             "| **credential-exposure-validation** | `/credential-exposure-validation {program} {panel-or-source}` | `skills/credential-exposure-validation/SKILL.md` |",
             REGISTRY.read_text(encoding="utf-8"),
         )
-        self.assertIn(
-            "Route a complete exposed username/password pair with in-scope provenance to\n   `/credential-exposure-validation`; do not turn it into a wordlist candidate.",
-            JS_SKILL.read_text(encoding="utf-8"),
-        )
+        together(raw(JS_SKILL), "exposed username/password pair", "in-scope provenance",
+                 "`/credential-exposure-validation`", "do not turn", "wordlist candidate")
 
 
 if __name__ == "__main__":

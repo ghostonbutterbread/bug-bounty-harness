@@ -3,6 +3,8 @@
 from pathlib import Path
 import unittest
 
+from agents.skill_text import together
+
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "skills"
 
@@ -58,7 +60,9 @@ class MethodologyPromotionTest(unittest.TestCase):
         self.assertIn("For an explicit product-class", research)
         self.assertIn("case-admission", research)
         self.assertIn("only a narrow, reviewed portable mechanism", synthesis)
-        self.assertIn("consult `/bounty-tools`", recon)
+        # 1cc505cd put the owner in the path instead of "consult `/bounty-tools`'".
+        together(recon, "design", "recurring maintenance", "offline-review-only",
+                 "`bounty-tools/references/recon-maintenance-automation.md`")
         self.assertIn("offline-review-only", maintenance)
         self.assertIn("does **not** implement", maintenance)
         self.assertIn("never execute a stored `command`", maintenance)

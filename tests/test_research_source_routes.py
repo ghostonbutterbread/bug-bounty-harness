@@ -31,7 +31,8 @@ def route_errors(root: Path) -> list[str]:
         ("`references/research-source-map.md`", e),
         ("`research-source-intake`", e),
         ("name: research-source-intake", i),
-        ("`references/research-source-map.md`", i),
+        # The map belongs to the other skill, so intake names the owner (1cc505cd).
+        ("`research-knowledge-management/references/research-source-map.md`", i),
         ("`research-knowledge-management`", i),
         ("| **research-source-intake** |", r),
         ("research-source-intake", m),
@@ -54,7 +55,9 @@ def research_gate_errors(entry: str, intake: str) -> list[str]:
         "no-local-exhaustion": "do not require local ideas to be exhausted" in entry,
         "pre-closure": "Before declaring a plausible surface exhausted, use this ladder" in entry,
         "no-startup-tax": "Do not make external retrieval a startup ritual" in entry,
-        "intake-to-owner": "Load `research-knowledge-management`, then its `references/research-source-map.md`" in intake,
+        "intake-to-owner": bool(re.search(
+            r"Load `research-knowledge-management`[^.]*"
+            r"`research-knowledge-management/references/research-source-map\.md`", intake)),
     }
     return [label for label, ok in checks.items() if not ok]
 
@@ -109,15 +112,17 @@ class ResearchSourceRoutesTest(unittest.TestCase):
             self.assertIn("skills/hunt/SKILL.md", route_errors(fixture))
 
     def test_policy_gates_and_intake_return_route_fail_when_removed(self):
-        entry = (SKILLS / "research-knowledge-management/SKILL.md").read_text()
-        intake = (SKILLS / "research-source-intake/SKILL.md").read_text()
+        entry, intake = (
+            " ".join((SKILLS / name / "SKILL.md").read_text().split())
+            for name in ("research-knowledge-management", "research-source-intake"))
         self.assertEqual(research_gate_errors(entry, intake), [])
         no_local_first = entry.replace("Query the portable corpus, then use the configured curated external source", "Choose a source")
         self.assertIn("portable-first", research_gate_errors(no_local_first, intake))
         no_closure = entry.replace("Before declaring a plausible surface exhausted, use this ladder", "No closure gate")
         self.assertIn("pre-closure", research_gate_errors(no_closure, intake))
-        no_return = intake.replace("Load `research-knowledge-management`, then its", "Open anything")
-        self.assertIn("intake-to-owner", research_gate_errors(entry, no_return))
+        for lost in ("Load `research-knowledge-management`,",
+                     "`research-knowledge-management/references/research-source-map.md`"):
+            self.assertIn("intake-to-owner", research_gate_errors(entry, intake.replace(lost, "Open anything")))
 
     def test_use_cases_access_and_boundaries_are_present(self):
         mapping = " ".join((SKILLS / "research-knowledge-management/references/research-source-map.md").read_text().split())

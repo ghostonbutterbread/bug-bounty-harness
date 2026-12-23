@@ -24,7 +24,7 @@ base64-encoded original sources; a PDF holds Flate-compressed object streams.
 | --- | --- | --- |
 | Compression | gzip, zlib-deflate, raw-deflate, br, zstd, xz; at rest or in transit | Decompress by declared encoding **and** by magic-byte sniff; see the table below |
 | Transport encoding | base64, base64url, line-wrapped base64, hex, percent-encoding, quoted-printable, JSON string escapes, data URLs | Decode before searching; a base64 body matches no needle and no control |
-| Container nesting | apk → dex → smali, jar/war/aar, Electron `asar`, zip in zip, firmware → squashfs/ubifs/cramfs, PDF object streams, `.pyc`/pickle, wasm → wat, source map → original modules, SQLite pages/WAL/freelist, tar of tars | Extract into its own empty directory, then re-ask every question of the extracted tree |
+| Container nesting | apk → dex → smali, jar/war/aar, Electron `asar`, zip in zip, firmware → squashfs/ubifs/cramfs, PDF object streams, `.pyc`/pickle, wasm → wat, source map → original modules, SQLite pages/WAL/freelist, tar of tars, JS in code fences inside `.md` review packets | Extract into its own empty directory, then re-ask every question of the extracted tree |
 | Encryption or password | encrypted zip/7z, JWE, an opaque blob with high entropy and no structure | **No key means *not yet measured*, never clean.** Name the missing key as the blocker and the wake condition |
 | Encoding width | UTF-16LE strings in Windows/.NET binaries, UTF-16 exports, embedded wide resources | `strings -el` (and `-eb`), or decode to UTF-8 first; a byte-wise grep over UTF-16 reads zero silently |
 
@@ -50,6 +50,11 @@ recognizable text is an unresolved decode, not an input to a search.
 
 - `.mjs` chunks defeat a `*.js` glob or a `\.js$` filter. So do `.cjs` and
   extensionless URLs.
+- The `.md` packets `/js-pull` writes hold JS bodies in ```` ```javascript ````
+  fences, so no `--ext .js` census reads them. 22 of 40 local programs had JS
+  hidden this way, one of them all of it; on one estate 81,650 bodies were
+  `.js`, 18,230 were in packets, and only 1 was in both. Run
+  `~/Shared/tools/unify_corpus.py` and point the census at the unified bodies.
 - Next.js `[param]` route paths need `%5B`/`%5D` when fetched, or the request
   404s and the file silently never enters the corpus.
 - `grep` on dex or any binary needs `-a`, or matches are suppressed with no
@@ -146,6 +151,7 @@ whole behavior family, not only the spellings you thought of first.
 | Quote style | `querySelector(` with a backtick in 158 files; with a double quote in 92 | Backticks are the majority form in esbuild/Vite output. Search all three quote styles, or match the paren only. |
 | Substring, too broad | bare `eval` 602 hits; `eval(` 2 hits | Anchor on the call, or classify the preceding token. |
 | Substring, false positive | `wasm-unsafe-eval` contains `unsafe-eval`; `toSVG` matched `toSVGPath` and `toSVGProperties` in an unrelated library | A match is a candidate until the surrounding token is read. That `toSVG` hit produced a fabricated caller. |
+| Family named for a pattern it misses | A `script_revival` family of six rules gave 47,413 sites and matched none of the one real revival, found by hand (`appendChild(`, `cloneNode(`, `MutationObserver` and `.nonce` all 0 in that body) | The hits weren't the pattern, and a zero wouldn't have been a negative. Run the family on a known example; `sink_targets.py shape` reports `rules_that_never_fired`. |
 | Decoy by name | A component name appeared as a CSS class three times before its real definition | Resolve by context, not by string match. |
 
 ## Ranking

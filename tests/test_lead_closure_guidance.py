@@ -1,5 +1,6 @@
 """Review contracts for pausing scoped leads and downstream consumers."""
 from pathlib import Path
+import re
 
 import pytest
 
@@ -53,10 +54,17 @@ def test_goal_pause_keeps_material_open_leads():
     assert "bounded-stop` is a **paused, evidence-bounded run**" in text
 
 
+# The path has to name its owner, either in the path (1cc505cd) or right before it.
+# A bare `references/...` alone resolves against the skill the agent is reading.
+CLOSURE_REFERENCE = re.compile(
+    r"`general-security-testing-policy/references/testing-posture\.md`"
+    r"|`general-security-testing-policy` and its `references/testing-posture\.md`")
+
+
 def validate_closure_route(text, policy_root):
     """Validate an entry route and the owner reference in a supplied projection."""
     assert "`general-security-testing-policy`" in text
-    assert "`references/testing-posture.md`" in text
+    assert CLOSURE_REFERENCE.search(text)
     owner = policy_root / "general-security-testing-policy"
     assert (owner / "SKILL.md").is_file()
     assert (owner / "references" / "testing-posture.md").is_file()
@@ -76,10 +84,12 @@ def test_closure_owner_route_and_negative_cases(entry, tmp_path):
     assert text.count(route) == 1
     with pytest.raises(AssertionError):
         validate_closure_route(text.replace(route, "missing route", 1), tmp_path)
-    ref = "`references/testing-posture.md`"
+    ref = "references/testing-posture.md`"
     assert text.count(ref) == 1
     with pytest.raises(AssertionError):
         validate_closure_route(text.replace(ref, "missing reference", 1), tmp_path)
+    with pytest.raises(AssertionError):
+        validate_closure_route(CLOSURE_REFERENCE.sub(f"`{ref}", text), tmp_path)
     reference.unlink()
     with pytest.raises(AssertionError):
         validate_closure_route(text, tmp_path)

@@ -22,7 +22,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from urllib.error import HTTPError, URLError
+from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
@@ -90,19 +91,87 @@ def write_jsonl(path: Path, records: Iterable[dict[str, Any]]) -> int:
     return count
 
 
-def write_pending_requests(out_dir: Path, pending: list[dict[str, Any]], reason: str) -> None:
-    """Record planned requests a budget stopped, so a later run can finish them.
+class FetchRun:
+    """One fetch over a plan: saves each response as it arrives and accounts for every planned request.
 
-    The file is always written (empty when the run sent everything) so callers
-    can tell "nothing left" from "never checked".
+    `pending_requests.jsonl` holds every request that was not sent or got no
+    answer, each with its `pending_reason`, so a later run can take it from
+    there. It is always written, and empty only when the whole plan was sent.
     """
-    write_jsonl(out_dir / "pending_requests.jsonl", pending)
-    if pending:
-        print(
-            f"{len(pending)} planned request(s) not sent ({reason}); "
-            f"see {out_dir / 'pending_requests.jsonl'}",
-            file=sys.stderr,
-        )
+
+    def __init__(self, out_dir: Path, planned: list[dict[str, Any]], budget: int = 0) -> None:
+        self.out_dir = out_dir
+        self.budget = budget
+        self.answered = 0
+        self.refused = 0  # answered 403/429: the page was never seen
+        self.position = 0
+        self.responses: list[dict[str, Any]] = []
+        self.pending: list[dict[str, Any]] = []
+        self.ready: list[dict[str, Any]] = []
+        for record in planned:
+            if record.get("status") == "ready" and record.get("mutated_url"):
+                self.ready.append(record)
+            else:
+                self.hold([record], str(record.get("status") or "not_ready"))
+
+    def __enter__(self) -> "FetchRun":
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        self._handle = (self.out_dir / "responses.jsonl").open("w", encoding="utf-8")
+        return self
+
+    def requests(self) -> Iterable[dict[str, Any]]:
+        for self.position, record in enumerate(self.ready):
+            if self.budget > 0 and self.position >= self.budget:
+                self.hold(self.ready[self.position:], "--max-requests budget reached")
+                break
+            yield record
+        self.position = len(self.ready)
+
+    def answer(self, status_code: int | None) -> None:
+        self.answered += 1
+        self.refused += status_code in {403, 429}
+
+    def hold(self, records: list[dict[str, Any]], reason: str) -> None:
+        self.pending += [{**record, "pending_reason": reason} for record in records]
+
+    def save(self, response: dict[str, Any]) -> None:
+        self.responses.append(response)
+        self._handle.write(json_dump(response) + "\n")
+        self._handle.flush()
+
+    def __exit__(self, exc_type, exc, _tb) -> None:
+        self._handle.close()
+        if exc_type is not None:
+            self.hold(self.ready[self.position:], f"run stopped by {exc_type.__name__}")
+        write_jsonl(self.out_dir / "pending_requests.jsonl", self.pending)
+        if self.pending:
+            reasons: dict[str, int] = {}
+            for record in self.pending:
+                reasons[record["pending_reason"]] = reasons.get(record["pending_reason"], 0) + 1
+            print(
+                f"{len(self.pending)} planned request(s) left over ("
+                + ", ".join(f"{count} {reason}" for reason, count in reasons.items())
+                + f"); see {self.out_dir / 'pending_requests.jsonl'}",
+                file=sys.stderr,
+            )
+
+    def result(self) -> tuple[dict[str, Any], int]:
+        """Summary line and exit code: 0 the plan (or its budget) was read, 3 only part of it, 1 none of it."""
+        short = [row for row in self.pending if row["pending_reason"] != "--max-requests budget reached"]
+        if self.answered == self.refused:
+            status, code = "not measured", 1
+        elif short or self.refused:
+            status, code = "incomplete", 3
+        else:
+            status, code = "incomplete" if self.pending else "complete", 0
+        return {"responses": len(self.responses), "answered": self.answered, "refused": self.refused,
+                "pending": len(self.pending), "status": status}, code
+
+
+def offline_run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    with FetchRun(Path(args.out_dir), []) as run:
+        run.hold(read_json_records(Path(args.planned)), "offline run")
+    return {**run.result()[0], "status": "offline, nothing sent"}, 0
 
 
 def write_private_jsonl(path: Path, records: Iterable[dict[str, Any]]) -> int:
@@ -916,118 +985,99 @@ def write_agent_packets(
     return count
 
 
-def fetch_planned_http(args: argparse.Namespace) -> list[dict[str, Any]]:
+def failure_reason(exc: Exception) -> str:
+    """Name a failed request without its message: that can quote the full, unredacted URL."""
+    code = re.search(r"net::\w+", str(exc))
+    detail = code.group(0) if code else type(getattr(exc, "reason", None) or exc).__name__
+    return f"request failed ({detail})"
+
+
+def blocked_response(record: dict[str, Any], position: int, url: str, origin: str, reason: str) -> dict[str, Any]:
+    return response_record(
+        response_id=f"blocked:{record.get('source_id', position)}",
+        url=url,
+        body="",
+        status_code=None,
+        origin=origin,
+        content_type=None,
+    ) | {"blocked_reason": reason}
+
+
+def fetch_planned_http(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     if args.offline:
-        out_dir = Path(args.out_dir)
-        write_jsonl(out_dir / "responses.jsonl", [])
-        write_pending_requests(out_dir, [], "offline run")
-        return []
+        return offline_run(args)
     allowed_hosts, scope_validator = require_live_scope(args)
 
     planned = read_json_records(Path(args.planned))
     private_records = load_private_replay_records(args)
     canaries = [str(record.get("canary", "")) for record in planned if record.get("canary")]
-    ready = [
-        record for record in planned
-        if record.get("status") == "ready" and record.get("mutated_url")
-    ]
-    responses: list[dict[str, Any]] = []
-    pending: list[dict[str, Any]] = []
-    processed = 0
     rate_delay = effective_rate_delay(args)
     opener = build_opener(NoRedirectHandler)
-    for index, record in enumerate(ready):
-        if args.max_requests > 0 and processed >= args.max_requests:
-            pending = ready[index:]
-            break
-        processed += 1
-        url, blocked_reason = replay_url_for_record(record, private_records, args.allow_sensitive_replay)
-        if not url:
-            responses.append(
-                response_record(
-                    response_id=f"blocked:{record.get('source_id', processed)}",
-                    url=str(record.get("mutated_url") or record.get("url") or ""),
-                    body="",
-                    status_code=None,
-                    origin="http-fetch-blocked-sensitive",
-                    content_type=None,
-                )
-                | {"blocked_reason": blocked_reason or "replay_url_missing"}
+    with FetchRun(Path(args.out_dir), planned, args.max_requests) as run:
+        for record in run.requests():
+            url, blocked_reason = replay_url_for_record(record, private_records, args.allow_sensitive_replay)
+            if not url:
+                blocked_reason = blocked_reason or "replay_url_missing"
+                run.save(blocked_response(record, run.position, str(record.get("mutated_url") or record.get("url") or ""),
+                                          "http-fetch-blocked-sensitive", blocked_reason))
+                run.hold([record], blocked_reason)
+                continue
+            if not allowed_by_live_scope(url, allowed_hosts, scope_validator):
+                run.save(blocked_response(record, run.position, url, "http-fetch-blocked-host", "host_not_allowlisted"))
+                run.hold([record], "host_not_allowlisted")
+                continue
+            request = Request(url, headers={"User-Agent": args.user_agent})
+            failure = None
+            try:
+                try:
+                    answer = opener.open(request, timeout=args.timeout)
+                except HTTPError as exc:  # an error page is still an answer
+                    answer = exc
+                with answer:
+                    raw = answer.read(args.max_body_bytes)
+                    body = raw.decode("utf-8", errors="replace")
+                    status_code = answer.getcode()
+                    content_type = answer.headers.get("content-type")
+            except (OSError, HTTPException) as exc:  # URLError, timeouts, resets, a server that hangs up
+                failure = failure_reason(exc)
+                body, status_code, content_type = "", None, None
+            response = response_record(
+                response_id=f"http:{record.get('source_id', run.position)}",
+                url=url,
+                body=artifact_body_for_canaries(body, canaries),
+                status_code=status_code,
+                origin="http-fetch",
+                content_type=content_type,
             )
-            continue
-        if not allowed_by_live_scope(url, allowed_hosts, scope_validator):
-            responses.append(
-                response_record(
-                    response_id=f"blocked:{record.get('source_id', processed)}",
-                    url=url,
-                    body="",
-                    status_code=None,
-                    origin="http-fetch-blocked-host",
-                    content_type=None,
-                )
-                | {"blocked_reason": "host_not_allowlisted"}
-            )
-            continue
-        request = Request(url, headers={"User-Agent": args.user_agent})
-        try:
-            with opener.open(request, timeout=args.timeout) as response:
-                raw = response.read(args.max_body_bytes)
-                body = raw.decode("utf-8", errors="replace")
-                status_code = response.getcode()
-                content_type = response.headers.get("content-type")
-        except HTTPError as exc:
-            raw = exc.read(args.max_body_bytes)
-            body = raw.decode("utf-8", errors="replace")
-            status_code = exc.code
-            content_type = exc.headers.get("content-type")
-        except URLError as exc:
-            body = str(exc.reason)
-            status_code = None
-            content_type = None
-        response = response_record(
-            response_id=f"http:{record.get('source_id', processed)}",
-            url=url,
-            body=artifact_body_for_canaries(body, canaries),
-            status_code=status_code,
-            origin="http-fetch",
-            content_type=content_type,
-        )
-        response["request_source_id"] = str(record.get("source_id") or "")
-        response["request_canary"] = str(record.get("canary") or "")
-        if status_code in {403, 429}:
-            response["scan_status"] = "inconclusive_waf_or_access_block"
-        responses.append(response)
-        if rate_delay > 0:
-            time.sleep(rate_delay)
-    out_dir = Path(args.out_dir)
-    write_jsonl(out_dir / "responses.jsonl", responses)
-    write_pending_requests(out_dir, pending, "--max-requests budget reached")
-    return responses
+            response["request_source_id"] = str(record.get("source_id") or "")
+            response["request_canary"] = str(record.get("canary") or "")
+            if failure is not None:
+                response["scan_status"] = failure
+                run.hold([record], failure)
+            else:
+                run.answer(status_code)
+            if status_code in {403, 429}:
+                response["scan_status"] = "inconclusive_waf_or_access_block"
+            run.save(response)
+            if rate_delay > 0:
+                time.sleep(rate_delay)
+    return run.result()
 
 
-def browser_fetch_planned(args: argparse.Namespace) -> list[dict[str, Any]]:
+def browser_fetch_planned(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     if args.offline:
-        out_dir = Path(args.out_dir)
-        write_jsonl(out_dir / "responses.jsonl", [])
-        write_pending_requests(out_dir, [], "offline run")
-        return []
+        return offline_run(args)
     allowed_hosts, scope_validator = require_live_scope(args)
     try:
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import Error as PlaywrightError, sync_playwright
     except ImportError as exc:
         raise SystemExit("Playwright is not installed; install it before browser-fetch.") from exc
 
     planned = read_json_records(Path(args.planned))
     private_records = load_private_replay_records(args)
     canaries = [str(record.get("canary", "")) for record in planned if record.get("canary")]
-    ready = [
-        record for record in planned
-        if record.get("status") == "ready" and record.get("mutated_url")
-    ]
-    responses: list[dict[str, Any]] = []
-    pending: list[dict[str, Any]] = []
     rate_delay = effective_rate_delay(args)
-    with sync_playwright() as playwright:
+    with FetchRun(Path(args.out_dir), planned, args.max_requests) as run, sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=not args.headful)
         context_kwargs: dict[str, Any] = {}
         if args.storage_state:
@@ -1041,45 +1091,34 @@ def browser_fetch_planned(args: argparse.Namespace) -> list[dict[str, Any]]:
                 route.abort()
 
         context.route("**/*", route_handler)
-        processed = 0
         try:
-            for index, record in enumerate(ready):
-                if args.max_requests > 0 and processed >= args.max_requests:
-                    pending = ready[index:]
-                    break
-                processed += 1
+            for record in run.requests():
                 url, blocked_reason = replay_url_for_record(
                     record, private_records, args.allow_sensitive_replay
                 )
                 if not url:
-                    responses.append(
-                        response_record(
-                            response_id=f"blocked:{record.get('source_id', processed)}",
-                            url=str(record.get("mutated_url") or record.get("url") or ""),
-                            body="",
-                            status_code=None,
-                            origin="browser-fetch-blocked-sensitive",
-                        )
-                        | {"blocked_reason": blocked_reason or "replay_url_missing"}
-                    )
+                    blocked_reason = blocked_reason or "replay_url_missing"
+                    run.save(blocked_response(
+                        record, run.position, str(record.get("mutated_url") or record.get("url") or ""),
+                        "browser-fetch-blocked-sensitive", blocked_reason))
+                    run.hold([record], blocked_reason)
                     continue
                 if not allowed_by_live_scope(url, allowed_hosts, scope_validator):
-                    responses.append(
-                        response_record(
-                            response_id=f"blocked:{record.get('source_id', processed)}",
-                            url=url,
-                            body="",
-                            status_code=None,
-                            origin="browser-fetch-blocked-host",
-                        )
-                        | {"blocked_reason": "host_not_allowlisted"}
-                    )
+                    run.save(blocked_response(record, run.position, url, "browser-fetch-blocked-host",
+                                              "host_not_allowlisted"))
+                    run.hold([record], "host_not_allowlisted")
                     continue
-                navigation = page.goto(url, wait_until=args.wait_until, timeout=args.timeout * 1000)
-                status_code = navigation.status if navigation is not None else None
-                html = page.evaluate("document.documentElement.outerHTML")
+                try:
+                    navigation = page.goto(url, wait_until=args.wait_until, timeout=args.timeout * 1000)
+                    status_code = navigation.status if navigation is not None else None
+                    html = page.evaluate("document.documentElement.outerHTML")
+                    failure = None
+                except PlaywrightError as exc:  # one page that will not load must not end the run
+                    failure, status_code, html = failure_reason(exc), None, ""
+                    page.close()  # its error page would interrupt the next navigation
+                    page = context.new_page()
                 dom_response = response_record(
-                    response_id=f"browser-dom:{record.get('source_id', processed)}",
+                    response_id=f"browser-dom:{record.get('source_id', run.position)}",
                     url=url,
                     body=artifact_body_for_canaries(str(html), canaries),
                     status_code=status_code,
@@ -1090,13 +1129,24 @@ def browser_fetch_planned(args: argparse.Namespace) -> list[dict[str, Any]]:
                 dom_response["request_canary"] = str(record.get("canary") or "")
                 if status_code in {403, 429}:
                     dom_response["scan_status"] = "inconclusive_waf_or_access_block"
-                responses.append(dom_response)
-                storage_blob = page.evaluate(
-                    "() => JSON.stringify({localStorage: Object.assign({}, window.localStorage), "
-                    "sessionStorage: Object.assign({}, window.sessionStorage)})"
-                )
+                if failure is not None:
+                    dom_response["scan_status"] = failure
+                    run.save(dom_response)
+                    run.hold([record], failure)
+                    if rate_delay > 0:
+                        time.sleep(rate_delay)
+                    continue
+                run.answer(status_code)
+                run.save(dom_response)
+                try:
+                    storage_blob = page.evaluate(
+                        "() => JSON.stringify({localStorage: Object.assign({}, window.localStorage), "
+                        "sessionStorage: Object.assign({}, window.sessionStorage)})"
+                    )
+                except PlaywrightError as exc:  # sandboxed pages have no storage; the DOM still counts
+                    storage_blob, failure = "", failure_reason(exc).replace("request", "storage read")
                 storage_response = response_record(
-                    response_id=f"browser-storage:{record.get('source_id', processed)}",
+                    response_id=f"browser-storage:{record.get('source_id', run.position)}",
                     url=url,
                     body=artifact_body_for_canaries(str(storage_blob), canaries),
                     status_code=status_code,
@@ -1107,16 +1157,15 @@ def browser_fetch_planned(args: argparse.Namespace) -> list[dict[str, Any]]:
                 storage_response["request_canary"] = str(record.get("canary") or "")
                 if status_code in {403, 429}:
                     storage_response["scan_status"] = "inconclusive_waf_or_access_block"
-                responses.append(storage_response)
+                elif failure is not None:
+                    storage_response["scan_status"] = failure
+                run.save(storage_response)
                 if rate_delay > 0:
                     time.sleep(rate_delay)
         finally:
             context.close()
             browser.close()
-    out_dir = Path(args.out_dir)
-    write_jsonl(out_dir / "responses.jsonl", responses)
-    write_pending_requests(out_dir, pending, "--max-requests budget reached")
-    return responses
+    return run.result()
 
 
 def build_sources(args: argparse.Namespace) -> list[dict[str, Any]]:
@@ -1173,15 +1222,15 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
 
 def cmd_fetch(args: argparse.Namespace) -> int:
-    responses = fetch_planned_http(args)
-    print(json_dump({"responses": len(responses), "out_dir": args.out_dir}))
-    return 0
+    summary, code = fetch_planned_http(args)
+    print(json_dump({**summary, "out_dir": args.out_dir}))
+    return code
 
 
 def cmd_browser_fetch(args: argparse.Namespace) -> int:
-    responses = browser_fetch_planned(args)
-    print(json_dump({"responses": len(responses), "out_dir": args.out_dir}))
-    return 0
+    summary, code = browser_fetch_planned(args)
+    print(json_dump({**summary, "out_dir": args.out_dir}))
+    return code
 
 
 def cmd_map(args: argparse.Namespace) -> int:

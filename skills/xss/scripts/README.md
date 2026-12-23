@@ -346,13 +346,23 @@ bbh skills/xss/scripts/xss_canary_mapper.py fetch \
 
 `fetch` sends every ready planned request; `--rate-delay` (or the program's
 saved policy) is what bounds the volume. `--max-requests` is an optional budget
-and defaults to `0`, meaning no budget. When a budget stops a run, the requests
-it did not send are written to `pending_requests.jsonl` in the out-dir so a
-later run can finish the plan; that file is always written, empty when the run
-sent everything.
+and defaults to `0`, meaning no budget.
 
-Use `--offline` to make `fetch` write an empty `responses.jsonl` without sending
-requests.
+Responses are saved as they arrive, so a run you stop keeps what it already has.
+Everything the run did not get an answer for goes in `pending_requests.jsonl`
+with a `pending_reason`: the budget ran out, the host is out of scope, the
+request failed, the URL needs `--allow-sensitive-replay`, or the input isn't a
+plain GET query (`needs_custom_submitter`, which you have to send yourself).
+Feed that file back in as `--planned` with a new `--out-dir` to finish the plan.
+The file is empty only when the whole plan was answered.
+
+The JSON line it prints says `complete`, `incomplete` or `not measured`. Exit 0
+means the plan, or the budget you set, was read. Exit 3 means part of it failed
+or was refused (403/429). Exit 1 means nothing was read, so it proves nothing
+about reflections. `browser-fetch` works the same way.
+
+Use `--offline` to write an empty `responses.jsonl` without sending requests;
+the whole plan is then listed as pending.
 
 Browser collection uses Playwright when installed. This is useful for pages that
 need JavaScript rendering or browser storage inspection:

@@ -36,8 +36,8 @@ seed host, but its host-granular scope file does not enforce scheme, port, or pa
 request. Read the playbook's mixed-scope preflight before `snap` or `full`, and its
 exact-host versus origin/path-limited gate before `exact-urls`. It writes a
 project-local `rate_limit.conf` before launch.
-Use `--rate-limit-rps` only after checking program policy; use
-`--allow-unscoped` only after explicit Ryushe approval.
+Use `--rate-limit-rps` only after checking program policy; a lower rate in the program's
+`rate_limit.conf` wins. Use `--allow-unscoped` only after explicit Ryushe approval.
 
 Authenticated runs are opt-in:
 

@@ -24,8 +24,10 @@ if str(_AGENT_DIR) not in sys.path:
 
 from bounty_core.recon import start_run, write_manifest
 
+import url_ingest
 from scope_validator import OutOfScopeError, ScopeValidator, _ScopeEntry, _extract_host
 from scope_seed_files import clean_scope_value, recon_scope_file_lines, recon_seed_lines
+from recon import bus
 from recon_store import summarize_url_index
 from recon.promote_run import promote_run
 
@@ -41,8 +43,12 @@ REMOTE_RECON_PATH = "$HOME/go/bin:$HOME/.local/bin:$HOME/bin:/usr/local/bin:/usr
 # Small result lists copied once into the canonical run's parsed/ directory.
 TOP_LEVEL_ARTIFACTS = (
     "alive.txt",
+    "hosts.txt",
     "urls.txt",
     "wild.txt",
+    "ports.txt",
+    "naabu.jsonl",
+    "dirs.txt",
     "params_raw.txt",
     "params.txt",
     "jsfiles.txt",
@@ -121,6 +127,24 @@ def copy_recon_outputs(
     return parsed_files, kept_out
 
 
+def not_copied(source_dir: Path) -> list[str]:
+    """Top-level result files that ingest leaves behind, so the manifest can name them."""
+    known = {*TOP_LEVEL_ARTIFACTS, *KEPT_OUT_ARTIFACTS}
+    return sorted(path.name for path in source_dir.iterdir()
+                  if path.is_file() and path.name not in known and not path.name.startswith(".") and path.stat().st_size)
+
+
+def index_summary(program: str, shared_base: str | None) -> dict:
+    """The URL index of the store this ingest wrote to."""
+    original = url_ingest.SHARED_BASE
+    if shared_base:
+        url_ingest.SHARED_BASE = Path(shared_base)
+    try:
+        return summarize_url_index(program)
+    finally:
+        url_ingest.SHARED_BASE = original
+
+
 def build_counts(parsed_dir: Path, *, secrets: int = 0) -> dict[str, int]:
     counts = {
         "raw_records": 0,
@@ -128,6 +152,7 @@ def build_counts(parsed_dir: Path, *, secrets: int = 0) -> dict[str, int]:
         "promotion_candidates": 0,
         "promoted_findings": 0,
         "alive_urls": line_count(parsed_dir / "alive.txt"),
+        "hosts": line_count(parsed_dir / "hosts.txt"),
         "seed_urls": line_count(parsed_dir / "urls.txt"),
         "params": line_count(parsed_dir / "params.txt"),
         "raw_params": line_count(parsed_dir / "params_raw.txt"),
@@ -138,7 +163,7 @@ def build_counts(parsed_dir: Path, *, secrets: int = 0) -> dict[str, int]:
     }
     counts["parsed_records"] = sum(
         counts[key]
-        for key in ("alive_urls", "seed_urls", "params", "raw_params", "js_files", "dorks")
+        for key in ("alive_urls", "hosts", "seed_urls", "params", "raw_params", "js_files", "dorks")
     )
     counts["raw_records"] = counts["parsed_records"]
     return counts
@@ -204,13 +229,15 @@ def ingest(args: argparse.Namespace) -> Path:
         if temp_remote_dir and args.keep_fetched:
             for record in kept_out:
                 record["fetched_copy"] = str(temp_remote_dir / record["name"])
+        # The Recon Bus keeps web programs in <root>/web_bounty, like the run above.
+        shared_base = str(run.layout.lane_root.parents[2] / "web_bounty") if args.root else None
         try:
             promotion = promote_run(
                 argparse.Namespace(
                     program=args.program,
                     run_root=str(run.parsed_dir),
                     run_id=run.run_id,
-                    shared_base=str(Path(args.root).expanduser()) if args.root else None,
+                    shared_base=shared_base,
                     no_index=False,
                     probe_urls=True,
                     httpx_bin=None,
@@ -227,8 +254,9 @@ def ingest(args: argparse.Namespace) -> Path:
             "raw_files": [str(run.raw_dir / "source_path.txt")],
             "parsed_files": [str(path) for path in parsed_files],
             "kept_out_of_shared": kept_out,
+            "not_copied": not_copied(source_dir),
             "recon_bus_promotion": promotion,
-            "url_index_summary": summarize_url_index(args.program),
+            "url_index_summary": index_summary(args.program, shared_base),
             "counts": build_counts(
                 run.parsed_dir,
                 secrets=next((r.get("lines", 0) for r in kept_out if r["name"] == "secrets.txt"), 0),
@@ -319,8 +347,7 @@ def _load_recon_scope(program: str, url: str | None = None, *, allow_unscoped: b
         return validator
     if validator.is_empty():
         if allow_unscoped:
-            # An unscoped run has no generated scope filters (and queue has
-            # none at all). Refuse even unrelated exclusions: nested tools or
+            # An unscoped run has no generated scope filters. Refuse even unrelated exclusions: nested tools or
             # discovered hosts could otherwise reach them unfiltered.
             if getattr(validator, "_out_of_scope", []):
                 raise SystemExit(
@@ -416,6 +443,8 @@ def build_remote_scope_files(program: str, *, url: str | None = None, allow_unsc
     out_of_scope = [getattr(e, "raw", "") for e in getattr(validator, "_out_of_scope", [])]
     allow_lines, deferred = recon_scope_file_lines(in_scope)
     deny_lines, _ = recon_scope_file_lines(out_of_scope)
+    # Saved "*.x" also excludes x itself; Recon-Ry's "*.x" is subdomains only.
+    deny_lines = sorted({*deny_lines, *(line[2:] for line in deny_lines if line.startswith("*."))})
     if not allow_lines:
         return {}, deferred
 
@@ -426,6 +455,15 @@ def build_remote_scope_files(program: str, *, url: str | None = None, allow_unsc
     if deny_lines:
         files["_scope/out-of-scope-hosts.txt"] = header + "\n".join(sorted(deny_lines)) + "\n"
     return files, deferred
+
+
+def launch_rate(program: str, requested: float) -> float:
+    """The requested rate, or the program's own limit when that is lower."""
+    published = bus.published_rps(program)
+    if published is None or requested <= published:
+        return requested
+    print(f"rate: {program} allows {published:g} requests/s; using that instead of {requested:g}", file=sys.stderr)
+    return published
 
 
 def rate_limit_conf_body(rate_limit_rps: float, timeout: int) -> str:
@@ -495,7 +533,7 @@ def start_remote(args: argparse.Namespace) -> None:
     project_dir = args.remote_project or f"/home/ryushe/bounties/{safe_slug(args.program)}"
     url_part = f" --url {shell_quote(args.url)}" if args.url else ""
     verbose = " -vv" if args.very_verbose else " -v"
-    rate_conf = rate_limit_conf_body(args.rate_limit_rps, args.timeout)
+    rate_conf = rate_limit_conf_body(launch_rate(args.program, args.rate_limit_rps), args.timeout)
     seed_files = build_remote_seed_files(args.program, args.url, allow_unscoped=args.allow_unscoped, expected_scope=expected_scope)
     if args.profile in {"full", "snap", "subs", "fast", "urls"} and not seed_files["wild.txt"].strip():
         # Do not fall back to --url enumeration when the only saved wildcard
@@ -635,8 +673,21 @@ def queue_remote(args: argparse.Namespace) -> None:
 
     queue_root = args.remote_project or f"/home/ryushe/bounties/{safe_slug(args.program)}/exact-url-queue"
     queue_file = f"{queue_root}/queue_urls.txt"
-    rate_conf = rate_limit_conf_body(args.rate_limit_rps, args.timeout)
+    rate_conf = rate_limit_conf_body(launch_rate(args.program, args.rate_limit_rps), args.timeout)
     queue_body = "\n".join(targets) + "\n"
+    # The same host filter that start passes; see the note there on its limits.
+    scope_files, deferred_scope = ({}, []) if validator.is_empty() else build_remote_scope_files(
+        args.program, expected_scope=expected_scope)
+    scope_cmds = f"mkdir -p {shell_quote(queue_root + '/_scope')}\n"
+    scope_arg = ""
+    for filename, flag in (("_scope/in-scope-hosts.txt", "--scope-file"), ("_scope/out-of-scope-hosts.txt", "--out-scope-file")):
+        if filename in scope_files:
+            scope_cmds += f"cat > {shell_quote(queue_root + '/' + filename)} <<'RECONRY_SCOPE'\n{scope_files[filename]}RECONRY_SCOPE\n"
+            scope_arg += f' {flag} "$queue_root/{filename}"'
+    print(f"scope: {len(scope_files)} scope file(s) staged into {queue_root}/_scope" if scope_files
+          else "scope: no scope file staged; recon-ry will run unfiltered", file=sys.stderr)
+    for asset in deferred_scope:
+        print(f"scope: deferred path-scoped asset (review manually): {asset}", file=sys.stderr)
     worker = (
         "set -eu\n"
         f"queue_root={shell_quote(queue_root)}\n"
@@ -655,7 +706,7 @@ def queue_remote(args: argparse.Namespace) -> None:
         "  item_log=\"$HOME/recon-ry-logs/queue-$(date -u +%Y%m%dT%H%M%SZ)-$target_scheme-$target_host.log\"\n"
         # </dev/null: the tools inside read stdin, which here is the rest of the queue.
         "  step=recon; rc=0\n"
-        "  \"$HOME/bin/recon-ry\" recon --exact-urls --project \"$project\" --url \"$target_url\" -v > \"$item_log\" 2>&1 </dev/null || rc=$?\n"
+        f"  \"$HOME/bin/recon-ry\" recon --exact-urls --project \"$project\" --url \"$target_url\"{scope_arg} -v > \"$item_log\" 2>&1 </dev/null || rc=$?\n"
         "  if [ \"$rc\" -eq 0 ]; then\n"
         "    step=promotion\n"
         "    echo '[*] recon complete; aggregating run into Recon Bus' >> \"$item_log\"\n"
@@ -677,6 +728,7 @@ def queue_remote(args: argparse.Namespace) -> None:
         f'export PATH="{REMOTE_RECON_PATH}:$PATH"; '
         "mkdir -p \"$HOME/recon-ry-logs\"; "
         f"mkdir -p {shell_quote(queue_root)}; "
+        f"{scope_cmds}"
         f"cat > {shell_quote(queue_file)} <<'RECONRY_QUEUE_URLS'\n{queue_body}RECONRY_QUEUE_URLS\n"
         f"cat > {shell_quote(queue_root + '/rate_limit.conf')} <<'RECONRY_RATE_LIMIT'\n{rate_conf}RECONRY_RATE_LIMIT\n"
         f"master_log=\"$HOME/recon-ry-logs/{safe_slug(args.program)}-exact-url-queue-$(date -u +%Y%m%dT%H%M%SZ).log\"; "

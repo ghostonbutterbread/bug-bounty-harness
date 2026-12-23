@@ -123,6 +123,7 @@ class ReconWatchRunsTests(unittest.TestCase):
         self.assertEqual(result["promotable"], 1)
         self.assertEqual(result["promoted"], 0)
         self.assertEqual(result["failed"][0]["error"], "promotion exploded")
+        self.assertEqual(result["exit_code"], 1)
         self.assertNotIn("promoted", self.read_manifest(manifest))
 
     def test_one_refused_run_does_not_stop_the_next(self):
@@ -165,6 +166,10 @@ class ReconWatchRunsTests(unittest.TestCase):
         self.assertTrue(updated["promoted_paths_touched"])
         aggregate = shared_base / "demo" / "web" / "recon" / "aggregated" / "urls.txt"
         self.assertEqual(aggregate.read_text(encoding="utf-8").splitlines(), ["https://example.com/a"])
+
+    def test_a_missing_root_is_an_error_not_an_empty_scan(self):
+        with self.assertRaisesRegex(SystemExit, "does not exist"):
+            M.watch_runs(args(Path(self.tmp.name) / "typo"))
 
     def test_invalid_manifest_is_skipped(self):
         path = self.root / "tool" / "bad" / "manifest.json"

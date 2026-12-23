@@ -116,6 +116,13 @@ def _load_write_path_md(path: Path) -> dict:
     return out
 
 
+def _read_table(con: sqlite3.Connection, table: str) -> list[dict]:
+    """Every row; none when the store has no such table. A failed read raises, so it can't pass for an empty table."""
+    if not con.execute("select 1 from sqlite_master where name = ?", (table,)).fetchone():
+        return []
+    return [dict(row) for row in con.execute(f"select * from {table}")]
+
+
 def _load_sqlite_url_index(path: Path) -> tuple[dict, dict]:
     data = {"urls": [], "observations": [], "test_runs": [], "parameter_observations": []}
     counts = {}
@@ -124,12 +131,8 @@ def _load_sqlite_url_index(path: Path) -> tuple[dict, dict]:
     con.row_factory = sqlite3.Row
     try:
         for table in ("urls", "observations", "test_runs", "parameter_observations"):
-            try:
-                rows = [dict(r) for r in con.execute(f"select * from {table}")]
-            except sqlite3.Error:
-                rows = []
-            data[table] = rows
-            counts[table] = len(rows)
+            data[table] = _read_table(con, table)
+            counts[table] = len(data[table])
     finally:
         con.close()
     return data, counts
@@ -143,12 +146,8 @@ def _load_sqlite_coverage(path: Path) -> tuple[dict, dict]:
     con.row_factory = sqlite3.Row
     try:
         for table in ("surfaces", "assessments"):
-            try:
-                rows = [dict(r) for r in con.execute(f"select * from {table}")]
-            except sqlite3.Error:
-                rows = []
-            data[table] = rows
-            counts[table] = len(rows)
+            data[table] = _read_table(con, table)
+            counts[table] = len(data[table])
     finally:
         con.close()
     return data, counts

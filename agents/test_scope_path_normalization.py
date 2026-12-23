@@ -281,7 +281,7 @@ def test_recon_consumers_enforce_saved_scope_offline(tmp_path, monkeypatch):
     monkeypatch.setattr(recon_ry, "ScopeValidator", ScopeValidator)
     monkeypatch.setattr(recon_ry, "OutOfScopeError", OutOfScopeError)
     monkeypatch.setattr(bus, "ScopeValidator", ScopeValidator)
-    monkeypatch.setattr(bus, "SHARED_BASE", tmp_path / "shared")
+    monkeypatch.setattr(bus, "SHARED_BASE", tmp_path / "web_bounty")
 
     good = "https://api.example.test/public"
     denied = [

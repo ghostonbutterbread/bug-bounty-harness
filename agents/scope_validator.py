@@ -224,7 +224,7 @@ class _ScopeEntry:
     """
 
     def __init__(self, raw: str, source: Optional[str] = None, *, exclusion: bool = False):
-        self.raw = _whole_host_rule(raw.strip(), exclusion=exclusion)
+        self.raw = _whole_host_rule(_lower_scheme(raw.strip()), exclusion=exclusion)
         self.source = (source if source is not None else raw).strip()
         # Exclusion globs may be wide; allow globs must stay narrow.
         self.exclusion = exclusion
@@ -747,6 +747,27 @@ class ScopeValidator:
                     return True
         return False
 
+    def allows_port(self, host: str, port: int) -> bool:
+        """True when the saved scope lets something talk to ``host`` on ``port``.
+
+        A host, wildcard or CIDR rule covers every port. A URL rule covers only
+        the port it names, or its scheme's default. An exclusion covers every
+        port; one limited to a path leaves the rest of the host allowed.
+        """
+        host = _extract_host(host)
+        if not host or self.classify_target(host)[0] == "out":
+            return False
+        addr = _ip_or_none(host)
+        for entry in self._entries:
+            if entry.has_invalid_authority() or not entry._match_host(host, addr, exclusion=False):
+                continue
+            if entry.entry_type != "url_pattern":
+                return True
+            url = entry._url_parsed
+            if not entry._url_ambiguous and port == (url.port or {"http": 80, "https": 443}[url.scheme]):
+                return True
+        return False
+
     # ── Display classification ────────────────────────────────────────────
 
     def classify_target(self, target: str) -> tuple[str, Optional[str], str]:
@@ -966,8 +987,13 @@ def _unsafe_controls(value: str) -> bool:
     return not (all(c == "\t" for c in controls) and _TOOL_ANNOTATION.fullmatch(value.strip(" ")))
 
 
+def _lower_scheme(value: str) -> str:
+    """``HTTPS://`` and ``https://`` name the same scheme; every check here compares the lowercase one."""
+    return re.sub(r"\Ahttps?://", lambda match: match.group().lower(), value, flags=re.IGNORECASE)
+
+
 def strip_tool_annotation(value: str) -> str:
-    """Drop trailing bracketed tool annotations from a single target line.
+    """Drop trailing bracketed tool annotations from a single target line, and lowercase an http(s) scheme.
 
     Only the exact annotated shape is unwrapped. Any other whitespace is left
     in place so the value still fails to resolve to a host and is refused:
@@ -979,7 +1005,7 @@ def strip_tool_annotation(value: str) -> str:
     if not text:
         return ""
     match = _TOOL_ANNOTATION.match(text)
-    return match.group(1) if match else text
+    return _lower_scheme(match.group(1) if match else text)
 
 
 def _extract_host(target: str) -> str:

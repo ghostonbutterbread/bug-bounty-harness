@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from agents import scope_puller
+from agents.scope_validator import ScopeValidator, unenforced_exclusions
 
 # scope_puller imports the top-level name first, so once another test has put
 # agents/ on sys.path its module isn't agents.scope_inventory. Patch the one it uses.
@@ -247,6 +248,40 @@ def test_enforced_only_for_rule_shaped_lines(isolated):
     assert items["web_host:a.example.test"]["enforced"] is True
     assert items["web_host:b.example.test"]["enforced"] is False
     assert items["other:partner portal"]["enforced"] is False  # prose lines are skipped by the checker
+
+
+@pytest.mark.parametrize("value", [
+    "shop.example.test,store.example.test",
+    "live.example.test/blog, *.live.example.test/blog, blog.example.test",
+    "s3://static.example.test",
+    "dev-*.example.test",
+])
+def test_an_exclusion_the_puller_saved_in_full_is_enforced(isolated, value):
+    save_h1([h1_node("WILDCARD", "*.example.test"), h1_node("OTHER", value, submit=False)])
+    base = scope_dir(isolated)
+    assert [item["enforced"] for item in items_by_key(base).values() if not item["in_scope"]] == [True]
+    assert unenforced_exclusions(base) == []
+
+
+def test_a_partly_saved_exclusion_stays_unenforced(isolated):
+    value = "a.example.test, b.example.test"
+    prose = "Anything on c.example.test that our partners run"
+    base = scope_dir(isolated)
+    write_scope(base, assets=[{"name": "*.example.test", "asset_type": "WILDCARD"}],
+                oos=[{"name": value, "category": "other"}, {"name": prose, "category": "other"}],
+                in_lines=["*.example.test"], out_lines=["a.example.test", "c.example.test"])
+    inv.write_inventory(base, source="rebuild", program="demo", now=T0)
+    assert sorted(unenforced_exclusions(base)) == sorted([value, prose])
+
+
+def test_a_rule_in_excluded_txt_counts_because_the_checker_reads_it(isolated):
+    base = scope_dir(isolated)
+    write_scope(base, assets=[{"name": "*.example.test", "asset_type": "WILDCARD"}],
+                oos=[{"name": "old.example.test"}, {"name": "new.example.test"}], in_lines=["*.example.test"])
+    (base / "excluded.txt").write_text("old.example.test\n")
+    inv.write_inventory(base, source="rebuild", program="demo", now=T0)
+    assert unenforced_exclusions(base) == ["new.example.test"]
+    assert ScopeValidator("demo", scopes_base=base.parent, include_legacy=False).is_out_of_scope("old.example.test")
 
 
 # --------------------------------------------------------------------------

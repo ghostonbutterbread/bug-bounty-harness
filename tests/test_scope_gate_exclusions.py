@@ -103,16 +103,15 @@ def test_legacy_exclusions_apply_only_without_canonical_exclusion_files(roots):
 
 
 def test_missing_exclusion_files_leave_allow_behavior_unchanged(roots):
-    canonical, legacy = roots
+    canonical, _ = roots
     _write(canonical, "in-scope.txt", "api.example.com\n*.example.net\nhttps://app.example.org\n")
-    _write(legacy, "domains.txt", "legacy.example.io\n")
 
     manager = ScopeManager(PROGRAM)
 
-    assert manager.domains == {"api.example.com", "*.example.net", "legacy.example.io"}
+    assert manager.domains == {"api.example.com", "*.example.net"}
     assert manager.urls == {"https://app.example.org"}
     for target in ("api.example.com", "https://api.example.com/x", "example.net",
-                   "https://deep.sub.example.net/", "legacy.example.io",
+                   "https://deep.sub.example.net/",
                    "https://app.example.org", "https://app.example.org/any/path"):
         assert manager.is_in_scope(target) is True, target
     for target in ("badexample.net", "https://other.example.com/", "https://example.org/"):
@@ -152,6 +151,64 @@ def test_scope_manager_agrees_with_scope_validator(roots, target):
     _write(canonical, "excluded.txt", "https://api.example.com/private/*\nhttps://partner.example.com/\n")
 
     assert ScopeManager(PROGRAM).is_in_scope(target) is ScopeValidator(PROGRAM).is_in_scope(target)
+
+
+# --- URL scheme case --------------------------------------------------------------
+
+@pytest.mark.parametrize("target, expected", [
+    ("HTTPS://api.example.com/", True),
+    ("HtTp://API.example.com:8080/x", True),
+    ("HTTPS://app.example.org/v1/users", True),
+    # Refused with any scheme case: exclusions, another origin or path, lookalikes, ambiguity.
+    ("HTTPS://login.example.com/", False),
+    ("HTTPS://api.example.com/private/a", False),
+    ("Https://api.example.com/PRIVATE", False),
+    ("HTTP://app.example.org/v1/users", False),
+    ("HTTPS://app.example.org:8443/v1/users", False),
+    ("HTTPS://app.example.org/v2/users", False),
+    ("HTTPS://api.example.com.evil.test/", False),
+    ("HTTPS://user@api.example.com/", False),
+    ("HTTPS://evil.test\\.example.com/", False),
+    ("HTTPS://api.example.com:99999/", False),
+    ("FTP://api.example.com/", False),
+    ("HTTPS:api.example.com", False),
+])
+def test_uppercase_scheme_gets_the_lowercase_verdict(roots, target, expected):
+    canonical, _ = roots
+    _write(canonical, "in-scope.txt", "*.example.com\nHTTPS://app.example.org/v1/*\n")
+    _write(canonical, "out-of-scope.txt", "HTTPS://login.example.com/\nhttps://api.example.com/private/\n")
+    validator = ScopeValidator(PROGRAM)
+
+    assert validator.is_in_scope(target) is expected
+    assert (validator.classify_target(target)[0] == "in") is expected
+    scheme, sep, rest = target.partition("://")
+    assert validator.is_in_scope(scheme.lower() + sep + rest) is expected
+
+
+@pytest.mark.parametrize("host, port, expected", [
+    ("api.example.com", 8443, True),
+    ("app.example.org", 443, True),
+    ("app.example.org", 8443, False),
+    ("app.example.org", 80, False),
+    ("alt.example.org", 8080, True),
+    ("alt.example.org", 443, False),
+    ("path.example.org", 443, True),
+    ("path.example.org", 22, False),
+    ("login.example.com", 443, False),
+    ("login.example.com", 22, False),
+    ("192.0.2.7", 22, True),
+    ("192.0.2.9", 22, False),
+    ("evilexample.com", 443, False),
+    ("", 443, False),
+])
+def test_allows_port_keeps_a_url_rule_to_its_own_port(roots, host, port, expected):
+    canonical, _ = roots
+    _write(canonical, "in-scope.txt",
+           "*.example.com\nhttps://app.example.org\nhttp://alt.example.org:8080\n"
+           "https://path.example.org/v1/*\n192.0.2.0/29\n")
+    _write(canonical, "out-of-scope.txt", "https://login.example.com:8443/\n")
+
+    assert ScopeValidator(PROGRAM).allows_port(host, port) is expected
 
 
 # --- Ambiguous authorities -------------------------------------------------------
@@ -228,6 +285,37 @@ def test_harness_constraints_refuse_ambiguous_or_unsupported_urls(url):
 ])
 def test_harness_constraints_accept_normal_urls(url):
     assert _constraints(["Target.com."]).is_in_scope(url) is True
+
+
+@pytest.mark.parametrize("domains, url, expected", [
+    (["*.example.com"], "https://api.example.com/", True),
+    (["*.example.com"], "https://a.b.example.com/x", True),
+    (["*.example.com"], "https://example.com/", True),
+    (["*.Example.com."], "HTTPS://API.EXAMPLE.COM/", True),
+    (["app*.example.com"], "https://app2.example.com/", True),
+    # Still refused: lookalikes, other ports, and rules too wide to name one owner.
+    (["*.example.com"], "https://evilexample.com/", False),
+    (["*.example.com"], "https://example.com.evil.test/", False),
+    (["*.example.com"], "https://api.example.com:8443/", False),
+    (["*.example.com"], "https://evil.test\\.example.com/", False),
+    (["*.example.com"], "api.example.com", False),
+    (["app*.example.com"], "https://admin.example.com/", False),
+    (["app*.example.com"], "https://app.evil.example.com/", False),
+    (["*"], "https://api.example.com/", False),
+    (["*.*"], "https://api.example.com/", False),
+    (["*.com"], "https://api.example.com/", False),
+    (["*.com."], "https://api.example.com/", False),
+    (["*example.com"], "https://evilexample.com/", False),
+    (["customer.*.example.com"], "https://customer.eu.example.com/", False),
+    (["example.*"], "https://example.test/", False),
+    (["*."], "https://api.example.com/", False),
+])
+def test_harness_constraints_wildcard_entries(domains, url, expected):
+    constraints = _constraints(domains)
+    assert constraints.is_in_scope(url) is expected
+    if not expected:
+        with pytest.raises(HarnessViolation):
+            constraints.enforce(url)
 
 
 def test_harness_constraints_ip_suffix_is_not_a_domain_match():
@@ -320,6 +408,22 @@ def test_fuzz_program_scope_refuses_excluded_target_domain_list_allows(fuzz_env)
                                target=target, max_requests=10, raw_file=io.StringIO())
     assert result["requests_used"] == 0
     assert agent.is_in_scope("https://example.test/") is True
+
+
+def test_a_wildcard_campaign_still_refuses_what_the_program_excludes(fuzz_env, tmp_path):
+    import io
+
+    import program_config
+
+    _write(tmp_path / "scopes" / PROGRAM, "in-scope.txt", "*.example.test\n")
+    constraints = _constraints(program_config._load_in_scope_domains(PROGRAM))
+    assert constraints.is_in_scope("https://api.example.test") is True
+    assert constraints.is_in_scope("https://admin.example.test") is True  # this list has no exclusions
+    agent = fuzz_env.FuzzAgent("demo", PROGRAM)
+    assert agent.is_in_scope("https://api.example.test/") is True
+    result = agent._run_target(campaign={}, constraints=constraints, fuzz_state={},
+                               target="https://admin.example.test", max_requests=10, raw_file=io.StringIO())
+    assert result["requests_used"] == 0
 
 
 def test_fuzz_agent_without_program_fails_closed(fuzz_env):

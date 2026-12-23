@@ -20,8 +20,9 @@ if str(_AGENT_DIR) not in sys.path:
 
 from bounty_core.recon import start_run, write_manifest
 
-from .asset_intelligence import MAX_JSON_FILE_BYTES, lines_until_full, report_cut_files
+from .asset_intelligence import MAX_JSON_FILE_BYTES, local_files, read_lines, report_not_read, write_jsonl
 from .models import EvidenceSource, ReconSurfaceRecord, SURFACE_FAMILIES, utc_now
+from .record_store import RecordStore
 
 
 KNOWN_TEXT_FILES = {
@@ -74,7 +75,8 @@ class SurfaceMapStats:
     files_seen: int = 0
     files_parsed: int = 0
     files_skipped: int = 0
-    files_cut: list[str] = field(default_factory=list)
+    files_not_read: list[str] = field(default_factory=list)
+    lines_not_read: int = 0
     asset_graph_records_seen: int = 0
     local_records_seen: int = 0
     surfaces_written: int = 0
@@ -84,7 +86,8 @@ class SurfaceMapStats:
             "files_seen": self.files_seen,
             "files_parsed": self.files_parsed,
             "files_skipped": self.files_skipped,
-            "files_cut": len(self.files_cut),
+            "files_not_read": len(self.files_not_read),
+            "lines_not_read": self.lines_not_read,
             "asset_graph_records_seen": self.asset_graph_records_seen,
             "local_records_seen": self.local_records_seen,
             "surfaces_written": self.surfaces_written,
@@ -92,20 +95,15 @@ class SurfaceMapStats:
 
 
 class ReconSurfaceMap:
-    """In-memory surface map with stable ids and deterministic dedupe."""
+    """Surface map with stable ids and deterministic dedupe."""
 
     def __init__(self, program: str, target: str) -> None:
         self.program = program
         self.target = normalize_host(target) or target
-        self.records: dict[tuple[str, str, str], ReconSurfaceRecord] = {}
+        self.records = RecordStore(order=lambda item: (item.family, item.entry_vector, item.subtype))
 
     def add_record(self, record: ReconSurfaceRecord) -> ReconSurfaceRecord:
-        key = record.dedupe_key()
-        if key in self.records:
-            self.records[key].merge(record)
-            return self.records[key]
-        self.records[key] = record
-        return record
+        return self.records.add(record)
 
     def add_observation(
         self,
@@ -147,20 +145,20 @@ class ReconSurfaceMap:
         return self.add_record(record)
 
     def sorted_records(self) -> list[ReconSurfaceRecord]:
-        return sorted(self.records.values(), key=lambda item: (item.family, item.entry_vector, item.subtype))
+        return list(self.records)
 
 
 def run_surface_map(config: SurfaceMapConfig) -> Path:
     surface_map = ReconSurfaceMap(config.program, config.target)
     stats = SurfaceMapStats()
-    input_paths = config.input_paths or default_input_paths(config)
+    input_paths = config.input_paths or [path for path in default_input_paths(config) if path.exists()]
     asset_graph_paths = config.asset_graph_paths or discover_asset_graphs(input_paths)
 
     for path in asset_graph_paths:
         ingest_asset_graph(path.expanduser(), surface_map, stats)
     for path in input_paths:
         ingest_local_path(path.expanduser(), surface_map, stats)
-    report_cut_files(stats)
+    report_not_read(stats)
 
     run = start_run(
         tool="surface-map",
@@ -176,12 +174,11 @@ def run_surface_map(config: SurfaceMapConfig) -> Path:
     run.stdout_path.write_text("", encoding="utf-8")
     run.stderr_path.write_text("", encoding="utf-8")
 
-    records = surface_map.sorted_records()
-    stats.surfaces_written = len(records)
     jsonl_path = run.run_dir / "surface_map.jsonl"
     md_path = run.run_dir / "surface_map.md"
-    write_jsonl(jsonl_path, records)
-    write_markdown(md_path, records, config)
+    family_counts = write_jsonl(jsonl_path, surface_map.records, lambda record: record.family)
+    stats.surfaces_written = sum(family_counts.values())
+    write_markdown(md_path, surface_map.records, config, family_counts)
 
     manifest = {
         "finished_at": utc_now(),
@@ -189,15 +186,16 @@ def run_surface_map(config: SurfaceMapConfig) -> Path:
         "mode": "offline" if config.offline else "local",
         "inputs": [str(path) for path in input_paths],
         "asset_graph_inputs": [str(path) for path in asset_graph_paths],
+        "files_not_read": stats.files_not_read,
         "artifact_files": [str(jsonl_path), str(md_path)],
         "raw_files": [],
         "parsed_files": [str(jsonl_path), str(md_path)],
         "counts": {
             "raw_records": stats.local_records_seen + stats.asset_graph_records_seen,
-            "parsed_records": len(records),
+            "parsed_records": stats.surfaces_written,
             "promotion_candidates": 0,
             "promoted_findings": 0,
-            "surface_records": len(records),
+            "surface_records": stats.surfaces_written,
             **stats.to_dict(),
         },
         "promotion_policy": "No finding ledger writes. Surface records are recon routing leads only.",
@@ -212,13 +210,14 @@ def run_surface_map(config: SurfaceMapConfig) -> Path:
 
 
 def ingest_asset_graph(path: Path, surface_map: ReconSurfaceMap, stats: SurfaceMapStats) -> None:
-    if not path.exists() or not path.is_file():
+    if not path.is_file():
+        stats.files_not_read.append(f"{path} (no such file)")
         return
     stats.files_seen += 1
     try:
         handle = path.open(encoding="utf-8", errors="ignore")
-    except OSError:
-        stats.files_skipped += 1
+    except OSError as exc:
+        stats.files_not_read.append(f"{path} ({exc.strerror})")
         return
     with handle:
         ingest_asset_graph_handle(handle, path, surface_map, stats)
@@ -229,15 +228,16 @@ def ingest_asset_graph_handle(
 ) -> None:
     stats.files_parsed += 1
     source = EvidenceSource(name=path.name, path=str(path), source_type="asset-graph", observed_at=utc_now())
-    for line in lines_until_full(handle, path, surface_map.records, stats):
+    for line in read_lines(handle, stats):
         line = clean_line(line)
         if not line:
             continue
         try:
             payload = json.loads(line)
         except json.JSONDecodeError:
-            continue
+            payload = None
         if not isinstance(payload, dict):
+            stats.lines_not_read += 1
             continue
         stats.asset_graph_records_seen += 1
         ingest_asset_graph_record(payload, surface_map, source)
@@ -278,14 +278,8 @@ def ingest_asset_graph_record(
 
 
 def ingest_local_path(path: Path, surface_map: ReconSurfaceMap, stats: SurfaceMapStats) -> None:
-    if not path.exists():
-        return
-    if path.is_file():
-        ingest_local_file(path, surface_map, stats)
-        return
-    for candidate in sorted(path.rglob("*")):
-        if candidate.is_file():
-            ingest_local_file(candidate, surface_map, stats)
+    for candidate in local_files(path, stats):
+        ingest_local_file(candidate, surface_map, stats)
 
 
 def ingest_local_file(path: Path, surface_map: ReconSurfaceMap, stats: SurfaceMapStats) -> None:
@@ -297,13 +291,12 @@ def ingest_local_file(path: Path, surface_map: ReconSurfaceMap, stats: SurfaceMa
         return
     # Line files are read line by line at any size; a .json file has to be parsed whole.
     if suffix == ".json" and path.stat().st_size > MAX_JSON_FILE_BYTES:
-        print(f"not read, over {MAX_JSON_FILE_BYTES} bytes: {path}", file=sys.stderr)
-        stats.files_skipped += 1
+        stats.files_not_read.append(f"{path} (over {MAX_JSON_FILE_BYTES} bytes)")
         return
     try:
         handle = path.open(encoding="utf-8", errors="ignore")
-    except OSError:
-        stats.files_skipped += 1
+    except OSError as exc:
+        stats.files_not_read.append(f"{path} ({exc.strerror})")
         return
     with handle:
         ingest_local_handle(handle, path, surface_map, stats)
@@ -314,13 +307,14 @@ def ingest_local_handle(handle: TextIO, path: Path, surface_map: ReconSurfaceMap
     stats.files_parsed += 1
     source = EvidenceSource(name=path.name, path=str(path), observed_at=utc_now())
     if suffix == ".jsonl" or suffix == ".ndjson":
-        for line in lines_until_full(handle, path, surface_map.records, stats):
+        for line in read_lines(handle, stats):
             line = clean_line(line)
             if not line:
                 continue
             try:
                 payload = json.loads(line)
             except json.JSONDecodeError:
+                stats.lines_not_read += 1
                 continue
             stats.local_records_seen += ingest_json_payload(payload, surface_map, source)
         return
@@ -328,16 +322,18 @@ def ingest_local_handle(handle: TextIO, path: Path, surface_map: ReconSurfaceMap
         try:
             payload = json.load(handle)
         except json.JSONDecodeError:
-            stats.files_skipped += 1
+            stats.files_not_read.append(f"{path} (not valid JSON)")
             return
         stats.local_records_seen += ingest_json_payload(payload, surface_map, source)
         return
-    for line in lines_until_full(handle, path, surface_map.records, stats):
+    for line in read_lines(handle, stats):
         value = clean_line(line)
         if not value:
             continue
         if surface_map.add_observation(value, source=source, confidence=0.7):
             stats.local_records_seen += 1
+        else:
+            stats.lines_not_read += 1
 
 
 def ingest_json_payload(payload: Any, surface_map: ReconSurfaceMap, source: EvidenceSource) -> int:
@@ -383,7 +379,7 @@ def ingest_json_payload(payload: Any, surface_map: ReconSurfaceMap, source: Evid
 def infer_surface(observation: str, *, method: str | None = None, labels: list[str] | None = None) -> dict[str, Any]:
     labels = labels or []
     parsed = safe_parse_observation(observation)
-    host = parsed.hostname if parsed else observation
+    host = (parsed.hostname if parsed else None) or observation
     path = ((parsed.path if parsed else "") or "/").lower()
     query = (parsed.query if parsed else "").lower()
     haystack = " ".join([host.lower(), path, query, method or "", *labels]).lower()
@@ -452,7 +448,11 @@ def normalize_observation(value: str, *, target: str, method: str | None = None)
         raw = urljoin(f"https://{target}/", raw.lstrip("/"))
         lower = raw.lower()
     if lower.startswith(("http://", "https://")):
-        parsed = urlparse(raw)
+        try:
+            parsed = urlparse(raw)
+            parsed.hostname  # raises for a broken authority such as http://[x
+        except ValueError:
+            return ""
         if not parsed.netloc:
             return ""
         netloc = parsed.netloc.lower()
@@ -511,27 +511,24 @@ def discover_asset_graphs(paths: list[Path]) -> list[Path]:
         if path.is_file() and path.name == "asset_graph.jsonl":
             found.append(path)
         elif path.exists() and path.is_dir():
-            found.extend(sorted(path.rglob("asset_graph.jsonl")))
+            newest: dict[Path, Path] = {}
+            for graph in sorted(path.rglob("asset_graph.jsonl"), key=lambda item: (item.stat().st_mtime, item)):
+                # <target>/runs/<date>/<run_id>/: a later run replaces an earlier
+                # one, whose scope labels may no longer hold.
+                runs = next((parent for parent in graph.parents if parent.name == "runs"), graph)
+                newest[runs] = graph
+            found.extend(sorted(newest.values()))
     return list(dict.fromkeys(found))
 
 
-def write_jsonl(path: Path, records: Iterable[ReconSurfaceRecord]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as handle:
-        for record in records:
-            handle.write(json.dumps(record.to_dict(), sort_keys=True) + "\n")
-
-
-def write_markdown(path: Path, records: list[ReconSurfaceRecord], config: SurfaceMapConfig) -> None:
-    counts: dict[str, int] = {}
-    for record in records:
-        counts[record.family] = counts.get(record.family, 0) + 1
+def write_markdown(path: Path, records: Iterable[ReconSurfaceRecord], config: SurfaceMapConfig,
+                   counts: dict[str, int]) -> None:
     lines = [
         f"# Recon Surface Map: {config.target}",
         "",
         f"- Program: {config.program}",
         f"- Mode: {'offline' if config.offline else 'local'}",
-        f"- Surface records: {len(records)}",
+        f"- Surface records: {sum(counts.values())}",
         "",
         "## Families",
         "",
@@ -539,10 +536,11 @@ def write_markdown(path: Path, records: list[ReconSurfaceRecord], config: Surfac
     for family, count in sorted(counts.items()):
         lines.append(f"- `{family}`: {count}")
     lines.extend(["", "## Records", ""])
-    for record in records:
-        skills = ", ".join(record.candidate_child_skills)
-        lines.append(f"- `{record.family}` `{record.entry_vector}` - {record.scope_status}; skills: {skills}")
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with path.open("w", encoding="utf-8", errors="backslashreplace") as handle:
+        handle.write("\n".join(lines) + "\n")
+        for record in records:
+            skills = ", ".join(record.candidate_child_skills)
+            handle.write(f"- `{record.family}` `{record.entry_vector}` - {record.scope_status}; skills: {skills}\n")
 
 
 def build_command_note(
@@ -579,8 +577,11 @@ def clean_line(value: str) -> str:
 
 def normalize_host(value: str) -> str:
     raw = str(value or "").strip()
-    if raw.startswith(("http://", "https://")):
-        raw = urlparse(raw).hostname or ""
+    if raw.lower().startswith(("http://", "https://")):
+        try:
+            raw = urlparse(raw).hostname or ""
+        except ValueError:
+            return ""
     raw = raw.split("/", 1)[0].split(":", 1)[0].lower().strip(".")
     if raw.startswith("*."):
         raw = raw[2:]

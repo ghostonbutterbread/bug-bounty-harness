@@ -362,7 +362,12 @@ def _pid_alive(pid: object) -> bool:
         return False
     except PermissionError:
         return True
-    return True
+    try:
+        # An exited process nobody has collected yet (a zombie) still takes signal
+        # 0, but it holds no lock any more.
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z"
+    except (OSError, IndexError):
+        return True
 
 
 class RunLock:

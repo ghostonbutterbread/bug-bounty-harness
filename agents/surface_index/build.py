@@ -10,8 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from agents.csp_headers import analyze_csp_headers
-from agents.scope_validator import ScopeValidator
-from agents.storage_resolver import default_scopes_base
+from agents.scope_validator import ScopeValidator, _ambiguous_path
+from agents.storage_resolver import VALID_FAMILIES, default_scopes_base
 
 from . import schema
 from .schema import (
@@ -21,6 +21,7 @@ from .schema import (
     dom_control_location_id,
     dom_location_id,
     field_hints,
+    file_stamp,
     is_asset_path,
     jdump,
     js_chunk_location_id,
@@ -254,7 +255,8 @@ class SurfaceBuilder:
         self.root = Path(root).resolve()
         self.program = program or self._read_program()
         self.scope: ScopeValidator | None = None
-        self._scope_verdicts: dict[str, bool] = {}
+        self._scope_verdicts: dict[str, str] = {}
+        self.scope_sources: list[dict] = []
         self.scope_file: str | None = None
         self.locations: dict[str, dict] = {}
         self.fields: dict[str, dict] = {}
@@ -310,23 +312,49 @@ class SurfaceBuilder:
                 return str(obj["program"])
         except Exception:
             pass
-        return self.root.name
+        family = self.root.parent.parent.name  # <family>/<program>/<lane>
+        return self.root.parent.name if family in VALID_FAMILIES else self.root.name
 
     def _load_scope(self):
-        candidates = [
-            self.root / "context/in-scope.txt",
-            default_scopes_base() / self.program / "in-scope.txt",
-        ]
-        scope_path = next((p for p in candidates if p.exists()), None)
+        # The first allow file wins. Exclusions hold from both directories.
+        dirs = {"context": self.root / "context", "program": default_scopes_base() / self.program}
+        allow = [(name, folder / "in-scope.txt") for name, folder in dirs.items()]
+        deny = [(name, folder / file) for name, folder in dirs.items() for file in ("out-of-scope.txt", "excluded.txt")]
+        scope_path = next((p for _name, p in allow if p.exists()), None)
+        # Recorded as sources, missing ones too: a scope edit has to make the index stale.
+        for name, path in allow + deny:
+            status = {"source_id": f"scope.{name}.{path.stem}", "path": str(path), "parser": "scope",
+                      "exists_flag": 0, "loaded": 0, "records": None, "bytes": None, "mtime": None,
+                      "error": "missing", "note": None}
+            if path.exists():
+                mtime, size = file_stamp(path)
+                used = path == scope_path or (name, path) in deny
+                status.update(exists_flag=1, loaded=int(used), bytes=size, mtime=mtime, error=None,
+                              note=None if used else f"not read: {scope_path} comes first")
+            self.scope_sources.append(status)
         if not scope_path:
+            self.add_gap(
+                "no_saved_scope",
+                f"no in-scope.txt was found for program {self.program}, so rows on every host were indexed",
+                source_id="context.in_scope", details={"looked_in": [str(p) for _name, p in allow]},
+            )
             return
         self.scope_file = str(scope_path)
-        # Allow rules only: the index sends nothing, and exclusions stay with the
-        # live gate. The constructor would also read the program's own scope
-        # directory, so it is pointed at none and given this one file.
+        # The constructor would also read the program's own allow file, so it is
+        # pointed at no directory and given these files.
         scope = ScopeValidator(self.program, scopes_base=self.root / ".no-scopes", include_legacy=False)
         scope.load_from_file(str(scope_path))
-        unusable = [line for _kind, line in scope.skipped_scope_lines]
+        for _name, path in deny:
+            if path.exists():
+                scope.load_from_file(str(path), is_out_of_scope=True)
+        broken = [entry.source for entry in scope._out_of_scope if entry.has_invalid_authority()]
+        if broken:
+            self.add_gap(
+                "scope_exclusion_unusable",
+                "an exclusion that names no usable host refuses every target, here and in the live scope check, so no row was indexed",
+                source_id="context.in_scope", details={"count": len(broken), "lines": broken[:20]},
+            )
+        unusable = [line for kind, line in scope.skipped_scope_lines if kind == "grant"]
         unusable += [entry.source for entry in scope._entries if entry.has_invalid_authority()]
         if unusable:
             self.add_gap(
@@ -344,17 +372,23 @@ class SurfaceBuilder:
             return
         self.scope = scope
 
-    def in_scope_host(self, host: str | None) -> bool:
+    def in_scope_host(self, host: str | None, path: str | None = None) -> bool:
         if self.scope is None:
             return True
         if not valid_host(host):
             return False
         h = clean_host(host)
         if h not in self._scope_verdicts:
-            # "partial" is a host granted for some paths only: index it, as the
-            # live gate decides the exact URL.
-            self._scope_verdicts[h] = self.scope.classify_target(h)[0] != "out"
-        return self._scope_verdicts[h]
+            name, _, port = h.partition(":")
+            open_port = any(self.scope.allows_port(name, p) for p in ([int(port)] if port else (80, 443)))
+            self._scope_verdicts[h] = self.scope.classify_target(name)[0] if open_port else "out"
+        verdict = self._scope_verdicts[h]
+        # "partial" is a host granted, or excluded, for some paths only. Leave out
+        # the paths an exclusion plainly covers. A path the check can't read for
+        # certain (":id", "%2f") stays, as the live gate decides the exact URL.
+        if verdict == "partial" and path and ":" not in path and not _ambiguous_path(path):
+            return not self.scope.is_out_of_scope(f"https://{h}{path}")
+        return verdict != "out"
 
     @staticmethod
     def _new_rpc_record():
@@ -564,7 +598,7 @@ class SurfaceBuilder:
         p = str(path or "")
         if not host or not p or not valid_host(host):
             return None, None
-        if not self.in_scope_host(host):
+        if not self.in_scope_host(host, p):
             self.scope_skipped[host] += 1
             return None, None
         if not p.startswith("/") or any(ch.isspace() for ch in p):
@@ -587,7 +621,7 @@ class SurfaceBuilder:
     def load(self):
         data, statuses = load_all(self.root)
         self.data = data
-        self.source_status = statuses
+        self.source_status = statuses + self.scope_sources
         self.source_map = {s["source_id"]: s for s in statuses}
         self._load_url_index(data.get("url_index"))
         self._load_live_param_triage(data.get("live_param_triage"))
@@ -929,7 +963,7 @@ class SurfaceBuilder:
             host, path = parts.get("host"), parts.get("path") or "/"
             if not host or not valid_host(host):
                 continue
-            if not self.in_scope_host(host):
+            if not self.in_scope_host(host, path):
                 self.dom_scope_skipped += 1
                 continue
             path_key = parts.get("path_key") or normalize_path(path)
@@ -1441,7 +1475,7 @@ class SurfaceBuilder:
             raw_url = str(row.get("url") or "")
             pk = parts.get("path_key")
             path = parts.get("path") or "/"
-            valid_url = (valid_host(host) and self.in_scope_host(host)
+            valid_url = (valid_host(host) and self.in_scope_host(host, path)
                          and raw_url.lower().startswith(("http://", "https://", "wss://", "ws://"))
                          and path.startswith("/") and not any(ch.isspace() for ch in raw_url)
                          and not is_asset_path(path))
@@ -1537,7 +1571,7 @@ class SurfaceBuilder:
                     or not path.startswith("/") or any(ch.isspace() for ch in url)):
                 self.header_skipped_invalid += 1
                 continue
-            if not self.in_scope_host(host):
+            if not self.in_scope_host(host, path):
                 self.header_skipped_scope += 1
                 continue
             method = row.get("method")
@@ -1606,7 +1640,7 @@ class SurfaceBuilder:
                     or not valid_host(rhost) or not valid_host(chost)
                     or not rpath.startswith("/") or not cpath.startswith("/")
                     or any(ch.isspace() for ch in route_url + chunk_url)
-                    or not self.in_scope_host(rhost)):
+                    or not self.in_scope_host(rhost, rpath)):
                 self.js_chunk_skipped += 1
                 continue
             chunk_host_in_scope = self.in_scope_host(chost)
@@ -1739,7 +1773,7 @@ class SurfaceBuilder:
             if not valid_host(host):
                 self.surface_nodes_invalid += 1
                 continue
-            if not self.in_scope_host(host):
+            if not self.in_scope_host(host, path_raw):
                 self.surface_nodes_out_of_scope += 1
                 continue
             path_key = normalize_path(_safe_text(row.get("path_key")) or path_raw)
@@ -2049,7 +2083,7 @@ class SurfaceBuilder:
     def _finalize_gaps(self):
         for st in self.source_status:
             sid = st["source_id"]
-            if sid.startswith("fallback."):
+            if sid.startswith(("fallback.", "scope.")):
                 continue
             if not st.get("loaded"):
                 self.add_gap(
@@ -2104,7 +2138,7 @@ class SurfaceBuilder:
         if self.scope_skipped:
             self.add_gap(
                 "rows_out_of_scope",
-                "source rows on hosts the scope file does not cover were not promoted to locations",
+                "source rows on hosts, ports or paths the saved scope does not allow were not promoted to locations",
                 source_id="context.in_scope",
                 details={"rows": sum(self.scope_skipped.values()), "hosts": len(self.scope_skipped),
                          "top_hosts": dict(self.scope_skipped.most_common(20)), "file": self.scope_file},
@@ -2432,7 +2466,7 @@ class SurfaceBuilder:
     def _write_brief(self, out_dir: Path, rows: dict, generated_at: str):
         counts = {k: len(v) for k, v in rows.items()}
         loaded = [s for s in self.source_status if s.get("loaded")]
-        missing = [s for s in self.source_status if not s.get("loaded") and not str(s.get("source_id", "")).startswith("fallback.")]
+        missing = [s for s in self.source_status if not s.get("loaded") and not str(s.get("source_id", "")).startswith(("fallback.", "scope."))]
         hints = Counter()
         for f in rows["fields"]:
             h = schema.jload(f.get("hints_json"), {})

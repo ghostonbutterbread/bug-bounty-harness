@@ -13,8 +13,8 @@ Output: A structured markdown report covering:
 - Recommendations for where to focus hunting
 
 Usage:
-    python3 threat_map.py superdrug
-    python3 threat_map.py --program superdrug --claude
+    python3 threat_map.py superdrug              # needs the claude CLI and TAVILY_KEY
+    python3 threat_map.py superdrug --no-claude  # save the prompt instead
 """
 
 import sys
@@ -40,7 +40,7 @@ PROMPT_EXAMPLES = 5
 
 
 BASE_DIR = Path.home() / "Shared" / "bounty_recon"
-TAVILY_KEY = os.getenv("TAVILY_KEY", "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")
+TAVILY_KEY = os.getenv("TAVILY_KEY", "")
 
 
 def load_program_data(program: str) -> dict:
@@ -60,20 +60,14 @@ def load_program_data(program: str) -> dict:
     }
 
     # Load all JSON findings
-    findings_file = program_dir / "ghost" / "findings_2026-03-21_1425.json"
-    if findings_file.exists():
+    for findings_file in sorted((program_dir / "ghost").glob("*findings_*.json")):
         with open(findings_file) as f:
             data["findings"].extend(json.load(f))
 
-    owasp_file = program_dir / "ghost" / "owasp_findings_2026-03-21_1541.json"
-    if owasp_file.exists():
-        with open(owasp_file) as f:
-            data["findings"].extend(json.load(f))
-
     # Load curated targets
-    curated = program_dir / "ghost" / "curated_targets_2026-03-17.md"
-    if curated.exists():
-        data["recon"]["curated_targets"] = curated.read_text()[:5000]
+    curated = sorted((program_dir / "ghost").glob("curated_targets_*.md"))
+    if curated:
+        data["recon"]["curated_targets"] = curated[-1].read_text()[:5000]
 
     # Load latest dork results
     dork_dir = program_dir / "ghost" / "dorks"
@@ -107,14 +101,17 @@ def load_program_data(program: str) -> dict:
     return data
 
 
-def fetch_public_reports(program: str, domains: list[str]) -> dict:
+def fetch_public_reports(program: str, domains: list[str]) -> tuple[dict, list[str]]:
     """
     Search for public bug bounty reports for this program using Tavily.
-    Returns HackerOne, Bugcrowd, Intigriti public writeups.
+    Returns HackerOne, Bugcrowd, Intigriti public writeups, and what could not be searched.
     """
+    reports = {"hackerone": [], "bugcrowd": [], "intigriti": [], "general": []}
+    if not TAVILY_KEY:
+        return reports, ["nothing was searched: set TAVILY_KEY in the environment to a Tavily API key"]
     import httpx
 
-    reports = {"hackerone": [], "bugcrowd": [], "intigriti": [], "general": []}
+    problems = []
 
     queries = [
         f'bug bounty {program} site:hackerone.com report',
@@ -126,6 +123,9 @@ def fetch_public_reports(program: str, domains: list[str]) -> dict:
     headers = {"Authorization": f"Bearer {TAVILY_KEY}", "Content-Type": "application/json"}
 
     for query in queries:
+        source = "hackerone" if "hackerone" in query else \
+                 "bugcrowd" if "bugcrowd" in query else \
+                 "intigriti" if "intigriti" in query else "general"
         try:
             resp = httpx.post(
                 "https://api.tavily.com/search",
@@ -133,24 +133,22 @@ def fetch_public_reports(program: str, domains: list[str]) -> dict:
                 json={"query": query, "max_results": TAVILY_MAX_RESULTS, "include_answer": True},
                 timeout=15,
             )
-            if resp.status_code == 200:
-                data = resp.json()
-                source = "hackerone" if "hackerone" in query else \
-                         "bugcrowd" if "bugcrowd" in query else \
-                         "intigriti" if "intigriti" in query else "general"
-                for r in data.get("results", []):
-                    reports[source].append({
-                        "url": r.get("url", ""),
-                        "title": r.get("title", ""),
-                        "snippet": r.get("content", "")[:300],
-                    })
-        except Exception:
-            pass
+            if resp.status_code != 200:
+                problems.append(f"{source} search failed: Tavily answered HTTP {resp.status_code}")
+                continue
+            for r in resp.json().get("results", []):
+                reports[source].append({
+                    "url": r.get("url", ""),
+                    "title": r.get("title", ""),
+                    "snippet": r.get("content", "")[:300],
+                })
+        except (httpx.HTTPError, ValueError) as exc:
+            problems.append(f"{source} search failed: {type(exc).__name__}")
 
-    return reports
+    return reports, problems
 
 
-def build_claude_prompt(program: str, data: dict, reports: dict) -> str:
+def build_claude_prompt(program: str, data: dict, reports: dict, problems: list[str] = ()) -> str:
     """Build a comprehensive prompt for Claude to generate the threat landscape."""
 
     # Summarize findings
@@ -194,6 +192,10 @@ def build_claude_prompt(program: str, data: dict, reports: dict) -> str:
                     public_reports += f"- [{item['title']}]({item['url']})\n"
                     if item.get("snippet"):
                         public_reports += f"  _{item['snippet'][:200]}..._\n"
+
+    if problems:
+        public_reports += "\n## Public report search is incomplete; reports can exist that are not listed here\n"
+        public_reports += "".join(f"- {problem}\n" for problem in problems)
 
     prompt = f"""You are a senior bug bounty researcher generating a comprehensive threat landscape report.
 
@@ -254,30 +256,24 @@ Be specific. Generic advice is useless. Reference the actual data above. If you 
 
 
 def generate_with_claude(prompt: str, output_path: str) -> str:
-    """Run Claude CLI with the prompt and save the output."""
-    import uuid
-
+    """Run Claude CLI with the prompt. Raises when it gives no report."""
     # Write prompt to temp file
     prompt_file = Path(output_path).parent / "_threat_map_prompt.txt"
     prompt_file.write_text(prompt)
 
-    # Use heredoc to pass prompt to claude --print
-    result = subprocess.run(
-        f"claude --print << 'CLAUDEPROMPT'\n{prompt}\nCLAUDEPROMPT",
-        capture_output=True,
-        text=True,
-        timeout=120,
-        shell=True,
-        executable="/bin/bash",
-    )
-
-    if result.returncode == 0:
-        return result.stdout
-    else:
-        return f"Claude CLI error (code {result.returncode}):\n{result.stderr}"
+    # On stdin, never in a shell command: the prompt quotes text from the web.
+    try:
+        result = subprocess.run(["claude", "--print"], input=prompt, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"Claude CLI did not run ({type(exc).__name__}); the prompt is in {prompt_file}") from exc
+    if result.returncode != 0 or not result.stdout.strip():
+        raise RuntimeError(
+            f"Claude CLI gave no report (code {result.returncode}): {result.stderr.strip()[-500:]}; "
+            f"the prompt is in {prompt_file}")
+    return result.stdout
 
 
-def run_threat_map(program: str, use_claude: bool = True) -> dict:
+def run_threat_map(program: str, use_claude: bool = True, output: Optional[str] = None) -> dict:
     """Run the full threat map pipeline."""
 
     print(f"🗺️  Threat Map: {program}")
@@ -290,7 +286,6 @@ def run_threat_map(program: str, use_claude: bool = True) -> dict:
 
     domains = []
     if data.get("scope", {}).get("markdown"):
-        import re
         found_domains = re.findall(r'[\w\-\.]+\.(?:com|co\.uk|org|net|io)', data["scope"]["markdown"])
         domains = sorted(set(found_domains))
 
@@ -300,19 +295,21 @@ def run_threat_map(program: str, use_claude: bool = True) -> dict:
 
     # Step 2: Fetch public reports
     print("  🔍 Fetching public bug bounty reports...")
-    reports = fetch_public_reports(program, domains)
+    reports, problems = fetch_public_reports(program, domains)
     total_reports = sum(len(v) for v in reports.values())
-    print(f"  ✅ Found {total_reports} public reports")
+    print(f"  {'⚠️' if problems else '✅'} Found {total_reports} public reports")
+    for problem in problems:
+        print(f"     {problem}")
 
     # Step 3: Build prompt
     print("  🧠 Building Claude prompt...")
-    prompt = build_claude_prompt(program, data, reports)
+    prompt = build_claude_prompt(program, data, reports, problems)
 
     # Step 4: Generate report
-    output_dir = Path.home() / "Shared" / "bounty_recon" / program / "ghost" / "reports"
+    output_dir = BASE_DIR / program / "ghost" / "reports"
     output_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    output_path = output_dir / f"threat_map_{timestamp}.md"
+    output_path = Path(output).expanduser() if output else output_dir / f"threat_map_{timestamp}.md"
 
     if use_claude:
         print("  🤖 Running Claude CLI analysis...")
@@ -330,6 +327,7 @@ def run_threat_map(program: str, use_claude: bool = True) -> dict:
         "findings_count": len(data.get("findings", [])),
         "recon_sources": list(data.get("recon", {}).keys()),
         "public_reports": {k: len(v) for k, v in reports.items()},
+        "public_report_problems": problems,
         "report_length": len(report_content),
     }
 
@@ -343,5 +341,10 @@ if __name__ == "__main__":
     parser.add_argument("--output", "-o", help="Output file path")
 
     args = parser.parse_args()
-    result = run_threat_map(args.program, use_claude=not args.no_claude)
-    print(f"\n✅ Threat map complete: {result}")
+    try:
+        result = run_threat_map(args.program, use_claude=not args.no_claude, output=args.output)
+    except RuntimeError as exc:
+        result = {"error": str(exc)}
+    if "error" in result:
+        raise SystemExit(f"threat map failed: {result['error']}")
+    print(f"\nThreat map complete: {result}")

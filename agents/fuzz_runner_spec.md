@@ -57,10 +57,11 @@ agent.run(max_requests=500)  # runs until budget or completion; empty saved scop
      - check budget
      - run: ffuf -u TARGET_PATH/FUZZ -w WORDLIST [flags]  (query/fragment dropped)
      - record result
-     - if 403/429: backoff, break
-     - if interesting (200 with content, 301/302, 401/403 on admin paths):
-       - flag as interesting, add to findings
-       - mark path as interesting in paths_tested
+     - only an answered path counts as tested; a 429 or no answer doesn't
+     - if 429: stop ffuf, backoff, break
+     - if ffuf fails, or nothing answers: save the state, then raise
+     - if interesting, and not the answer most of the batch got: add to findings
+   - list what was not sent under `not tested:` in the findings summary
 
 5. Update fuzz_state in campaign.json
 6. Git commit
@@ -68,20 +69,13 @@ agent.run(max_requests=500)  # runs until budget or completion; empty saved scop
 
 ## ffuf Configuration
 
-Default flags:
 ```
--t 20              # threads
--mc 200-299,301,302,307,401,403,405,500  # interesting codes
--fc 404            # filter 404s
--fs 0              # filter size 0 (blank pages)
--c -v              # color, verbose
+-t 20 -rate <rps>  # -t 5 after a 429; under 1 rps: -t 1 -p <seconds>
+-mc all -json -s   # every answer; the agent picks the interesting ones
 ```
 
-Rate-sensitive targets (WAF detected):
-```
--t 5               # reduce threads
--r                 # follow redirects
-```
+Never `-r`: ffuf would follow a redirect to a host nobody checked. The
+destination is saved in the finding as `redirect_location`.
 
 ## Interesting Findings
 
@@ -110,9 +104,6 @@ if http_code == 429:
   target and each concrete URL handed to ffuf; harness_core.HarnessConstraints
   checks the target's domain, rate and budget. No program or an empty saved
   scope: no run.
-- Not gated: what ffuf does after sending a URL. With `-r` (added once rate
-  limiting was seen) ffuf follows redirects, possibly to out-of-scope
-  destinations; these checks are request-URL filters, not containment.
 - Uses harness_core.CampaignState for state persistence
 - Findings stored in campaign["findings"]["potential"] with category="fuzz"
 - Raw ffuf output saved to campaigns/{campaign_id}/fuzz_raw_{timestamp}.txt

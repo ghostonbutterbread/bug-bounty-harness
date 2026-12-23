@@ -53,6 +53,9 @@ class AllowAllScope:
     def is_wildcard_scope(self, _: str) -> bool:
         return True
 
+    def allows_port(self, _host: str, _port: int) -> bool:
+        return True
+
 
 class ReconBusTests(unittest.TestCase):
     def setUp(self):
@@ -568,11 +571,13 @@ class ReconBusTests(unittest.TestCase):
         with patch.object(M.subprocess, "run", return_value=done) as run:
             M.run_httpx(batch, Path(self.tmp.name) / "out.txt", httpx_bin=str(self.make_fake_httpx()))
         command = run.call_args.args[0]
+        # httpx waits for an open stdin to close, which under an agent never happens.
+        self.assertIs(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
         for flag in ("-rl", "-t"):
             self.assertLessEqual(int(command[command.index(flag) + 1]), M.DEFAULT_TARGET_RPS)
 
     def test_probe_failure_retains_pending_delta_for_retry(self):
-        def failed_httpx(input_path: Path, output_path: Path, *, httpx_bin: str | None = None) -> dict[str, object]:
+        def failed_httpx(input_path: Path, output_path: Path, *, httpx_bin: str | None = None, rps: float = 15.0) -> dict[str, object]:
             return {"ran": True, "success": False, "error": "temporary failure", "output": str(output_path), "count": 0}
 
         with patch.object(M, "run_httpx", side_effect=failed_httpx):
@@ -586,13 +591,55 @@ class ReconBusTests(unittest.TestCase):
         self.assertEqual(self.aggregate("pending_probe.txt").read_text(encoding="utf-8"), "")
         self.assertEqual(self.aggregate("alive.txt").read_text(encoding="utf-8").splitlines(), ["https://example.com/retry"])
 
+    def test_a_probe_drops_waiting_urls_that_are_out_of_scope_now(self):
+        self.scope_patcher.stop()
+        self.addCleanup(self.scope_patcher.start)
+        scopes = M.SHARED_BASE.parent / "scopes" / "demo"
+        scopes.mkdir(parents=True)
+        (scopes / "in-scope.txt").write_text("*.example.com\n", encoding="utf-8")
+        M.write_lines(self.aggregate("pending_probe.txt"), ["https://old.example.com/a", "https://app.example.com/b"])
+        (scopes / "out-of-scope.txt").write_text("old.example.com\n", encoding="utf-8")
+
+        with patch.object(M, "run_httpx", side_effect=self.fake_httpx):
+            result = M.append(args(liveness="probe", value=["https://app.example.com/c"]))
+
+        self.assertEqual(self.aggregate("alive.txt").read_text(encoding="utf-8").splitlines(),
+                         ["https://app.example.com/b", "https://app.example.com/c"])
+        self.assertEqual(result["pending_quarantined"]["count"], 1)
+        self.assertEqual(self.recon("quarantine", "out_of_scope_url.txt").read_text(encoding="utf-8").splitlines(),
+                         ["https://old.example.com/a"])
+
+    def test_probe_uses_the_programs_own_limit_when_it_is_lower(self):
+        conf = M.SHARED_BASE / "demo" / "web" / "rate_limit.conf"
+        self.assertEqual(M.probe_rps("demo"), M.DEFAULT_TARGET_RPS)
+        conf.parent.mkdir(parents=True)
+        for body, rps, flags in (("default=5\n", 5, ["-rl", "5", "-t", "5"]), ("default=0.5\n", 0.5, ["-rlm", "30", "-t", "1"]),
+                                 ("default=50\n", M.DEFAULT_TARGET_RPS, ["-rl", "15", "-t", "15"])):
+            conf.write_text(body, encoding="utf-8")
+            batch = Path(self.tmp.name) / "batch.txt"
+            batch.write_text("https://example.com/a\n", encoding="utf-8")
+            done = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+            with patch.object(M.subprocess, "run", return_value=done) as run:
+                M.run_httpx(batch, Path(self.tmp.name) / "out.txt", httpx_bin=str(self.make_fake_httpx()), rps=M.probe_rps("demo"))
+            self.assertEqual(M.probe_rps("demo"), rps)
+            command = run.call_args.args[0]
+            self.assertEqual(command[command.index("-l") - 4:command.index("-l")], flags)
+
+    def test_scope_is_read_where_the_puller_saves_it(self):
+        from agents.scope_seed_files import scopes_base
+
+        for name in ("shared/web_bounty", "custom"):
+            base = Path(self.tmp.name) / name
+            with patch.dict(os.environ, {"HARNESS_SHARED_BASE": str(base)}), patch.object(M, "SHARED_BASE", base):
+                self.assertEqual(M.scopes_root(), scopes_base())
+
     def test_hosts_and_wildcards_use_separate_aggregates(self):
         M.append(args(kind="host", value=["api.example.com"]))
         M.append(args(kind="wild", value=["*.example.com"]))
         self.assertEqual(self.aggregate("hosts.txt").read_text(encoding="utf-8").splitlines(), ["api.example.com"])
         self.assertEqual(self.aggregate("wild.txt").read_text(encoding="utf-8").splitlines(), ["*.example.com"])
 
-    def fake_httpx(self, input_path: Path, output_path: Path, *, httpx_bin: str | None = None) -> dict[str, object]:
+    def fake_httpx(self, input_path: Path, output_path: Path, *, httpx_bin: str | None = None, rps: float = 15.0) -> dict[str, object]:
         lines = M.read_file_lines(input_path)
         M.write_lines(output_path, lines)
         return {"ran": True, "success": True, "output": str(output_path), "count": len(lines)}

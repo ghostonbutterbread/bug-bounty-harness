@@ -139,7 +139,9 @@ def manifest_declared_files(run_root: Path, excluded: list[Path] | None = None) 
         return []
     try:
         payload = json.loads(manifest.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as exc:
+        print(f"recon-bus: {manifest} is not valid JSON ({exc}); outputs it declares outside "
+              f"{', '.join(DIRECTORY_NAMES)} are not promoted", file=sys.stderr)
         return []
 
     paths = []
@@ -278,57 +280,52 @@ def normalize_host_port(host: object, port_value: object) -> tuple[str, int] | N
     return host_text, port
 
 
-def parse_port_line(line: str) -> tuple[str, int] | None:
+def parse_port_line(line: str) -> list[tuple[str, int]]:
+    """Every host and port one scanner line names; empty when it names none."""
     value = str(line or "").strip()
-    if not value:
-        return None
-    if value.startswith("{"):
-        try:
+    try:
+        if value.startswith("{"):
             payload = json.loads(value)
-        except json.JSONDecodeError:
-            return None
-        host = payload.get("host") or payload.get("ip") or payload.get("url")
-        port_value = payload.get("port")
-        if port_value is None and isinstance(payload.get("ports"), list) and payload["ports"]:
-            port_value = payload["ports"][0]
-        return normalize_host_port(host, port_value)
-    if "://" in value:
-        parsed = urlparse(value)
-        return normalize_host_port(parsed.hostname, parsed.port)
-    if ":" in value:
-        host, port_value = value.rsplit(":", 1)
-        return normalize_host_port(host, port_value)
-    return None
+            host = payload.get("host") or payload.get("ip") or payload.get("url")
+            ports = payload.get("port") if payload.get("port") is not None else payload.get("ports")
+            found = [normalize_host_port(host, port.get("Port") if isinstance(port, dict) else port)
+                     for port in (ports if isinstance(ports, list) else [ports])]
+        elif "://" in value:
+            parsed = urlparse(value)
+            found = [normalize_host_port(parsed.hostname, parsed.port)]
+        else:
+            host, _, port_value = value.rpartition(":")
+            found = [normalize_host_port(host, port_value)]
+    except ValueError:  # bad JSON, or an authority urlparse refuses
+        return []
+    return [row for row in found if row]
 
 
-def _read_port_records(files: Iterable[Path], program: str, run_root: Path) -> tuple[list[dict[str, object]], list[str]]:
+def _read_port_records(files: Iterable[Path], program: str, run_root: Path) -> tuple[list[dict[str, object]], int]:
+    """Port rows sorted by host and port, and how many lines named no host and port."""
     seen: set[tuple[str, int]] = set()
     rows: list[dict[str, object]] = []
-    lines: list[str] = []
+    unread = 0
     for path in files:
         for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
             parsed = parse_port_line(raw)
-            if not parsed:
-                continue
-            host, port = parsed
-            key = (host, port)
-            if key in seen:
-                continue
-            seen.add(key)
-            rows.append(
-                {
-                    "program": program,
-                    "host": host,
-                    "port": port,
-                    "source": "promote-run",
-                    "source_file": str(path),
-                    "run_root": str(run_root),
-                }
-            )
-            lines.append(f"{host}:{port}")
+            unread += bool(raw.strip()) and not parsed
+            for host, port in parsed:
+                if (host, port) in seen:
+                    continue
+                seen.add((host, port))
+                rows.append(
+                    {
+                        "program": program,
+                        "host": host,
+                        "port": port,
+                        "source": "promote-run",
+                        "source_file": str(path),
+                        "run_root": str(run_root),
+                    }
+                )
     rows.sort(key=lambda row: (str(row["host"]), int(row["port"])))
-    lines = [f"{row['host']}:{row['port']}" for row in rows]
-    return rows, lines
+    return rows, unread
 
 
 def _append_jsonl(path: Path, rows: Iterable[dict[str, object]]) -> dict[str, int]:
@@ -379,7 +376,18 @@ def promote_ports(
     if shared_base:
         bus.SHARED_BASE = Path(shared_base).expanduser()
     try:
-        rows, lines = _read_port_records(files, program, run_root)
+        rows, unread = _read_port_records(files, program, run_root)
+        refused = set(bus.scope_violations(program, "port", [f"{row['host']}:{row['port']}" for row in rows]))
+        rows = [row for row in rows if f"{row['host']}:{row['port']}" not in refused]
+        lines = [f"{row['host']}:{row['port']}" for row in rows]
+        checked = {"files": [str(path) for path in files], "normalized_count": len(rows), "unread_lines": unread}
+        if refused:
+            path = bus.quarantine_scope_violations(program, "port", sorted(refused))
+            checked["quarantined"] = {"count": len(refused), "path": str(path)}
+            print(f"recon-bus: {len(refused)} out-of-scope host:port row(s) NOT promoted, quarantined at {path}; "
+                  f"continuing with {len(rows)} in-scope row(s)", file=sys.stderr)
+            if not rows:
+                return {**checked, "status": "all_out_of_scope"}
         services_root = bus.recon_root(program) / "services"
         services_jsonl = services_root / "ports.jsonl"
         services_txt = services_root / "ports.txt"
@@ -391,8 +399,8 @@ def promote_ports(
         aggregate_append_jsonl = _append_jsonl(aggregate_jsonl, rows)
         aggregate_append_txt = _append_lines(aggregate_txt, lines)
         return {
-            "files": [str(path) for path in files],
-            "normalized_count": len(rows),
+            **checked,
+            "status": "ok",
             "services_ports_jsonl": str(services_jsonl),
             "services_ports_txt": str(services_txt),
             "aggregated_ports_jsonl": str(aggregate_jsonl),
@@ -486,16 +494,17 @@ def promote_run(args: argparse.Namespace) -> dict[str, object]:
             shared_base=args.shared_base,
         )
 
+    outcomes = {**appends, **({"port": services} if services else {})}
     append_statuses = {
         kind: str(result.get("status", "ok"))
-        for kind, result in appends.items()
+        for kind, result in outcomes.items()
         if isinstance(result, dict)
     }
     refused = {kind for kind, status in append_statuses.items() if status == "all_out_of_scope"}
     failed_appends = {
         kind: status for kind, status in append_statuses.items() if status != "ok" and kind not in refused
     }
-    if refused and refused == set(append_statuses) and not services:
+    if refused and refused == set(append_statuses):
         failed_appends = {kind: append_statuses[kind] for kind in sorted(refused)}
     return {
         "program": args.program,
@@ -506,7 +515,7 @@ def promote_run(args: argparse.Namespace) -> dict[str, object]:
         "param_urls_without_query": param_urls_without_query,
         "appends": appends,
         "quarantined": {
-            kind: result["quarantined"] for kind, result in appends.items() if result.get("quarantined")
+            kind: result["quarantined"] for kind, result in outcomes.items() if result.get("quarantined")
         },
         "services": services,
         "probe_urls": bool(getattr(args, "probe_urls", True)),

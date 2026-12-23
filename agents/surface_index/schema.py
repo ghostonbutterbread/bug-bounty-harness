@@ -15,7 +15,7 @@ import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = "surface_index/5"
+SCHEMA_VERSION = "surface_index/6"
 
 DDL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -339,10 +339,15 @@ def short_hash(*parts: str) -> str:
 
 
 def clean_host(host: str | None) -> str | None:
+    """Lowercase host, with ``:port`` kept only when it isn't 80 or 443: another port is another host."""
     if not host:
         return None
-    h = str(host).strip().lower().rstrip(".")
-    return h or None
+    h = str(host).strip().lower()
+    name, _, port = h.rpartition(":")
+    if name and ":" not in name and port.isdigit():
+        name = name.rstrip(".")
+        return name if int(port) in (80, 443) else f"{name}:{int(port)}"
+    return h.rstrip(".") or None
 
 
 def url_parts(url: str | None) -> dict:
@@ -356,10 +361,11 @@ def url_parts(url: str | None) -> dict:
             raw = "https://" + raw
     try:
         p = urllib.parse.urlsplit(raw)
-    except Exception:
+        host = f"{p.hostname}:{p.port}" if p.hostname and p.port is not None else p.hostname
+    except ValueError:
         return {"host": None, "path": None, "path_key": None, "query": ""}
     return {
-        "host": clean_host(p.hostname),
+        "host": clean_host(host),
         "path": p.path or "/",
         "path_key": normalize_path(p.path or "/"),
         "query": p.query or "",
@@ -381,7 +387,7 @@ _ASSET_EXT = re.compile(
     r"\.(?:js|mjs|css|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|eot|map|mp4|webm|mov|avi)$",
     re.I,
 )
-_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$")
+_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9]\d{0,4})?$")
 _PLACEHOLDER = re.compile(r"^(?::[A-Za-z0-9_]+|\{[^}]+\}|<[^>]+>)$")
 
 
@@ -412,7 +418,8 @@ def normalize_path(path: str | None) -> str:
 
 def valid_host(host: str | None) -> bool:
     h = clean_host(host)
-    return bool(h and _HOST_RE.match(h) and ".." not in h and not h.startswith("-"))
+    return bool(h and _HOST_RE.match(h) and ".." not in h and not h.startswith("-")
+                and int(h.partition(":")[2] or 0) <= 65535)
 
 
 def is_asset_path(path: str | None) -> bool:

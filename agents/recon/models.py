@@ -215,11 +215,10 @@ def _merge_metadata(left: dict[str, Any], right: dict[str, Any]) -> dict[str, An
             merged[key] = value
         elif merged[key] == value:
             continue
-        elif isinstance(merged[key], list):
-            if value not in merged[key]:
-                merged[key].append(value)
         else:
-            merged[key] = [merged[key], value] if value != merged[key] else merged[key]
+            # Copied, and a list is taken apart: two halves of a run merge like the whole.
+            held = merged[key] if isinstance(merged[key], list) else [merged[key]]
+            merged[key] = held + [item for item in (value if isinstance(value, list) else [value]) if item not in held]
     return merged
 
 

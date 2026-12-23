@@ -363,6 +363,15 @@ class ReconToolRunTests(unittest.TestCase):
         self.assertNotIn("delet", message.lower())
         self.assertNotIn("remov", message.lower())
 
+    def test_an_exited_process_nobody_collected_is_not_a_holder(self):
+        child = subprocess.Popen([sys.executable, "-c", ""])  # exits, and stays a zombie until wait()
+        self.addCleanup(child.wait)
+        deadline = time.monotonic() + 30
+        while self.alive(child.pid) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertFalse(M._pid_alive(child.pid))
+        self.assertTrue(M._pid_alive(os.getpid()))
+
     def test_holder_names_the_run_when_only_a_grandchild_scanner_holds_the_lock(self):
         pid_file = Path(self.tmp.name) / "grandchild.pid"
         proc, scanner_pid = self.spawn_tool_run("grandchild", pid_file, "--lock", "api.example.com", wrapper=True)

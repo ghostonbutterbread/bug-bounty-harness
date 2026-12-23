@@ -5,14 +5,15 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+import os
 import re
 import socket
 import sys
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterable, Iterator, TextIO
+from typing import Any, Callable, Iterable, Iterator, TextIO
 from urllib.parse import urlparse
 
 _AGENT_DIR = Path(__file__).resolve().parents[1]
@@ -22,9 +23,10 @@ if str(_AGENT_DIR) not in sys.path:
 
 
 from bounty_core.recon import start_run, write_manifest
-from scope_validator import ScopeValidator, _ScopeEntry, _extract_host
+from scope_validator import ScopeValidator, _ScopeEntry, _extract_host, _ip_or_none
 
 from .models import AssetGraphRecord, EvidenceSource, GraphEdge, make_graph_id, utc_now
+from .record_store import BATCH_RECORDS, RecordStore
 
 
 KNOWN_TEXT_FILES = {
@@ -43,9 +45,10 @@ KNOWN_TEXT_FILES = {
 }
 KNOWN_JSON_SUFFIXES = {".json", ".jsonl", ".ndjson"}
 MAX_JSON_FILE_BYTES = 1_000_000
-# Every record stays in memory (about 2.4 KB each) until the run is written, and
-# some programs hold millions of URLs.
-MAX_RECORDS = 500_000
+MAX_LINE_CHARS = 16_000_000  # a file without line breaks is one endless line
+# What this module and surface_map write below the recon root. An earlier run's
+# output is not evidence, and its scope labels can be old.
+OWN_OUTPUT_DIRS = {"asset-intel", "surface-map"}
 
 
 @dataclass(slots=True)
@@ -67,7 +70,8 @@ class IngestStats:
     files_seen: int = 0
     files_parsed: int = 0
     files_skipped: int = 0
-    files_cut: list[str] = field(default_factory=list)
+    files_not_read: list[str] = field(default_factory=list)
+    lines_not_read: int = 0
     local_records_seen: int = 0
     records_written: int = 0
 
@@ -76,34 +80,40 @@ class IngestStats:
             "files_seen": self.files_seen,
             "files_parsed": self.files_parsed,
             "files_skipped": self.files_skipped,
-            "files_cut": len(self.files_cut),
+            "files_not_read": len(self.files_not_read),
+            "lines_not_read": self.lines_not_read,
             "local_records_seen": self.local_records_seen,
             "records_written": self.records_written,
         }
 
 
 class AssetIntelligenceGraph:
-    """In-memory graph with deterministic dedupe and conservative scope labels."""
+    """Graph with deterministic dedupe and conservative scope labels."""
 
     def __init__(self, program: str, target: str) -> None:
         self.program = program
         self.target = normalize_domain(target) or target
-        self.records: dict[tuple[str, str], AssetGraphRecord] = {}
+        self.records = RecordStore(order=lambda item: (item.kind, item.normalized_value))
+        self._hosts_added: set[tuple[str, str | None, str | None]] = set()
+        self._has_observations = False
+        self._late_exclusion = False
         self.in_scope_patterns: list[str] = []
         self.out_of_scope_patterns: list[str] = []
         # Exclusions as ScopeValidator parses them, so a URL path deny covers
         # every scheme, query and path continuation, and the bare host.
-        self._exclusion_rules: list[_ScopeEntry] = []
+        self._exclusion_rules: dict[str, _ScopeEntry] = {}
 
     def add_scope_pattern(self, value: str, *, in_scope: bool) -> None:
-        if not in_scope and (rule := clean_line(value)):
-            self._exclusion_rules.append(_ScopeEntry(rule, exclusion=True))
+        if not in_scope and (rule := clean_line(value)) and rule not in self._exclusion_rules:
+            self._exclusion_rules[rule] = _ScopeEntry(rule, exclusion=True)
+            self._late_exclusion = self._late_exclusion or self._has_observations
         normalized = normalize_scope_pattern(value)
         if not normalized:
             return
         bucket = self.in_scope_patterns if in_scope else self.out_of_scope_patterns
         if normalized not in bucket:
             bucket.append(normalized)
+        granted = in_scope and ("*" in value or self.classify_scope(value) != "out-of-scope")
         record = record_from_value(
             value,
             source=EvidenceSource(
@@ -111,7 +121,7 @@ class AssetIntelligenceGraph:
                 source_type="local-scope",
                 field="in_scope" if in_scope else "out_of_scope",
             ),
-            scope_status="in-scope" if in_scope else "out-of-scope",
+            scope_status="in-scope" if granted else "out-of-scope",
             labels=["scope-entry"],
         )
         if record:
@@ -121,18 +131,21 @@ class AssetIntelligenceGraph:
         if not value:
             return "unknown"
         host = scope_host(value)
+        kind = infer_kind(str(value))
         # Like ScopeValidator, an unparseable URL/host may name any excluded
         # host. Non-host records (entities, fingerprints) are not affected.
-        if not host and self.out_of_scope_patterns and infer_kind(str(value)) in {"url", "domain"}:
+        if not host and self.out_of_scope_patterns and kind in {"url", "domain"}:
             return "out-of-scope"
-        if any(scope_matches(pattern, value) for pattern in self.out_of_scope_patterns):
+        if any(scope_matches(pattern, value, host) for pattern in self.out_of_scope_patterns):
             return "out-of-scope"
-        if infer_kind(str(value)) in {"url", "domain", "ip"}:
+        if kind in {"url", "domain", "ip"}:
             scheme, separator, rest = str(value).strip().partition("://")
             target = f"{scheme.lower()}://{rest}" if separator else scheme  # schemes are case-insensitive
-            if any(rule.matches(target, exclusion=True) for rule in self._exclusion_rules):
+            rule_host = _extract_host(target)
+            address = _ip_or_none(rule_host)
+            if any(rule._match(target, rule_host, address, exclusion=True) for rule in self._exclusion_rules.values()):
                 return "out-of-scope"
-        if any(scope_matches(pattern, value) for pattern in self.in_scope_patterns):
+        if any(scope_matches(pattern, value, host) for pattern in self.in_scope_patterns):
             return "in-scope"
         target = self.target.lower()
         if host and target and (host == target or host.endswith(f".{target}")):
@@ -142,12 +155,7 @@ class AssetIntelligenceGraph:
     def add_record(self, record: AssetGraphRecord) -> AssetGraphRecord:
         if record.scope_status == "unknown":
             record.scope_status = self.classify_scope(record.value)
-        key = record.dedupe_key()
-        if key in self.records:
-            self.records[key].merge(record)
-            return self.records[key]
-        self.records[key] = record
-        return record
+        return self.records.add(record)
 
     def add_value(
         self,
@@ -168,30 +176,36 @@ class AssetIntelligenceGraph:
         )
         if not record:
             return None
-        record = self.add_record(record)
-        if record.kind == "url":
-            host = host_from_value(record.value)
-            if host:
-                host_record = self.add_value(
-                    host,
-                    source=source,
-                    kind_hint="domain",
-                    labels=["derived-from-url"],
-                    metadata={"derived_from": record.value},
+        self._has_observations = True
+        if record.kind == "url" and (host := normalize_domain(record.value)):
+            # The edge is the only link to the URL. A list of URLs on the host
+            # record made every further URL on that host slower.
+            record.edges.append(
+                GraphEdge(
+                    relation="hosted-on-domain",
+                    source_id=record.graph_id,
+                    target_id=make_graph_id("domain", host),
+                    confidence=0.9,
                 )
-                if host_record:
-                    record.edges.append(
-                        GraphEdge(
-                            relation="hosted-on-domain",
-                            source_id=record.graph_id,
-                            target_id=host_record.graph_id,
-                            confidence=0.9,
-                        )
-                    )
-        return record
+            )
+            seen = (host, source.path or source.name, source.field)
+            if seen not in self._hosts_added:
+                if len(self._hosts_added) >= BATCH_RECORDS:
+                    self._hosts_added.clear()  # only saves work: a host added again merges
+                self._hosts_added.add(seen)
+                self.add_value(host, source=source, kind_hint="domain", labels=["derived-from-url"])
+        return self.add_record(record)
+
+    def iter_records(self) -> Iterator[AssetGraphRecord]:
+        """Every record, sorted by kind and value."""
+        for record in self.records:
+            # An exclusion found halfway through the input also holds for what came before it.
+            if self._late_exclusion and self.classify_scope(record.value) == "out-of-scope":
+                record.scope_status = "out-of-scope"
+            yield record
 
     def sorted_records(self) -> list[AssetGraphRecord]:
-        return sorted(self.records.values(), key=lambda item: (item.kind, item.normalized_value))
+        return list(self.iter_records())
 
 
 class PassiveProvider:
@@ -264,15 +278,15 @@ def run_asset_intelligence(config: AssetIntelligenceConfig) -> Path:
     # in-scope.txt, or an in_scope list in a tool's JSON, is an observation.
     base = shared_base(config)
     scope = ScopeValidator(config.program, scopes_base=base / "scopes", legacy_recon_base=base / "bounty_recon")
-    for entry in scope._entries:
-        graph.add_scope_pattern(entry.raw, in_scope=True)
     for entry in scope._out_of_scope:
         graph.add_scope_pattern(entry.raw, in_scope=False)
+    for entry in scope._entries:
+        graph.add_scope_pattern(entry.raw, in_scope=True)
 
-    input_paths = config.input_paths or default_input_paths(config)
+    input_paths = config.input_paths or [path for path in default_input_paths(config) if path.exists()]
     for path in input_paths:
         ingest_local_path(path.expanduser(), graph, stats)
-    report_cut_files(stats)
+    report_not_read(stats)
 
     if config.allow_network and not config.offline:
         for provider in (DNSPassiveProvider(), RDAPPassiveProvider(), CTLogPassiveProvider()):
@@ -293,12 +307,11 @@ def run_asset_intelligence(config: AssetIntelligenceConfig) -> Path:
     run.stdout_path.write_text("", encoding="utf-8")
     run.stderr_path.write_text("", encoding="utf-8")
 
-    records = graph.sorted_records()
-    stats.records_written = len(records)
     jsonl_path = run.run_dir / "asset_graph.jsonl"
     md_path = run.run_dir / "asset_graph.md"
-    write_jsonl(jsonl_path, records)
-    write_markdown(md_path, records, config)
+    scope_counts = write_jsonl(jsonl_path, graph.iter_records(), lambda record: record.scope_status)
+    stats.records_written = sum(scope_counts.values())
+    write_markdown(md_path, graph.iter_records(), config, scope_counts)
 
     manifest = {
         "finished_at": utc_now(),
@@ -306,15 +319,16 @@ def run_asset_intelligence(config: AssetIntelligenceConfig) -> Path:
         "mode": "offline" if config.offline else "passive",
         "allow_network": bool(config.allow_network and not config.offline),
         "inputs": [str(path) for path in input_paths],
+        "files_not_read": stats.files_not_read,
         "artifact_files": [str(jsonl_path), str(md_path)],
         "raw_files": [],
         "parsed_files": [str(jsonl_path), str(md_path)],
         "counts": {
             "raw_records": stats.local_records_seen,
-            "parsed_records": len(records),
+            "parsed_records": stats.records_written,
             "promotion_candidates": 0,
             "promoted_findings": 0,
-            "asset_graph_records": len(records),
+            "asset_graph_records": stats.records_written,
             **stats.to_dict(),
         },
         "promotion_policy": "No finding ledger writes. Asset graph records are recon leads only.",
@@ -327,33 +341,44 @@ def run_asset_intelligence(config: AssetIntelligenceConfig) -> Path:
     return write_manifest(run, manifest)
 
 
-def lines_until_full(handle: TextIO, path: Path, records: dict, stats: Any) -> Iterator[str]:
-    """Yield lines until the run holds MAX_RECORDS, then note the file as cut."""
-    for line in handle:
-        if len(records) >= MAX_RECORDS:
-            stats.files_cut.append(str(path))
-            return
-        yield line
+def report_not_read(stats: Any) -> None:
+    for path in stats.files_not_read:
+        print(f"not read: {path}", file=sys.stderr)
+    if stats.lines_not_read:
+        print(f"not read: {stats.lines_not_read} line(s) with no usable JSON, URL, host or address", file=sys.stderr)
 
 
-def report_cut_files(stats: Any) -> None:
-    if stats.files_cut:
-        print(
-            f"stopped at {MAX_RECORDS} records: {len(stats.files_cut)} file(s) not fully read, "
-            f"first {stats.files_cut[0]}; pass --input with fewer or smaller files for the rest",
-            file=sys.stderr,
-        )
+def local_files(path: Path, stats: Any) -> Iterator[Path]:
+    """The path itself, or every file below it except what earlier runs of these tools wrote.
+
+    A path that is missing, closed or not a regular file is named in ``files_not_read``.
+    """
+    if path.is_file():
+        yield path
+        return
+
+    def not_read(error: OSError) -> None:
+        stats.files_not_read.append(f"{error.filename} ({error.strerror})")
+
+    for folder, subfolders, names in os.walk(path, onerror=not_read):
+        subfolders[:] = sorted(set(subfolders) - OWN_OUTPUT_DIRS)
+        yield from (found for name in sorted(names) if (found := Path(folder, name)).is_file())
+
+
+def read_lines(handle: TextIO, stats: Any) -> Iterator[str]:
+    """Each line; one over MAX_LINE_CHARS is passed over in pieces and counted as not read."""
+    while line := handle.readline(MAX_LINE_CHARS):
+        if len(line) < MAX_LINE_CHARS or line.endswith("\n"):
+            yield line
+            continue
+        stats.lines_not_read += 1
+        while (rest := handle.readline(MAX_LINE_CHARS)) and not rest.endswith("\n"):
+            pass
 
 
 def ingest_local_path(path: Path, graph: AssetIntelligenceGraph, stats: IngestStats) -> None:
-    if not path.exists():
-        return
-    if path.is_file():
-        ingest_local_file(path, graph, stats)
-        return
-    for candidate in sorted(path.rglob("*")):
-        if candidate.is_file():
-            ingest_local_file(candidate, graph, stats)
+    for candidate in local_files(path, stats):
+        ingest_local_file(candidate, graph, stats)
 
 
 def ingest_local_file(path: Path, graph: AssetIntelligenceGraph, stats: IngestStats) -> None:
@@ -365,13 +390,12 @@ def ingest_local_file(path: Path, graph: AssetIntelligenceGraph, stats: IngestSt
         return
     # Line files are read line by line at any size; a .json file has to be parsed whole.
     if suffix == ".json" and path.stat().st_size > MAX_JSON_FILE_BYTES:
-        print(f"not read, over {MAX_JSON_FILE_BYTES} bytes: {path}", file=sys.stderr)
-        stats.files_skipped += 1
+        stats.files_not_read.append(f"{path} (over {MAX_JSON_FILE_BYTES} bytes)")
         return
     try:
         handle = path.open(encoding="utf-8", errors="ignore")
-    except OSError:
-        stats.files_skipped += 1
+    except OSError as exc:
+        stats.files_not_read.append(f"{path} ({exc.strerror})")
         return
     with handle:
         ingest_local_handle(handle, path, graph, stats)
@@ -383,20 +407,21 @@ def ingest_local_handle(handle: TextIO, path: Path, graph: AssetIntelligenceGrap
     stats.files_parsed += 1
     source = EvidenceSource(name=path.name, path=str(path), observed_at=utc_now())
     if name in {"out-of-scope.txt"}:
-        for line in handle:
+        for line in read_lines(handle, stats):
             value = clean_line(line)
             if value:
                 graph.add_scope_pattern(value, in_scope=False)
                 stats.local_records_seen += 1
         return
     if suffix == ".jsonl" or suffix == ".ndjson":
-        for line in lines_until_full(handle, path, graph.records, stats):
+        for line in read_lines(handle, stats):
             value = clean_line(line)
             if not value:
                 continue
             try:
                 payload = json.loads(value)
             except json.JSONDecodeError:
+                stats.lines_not_read += 1
                 continue
             stats.local_records_seen += ingest_json_payload(payload, graph, source)
         return
@@ -404,16 +429,18 @@ def ingest_local_handle(handle: TextIO, path: Path, graph: AssetIntelligenceGrap
         try:
             payload = json.load(handle)
         except json.JSONDecodeError:
-            stats.files_skipped += 1
+            stats.files_not_read.append(f"{path} (not valid JSON)")
             return
         stats.local_records_seen += ingest_json_payload(payload, graph, source)
         return
-    for line in lines_until_full(handle, path, graph.records, stats):
+    for line in read_lines(handle, stats):
         value = clean_line(line)
         if not value:
             continue
         if graph.add_value(value, source=source):
             stats.local_records_seen += 1
+        else:
+            stats.lines_not_read += 1
 
 
 def ingest_json_payload(payload: Any, graph: AssetIntelligenceGraph, source: EvidenceSource) -> int:
@@ -538,23 +565,25 @@ def default_input_paths(config: AssetIntelligenceConfig) -> list[Path]:
     return list(dict.fromkeys(paths))
 
 
-def write_jsonl(path: Path, records: Iterable[AssetGraphRecord]) -> None:
+def write_jsonl(path: Path, records: Iterable[Any], group: Callable[[Any], str]) -> dict[str, int]:
+    """Write one row per record; returns how many there are per group."""
+    counts: dict[str, int] = {}
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as handle:
         for record in records:
             handle.write(json.dumps(record.to_dict(), sort_keys=True) + "\n")
+            counts[group(record)] = counts.get(group(record), 0) + 1
+    return counts
 
 
-def write_markdown(path: Path, records: list[AssetGraphRecord], config: AssetIntelligenceConfig) -> None:
-    counts: dict[str, int] = {}
-    for record in records:
-        counts[record.scope_status] = counts.get(record.scope_status, 0) + 1
+def write_markdown(path: Path, records: Iterable[AssetGraphRecord], config: AssetIntelligenceConfig,
+                   counts: dict[str, int]) -> None:
     lines = [
         f"# Asset Intelligence Graph: {config.target}",
         "",
         f"- Program: {config.program}",
         f"- Mode: {'offline' if config.offline else 'passive'}",
-        f"- Records: {len(records)}",
+        f"- Records: {sum(counts.values())}",
         f"- In scope: {counts.get('in-scope', 0)}",
         f"- Needs review: {counts.get('needs-human-review', 0)}",
         f"- Unknown: {counts.get('unknown', 0)}",
@@ -563,9 +592,10 @@ def write_markdown(path: Path, records: list[AssetGraphRecord], config: AssetInt
         "## Records",
         "",
     ]
-    for record in records:
-        lines.append(f"- `{record.kind}` `{record.value}` - {record.scope_status}")
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with path.open("w", encoding="utf-8", errors="backslashreplace") as handle:
+        handle.write("\n".join(lines) + "\n")
+        for record in records:
+            handle.write(f"- `{record.kind}` `{record.value}` - {record.scope_status}\n")
 
 
 def build_command_note(config: AssetIntelligenceConfig, input_paths: list[Path]) -> str:
@@ -643,7 +673,11 @@ def normalize_kind(value: str | None) -> str | None:
 
 def normalize_value(value: str, kind: str) -> str:
     if kind == "url":
-        parsed = urlparse(value)
+        try:
+            parsed = urlparse(value)
+            parsed.hostname  # raises for a broken authority such as http://[x
+        except ValueError:
+            return ""
         if not parsed.scheme or not parsed.netloc:
             return ""
         netloc = parsed.netloc.lower()
@@ -681,8 +715,10 @@ def normalize_domain(value: str) -> str:
 def normalize_scope_pattern(value: str) -> str:
     raw = clean_line(value).lower()
     if raw.startswith(("http://", "https://")):
-        parsed = urlparse(raw)
-        return parsed.geturl().rstrip("/")
+        try:
+            return urlparse(raw).geturl().rstrip("/")
+        except ValueError:
+            return ""
     if raw.startswith("*."):
         return raw
     try:
@@ -693,8 +729,11 @@ def normalize_scope_pattern(value: str) -> str:
 
 def host_from_value(value: str) -> str:
     raw = str(value or "").strip()
-    if raw.startswith(("http://", "https://")):
-        return (urlparse(raw).hostname or "").lower()
+    if raw.lower().startswith(("http://", "https://")):
+        try:
+            return (urlparse(raw).hostname or "").lower()
+        except ValueError:
+            return ""
     return raw.split("/", 1)[0].split(":", 1)[0].lower().strip(".")
 
 
@@ -719,8 +758,18 @@ def scope_host(value: str) -> str:
     return _extract_host(raw) or ("" if "://" in raw else _extract_host(f"http://{raw}"))
 
 
-def scope_matches(pattern: str, value: str) -> bool:
-    host = scope_host(value)
+@lru_cache(maxsize=4096)
+def _network(pattern: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+    try:
+        return ipaddress.ip_network(pattern, strict=False)
+    except ValueError:
+        return None
+
+
+def scope_matches(pattern: str, value: str, host: str | None = None) -> bool:
+    """``host`` is ``scope_host(value)`` when the caller already has it."""
+    if host is None:
+        host = scope_host(value)
     if not host:
         return False
     raw = str(value or "").strip().lower().rstrip("/")
@@ -732,12 +781,9 @@ def scope_matches(pattern: str, value: str) -> bool:
     if pattern.startswith("*."):
         base = pattern[2:]
         return host == base or host.endswith(f".{base}")
-    try:
-        network = ipaddress.ip_network(pattern, strict=False)
-        address = ipaddress.ip_address(host)
+    network, address = _network(pattern), _ip_or_none(host)
+    if network is not None and address is not None:
         return address in network
-    except ValueError:
-        pass
     return host == pattern
 
 

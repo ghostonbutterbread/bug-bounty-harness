@@ -1281,3 +1281,42 @@ def test_cli_raw_control_and_file_are_exact(root: Path, store: MapStore, tmp_pat
             "--raw-control", "a", "--raw-control-file", str(raw_file),
         ])
     assert exc.value.code == 2
+
+
+def test_a_mistyped_program_gets_no_tree_from_any_control_command(tmp_path, capsys):
+    base = ["--program", "typoprog", "--root", str(tmp_path)]
+    for command in (["record", *base, "--name", "x", "--observation", "o"],
+                    ["observe", *base, "--id", "x", "--input", "i", "--outcome", "stripped"],
+                    ["family", *base, "--id", "x", "--name", "n", "--state", "open", "--next", "t"],
+                    ["add", *base, "--url", "not a url", "--stops", "tags"]):
+        assert controls_cli.main(command) == 2, command
+    assert list(tmp_path.iterdir()) == []
+    assert controls_cli.main(["add", *base, "--url", "https://a.example.test/bio", "--stops", "script tags"]) == 0
+
+
+def test_a_damaged_card_is_named(tmp_path, capsys):
+    base = ["--program", "p", "--root", str(tmp_path)]
+    assert controls_cli.main(["add", *base, "--url", "https://a.example.test/bio", "--stops", "script tags",
+                              "--name", "bio filter"]) == 0
+    card = next(tmp_path.rglob("control.json"))
+    card.write_text("{", encoding="utf-8")
+    capsys.readouterr()
+    assert controls_cli.main(["board", *base]) == 2
+    assert f"{card} isn't valid JSON" in capsys.readouterr().err
+
+
+def test_show_points_past_superseded_evidence(tmp_path, capsys):
+    store = MapStore("p", root=str(tmp_path))
+
+    def write(body):
+        return store.write(url="https://a.example.test/bio", surface="xss", title="Bio filter",
+                           body=body).relative_to(store.maps_root).as_posix()
+
+    old = write("one")
+    base = ["--program", "p", "--root", str(tmp_path)]
+    assert controls_cli.main(["record", *base, "--name", "bio filter", "--observation", old, "--layer", "sanitizer",
+                              "--consumer", "unknown", "--payoff", "unknown"]) == 0
+    current = write("two")
+    capsys.readouterr()
+    assert controls_cli.main(["show", *base, "bio-filter"]) == 0
+    assert f"- {old} | superseded; read {current}" in capsys.readouterr().out

@@ -160,8 +160,9 @@ def main(argv: list[str] | None = None) -> int:
 
 def run(args: argparse.Namespace) -> int:
     store = MapStore(args.program, family=args.family, lane=args.lane, root=args.root)
+    if args.command != "create" and store.missing_note():
+        print(f"NOTE: {store.missing_note()}", file=sys.stderr)
     if args.command == "create":
-        store.init()
         for control_id in args.control:
             if "control" not in store.behavior_detail(control_id).get("kinds", []):
                 raise ValueError(f"{control_id} is an application behavior, not a control; use controls.py record")

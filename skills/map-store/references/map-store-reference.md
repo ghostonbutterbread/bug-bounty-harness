@@ -109,7 +109,8 @@ same `--title`, scope, surface, URL, and exact tag set is the same fact; case,
 whitespace, tag order, run ID, agent, the `impact-high|medium|low` rating and
 marker tags such as `close-to-bug` do not distinguish it (punctuation does). The new entry becomes the one current entry and lists `supersedes`.
 Each prior current entry is archived with `superseded_by` and a lifecycle note;
-its file stays on disk as history. Untitled writes always add a separate entry,
+its file stays on disk as history. A Behavior or control card that cites the old
+path keeps it and names the current one: read that. Untitled writes always add a separate entry,
 so give each distinct fact its own title; at surface/app scope include the
 host or domain in the title (or pass `--url`), since body text is not part of
 the identity. If a correction changes the title or tags, archive the old entry

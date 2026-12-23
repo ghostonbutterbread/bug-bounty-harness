@@ -157,17 +157,17 @@ After preserving raw output:
    target; `params.txt` is regenerated from it with URO.
 3. For immediate agent discoveries, run `scripts/recon_bus.py append` so new
    URLs, alive URLs, params, JS URLs, dirs, and hosts land in the aggregate
-   store without waiting for a full tool run.
+   store without waiting for a full tool run. Values outside saved scope are left
+   out and the rest goes in; read `quarantined` in the output for how many and where.
 4. For completed tool run directories that were not launched through
    `tool-run`, run `scripts/recon_bus.py promote-run <program> --run-root
    <run-root>`. For long-running or delayed jobs, use
    `scripts/recon_bus.py watch-runs <program> --root <recon-or-tool-root>`.
 5. Keep tool-specific global files under `tools/<tool>/global/`, except
    service and port facts. Normalize producer-owned port facts from tools such
-   as `naabu` into `recon/services/ports.*`, then append/dedupe those same rows
-   into `recon/aggregated/ports.*` so target scoring and agents have one
-   front-door inventory. `promote-run` recognizes `ports.txt`, `ports.jsonl`,
-   and `naabu.jsonl` outputs and performs both writes.
+   as `naabu` into `recon/services/ports.*`, then append/dedupe those same rows into
+   `recon/aggregated/ports.*` so target scoring and agents have one front-door inventory.
+   `promote-run` recognizes `ports.txt`, `ports.jsonl`, and `naabu.jsonl` and performs both writes.
 6. Use specialist lanes for validation and findings. Tool output alone is not a
    confirmed vulnerability.
 

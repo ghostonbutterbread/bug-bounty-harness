@@ -508,6 +508,41 @@ class ReconBusTests(unittest.TestCase):
         self.assertFalse(self.aggregate("alive.txt").exists())
         self.assertFalse(self.aggregate("wild.txt").exists())
 
+    def test_out_of_scope_values_are_quarantined_and_the_rest_is_appended(self):
+        self.scope_patcher.stop()
+        self.addCleanup(self.scope_patcher.start)
+        scopes = M.SHARED_BASE.parent / "scopes" / "demo"
+        scopes.mkdir(parents=True)
+        (scopes / "in-scope.txt").write_text("*.example.com\n", encoding="utf-8")
+        with patch("sys.stderr", new_callable=io.StringIO) as stderr, patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            code = M.main(["append", "demo", "--kind", "js", "--no-index",
+                           "--value", "https://app.example.com/a.js", "--value", "https://cdn.other.test/b.js"])
+        self.assertEqual(code, 0)
+        quarantine = self.recon("quarantine", "out_of_scope_js.txt")
+        self.assertEqual(quarantine.read_text(encoding="utf-8").splitlines(), ["https://cdn.other.test/b.js"])
+        self.assertEqual(self.aggregate("jsfiles.txt").read_text(encoding="utf-8").splitlines(), ["https://app.example.com/a.js"])
+        self.assertEqual(json.loads(stdout.getvalue())["quarantined"], {"count": 1, "path": str(quarantine)})
+        self.assertIn(f"1 out-of-scope js value(s) NOT appended, quarantined at {quarantine}", stderr.getvalue())
+        # Nothing under aggregated/ (run copies included) may name the refused value.
+        for path in self.aggregate().rglob("*"):
+            if path.is_file():
+                self.assertNotIn("cdn.other.test", path.read_text(encoding="utf-8"), path)
+
+    def test_hosts_granted_by_url_or_with_one_excluded_path_are_kept(self):
+        self.scope_patcher.stop()
+        self.addCleanup(self.scope_patcher.start)
+        scopes = M.SHARED_BASE.parent / "scopes" / "demo"
+        scopes.mkdir(parents=True)
+        (scopes / "in-scope.txt").write_text("https://app.example.com\n*.shop.test\n", encoding="utf-8")
+        (scopes / "out-of-scope.txt").write_text("https://www.shop.test/blog\ndev.shop.test\n", encoding="utf-8")
+        with patch("sys.stderr", new_callable=io.StringIO):
+            M.append(args(kind="host", value=["app.example.com", "www.shop.test", "dev.shop.test", "other.test"]))
+        self.assertEqual(self.aggregate("hosts.txt").read_text(encoding="utf-8").splitlines(), ["app.example.com", "www.shop.test"])
+        self.assertEqual(
+            self.recon("quarantine", "out_of_scope_host.txt").read_text(encoding="utf-8").splitlines(),
+            ["dev.shop.test", "other.test"],
+        )
+
     def test_find_tool_checks_user_tool_directories_when_path_is_minimal(self):
         home = Path(self.tmp.name) / "home"
         binary = home / "go" / "bin" / "httpx"

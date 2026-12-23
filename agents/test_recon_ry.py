@@ -53,6 +53,23 @@ def test_ingest_copies_recon_outputs_and_writes_manifest(tmp_path: Path, monkeyp
     assert manifest["recon_bus_promotion"]["status"] == "ok"
 
 
+def test_ingest_says_when_the_recon_bus_did_not_take_everything(tmp_path: Path, monkeypatch, capsys) -> None:
+    def refuse(_args):
+        raise SystemExit("no in-scope entries loaded for program 'demo'")
+
+    monkeypatch.setattr(recon_ry, "promote_run", refuse)
+    monkeypatch.setattr(recon_ry, "summarize_url_index", lambda _program: {})
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "alive.txt").write_text("https://a.example\n", encoding="utf-8")
+    argv = ["ingest", "demo", "--source", str(source), "--target", "a.example", "--root", str(tmp_path / "shared")]
+    with pytest.raises(SystemExit, match="did not take all of them: no in-scope entries"):
+        recon_ry.main(argv)
+    manifest = json.loads(Path(capsys.readouterr().out.strip()).read_text(encoding="utf-8"))
+    assert manifest["status"] == "partial"
+    assert manifest["counts"]["alive_urls"] == 1
+
+
 def test_ingest_keeps_secrets_and_bulky_dirs_out_of_shared(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(recon_ry, "promote_run", lambda _args: {"status": "ok", "appends": {}})
     monkeypatch.setattr(recon_ry, "summarize_url_index", lambda _program: {})

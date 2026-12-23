@@ -216,7 +216,7 @@ def ingest(args: argparse.Namespace) -> Path:
                     httpx_bin=None,
                 )
             )
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
             promotion = {"status": "partial_promotion_failed", "error": str(exc)}
         manifest = {
             "status": "ok" if promotion.get("status") == "ok" else "partial",
@@ -240,6 +240,17 @@ def ingest(args: argparse.Namespace) -> Path:
     finally:
         if temp_remote_dir and not args.keep_fetched:
             shutil.rmtree(temp_remote_dir, ignore_errors=True)
+
+
+def ingest_command(args: argparse.Namespace) -> None:
+    manifest_path = ingest(args)
+    print(manifest_path)
+    promotion = json.loads(manifest_path.read_text(encoding="utf-8")).get("recon_bus_promotion") or {}
+    if promotion.get("status") != "ok":
+        raise SystemExit(
+            "Recon-Ry outputs were saved, but the Recon Bus did not take all of them: "
+            f"{promotion.get('error') or promotion.get('failed_appends')}"
+        )
 
 
 def ssh_command(remote: str, ssh_key: Path | None, command: str) -> list[str]:
@@ -870,7 +881,7 @@ def build_parser() -> argparse.ArgumentParser:
     ingest_parser.add_argument("--ssh-key", default=str(DEFAULT_SSH_KEY))
     ingest_parser.add_argument("--work-dir", default="/tmp")
     ingest_parser.add_argument("--keep-fetched", action="store_true")
-    ingest_parser.set_defaults(func=lambda args: print(ingest(args)))
+    ingest_parser.set_defaults(func=ingest_command)
 
     status_parser = subparsers.add_parser("status", help="Show remote recon-ry processes/logs.")
     status_parser.add_argument("--remote", default=DEFAULT_REMOTE)

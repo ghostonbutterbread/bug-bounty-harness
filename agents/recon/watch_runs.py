@@ -223,7 +223,7 @@ def watch_runs(args: argparse.Namespace, *, promote_func: PromoteFunc | None = N
                 probe_urls=bool(getattr(args, "probe_urls", True)),
                 httpx_bin=getattr(args, "httpx_bin", None),
             )
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
             summary["failed"].append({"manifest": str(manifest_path), "run_root": str(run_root), "error": str(exc)})
             continue
 
@@ -241,6 +241,7 @@ def watch_runs(args: argparse.Namespace, *, promote_func: PromoteFunc | None = N
                 "promoted_at": updated["promoted_at"],
                 "promoted_counts": updated["promoted_counts"],
                 "promoted_paths_touched": updated["promoted_paths_touched"],
+                "quarantined": result.get("quarantined") or {},
             }
         )
 

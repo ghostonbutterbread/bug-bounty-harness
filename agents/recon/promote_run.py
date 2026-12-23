@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Iterable
@@ -215,7 +216,12 @@ def append_kind(
         shared_base=shared_base,
         no_index=no_index,
     )
-    return bus.append(append_args)
+    try:
+        return bus.append(append_args)
+    except bus.AllOutOfScope as exc:
+        # One kind can be entirely third-party (CDN scripts); the others still count.
+        print(f"recon-bus: {exc}", file=sys.stderr)
+        return {"status": "all_out_of_scope", "quarantined": exc.quarantined}
 
 
 def url_candidates(files: Iterable[Path]) -> tuple[list[str], dict[str, dict[str, int]]]:
@@ -485,7 +491,12 @@ def promote_run(args: argparse.Namespace) -> dict[str, object]:
         for kind, result in appends.items()
         if isinstance(result, dict)
     }
-    failed_appends = {kind: status for kind, status in append_statuses.items() if status != "ok"}
+    refused = {kind for kind, status in append_statuses.items() if status == "all_out_of_scope"}
+    failed_appends = {
+        kind: status for kind, status in append_statuses.items() if status != "ok" and kind not in refused
+    }
+    if refused and refused == set(append_statuses) and not services:
+        failed_appends = {kind: append_statuses[kind] for kind in sorted(refused)}
     return {
         "program": args.program,
         "run_root": str(run_root),
@@ -494,6 +505,9 @@ def promote_run(args: argparse.Namespace) -> dict[str, object]:
         "coverage": coverage,
         "param_urls_without_query": param_urls_without_query,
         "appends": appends,
+        "quarantined": {
+            kind: result["quarantined"] for kind, result in appends.items() if result.get("quarantined")
+        },
         "services": services,
         "probe_urls": bool(getattr(args, "probe_urls", True)),
         "status": "ok" if not failed_appends else "partial_promotion_failed",

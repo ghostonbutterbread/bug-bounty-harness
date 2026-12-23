@@ -69,6 +69,12 @@ status directories inside the supplied run root. Only the scope/metadata names
 listed above are excluded from that exception as well; normal status results
 are unchanged. This repair does not migrate existing stores.
 
+Query-less URLs found in `params_raw.txt` are stored in `urls.txt` only
+(`param_urls_without_query` counts them). Values outside saved scope never reach
+an aggregate: they go to `recon/quarantine/out_of_scope_<kind>.txt`, the rest is
+stored, and the result's `quarantined` gives the count and file for each kind. If
+everything in a run is out of scope, the run is not promoted.
+
 ## Status Semantics
 
 Statuses are per vulnerability lane:

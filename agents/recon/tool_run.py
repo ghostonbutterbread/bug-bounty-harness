@@ -294,7 +294,12 @@ def maybe_promote(
             probe_urls=probe_urls,
             httpx_bin=httpx_bin,
         )
-        result = promote_run(promote_args)
+        try:
+            result = promote_run(promote_args)
+        except (Exception, SystemExit) as exc:
+            if isinstance(exc, SystemExit) and isinstance(exc.code, int):
+                raise  # a stop signal, not a refusal
+            return {"enabled": True, "status": "failed", "mode": "in-process", "error": str(exc)}
         return {"enabled": True, "status": "ok", "mode": "in-process", "result": result}
 
     result = subprocess.run(
@@ -545,6 +550,9 @@ def _run_tool(
         manifest["promoted_paths_touched"] = promotion_paths(promotion_result)
     else:
         manifest["promoted"] = False
+        if isinstance(promotion, dict) and promotion.get("status") in {"ok", "failed"}:
+            detail = promotion.get("error") or promotion.get("stderr") or (promotion_result or {}).get("failed_appends")
+            print(f"tool-run: {tool} output was NOT promoted: {detail}", file=sys.stderr)
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     manifest["manifest"] = str(manifest_path)
     return manifest

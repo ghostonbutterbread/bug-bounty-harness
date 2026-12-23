@@ -350,6 +350,14 @@ def sync_generated_mirror(source: Path, destination: Path) -> None:
     destination.chmod(0o444)
 
 
+class AllOutOfScope(SystemExit):
+    """Every value was out of scope: nothing was appended, and all of them are quarantined."""
+
+    def __init__(self, message: str, quarantined: dict[str, object]):
+        super().__init__(message)
+        self.quarantined = quarantined
+
+
 def scope_violations(program: str, kind: str, values: Iterable[str]) -> list[str]:
     """Return values unsafe to promote into the program's routable corpus."""
     target_kinds = {"url", "alive", "param", "js", "host", "wild"}
@@ -371,6 +379,10 @@ def scope_violations(program: str, kind: str, values: Iterable[str]) -> list[str
             # not mean every host/path under that root is allowed.
             base = value[2:] if value.startswith("*.") else value
             permitted = validator.is_wildcard_scope(base)
+        elif kind == "host":
+            # hosts.txt is an inventory. A host granted by URL, or with one path
+            # excluded, belongs in it; is_in_scope needs the full URL to say so.
+            permitted = validator.is_in_scope(value) or validator.classify_target(value)[0] != "out"
         else:
             permitted = validator.is_in_scope(value)
         if not permitted:
@@ -445,11 +457,22 @@ def _append(args: argparse.Namespace) -> dict[str, object]:
                     "param inputs must be full HTTP(S) URLs with a query string; "
                     "store parameter-name observations in parameter_mining artifacts instead"
                 )
+        quarantined = None
         invalid = scope_violations(args.program, args.kind, lines)
         if invalid:
             quarantine = quarantine_scope_violations(args.program, args.kind, invalid)
-            raise SystemExit(
-                f"refusing {len(invalid)} out-of-scope {args.kind} value(s); quarantined at {quarantine}"
+            quarantined = {"count": len(invalid), "path": str(quarantine)}
+            refused = set(invalid)
+            lines = [line for line in lines if line not in refused]
+            if not lines:
+                raise AllOutOfScope(
+                    f"refusing {len(invalid)} out-of-scope {args.kind} value(s); quarantined at {quarantine}",
+                    quarantined,
+                )
+            print(
+                f"recon-bus: {len(invalid)} out-of-scope {args.kind} value(s) NOT appended, quarantined at "
+                f"{quarantine}; continuing with {len(lines)} in-scope value(s)",
+                file=sys.stderr,
             )
         write_lines(incoming, lines)
 
@@ -463,6 +486,8 @@ def _append(args: argparse.Namespace) -> dict[str, object]:
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
             "status": "ok",
         }
+        if quarantined:
+            stats["quarantined"] = quarantined
 
         target = root / AGGREGATE_FILES[args.kind]
         delta = delta_dir / AGGREGATE_FILES[args.kind]

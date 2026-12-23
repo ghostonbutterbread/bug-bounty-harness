@@ -69,7 +69,10 @@ Description: An owned test fixture returned a private marker from another owned 
 Attacker gets: another account's private records.
 Attacker needs: one free account; no victim action.
 Proof: account A's session read account B's private marker.
+Duplicate risk: LOW - the direct swap is refused; this needs a hidden field.
 ```
+
+`Duplicate risk:` is one of LOW, MEDIUM, HIGH or UNKNOWN (no data), then why. Bounty Board shows it beside the severity. Leave it out and ingest still saves the finding, then prints the `--set-duplicate-risk` command that adds it. A bad value is not saved, and it says so.
 
 `Class:` is optional but recommended when the vulnerability class is known. For example, add `Class: idor` as a separate line. Without it, a short `Vulnerability:` or `Vuln class:` value (for example `Reflected XSS`) is used as the class; a sentence there is refused, and `N/A`/`TBD`/`Unknown` count as absent. With neither, web/api notes store `unknown` and binary lanes infer a class from keywords (possibly wrong); both print a warning. Bold (`**Severity:** High`, `**Severity**: High`) and `- ` list-prefixed labels are accepted. Severity uses the leading level, so `High (CVSS 3.1: 7.1)` is `HIGH`; a value naming two levels stays `UNKNOWN`. On web/api lanes the identity comes from `URL:`, `Endpoint:`, or `File:`. An `Asset:` URL with a path is used only when none of those is present. A hostname or site origin (`Asset: example.com`, `Asset: https://example.com`) is never a route, so add `URL:` or `File:`. The parser can sometimes infer an unlabelled file or use narrative text as the description, but do not rely on those fallbacks. Do not put credentials, tokens, or unrelated private data in notes. This format only establishes parser acceptance; the evidence gate above still determines whether to ingest. `Attacker gets`/`Attacker needs`/`Proof` are stored as `Impact`/`Exploitability`/`PoC`, so those labels also work; giving both keeps both. Put the fields that describe the finding above `Proof:`: a `URL:`, `Type:` or `Status: 200` line directly under it is kept as proof text, with a warning.
 
@@ -143,7 +146,7 @@ Editable fields are `title`, `type`, `file`, `line`, `class_name`, `category`,
 `trust_boundary`, `flow_path`, `exploitability`, `blocked_reason`,
 `chain_requirements`, `review_notes`, `review_reason`, `scoring_authority`,
 `severity_rationale`, `program_constraint`, `context`, `url`, `endpoint`,
-`asset`, `review_tier`, and `status` (an unknown tier or status is refused with the valid ones). `severity_label` is derived from
+`asset`, `duplicate_risk`, `duplicate_risk_reason`, `review_tier`, and `status` (an unknown tier or status is refused with the valid ones). `severity_label` is derived from
 `severity`, not editable; remove it from a correction patch rather than
 retrying a rejected multi-field update unchanged.
 

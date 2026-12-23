@@ -16,6 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from agents import duplicate_risk
 from agents.agent_session import current_agent_session
 from agents.cli_parser import AgentParser, accept_json, run_cli
 from agents.coverage_store import CoverageStore, is_reviewed_coverage_entry
@@ -432,6 +433,11 @@ def cmd_add(args: argparse.Namespace) -> int:
         extra_value = str(getattr(args, extra_attr, "") or "").strip()
         if extra_value:
             finding[extra_key] = extra_value
+    try:
+        finding.update(duplicate_risk.fields(getattr(args, "duplicate_risk", ""), getattr(args, "duplicate_risk_reason", "")))
+    except ValueError as exc:
+        print(f"[me_ledger] {exc}", file=sys.stderr)
+        return 2
     guard = tombstone_guard(args.program, family=args.family, lane=args.lane, root_override=root_override)
     tombstoned = guard.match(finding) if guard else None
     if tombstoned:
@@ -472,6 +478,9 @@ def cmd_add(args: argparse.Namespace) -> int:
     # First and last, because agents read this 57-line receipt through `head` or `tail`; in the JSON, because some parse it.
     opens = finding_headline(args.program, {**finding, "fid": fid}, family=args.family, lane=args.lane,
                              root=root_override, added=bool(is_new_fid))
+    missing = duplicate_risk.reminder(entry or {**finding, "fid": fid}, program=args.program, lane=args.lane) if is_new_fid else ""
+    if missing:
+        receipt["duplicate_risk_missing"] = missing
     if opens:
         receipt = {"opens": opens, **receipt, "next": opens}
     print(json.dumps(receipt, indent=2))
@@ -730,6 +739,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--program-constraint",
         default="",
         help="Scope rule or cap that changed or capped the rating, if any.",
+    )
+    add_parser.add_argument(
+        "--duplicate-risk",
+        default="",
+        help="How likely someone already reported it: LOW, MEDIUM, HIGH or UNKNOWN (no data).",
+    )
+    add_parser.add_argument(
+        "--duplicate-risk-reason",
+        default="",
+        help="One line on why, such as what you had to get past.",
     )
     add_parser.add_argument(
         "--verification",

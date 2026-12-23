@@ -472,7 +472,8 @@ def rank(rows: list[dict], sink: str) -> list[dict]:
     return sorted((r for r in rows if score(r) < 9), key=lambda r: (score(r), r["id"]))
 
 
-def build_candidates(args, code: str) -> list[dict]:
+def build_candidates(args, code: str) -> tuple[list[dict], int]:
+    """The candidates to run, and how many there were before --max."""
     cands: list[dict] = []
     if args.candidates:
         for line in Path(args.candidates).read_text(encoding="utf-8", errors="replace").splitlines():
@@ -486,11 +487,12 @@ def build_candidates(args, code: str) -> list[dict]:
         gen = generate()
         gen.sort(key=lambda g: 0 if _tokens(g["template"]) & absent else 1)    # stable: untouched names first
         cands += gen
+    available = len(cands)
     cands = cands[: args.max]
     for i, c in enumerate(cands, 1):
         c["id"] = i
         c["payload"] = materialize(c.pop("template"), i)
-    return cands
+    return cands, available
 
 
 def load_code(path: str) -> tuple[str, str]:
@@ -514,7 +516,7 @@ def cmd_run(args) -> int:
         sys.exit(f"--out {out} is not empty (use --force to overwrite)")
     out.mkdir(parents=True, exist_ok=True)
     code, digest = load_code(args.code)
-    cands = build_candidates(args, code)
+    cands, available = build_candidates(args, code)
     if args.no_sandbox:
         print("WARNING: Chromium sandbox OFF (--no-sandbox). Network is still disabled.", file=sys.stderr)
     try:
@@ -528,12 +530,16 @@ def cmd_run(args) -> int:
         for r in rows:
             fh.write(json.dumps(r) + "\n")
     top = rank(rows, args.sink)
+    errors = [r["error"] for r in rows if r["error"]]
+    tested = len(rows) - len(errors)
+    status = ("complete" if tested == available else f"{tested} of {available} candidates tested") if tested else "INVALID RUN"
     summary = {
+        "status": status,
         "call": args.call, "sink": args.sink, "code_sha256": digest, "settle_ms": args.timeout_ms,
-        "counts": {"candidates": len(rows), "fired": sum(r["fired"] for r in rows),
+        "counts": {"candidates": len(rows), "available": available, "fired": sum(r["fired"] for r in rows),
                    "structural": sum(bool(r["structural"]) for r in rows),
                    "css_only": sum(bool(r["css"]) and not r["structural"] and not r["fired"] for r in rows),
-                   "errors": sum(bool(r["error"]) for r in rows),
+                   "errors": len(errors), "first_error": errors[0] if errors else None,
                    **({"accepted": sum(bool(r.get("accepted")) for r in rows)} if args.sink == "none" else {})},
         "top_hits": [{k: r[k] for k in ("id", "family", "payload", "fired", "structural", "css", "output_snippet")}
                      for r in top[:50]],
@@ -546,6 +552,16 @@ def cmd_run(args) -> int:
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     c = summary["counts"]
+    if not tested:
+        print(f"INVALID RUN: none of {len(rows)} candidates got through --call {args.call!r}, so nothing was tested. "
+              f"First error: {errors[0] if errors else 'there were no candidates'}")
+        for line in state["code_load_errors"][:3]:
+            print(f"  code load error: {line}")
+        print(f"results: {out / 'results.jsonl'}")
+        return 1
+    if status != "complete":
+        print(f"{status}: {available - len(rows)} cut by --max, {len(errors)} errored"
+              + (f" (first: {errors[0]})" if errors else ""))
     print(f"{c['candidates']} candidates | fired {c['fired']} | structural {c['structural']} | "
           f"errors {c['errors']} | blocked requests {summary['network_blocked_count']} | sandbox {state['sandbox']}")
     if state["code_load_errors"]:

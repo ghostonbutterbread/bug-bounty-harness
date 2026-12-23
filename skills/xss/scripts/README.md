@@ -417,8 +417,10 @@ those as instrument gaps, never as zeros.
   Check `<lane-root>/xss/harnesses/README.md` first; record the harness/README
   row after runs that change its conclusion.
 - **Outputs:** `results.jsonl` (per candidate: payload, output snippet, fired, structural,
-  css, error, blocked requests) and `summary.json` (counts, top hits, sandbox state,
+  css, error, blocked requests) and `summary.json` (status, counts, top hits, sandbox state,
   blocked-request count, code-load errors, coverage with `exhaustive: false`).
+  `INVALID RUN` with exit 1 means every candidate errored (usually a wrong `--call`), so
+  nothing was tested.
 - **Mutates:** Local output directory only. The extract is copied into a fresh temp
   directory and runs in a non-persistent Chromium context with `offline=True` and every
   non-`data:`/`about:` request aborted and recorded. No live traffic.

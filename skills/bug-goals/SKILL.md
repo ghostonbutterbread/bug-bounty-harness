@@ -74,9 +74,9 @@ checkpoint history or rebinding its lane.
 
 ## Depth loop
 
-A goal run is won by depth: understand the app, then try every trick that fits
-what you see. Run this loop on each surface you take and keep going while any
-step names another test:
+A goal run is won by depth: understand the app, then try every trick that fits.
+Run this loop on each surface while any step names another test. When to stay,
+leave or come back: `general-security-testing-policy` (*Hunt deep, leave on purpose*).
 
 1. **Know the stack.** Name each observed component and version (framework,
    sanitizer, router, template engine, CDN/WAF, auth provider). Load

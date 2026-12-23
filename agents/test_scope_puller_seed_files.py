@@ -19,10 +19,10 @@ def test_scope_puller_imports_as_package() -> None:
 
 def test_duplicate_chart_guidance_preserves_inferred_count_meanings() -> None:
     skill = Path(__file__).resolve().parents[1] / "skills/pullscope"
-    # 496408e9 moved the chart rules into the reference; SKILL.md has to send the
-    # agent there whenever the operator hands over duplicate data.
-    together(raw(skill / "SKILL.md"), "operator supplies", "duplicate",
-             "references/duplicate-intelligence.md", "never scope authorization")
+    # The chart rules live in the reference; SKILL.md has to send the agent there
+    # when the operator hands over duplicate facts.
+    together(raw(skill / "SKILL.md"), "operator supplies", "references/duplicate-intelligence.md",
+             "none of it is scope authorization")
     together(raw(skill / "references/duplicate-intelligence.md"), "labels override layout",
              "larger count", "inferred", "not the duplicate count", "ambiguous")
 

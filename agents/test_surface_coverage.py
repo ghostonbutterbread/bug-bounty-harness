@@ -35,7 +35,7 @@ class SurfaceCoverageTests(unittest.TestCase):
         surface_id = self.discover()
         self.assess(surface_id, class_name="xss", status="exhausted", evidence_refs=["A-123"],
                     reason="specific renderer reviewed", boundary="state attribute", axes=["quote"],
-                    pressure="exhausted")
+                    reopen_when="a new renderer build", pressure="exhausted")
         with sqlite3.connect(self.store.path) as db:
             db.execute("UPDATE assessments SET status='exhausted' WHERE surface_id=?", (surface_id,))
             db.execute("UPDATE assessment_history SET status='exhausted' WHERE surface_id=?", (surface_id,))
@@ -62,7 +62,7 @@ class SurfaceCoverageTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT status FROM assessments").fetchone()[0], "no_assessment")
         result = self.assess(surface_id, class_name="xss", status="bounded_review",
                              evidence_refs=["A-123"], reason="specific renderer reviewed",
-                             boundary="state attribute", axes=["quote"])
+                             boundary="state attribute", axes=["quote"], reopen_when="a new renderer build")
         self.assertEqual(result["status"], "bounded_review")
         self.assertEqual(self.store.brief()["counts"], {"bounded_review": 1})
         self.assertEqual(self.store.history(surface_id, class_name="xss")[0]["status"], "bounded_review")
@@ -88,8 +88,41 @@ class SurfaceCoverageTests(unittest.TestCase):
                         {"boundary": "state attribute", "axes": ["quote"], "evidence_refs": []}):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 self.assess(surface_id, class_name="xss", status="bounded_review",
-                            reason="reviewed", **options)
+                            reason="reviewed", reopen_when="a new renderer build", **options)
         self.assertEqual(self.store.brief()["counts"], {"no_assessment": 1})
+
+    def test_closing_says_what_would_bring_someone_back(self) -> None:
+        surface_id = self.discover()
+        close = dict(class_name="xss", status="bounded_review", evidence_refs=["A-123"],
+                     reason="quote stays encoded", boundary="state attribute", axes=["quote"])
+        with self.assertRaisesRegex(ValueError, "requires reopen_when.*save in_progress"):
+            self.assess(surface_id, **close)
+        self.assertEqual(self.store.brief()["counts"], {"no_assessment": 1})
+        self.assertEqual(self.assess(surface_id, **{**close, "status": "in_progress"})["status"], "in_progress")
+        self.assertEqual(self.assess(surface_id, **close, reopen_when="a new renderer build")["status"],
+                         "bounded_review")
+
+    def test_browser_enforced_close_names_the_browser_version(self) -> None:
+        surface_id = self.discover()
+        close = dict(class_name="xss", status="bounded_review", evidence_refs=["A-123"],
+                     axes=["inline handler"], reopen_when="a client that ships an older engine")
+        held = "markup lands, CSP with strict-dynamic blocks the handler"
+        with self.assertRaisesRegex(ValueError, "name the browser and version"):
+            self.assess(surface_id, reason="handler blocked", boundary=held, **close)
+        for named in ({"reason": "handler blocked", "boundary": held + " in Chrome 159"},
+                      {"reason": "blocked in Chromium/156.0.8078.49", "boundary": held},
+                      {"reason": "handler blocked", "boundary": held, "reviewed_version": "Electron 45.1.0"}):
+            with self.subTest(named=named):
+                self.assertEqual(self.assess(surface_id, **named, **close)["status"], "bounded_review")
+        for boundary in ("quote stays encoded; the page has no enforced CSP",
+                         "local shell is a genuine no-CSP context with no reachable sink",
+                         "form page without script-src CSP keeps & escaped",
+                         "S3 AccessDenied XML; neither CSP nor nosniff is set",
+                         "takes application/csp-report JSON and returns 204",
+                         "csp.shop.example returns 204 to every report"):  # no browser rule held here
+            with self.subTest(boundary=boundary):
+                self.assertEqual(self.assess(surface_id, reason="reviewed", boundary=boundary, **close)["status"],
+                                 "bounded_review")
 
     def test_typed_references_must_resolve_before_assessment_write(self) -> None:
         # Typed pointers are checked on write; old opaque pointers remain readable.
@@ -141,7 +174,7 @@ class SurfaceCoverageTests(unittest.TestCase):
         self.discover(class_name="idor")
         self.assess(first, class_name="xss", status="exhausted", evidence_refs=["A-123"],
                           reason="attribute encoding verified", boundary="state attribute in account view",
-                          axes=["quote", "entity", "browser render"])
+                          axes=["quote", "entity", "browser render"], reopen_when="a new bundle")
         self.assertEqual(self.store.brief(class_name="xss")["counts"], {"no_assessment": 1, "bounded_review": 1})
         self.assertEqual(self.store.brief(class_name="idor")["counts"], {"no_assessment": 1})
 
@@ -156,7 +189,7 @@ class SurfaceCoverageTests(unittest.TestCase):
     def test_new_fingerprint_reopens_old_assessment_without_erasing_evidence(self) -> None:
         surface_id = self.discover()
         self.assess(surface_id, class_name="xss", status="exhausted", evidence_refs=["A-123"],
-                          reason="tested", boundary="one render path", axes=["quote"])
+                          reason="tested", boundary="one render path", axes=["quote"], reopen_when="a new bundle")
         self.discover(fingerprint="bundle-v2")
         item = self.store.brief(class_name="xss")["items"][0]
         self.assertEqual(item["status"], "stale")
@@ -170,7 +203,8 @@ class SurfaceCoverageTests(unittest.TestCase):
                "source_ref": "recon/xss/mapper-1/sources.jsonl:s1", "run_id": "mapper-1"}
         surface_id = self.store.discover_many([row])[0]
         self.assess(surface_id, class_name="xss", status="exhausted", expected_fingerprint="",
-                    evidence_refs=["A-123"], reason="reviewed", boundary="one renderer", axes=["quote"])
+                    evidence_refs=["A-123"], reason="reviewed", boundary="one renderer", axes=["quote"],
+                    reopen_when="a new mapper run")
         self.store.discover_many([row])
         self.assertEqual(self.store.brief(class_name="xss")["counts"], {"bounded_review": 1})
         self.store.discover_many([{**row, "run_id": "mapper-2",
@@ -188,7 +222,8 @@ class SurfaceCoverageTests(unittest.TestCase):
         surface_id = self.store.discover(kind="route", host="shop.example", surface_key="GET /search",
                                          source_ref="map/old.jsonl", run_id="mapper-1", class_name="xss")
         self.assess(surface_id, class_name="xss", status="exhausted", expected_fingerprint="",
-                    evidence_refs=["A-123"], reason="reviewed", boundary="one renderer", axes=["quote"])
+                    evidence_refs=["A-123"], reason="reviewed", boundary="one renderer", axes=["quote"],
+                    reopen_when="a new mapper run")
         # Simulate a database written before unversioned assessments tracked mapper runs.
         with self.store._connect() as db:
             db.execute("UPDATE assessments SET assessed_fingerprint='' WHERE surface_id=?", (surface_id,))
@@ -201,7 +236,8 @@ class SurfaceCoverageTests(unittest.TestCase):
                "source_ref": "map/old.jsonl", "run_id": "mapper-1", "class_name": "xss"}
         surface_id = self.store.discover(**row)
         self.assess(surface_id, class_name="xss", status="exhausted", expected_fingerprint="",
-                    evidence_refs=["A-123"], reason="reviewed", boundary="one renderer", axes=["quote"])
+                    evidence_refs=["A-123"], reason="reviewed", boundary="one renderer", axes=["quote"],
+                    reopen_when="a new mapper run")
         self.store.discover(**{**row, "source_ref": "map/new.jsonl", "run_id": "mapper-2"})
         with self.assertRaisesRegex(ValueError, "older mapper run"):
             self.store.discover(**row)
@@ -210,7 +246,7 @@ class SurfaceCoverageTests(unittest.TestCase):
     def test_older_known_fingerprint_cannot_restore_exhausted_state(self) -> None:
         surface_id = self.discover()
         self.assess(surface_id, class_name="xss", status="exhausted", evidence_refs=["A-123"],
-                          reason="tested", boundary="one render path", axes=["quote"])
+                          reason="tested", boundary="one render path", axes=["quote"], reopen_when="a new bundle")
         self.discover(fingerprint="bundle-v2")
         with self.assertRaisesRegex(ValueError, "older fingerprint"):
             self.discover(fingerprint="bundle-v1")
@@ -222,7 +258,8 @@ class SurfaceCoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fingerprint"):
             self.assess(surface_id, class_name="xss", status="exhausted",
                               expected_fingerprint="bundle-v1", evidence_refs=["A-123"],
-                              reason="reviewed old bundle", boundary="account render", axes=["quote"])
+                              reason="reviewed old bundle", boundary="account render", axes=["quote"],
+                              reopen_when="a new bundle")
         self.assertEqual(self.store.brief(class_name="xss")["counts"], {"no_assessment": 1})
 
     def test_reassessment_preserves_prior_evidence_in_history(self) -> None:

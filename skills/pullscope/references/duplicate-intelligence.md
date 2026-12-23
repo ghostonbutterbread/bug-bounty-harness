@@ -1,8 +1,9 @@
 # Manual duplicate intelligence
 
 Load when the operator supplies competition, known-issue, duplicate,
-accepted-report, or disclosure information. This is a local record only: do not
-fetch a platform, call an API, or start a scope refresh just to enter it.
+accepted-report, or disclosure information. Entering it needs no platform fetch
+or scope refresh. `agents/duplicate_intel.py` owns the marked *Platform pull*
+block and overwrites it, so write supplied facts outside the markers.
 
 ## Where it goes
 

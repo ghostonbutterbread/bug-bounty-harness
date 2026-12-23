@@ -49,6 +49,7 @@ class CoverageCliTests(_CoverageCliBase):
                                    "--class-name", "xss", "--expected-fingerprint", "",
                                    "--status", status, "--reason", "specific renderer reviewed",
                                    "--boundary", "search text renderer", "--axis", "encoding",
+                                   "--reopen-when", "a new results build",
                                    "--evidence-ref", "A-123")
             self.assertEqual(assessed["status"], "bounded_review")
         self.assertEqual(self.invoke("coverage.py", "brief")["counts"], {"bounded_review": 1})
@@ -240,7 +241,8 @@ class CoverageCliTests(_CoverageCliBase):
         surface_id = self.invoke("coverage.py", "discover", *options)["surface_ids"][0]
         self.invoke("coverage.py", "assess", "--surface-id", surface_id, "--class-name", "xss",
                     "--status", "bounded_review", "--expected-fingerprint", "", "--reason", "reviewed",
-                    "--boundary", "one renderer", "--axis", "quote", "--evidence-ref", "A-1")
+                    "--boundary", "one renderer", "--axis", "quote", "--evidence-ref", "A-1",
+                    "--reopen-when", "a new results build")
         self.invoke("coverage.py", "discover", *options)
         self.assertEqual(self.invoke("coverage.py", "brief", "--class-name", "xss")["counts"],
                          {"bounded_review": 1})
@@ -521,6 +523,7 @@ class CoverageCliContractTests(_CoverageCliBase):
                                "--status", "bounded_review", "--expected-fingerprint", "",
                                "--reason", "renderer reviewed", "--boundary", "search results text",
                                "--axis", "quote", "--evidence-ref", "A-1", "--agent", "bunny-hunter:w1",
+                               "--reopen-when", "a new results build",
                                "--run-id", "review-1")["event_id"]
         history = self.invoke("coverage.py", "history", "--event-id", str(event_id))
         self.assertEqual((history["surface_id"], history["class_name"]), (surface_id, "xss"))

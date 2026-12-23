@@ -70,7 +70,7 @@ def lane(tmp_path: Path) -> dict:
     coverage.assess(
         surface_id, class_name="xss", status="bounded_review", expected_fingerprint="v1",
         evidence_refs=["A-1"], reason="attribute encoding verified",
-        boundary="state attribute", axes=["quote"],
+        boundary="state attribute", axes=["quote"], reopen_when="a new preview build",
     )
 
     store.write(

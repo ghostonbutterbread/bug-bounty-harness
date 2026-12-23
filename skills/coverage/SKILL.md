@@ -104,28 +104,28 @@ not a reason to load the findings `/ledger` skill.
    ```
 
 3. **Assess** only after a deliberate review. Pass the surface ID, brief's current
-   `fingerprint` as `--expected-fingerprint` (a concurrency check; for unversioned
-   rows `''` or the current `@mapper-run:<run>`), the build actually reviewed as
-   `--reviewed-version` when it differs, `--agent <role>:<worker-id>` (required
-   unless ME_AGENT is set), and typed non-secret Attempt/MapStore
-   pointers. `in_progress` means work remains; `blocked` requires a concrete
-   prerequisite and `--reopen-when`; `bounded_review` requires the exact tested
-   `--boundary`, at least one `--axis`, and supporting evidence. Before
-   `bounded_review`, run `bbh scripts/render_grid.py --program {program} --lane
-   {lane} --run-id <run>` (add `--target-contains`/`--axis`). Name the acting
-   control/enforcer in `--boundary`, cite the rendered grid/Attempt IDs, and keep
-   `in_progress` while an axis is still unwalked. It describes
-   only that path/class/version, **not** a negative vulnerability verdict or
-   permission to stop XSS specialist work. An inert HTTP reflection is not a
-   bounded XSS review or a generic blocker. Name the axes actually reviewed and
-   material untested siblings in the reason or handoff; distinguish evidence
-   about a specific consumer from an unresolved later consumer. A run or packet
-   stopping does not turn `in_progress` into a negative result. Use the
-   observation appropriate to the claim: browser evidence for browser behavior,
-   or the class-specific server, callback, state, or tool evidence for its claim.
-   For the chain-closure decision, load `general-security-testing-policy` and
-   `general-security-testing-policy/references/testing-posture.md`; for browser-mediated work, also follow
-   `browser-session-policy`.
+   `fingerprint` as `--expected-fingerprint` (a concurrency check; for unversioned rows
+   `''` or the current `@mapper-run:<run>`), the build actually reviewed as
+   `--reviewed-version` when it differs, `--agent <role>:<worker-id>` (required unless
+   ME_AGENT is set), and typed non-secret Attempt/MapStore pointers. `in_progress`
+   means work remains; `blocked` requires a concrete prerequisite and `--reopen-when`;
+   `bounded_review` requires the exact tested `--boundary`, at least one `--axis`,
+   `--reopen-when` (what would bring someone back), and supporting evidence; when a
+   browser rule such as CSP held, name the browser and version. Before
+   `bounded_review`, run `bbh scripts/render_grid.py --program {program} --lane {lane}
+   --run-id <run>` (add `--target-contains`/`--axis`). Name the acting control/enforcer
+   in `--boundary`, cite the rendered grid/Attempt IDs, and keep `in_progress` while an
+   axis is still unwalked. It describes only that path/class/version, **not** a
+   negative vulnerability verdict or permission to stop XSS specialist work. An inert
+   HTTP reflection is not a bounded XSS review or a generic blocker. Name the axes
+   actually reviewed and material untested siblings in the reason or handoff;
+   distinguish evidence about a specific consumer from an unresolved later consumer. A
+   run or packet stopping does not turn `in_progress` into a negative result. Use the
+   observation appropriate to the claim: browser evidence for browser behavior, or the
+   class-specific server, callback, state, or tool evidence for its claim. For the
+   chain-closure decision, load `general-security-testing-policy` and
+   `general-security-testing-policy/references/testing-posture.md`; for
+   browser-mediated work, also follow `browser-session-policy`.
 
    ```bash
    bbh agents/coverage.py assess --program {program} --family web_bounty \

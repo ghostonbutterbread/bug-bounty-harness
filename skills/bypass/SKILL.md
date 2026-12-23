@@ -26,7 +26,7 @@ board and evidence at campaign start and after each stack checkpoint:
 - **Deep stacks:** group open cards by host/feature stack and lease one stack
   per owner when the crossing has a real door, guarded action or trust edge and
   either two or more independent controls, a missing writer/consumer/actor, or a
-  cross-layer chain. Difficulty is not a filter.
+  cross-layer chain. Difficulty is not a filter; on a crowded surface lead with it (`impact-fit-policy`).
 - **Surface mapping:** when the board is thin, no stack has a real door/edge, or
   a parked stack is missing a writer, consumer, actor, object or link that
   mapping could find, map before more payloads and return with candidates or the

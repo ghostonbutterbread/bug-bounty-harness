@@ -186,9 +186,11 @@ def register_commands(subparsers: argparse._SubParsersAction, *, legacy: bool = 
                              "attempt:; other untyped IDs are kept as legacy and reported unverified")
     assess.add_argument("--reason", required=True)
     assess.add_argument("--pressure", default="", help="Optional class-specific state, e.g. XSS warm")
-    assess.add_argument("--boundary", default="", help="Exact scoped conclusion, required for bounded_review")
+    assess.add_argument("--boundary", default="", help="Exact scoped conclusion, required for bounded_review; "
+                        "if a browser rule held (CSP, sandboxed iframe), name the browser version")
     assess.add_argument("--axis", action="append", default=[], help="Tested dimension, required for bounded_review; repeatable")
-    assess.add_argument("--reopen-when", default="", help="Required for blocked")
+    assess.add_argument("--reopen-when", default="",
+                        help="What would bring someone back, required for blocked and bounded_review")
     assess.add_argument("--agent", help="Assessing role[:worker-id], e.g. bunny-hunter:w7; "
                                         "required unless ME_AGENT is set")
     assess.add_argument("--run-id", help="Assessment run identity; defaults to UTC timestamp")

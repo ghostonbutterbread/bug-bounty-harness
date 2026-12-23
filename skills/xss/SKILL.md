@@ -55,6 +55,11 @@ Rank by tier, then execution difficulty (none / bypassable / strict CSP), then
 whether the chain clears the program's bar. A weak CSP never ranks a domain by
 itself.
 
+**Then let duplicates set the depth** (`impact-fit-policy`). Where XSS is crowded,
+the plain reflected parameter is likely taken, so put the time into the sanitizer,
+the CSP, what a second user renders and multi-step flows. If an easy one lands
+anyway, prove it, note its duplicate risk and keep going.
+
 **Think in chains, not lone gadgets.** A self-only input or filtered sink is
 often a gadget until a carrier exists. Self-XSS becomes real with a CSRF or
 another user's read; SSRF, an open redirect or another primitive may turn a

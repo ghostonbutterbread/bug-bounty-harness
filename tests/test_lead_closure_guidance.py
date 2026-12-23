@@ -31,6 +31,15 @@ def test_xss_closure_requires_live_evidence_not_static_inference():
     assert "Never call a lane negative from source, a sanitizer name, CSP or expected browser behavior without the live consumer result." in payload
 
 
+def test_leaving_a_surface_follows_the_shared_hunting_signals():
+    assert "*Hunt deep, leave on purpose*" in skill("bug-goals")
+    hunter = skill("hunter-loop")
+    assert "every fitting family and a research pass are spent" in hunter
+    assert "parked with what reopens it" in hunter
+    assert "--reopen-when` (what would bring someone back)" in skill("coverage")
+    assert "A block holds only for the engine you tested" in skill("csp-bypass")
+
+
 def test_coverage_review_does_not_require_browser_for_server_claims():
     text = skill("coverage")
     assert "not** a negative vulnerability verdict" in text

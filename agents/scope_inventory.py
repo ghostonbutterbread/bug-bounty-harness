@@ -405,6 +405,18 @@ def _candidates(item: dict, review: dict[str, str], *, exclusion: bool) -> set[s
     return out
 
 
+def _saved_exclusion(item: dict, rules: set[str]) -> bool:
+    """True when the puller's whole reading of the exclusion is saved.
+
+    A list saved in part, or prose with one saved host, still needs a reader.
+    """
+    for value in item["_values"]:
+        lines, complete = _puller().exclusion_scope_entries(value)
+        if complete and lines and {line.lower() for line in lines} <= rules:
+            return True
+    return False
+
+
 def _review_map(base: Path) -> tuple[dict[str, str], dict[str, str]]:
     review = read_json(base / "scope-review.json")
     grants, exclusions = {}, {}
@@ -446,7 +458,7 @@ def enforced_rules(path: Path) -> set[str]:
 def build_items(base: Path) -> list[dict]:
     """Normalize the saved scope files under ``base`` into sorted typed items."""
     in_rules = enforced_rules(base / "in-scope.txt")
-    out_rules = enforced_rules(base / "out-of-scope.txt")
+    out_rules = enforced_rules(base / "out-of-scope.txt") | enforced_rules(base / "excluded.txt")  # the checker reads both
     grants, exclusions = _review_map(base)
     raw: list[dict] = []
 
@@ -469,7 +481,8 @@ def build_items(base: Path) -> list[dict]:
         if item["in_scope"]:
             item["enforced"] = bool(_candidates(item, grants, exclusion=False) & in_rules)
         else:
-            item["enforced"] = bool(_candidates(item, exclusions, exclusion=True) & out_rules)
+            item["enforced"] = (bool(_candidates(item, exclusions, exclusion=True) & out_rules)
+                                or _saved_exclusion(item, out_rules))
         _merge(items, item)
 
     if not any(item["in_scope"] for item in items.values()):
@@ -477,7 +490,7 @@ def build_items(base: Path) -> list[dict]:
         # inventory the enforced rule lines themselves so the program still
         # has a typed list of what it grants.
         for rules, in_scope in ((read_rule_lines(base / "in-scope.txt"), True),
-                                (read_rule_lines(base / "out-of-scope.txt"), False)):
+                                (read_rule_lines(base / "out-of-scope.txt") + read_rule_lines(base / "excluded.txt"), False)):
             for rule in rules:
                 kind, identifier = infer_from_value(rule) or ("other", _norm_other(rule))
                 _merge(items, {

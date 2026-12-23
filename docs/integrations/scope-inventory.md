@@ -70,7 +70,8 @@ prints a warning and never fails a saved pull.
 - `enforced`: an item's candidate forms (raw values, the puller's
   `routable_scope_entry` forms, reviewed grant/exclusion entries) are matched
   against the rule-shaped lines of `in-scope.txt` (in-scope items) or
-  `out-of-scope.txt` (out-of-scope items). Lines with whitespace are prose the
+  `out-of-scope.txt` and `excluded.txt` (out-of-scope items). An exclusion that
+  names several hosts counts only when every line it produces is saved. Lines with whitespace are prose the
   checker skips, so they never make an item enforced.
 - A dir with no typed in-scope record falls back to (a) re-reading a saved
   `raw/intigriti-page.html` with the existing Intigriti parser, then (b) the

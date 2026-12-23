@@ -16,7 +16,7 @@ One item per listed asset, sorted by `key`:
 | `identifier` | lowercase host, wildcard, URL, CIDR, package id, App Store id; for `other` the normalized name |
 | `in_scope` | false for out-of-scope records; an asset listed both ways is out |
 | `tier`, `max_severity`, `eligible_for_bounty` | from the platform, else null |
-| `enforced` | true when the item produced a rule line in `in-scope.txt` / `out-of-scope.txt` the checker enforces |
+| `enforced` | true when the item produced a rule line in `in-scope.txt` / `out-of-scope.txt` (or `excluded.txt`) the checker enforces; a list of hosts needs all of its lines |
 | `platform_type` | raw platform type or category (`GOOGLE_PLAY_APP_ID`, `ios`, `website`), null when untyped |
 | `first_seen` / `last_seen` | first pull that listed it (kept across pulls) / last pull that listed it |
 | `release` | in-scope `android_app` / `ios_app` / `executable` only, see below |

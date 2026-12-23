@@ -343,7 +343,7 @@ def _execute_and_print(args: argparse.Namespace, plan_path: Path) -> int:
         no_ledger=bool(getattr(args, "no_ledger", False)),
     )
     print(json.dumps(result, sort_keys=True))
-    return 0
+    return 0 if result.get("ok") is True else 2
 
 
 def _execute_and_print_live(

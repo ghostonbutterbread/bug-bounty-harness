@@ -633,6 +633,7 @@ def test_promising_entry_queues_next_resume_chain_wave(tmp_path: Path) -> None:
         plan_path,
         max_agents=1,
         concurrent_agents=1,
+        execute_live=True,
         adapter=PromisingEntryAdapter("HP-1"),
     )
     state = json.loads(run_state_path_for_plan(plan_path).read_text(encoding="utf-8"))
@@ -641,7 +642,11 @@ def test_promising_entry_queues_next_resume_chain_wave(tmp_path: Path) -> None:
     assert entry_result["queued_trigger_entry_ids"] == ["HP-1"]
     assert state["pending_trigger_entry_ids"] == ["HP-1"]
 
-    chain_result = execute_next_wave(plan_path, max_agents=2, concurrent_agents=2)
+    # Simulating the chain wave must not use up the queued entry.
+    assert execute_next_wave(plan_path, max_agents=2, concurrent_agents=2)["agent_keys"] == ["agent-2"]
+    chain_result = execute_next_wave(
+        plan_path, max_agents=2, concurrent_agents=2, execute_live=True, adapter=PromisingEntryAdapter()
+    )
     state = json.loads(run_state_path_for_plan(plan_path).read_text(encoding="utf-8"))
 
     assert chain_result["agent_keys"] == ["agent-2"]
@@ -705,6 +710,57 @@ def test_source_wave_does_not_reread_findings_an_earlier_run_logged(
 
 def _load_state(plan_path: Path) -> dict:
     return json.loads(run_state_path_for_plan(plan_path).read_text(encoding="utf-8"))
+
+
+def test_queued_entry_without_a_waiting_amplifier_does_not_block_the_queue(tmp_path: Path) -> None:
+    plan_path = _write_plan(tmp_path, selected_count=2, deferred_count=0, concurrent_agents=1)
+    first = execute_next_wave(plan_path, execute_live=True, adapter=PromisingEntryAdapter("HP-1"))
+    assert first["queued_trigger_entry_ids"] == ["HP-1"]  # no activation index, so it unlocks nothing
+
+    second = execute_next_wave(plan_path, execute_live=True, adapter=PromisingEntryAdapter())
+
+    assert second["agent_keys"] == ["agent-2"]
+    assert _load_state(plan_path)["pending_trigger_entry_ids"] == []
+
+
+def test_wave_that_ran_nothing_says_why(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from agents.hunt_pipeline.cli import main
+
+    plan_path = _write_plan(tmp_path, selected_count=1, deferred_count=1, concurrent_agents=1)
+
+    def run(*args: str) -> tuple[int, dict]:
+        code = main(["run", "--pipeline-plan", str(plan_path), "--dry-run", *args])
+        return code, json.loads(capsys.readouterr().out)
+
+    code, result = run("--trigger-entry-id", "HP-404")
+    assert (code, result["ok"]) == (2, False)
+    assert "no waiting agent matches --trigger-entry-id HP-404" in result["error"]
+
+    request_pause(plan_path)
+    code, result = run()
+    assert code == 2
+    assert "this run is paused with 2 agents not run" in result["error"]
+    assert main(["resume", "--pipeline-plan", str(plan_path), "--dry-run"]) == 0
+    assert json.loads(capsys.readouterr().out)["agent_keys"] == ["agent-1"]
+
+    state = _load_state(plan_path)
+    state["agents"]["agent-1"]["status"] = "failed"
+    state["agents"]["agent-2"]["status"] = "completed"
+    save_run_state(state, run_state_path_for_plan(plan_path))
+    code, result = run()
+    assert code == 2
+    assert "1 agents failed and 0 are not run. Use --retry-failed" in result["error"]
+
+    state["agents"]["agent-1"].update({"status": "completed", "details": {}})
+    save_run_state(state, run_state_path_for_plan(plan_path))
+    code, result = run()
+    assert (code, result["ok"]) == (0, True)
+    assert result["reason"].startswith("nothing left to run: 2 agents completed")
+
+    request_stop(plan_path)
+    code, result = run()
+    assert code == 2
+    assert "this run was stopped" in result["error"]
 
 
 def test_failed_agents_wait_for_retry_failed_and_name_their_log(

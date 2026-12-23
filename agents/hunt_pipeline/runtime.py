@@ -424,10 +424,35 @@ def execute_next_wave(
             skip_chain=False if effective_trigger_entry_ids else bool(state["run_config"].get("skip_chain", False)),
             only_hypothesis_ids=triggered_hypothesis_ids if effective_trigger_entry_ids else None,
         )
+        held = bool(state.get("pause_requested") or state.get("stopped") or max_agents == 0)
+        if not wave and using_pending_trigger_ids and not held:
+            # No waiting amplifier matches the queued entries. Left in place, they
+            # would keep every later wave empty while other agents still wait.
+            using_pending_trigger_ids = False
+            pending_trigger_entry_ids = ()
+            triggered_hypothesis_ids = frozenset()
+            if execute_live:
+                state["pending_trigger_entry_ids"] = []
+            wave = next_wave_records(
+                plan,
+                state,
+                max_agents=max_agents,
+                concurrent_agents=concurrent_agents,
+                skip_chain=bool(state["run_config"].get("skip_chain", False)),
+            )
         if not wave:
             save_run_state(state, run_state_path_for_plan(resolved_plan_path))
+            summary = summarize_run(
+                resolved_plan_path,
+                max_agents=max_agents,
+                concurrent_agents=concurrent_agents,
+                skip_chain=bool(state["run_config"].get("skip_chain", False)),
+                dry_run=not execute_live,
+            )
+            ok, reason = _empty_wave_reason(summary, trigger_entry_ids=trigger_entry_ids, max_agents=max_agents)
             return {
-                "ok": True,
+                "ok": ok,
+                "reason" if ok else "error": reason,
                 "executed": 0,
                 "agent_keys": [],
                 "execution_mode": execution_mode,
@@ -436,17 +461,11 @@ def execute_next_wave(
                 "trigger_entry_ids": list(trigger_entry_ids),
                 "auto_trigger_entry_ids": list(pending_trigger_entry_ids),
                 "triggered_hypothesis_ids": sorted(triggered_hypothesis_ids),
-                "summary": summarize_run(
-                    resolved_plan_path,
-                    max_agents=max_agents,
-                    concurrent_agents=concurrent_agents,
-                    skip_chain=bool(state["run_config"].get("skip_chain", False)),
-                    dry_run=not execute_live,
-                ),
+                "summary": summary,
             }
 
         state = update_agent_statuses(state, wave, status="running")
-        if using_pending_trigger_ids:
+        if using_pending_trigger_ids and execute_live:
             state["pending_trigger_entry_ids"] = []
         save_run_state(state, run_state_path_for_plan(resolved_plan_path))
 
@@ -608,6 +627,37 @@ def execute_next_wave(
             "efficiency_dir": str(efficiency_dir),
             **({"efficiency_error": efficiency_error} if efficiency_error else {}),
         }
+
+
+def _empty_wave_reason(
+    summary: Mapping[str, Any],
+    *,
+    trigger_entry_ids: Sequence[str],
+    max_agents: int | None,
+) -> tuple[bool, str]:
+    """Say why a wave ran nothing, and whether that means the run is done."""
+
+    unrun, failed = summary["unrun"], summary["failed"]
+    if summary["stopped_requested"]:
+        return False, (
+            f"nothing ran: this run was stopped with {unrun} agents not run. "
+            "A stop is permanent; use clone-plan to start a new run from this plan"
+        )
+    if summary["pause_requested"]:
+        return False, f"nothing ran: this run is paused with {unrun} agents not run. Use resume to continue"
+    if summary["total"] == 0:
+        return False, "nothing ran: this plan has no agents"
+    if max_agents == 0:
+        return False, f"nothing ran: the agent cap is 0 and {unrun} agents are not run"
+    if trigger_entry_ids:
+        return False, f"nothing ran: no waiting agent matches --trigger-entry-id {', '.join(trigger_entry_ids)}"
+    if failed:
+        return False, f"nothing ran: {failed} agents failed and {unrun} are not run. Use --retry-failed to run the failed ones"
+    if unrun and summary["skip_chain"]:
+        return True, f"nothing ran: only {unrun} chain or amplifier agents are left, and --skip-chain leaves them out"
+    if summary["simulated"]:
+        return True, f"nothing left to simulate; {summary['simulated']} agents were only simulated and still need a real run"
+    return True, f"nothing left to run: {summary['completed']} agents completed, {summary['skipped']} skipped by the plan"
 
 
 def _blocked_live_execution_result(

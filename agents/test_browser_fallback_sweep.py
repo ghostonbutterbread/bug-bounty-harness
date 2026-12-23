@@ -339,6 +339,35 @@ def test_active_manager_alias_fences_fallback(setup, tmp_path):
     assert not removed and skipped[0]['reason'] == 'profile-in-use' and p.exists()
 
 
+@pytest.mark.parametrize('other,removable', [
+    ('gone', True), ('shifted-gone', True), ('shifted-same', False), ('unreadable', False), ('relative', False)])
+def test_only_a_row_that_can_name_the_directory_keeps_it(setup, tmp_path, monkeypatch, other, removable):
+    m = setup
+    root = profiles.fallback_base()
+    p = put(m, root, 'old', program='task-owned')
+    add(m, root, 'other', tmp_path / 'other-profile', state='running')
+    (tmp_path / 'other-profile').rmdir()
+    c = m.db()
+    # Old rows with shifted columns keep the unit in profile_dir and the profile in launch_file.
+    shifted = dict(state=str(root / 'other.launch.json'), profile_dir='browser-other')
+    fields = {'gone': {}, 'relative': {'profile_dir': 'other-profile'},
+              'shifted-gone': {**shifted, 'launch_file': str(tmp_path / 'other-profile')},
+              'shifted-same': {**shifted, 'launch_file': str(p)},
+              'unreadable': {'profile_dir': str(tmp_path / 'closed' / 'profile')}}[other]
+    for name, value in fields.items():
+        c.execute(f'update browsers set {name}=? where lease_id=?', (value, 'other'))
+    c.commit()
+    if other == 'unreadable':
+        (tmp_path / 'closed').mkdir(mode=0)
+    try:
+        removed, skipped = m.sweep_rows(c, 14, True)
+    finally:
+        if other == 'unreadable':
+            (tmp_path / 'closed').chmod(0o700)
+    assert (bool(removed), p.exists()) == (removable, not removable)
+    assert [row['reason'] for row in skipped] == ([] if removable else ['profile-in-use'])
+
+
 @pytest.mark.parametrize('script,argv', [
     ('browser_profile_lease.py', ['acquire', 'demo', 'anon', '--agent-id', 'a', '--run-id', 'r', '--purpose', 'test']),
     ('browser_provisioner.py', ['sweep-stale']),

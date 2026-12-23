@@ -5916,6 +5916,23 @@ def sweep_runtime_stopped(row):
     return True
 
 
+def may_name_profile(row, identity):
+    """Whether a manager row could be about this existing directory; unknown counts as yes."""
+    import browser_profile_lease as profiles
+    # Old rows with shifted columns hold the unit here and the profile in launch_file.
+    path = row["launch_file"] if str(row["state"]).endswith(".launch.json") else row["profile_dir"]
+    found = profiles.physical_profile(path)
+    if found is not None:
+        return found == identity
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return not os.path.isabs(path)  # gone, so it can't be the one that is there
+    except (OSError, ValueError):
+        pass
+    return True
+
+
 def sweep_rows(c, older_than_days, confirm):
     import browser_profile_lease as profiles
     def direct_path(p):
@@ -5991,8 +6008,7 @@ def sweep_rows(c, older_than_days, confirm):
                 continue
         others = [other for other in c.execute(
             "select * from browsers where lease_id!=? and state NOT IN ('deleted','handed-off')",
-            (r["lease_id"],)).fetchall() if
-            profiles.physical_profile(other['profile_dir']) in (None, identity)]
+            (r["lease_id"],)).fetchall() if may_name_profile(other, identity)]
         if any(
             other["state"] != "stopped" or other["updated"] >= cutoff
             or not sweep_runtime_stopped(other)

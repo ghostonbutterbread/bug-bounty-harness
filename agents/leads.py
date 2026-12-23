@@ -12,7 +12,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from agents.cli_parser import AgentParser, run_cli
-from agents.map_store import MapStore
+from agents.gadget_chain import class_filter_value, entry_classes
+from agents.map_store import MapStore, _entry_status, slugify, split_tags
+from agents.vuln_classes import class_labels
 
 VALID_LEAD_STATUSES = {"active", "candidate", "needs_recheck", "stale", "archived", "failed"}
 
@@ -45,25 +47,36 @@ def class_of(entry: dict, vuln_class: str = "") -> str:
             if str(tag).lower() != "lead" and not str(tag).lower().startswith("impact-")]
     if vuln_class and vuln_class in tags:
         return vuln_class
-    known = [tag for tag in tags if tag in KNOWN_CLASSES]
+    known = [tag for tag in tags if tag in KNOWN_CLASSES] or [tag for tag in tags if tag in class_labels()]
     return known[0] if known else ",".join(tags)
 
 
 def rank_key(entry: dict) -> tuple[int, int]:
-    return (STATUS_RANK.get(entry.get("status", ""), 9), IMPACT_RANK[impact_of(entry)])
+    return (STATUS_RANK.get(_entry_status(entry), 9), IMPACT_RANK[impact_of(entry)])
+
+
+def find_leads(store: MapStore, vuln_class: str = "", **filters) -> list[dict]:
+    """Public leads, newest first. A class also takes its aliases (``xss`` finds ``stored-xss``);
+    a tag that is no known class still matches as a tag."""
+    leads = store.query(tags=["lead"], **filters)
+    if not vuln_class:
+        return leads
+    tag, wanted = slugify(vuln_class), class_filter_value(vuln_class)
+    return [lead for lead in leads
+            if tag in {slugify(str(have)) for have in lead.get("tags", [])} or wanted in entry_classes(lead)]
 
 
 def open_leads(store: MapStore, vuln_class: str = "", statuses: tuple[str, ...] | list[str] = OPEN_LEAD_STATUSES) -> list[dict]:
     """Leads with the given statuses (open ones by default) in goal-opening order."""
-    tags = ["lead"] + ([vuln_class] if vuln_class else [])
-    return sorted(store.query(tags=tags, statuses=list(statuses)), key=rank_key)
+    return sorted(find_leads(store, vuln_class, statuses=list(statuses)), key=rank_key)
 
 
 def summary_lines(leads: list[dict], vuln_class: str = "") -> list[str]:
     by_status: dict[str, int] = {}
     by_class: dict[str, int] = {}
     for lead in leads:
-        by_status[lead.get("status", "")] = by_status.get(lead.get("status", ""), 0) + 1
+        status = _entry_status(lead)
+        by_status[status] = by_status.get(status, 0) + 1
         label = class_of(lead, vuln_class) or "untagged"
         by_class[label] = by_class.get(label, 0) + 1
     parts = ", ".join(f"{name} {by_status.get(name, 0)}" for name in OPEN_LEAD_STATUSES)
@@ -104,7 +117,7 @@ def parser() -> argparse.ArgumentParser:
     create.add_argument("--blocker", default=""); create.add_argument("--wake-condition", default="")
     create.add_argument("--impact", choices=VALID_IMPACTS, default=None,
                        help="Distance to a meaningful trust boundary; stored as the impact-<level> tag so goal plans can rank the lead")
-    create.add_argument("--evidence-ref", action="append", required=True); create.add_argument("--tag", action="append", default=[])
+    create.add_argument("--evidence-ref", action="append", required=True); create.add_argument("--tag", "--tags", type=split_tags, action="extend", default=[], help="Extra tags; comma-separated or repeated")
     create.add_argument("--agent", default="ghost"); create.add_argument("--run-id", default=None); create.add_argument("--status", default="candidate")
     create.add_argument("--relative-id", action="store_true", help="Print the portable MapStore-relative Lead ID instead of the legacy absolute path")
     create.add_argument("--control", action="append", default=[],
@@ -146,9 +159,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
-    store = MapStore(args.program, family=args.family, lane=args.lane, root=args.root, create=True)
-    store.init()
+    store = MapStore(args.program, family=args.family, lane=args.lane, root=args.root)
     if args.command == "create":
+        store.init()
         for control_id in args.control:
             if "control" not in store.behavior_detail(control_id).get("kinds", []):
                 raise ValueError(f"{control_id} is an application behavior, not a control; use controls.py record")
@@ -163,8 +176,7 @@ def run(args: argparse.Namespace) -> int:
             behaviors=args.control)
         print(path.relative_to(store.maps_root).as_posix() if args.relative_id else path); return 0
     if args.command == "search":
-        leads = store.query(tags=["lead"] + ([args.vuln_class] if args.vuln_class else []),
-                            statuses=args.status.split(","), text=args.text)
+        leads = find_leads(store, args.vuln_class, statuses=args.status.split(","), text=args.text)
         if args.rank:
             leads.sort(key=rank_key)
         shown = leads if args.limit is None else leads[:max(args.limit, 0)]
@@ -172,7 +184,7 @@ def run(args: argparse.Namespace) -> int:
             print(json.dumps(shown, indent=2, ensure_ascii=False))
         for lead in () if args.json else shown:
             impact = f"\t{impact_of(lead) or '-'}" if args.rank else ""
-            print(f"{lead['status']}\t{lead.get('surface','')}\t{lead.get('title','')}\t{lead.get('path','')}{impact}")
+            print(f"{_entry_status(lead)}\t{lead.get('surface','')}\t{lead.get('title','')}\t{lead.get('path','')}{impact}")
         if len(shown) < len(leads) or not leads:
             print(f"showing {len(shown)} of {len(leads)} leads", file=sys.stderr)
         return 0

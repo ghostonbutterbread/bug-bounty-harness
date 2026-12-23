@@ -1012,7 +1012,8 @@ Do not use this command to bypass a refusal with a different account/slot.
 - **Stop:** signals the recorded PID only when its command and start time are
   the ones this lane recorded. A PID it cannot match is left alone and reported
   as `stop-failed` with `reason: process-identity-unverified`; look at that
-  process yourself before ending it.
+  process yourself before ending it. `stop --agent-id` refuses a lane that
+  another agent started (`not-owner`).
 - **Verification:** fenced `agents/test_standalone_fd_independent_review.py`, `agents/test_standalone_exact_mount.py`, `agents/test_mitm_lane.py`, and `agents/test_hoster_mitm_lane.py`.
 - **Owner/scope:** Chromium Test skill.
 - **Last verified:** 2026-11-07.
@@ -1026,7 +1027,8 @@ Do not use this command to bypass a refusal with a different account/slot.
 - **Outputs:** Sanitized lane lease and status receipts. Exit code 2 means the
   lane was not started, or not stopped, indexed and released. If a start fails
   after launching mitmdump, `acquire-start` stops it before giving the lease
-  back; when it cannot, it keeps the lease and says so.
+  back; when it cannot, it keeps the lease and says so. `index-stop-release`
+  needs the `--agent-id` that started the lane and touches nothing without it.
 - **Mutates:** The selected Hoster lane and local lease metadata for explicit
   lifecycle operations.
 - **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest agents/test_hoster_mitm_lane.py -q`
@@ -1061,7 +1063,9 @@ Do not use this command to bypass a refusal with a different account/slot.
   directories; it does not move or copy SQLite data. Explicit `--db` remains
   available for another private, non-symlinked store.
 - **Outputs:** Sanitized indexed request metadata and query results.
-  `lease-acquire` exits 2 whenever it granted no lease.
+  `lease-acquire` exits 2 whenever it granted no lease. `lease-release` needs
+  the `--agent-id` recorded in the lease; otherwise it answers `not-owner`, names
+  the holder and exits 2. A lease that isn't there is `not-found`, also exit 2.
 - **Capture identity:** Descriptor-based indexing records the opened file's
   device and inode alongside the logical path, per lane and per request. Query
   labels this `recorded-not-checked`; packet export verifies an opened capture

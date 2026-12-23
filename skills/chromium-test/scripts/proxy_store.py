@@ -1033,9 +1033,26 @@ def lease_release(args: argparse.Namespace) -> dict[str, Any]:
     where = " OR ".join(selectors)
     with connect(db_path) as conn:
         init_db(conn)
+        conn.execute("BEGIN IMMEDIATE")
         rows = [dict(row) for row in conn.execute(f"SELECT * FROM proxy_leases WHERE {where}", values).fetchall()]
-        conn.execute(f"DELETE FROM proxy_leases WHERE {where}", values)
-        conn.commit()
+        # Ports and lane names are reused once a lease lapses, so the caller may
+        # be naming a lease that somebody else holds by now.
+        foreign = [row for row in rows if (row["agent_id"] and row["agent_id"] != args.agent_id)
+                   or (args.run_id and row["run_id"] and row["run_id"] != args.run_id)]
+        if not rows or foreign:
+            conn.rollback()
+        else:
+            conn.execute(f"DELETE FROM proxy_leases WHERE {where}", values)
+            conn.commit()
+    if not rows:
+        return {"status": "not-found", "db": str(db_path), "count": 0,
+                "detail": "no lease matches; `leases` lists the ones that exist"}
+    if foreign:
+        owner = foreign[0]
+        return {"status": "not-owner", "db": str(db_path), "lease": owner,
+                "detail": f"port {owner['proxy_port']} is leased to agent {owner['agent_id']}, run {owner['run_id']}. "
+                          "Repeat with that --agent-id if it is yours. Otherwise leave it: an expired lease is "
+                          "reclaimed by the next lease-acquire once nothing uses the port"}
     return {"status": "released", "db": str(db_path), "count": len(rows), "released": rows}
 
 
@@ -1196,6 +1213,8 @@ def parse_args() -> argparse.Namespace:
     selector.add_argument("--lease-id")
     selector.add_argument("--lane")
     selector.add_argument("--port", type=int)
+    release.add_argument("--agent-id", help="Agent that holds the lease; required when the lease records one.")
+    release.add_argument("--run-id", help="Also require this run, for an agent ID used by several runs.")
     release.set_defaults(func=lease_release)
 
     export = sub.add_parser("export-request", help="Export one full captured request packet for local replay.")
@@ -1231,7 +1250,9 @@ def main() -> int:
             print(json.dumps(row, sort_keys=True))
         if result.get("more"):
             print(result["note"], file=sys.stderr)
-    return 0 if result.get("status") not in {"missing-flow-file", "missing-db", "missing-output", "missing-selector", "not-found", "task-port-reserved", "task-proxy-state-unavailable", "no-free-port", "lease-unavailable", "capture-unavailable"} else 2
+        if result.get("detail"):
+            print(result["detail"], file=sys.stderr)
+    return 0 if result.get("status") not in {"missing-flow-file", "missing-db", "missing-output", "missing-selector", "not-found", "not-owner", "task-port-reserved", "task-proxy-state-unavailable", "no-free-port", "lease-unavailable", "capture-unavailable"} else 2
 
 
 if __name__ == "__main__":

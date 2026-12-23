@@ -129,6 +129,24 @@ def test_stop_never_signals_a_process_the_lane_did_not_start(listening_lane):
     assert module.process_identity(started['pid']) is None
 
 
+def test_stop_with_an_agent_id_leaves_another_agents_lane_running(listening_lane):
+    module, args, started = listening_lane
+    owner = {'agent_id': 'agent-b', 'run_id': 'run-b'}
+    module.write_state(Path(args.root), args.lane, {**started, **owner})
+    try:
+        for agent_id in ('agent-a', ''):
+            refused = module.stop_lane(argparse.Namespace(root=args.root, lane=args.lane, agent_id=agent_id))
+            assert refused['status'] == 'not-owner' and 'agent-b' in refused['detail']
+            assert module.process_identity(started['pid']) is not None
+        argv = ['--root', args.root, '--lane', args.lane, '--json', 'stop', '--agent-id', 'agent-a']
+        script = Path(module.__file__)
+        result = subprocess.run([sys.executable, str(script), *argv], capture_output=True, text=True)
+        assert result.returncode == 2 and json.loads(result.stdout)['status'] == 'not-owner'
+    finally:
+        stopped = module.stop_lane(argparse.Namespace(root=args.root, lane=args.lane, agent_id='agent-b'))
+    assert stopped['status'] == 'stopped'
+
+
 def test_stop_waits_for_a_killed_process_to_disappear(monkeypatch, tmp_path):
     module = load_mitm_lane()
     module.write_state(tmp_path, 'fixture-task', {'status': 'running', 'pid': 90001})

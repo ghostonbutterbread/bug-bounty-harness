@@ -293,6 +293,7 @@ def _acquire_start_once(args: argparse.Namespace) -> dict[str, Any]:
                 "lease-release",
                 "--lane",
                 lane,
+                *value_args({"agent_id": args.agent_id, "run_id": args.run_id}),
             ],
         )
         return result
@@ -316,6 +317,9 @@ def index_stop_release(args: argparse.Namespace) -> dict[str, Any]:
             "--lane",
             args.lane,
             "stop",
+            # An empty ID still refuses a lane that records its agent, before
+            # anything is stopped; the lease release below would refuse too late.
+            *value_args({"agent_id": args.agent_id or ""}),
         ],
     )
     if stop.get('status') != 'stopped' or stop.get('alive'):
@@ -354,9 +358,11 @@ def index_stop_release(args: argparse.Namespace) -> dict[str, Any]:
             "lease-release",
             "--lane",
             args.lane,
+            *value_args({"agent_id": args.agent_id, "run_id": args.run_id}),
         ],
     )
-    status = ('release-failed' if release.get('status') != 'released'
+    # No lease left is the state this command is after, whoever cleared it.
+    status = ('release-failed' if release.get('status') not in {'released', 'not-found'}
               else 'released' if index.get('status') == 'indexed' else 'index-failed')
     return {"status": status, "stop": stop, "index": index, "release": release}
 

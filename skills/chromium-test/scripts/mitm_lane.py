@@ -1355,6 +1355,7 @@ def parse_args() -> argparse.Namespace:
     attestation.set_defaults(func=attest_default)
 
     stop = sub.add_parser("stop", help="Stop the lane.")
+    stop.add_argument("--agent-id", help="Stop only if this lane's record names this agent (or none).")
     stop.set_defaults(func=stop_lane)
 
     replay = sub.add_parser("replay-flows", help="Replay captured client flows.")
@@ -1654,6 +1655,11 @@ def _start_lane_with_resources(args: argparse.Namespace, root: Path, resources: 
 
 def _stop_lane_locked(args: argparse.Namespace, root: Path) -> dict[str, Any]:
     state = read_state(root, args.lane)
+    claimed, owner = getattr(args, "agent_id", None), state.get("agent_id")
+    if claimed is not None and owner and claimed != owner:
+        return {"status": "not-owner", "lane": args.lane, "agent_id": owner, "run_id": state.get("run_id"),
+                "detail": f"this lane was started by agent {owner}, run {state.get('run_id')}, and was left as it is. "
+                          "Repeat with that --agent-id if it is yours."}
     pid = state.get("pid")
     identity = process_identity(pid) if isinstance(pid, int) else None
     process = lane_process(root, args.lane, state)
@@ -1691,12 +1697,12 @@ def main() -> int:
             print(json.dumps(result, indent=2, sort_keys=True))
         else:
             print(f"{result.get('status')}: {result.get('lane', '')}")
-            for key in ("proxy_server", "ca_cert", "flow_file", "log_file", "pid"):
+            for key in ("detail", "proxy_server", "ca_cert", "flow_file", "log_file", "pid"):
                 if result.get(key) is not None:
                     print(f"{key}: {result[key]}")
         if result.get('index_lane') and result.get('status') in {'start-timeout', 'start-failed'}:
             return 2
-        return 0 if result.get("status") not in {"port-unavailable", "missing-flow-file", "replay-failed", "mitmdump-interpreter-unavailable", "index-failed", "missing-proxy-store", "state-unavailable", "corrupt-state", "capture-conflict", "capture-unavailable", "capture-recovery-required", "stop-failed"} else 2
+        return 0 if result.get("status") not in {"port-unavailable", "missing-flow-file", "replay-failed", "mitmdump-interpreter-unavailable", "index-failed", "missing-proxy-store", "state-unavailable", "corrupt-state", "capture-conflict", "capture-unavailable", "capture-recovery-required", "stop-failed", "not-owner"} else 2
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:

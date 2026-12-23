@@ -441,6 +441,45 @@ def test_index_stop_release_orders_remote_cleanup(monkeypatch):
     assert "lease-release" in calls[2]
 
 
+@pytest.mark.parametrize("agent_id", ["agent-a", None])
+def test_index_stop_release_names_its_owner_and_stops_at_a_refusal(monkeypatch, agent_id):
+    module = load_hoster_lane()
+    calls = []
+
+    def fake_run_remote(args, argv):
+        calls.append(argv)
+        return {"status": "not-owner", "agent_id": "agent-b", "detail": "agent-b holds it"}
+
+    monkeypatch.setattr(module, "run_remote_legacy", fake_run_remote)
+    result = module.index_stop_release(base_args(lane="lane-a", agent_id=agent_id))
+
+    assert result["status"] == "stop-failed" and result["stop"]["status"] == "not-owner"
+    assert len(calls) == 1, "nothing may be indexed or released after an ownership refusal"
+    assert calls[0][calls[0].index("--agent-id") + 1] == (agent_id or "")
+
+
+def test_lease_releases_carry_the_owner(monkeypatch):
+    module = load_hoster_lane()
+    calls = []
+
+    def fake_run_remote(args, argv):
+        calls.append(argv)
+        if "lease-acquire" in argv:
+            return {"status": "leased", "lease": {"lane": "lane-a", "proxy_port": 8081}}
+        if "start" in argv:
+            return {"status": "port-unavailable"}
+        return {"status": "indexed" if "index-store" in argv else "stopped" if "stop" in argv else "released"}
+
+    monkeypatch.setattr(module, "run_remote_legacy", fake_run_remote)
+    module.acquire_start(base_args(port_max=8081))
+    module.index_stop_release(base_args(lane="lane-a"))
+
+    releases = [call for call in calls if "lease-release" in call]
+    assert len(releases) == 2
+    for call in releases:
+        assert call[call.index("--agent-id") + 1] == "agent-a" and call[call.index("--run-id") + 1] == "run-a"
+
+
 def test_acquire_start_moves_past_a_port_bound_after_leasing(monkeypatch):
     module = load_hoster_lane()
     calls = []

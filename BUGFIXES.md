@@ -1129,3 +1129,38 @@ as a different one.
 could record the filesystem UUID instead. Old records hold only the device
 number, so they need a one-time migration that a person confirms; accepting any
 device would also accept a replaced file.
+
+## Surface index leaves out hosts with a port, and ignores exclusions
+
+**Location:** `agents/surface_index/build.py`, `agents/surface_index/query.py`.
+
+**Evidence (2026-12-22):**
+- Rows whose host carries a port are skipped and only counted as a gap: about
+  16,600 for epicgames and 806 for anduril.
+- The index reads allow rules only. For epicgames, 280 rows on 17 excluded hosts
+  are listed like any other.
+- Editing the scope file alone doesn't mark an index stale.
+
+**Impact:** surfaces on other ports are missing from every view, and an excluded
+host can be suggested as a surface. The live scope gate still refuses it.
+
+## domtaint has no pacing or scope check
+
+**Location:** `skills/xss/scripts/domtaint.py`.
+
+**Evidence (2026-12-22):** it opens every route it is given, as fast as pages
+load, and never reads the program's saved scope or rate limit.
+
+**Impact:** a long route list can exceed a program's limit or leave its scope.
+Direction: add `--program`, pace each navigation through
+`agents/rate_limiter.py`, skip routes `ScopeValidator` puts out and count them in
+the status line; without `--program`, allow loopback only.
+
+## js_analyzer exits 0 when only part of the scripts were collected
+
+**Location:** `agents/js_analyzer.py` `inventory`.
+
+**Evidence (2026-12-22):** the manifest and the last line say `incomplete`, but
+the exit code is 0. The other measuring scripts use 3. 54 existing tests expect 0.
+
+**Impact:** a caller that reads only the exit code takes a partial run as whole.

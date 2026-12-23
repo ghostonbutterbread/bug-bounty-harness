@@ -24,9 +24,14 @@ try:  # canonical pace owner; falls back when imported outside the repo root
     from agents.rate_limiter import DEFAULT_TARGET_RPS
 except ImportError:  # pragma: no cover - standalone import path
     DEFAULT_TARGET_RPS = 15.0
+try:
+    from agents.scope_seed_files import parse_scope_line, scopes_base, shared_root
+except ModuleNotFoundError:  # pragma: no cover - standalone import path
+    from scope_seed_files import parse_scope_line, scopes_base, shared_root
 
-BASE_DIR = Path.home() / "Shared" / "web_bounty"
-SCOPES_DIR = Path.home() / "Shared" / "scopes"
+BASE_DIR = shared_root() / "web_bounty"
+SCOPES_DIR = scopes_base()
+_OUT_OF_SCOPE_RE = re.compile(r"out[- ]of[- ]scope|not in scope|exclu(?:ded|sion)", re.IGNORECASE)
 
 
 @dataclass
@@ -74,17 +79,24 @@ class ProgramConfig:
 
         # Load scope/scope.md for metadata
         if scope_md_path.exists():
+            published = cfg.rate_limit_rps if conf_path.exists() else None
             cfg = _parse_scope_md(scope_md_path, cfg)
+            if published is not None and cfg.rate_limit_rps > published:  # two limits: keep the lower one
+                cfg.rate_limit_rps, cfg.rate_limit_rpm = published, int(published * 60)
 
         authoritative = _load_in_scope_domains(safe)
-        if authoritative:
+        if authoritative is not None:
             cfg.scope_domains = authoritative
 
         return cfg
 
 
-def _load_in_scope_domains(program: str) -> list[str]:
-    """Read a pulled platform scope before falling back to prose extraction."""
+def _load_in_scope_domains(program: str) -> Optional[list[str]]:
+    """Host rules of the pulled platform scope; None when no scope file is saved.
+
+    The first file present decides. One with only URL rules gives an empty list,
+    so prose never widens it.
+    """
     for path in (
         SCOPES_DIR / program / "in-scope.txt",
         BASE_DIR / program / "web" / "scope" / "in-scope.txt",
@@ -92,10 +104,9 @@ def _load_in_scope_domains(program: str) -> list[str]:
         if not path.exists():
             continue
         domains = []
-        for line in path.read_text().splitlines():
-            value = line.strip()
-            if not value or value.startswith("#"):
-                continue
+        rules = [rule for line in path.read_text().splitlines() if line.strip() and not line.startswith("#")
+                 for rule in parse_scope_line(re.split(r"\s+::(?:\s+|$)", line.strip(), maxsplit=1)[0].strip())[0]]
+        for value in rules:
             # HarnessConstraints consumes host/wildcard entries and cannot
             # enforce a URL path. Never turn a path-scoped asset into a broad
             # host allow-list; ScopeValidator retains URL-pattern semantics.
@@ -103,9 +114,8 @@ def _load_in_scope_domains(program: str) -> list[str]:
                 continue
             if value and value not in domains:
                 domains.append(value)
-        if domains:
-            return sorted(domains)
-    return []
+        return sorted(domains)
+    return None
 
 
 def _parse_rate_limit_conf(path: Path, cfg: "ProgramConfig") -> "ProgramConfig":
@@ -125,7 +135,7 @@ def _parse_rate_limit_conf(path: Path, cfg: "ProgramConfig") -> "ProgramConfig":
                 try:
                     rate_limit_rps = float(val)
                 except ValueError:
-                    pass
+                    raise ValueError(f"{path}: default={val} is not a number; write requests per second") from None
             elif key == "timeout" and val:
                 try:
                     timeout = float(val)
@@ -147,12 +157,11 @@ def _parse_scope_md(path: Path, cfg: "ProgramConfig") -> "ProgramConfig":
     text = path.read_text()
 
     # Extract rate limit note (e.g. "Rate limit: Max 5 req/sec")
-    rl_match = re.search(r"rate limit[:\s]+(\d+)\s*req", text, re.IGNORECASE)
-    if rl_match and rl_match.group(1):
-        rps = int(rl_match.group(1))
-        if rps > 0:
-            cfg.rate_limit_rps = float(rps)
-            cfg.rate_limit_rpm = int(rps * 60)
+    rl_match = re.search(r"rate limit[^\n\d]*(\d+(?:\.\d+)?)\s*req\w*(?:\s*(?:/|per|an?)\s*(min|h))?", text, re.IGNORECASE)
+    if rl_match and float(rl_match.group(1)) > 0:
+        seconds = {"min": 60, "h": 3600}.get((rl_match.group(2) or "").lower(), 1)
+        cfg.rate_limit_rps = float(rl_match.group(1)) / seconds
+        cfg.rate_limit_rpm = max(1, int(cfg.rate_limit_rps * 60))
 
     # Check if rate limit bypass is OOS
     for line in text.splitlines():
@@ -160,8 +169,17 @@ def _parse_scope_md(path: Path, cfg: "ProgramConfig") -> "ProgramConfig":
             cfg.is_rate_limit_bypass_in_scope = False
             break
 
-    # Extract in-scope domains
-    domains = re.findall(r"`?([\w\-\.]+\.(?:com|co\.uk|org|net|io))`?", text)
+    # Extract in-scope domains, leaving out every host a line or section calls out of scope
+    domains, excluded, under_exclusions = [], set(), False
+    for line in text.splitlines():
+        if line.startswith("#"):
+            under_exclusions = bool(_OUT_OF_SCOPE_RE.search(line))
+        hosts = re.findall(r"`?([\w\-\.]+\.(?:com|co\.uk|org|net|io))(?![\w-]|\.\w)`?", line)
+        if under_exclusions or _OUT_OF_SCOPE_RE.search(line):
+            excluded.update(host.lower() for host in hosts)
+        else:
+            domains += hosts
+    domains = [host for host in domains if host.lower() not in excluded]
     if domains:
         # Deduplicate and clean
         seen = set()
@@ -183,10 +201,10 @@ def _parse_scope_md(path: Path, cfg: "ProgramConfig") -> "ProgramConfig":
     return cfg
 
 
-def rate_limit_for_program(program: str) -> tuple[int, int]:
+def rate_limit_for_program(program: str) -> tuple[int, float]:
     """
     Convenience: return (rpm, rps) for a program.
     Uses rate_limit.conf if present, else safe defaults.
     """
     cfg = ProgramConfig.load(program)
-    return cfg.rate_limit_rpm, int(cfg.rate_limit_rps)
+    return cfg.rate_limit_rpm, cfg.rate_limit_rps

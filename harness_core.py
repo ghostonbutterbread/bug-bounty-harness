@@ -229,11 +229,14 @@ class HarnessConstraints:
         than guessing the host an HTTP client would contact. The import is
         local so CampaignState-only users need no scope dependencies; an
         import failure propagates instead of silently denying every URL.
+
+        A bare domain grants its subdomains. An entry with ``*`` means what it
+        means to ScopeValidator, except that ``*.com`` grants nothing.
         """
         try:
-            from agents.scope_validator import _extract_host, _safe_host
+            from agents.scope_validator import _extract_host, _safe_host, _ScopeEntry
         except ModuleNotFoundError:
-            from scope_validator import _extract_host, _safe_host
+            from scope_validator import _extract_host, _safe_host, _ScopeEntry
         try:
             from urllib.parse import urlsplit
             scheme, separator, rest = url.partition("://")
@@ -244,6 +247,11 @@ class HarnessConstraints:
             if not host or urlsplit(url).port not in (None, 80, 443):
                 return False
             for domain in self.scope_domains:
+                if "*" in str(domain):
+                    rule = _ScopeEntry(str(domain))
+                    if (not rule.is_wildcard or "." in rule.base_domain.strip(".")) and rule.matches(url):
+                        return True
+                    continue
                 domain = _safe_host(str(domain))
                 if domain and (host == domain or host.endswith(f".{domain}")):
                     return True

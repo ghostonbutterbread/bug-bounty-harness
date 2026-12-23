@@ -287,6 +287,37 @@ def test_harness_constraints_accept_normal_urls(url):
     assert _constraints(["Target.com."]).is_in_scope(url) is True
 
 
+@pytest.mark.parametrize("domains, url, expected", [
+    (["*.example.com"], "https://api.example.com/", True),
+    (["*.example.com"], "https://a.b.example.com/x", True),
+    (["*.example.com"], "https://example.com/", True),
+    (["*.Example.com."], "HTTPS://API.EXAMPLE.COM/", True),
+    (["app*.example.com"], "https://app2.example.com/", True),
+    # Still refused: lookalikes, other ports, and rules too wide to name one owner.
+    (["*.example.com"], "https://evilexample.com/", False),
+    (["*.example.com"], "https://example.com.evil.test/", False),
+    (["*.example.com"], "https://api.example.com:8443/", False),
+    (["*.example.com"], "https://evil.test\\.example.com/", False),
+    (["*.example.com"], "api.example.com", False),
+    (["app*.example.com"], "https://admin.example.com/", False),
+    (["app*.example.com"], "https://app.evil.example.com/", False),
+    (["*"], "https://api.example.com/", False),
+    (["*.*"], "https://api.example.com/", False),
+    (["*.com"], "https://api.example.com/", False),
+    (["*.com."], "https://api.example.com/", False),
+    (["*example.com"], "https://evilexample.com/", False),
+    (["customer.*.example.com"], "https://customer.eu.example.com/", False),
+    (["example.*"], "https://example.test/", False),
+    (["*."], "https://api.example.com/", False),
+])
+def test_harness_constraints_wildcard_entries(domains, url, expected):
+    constraints = _constraints(domains)
+    assert constraints.is_in_scope(url) is expected
+    if not expected:
+        with pytest.raises(HarnessViolation):
+            constraints.enforce(url)
+
+
 def test_harness_constraints_ip_suffix_is_not_a_domain_match():
     assert _constraints(["1.10"]).is_in_scope("http://192.168.1.10/") is False
     assert _constraints(["192.168.1.10"]).is_in_scope("http://192.168.1.10/") is True
@@ -377,6 +408,22 @@ def test_fuzz_program_scope_refuses_excluded_target_domain_list_allows(fuzz_env)
                                target=target, max_requests=10, raw_file=io.StringIO())
     assert result["requests_used"] == 0
     assert agent.is_in_scope("https://example.test/") is True
+
+
+def test_a_wildcard_campaign_still_refuses_what_the_program_excludes(fuzz_env, tmp_path):
+    import io
+
+    import program_config
+
+    _write(tmp_path / "scopes" / PROGRAM, "in-scope.txt", "*.example.test\n")
+    constraints = _constraints(program_config._load_in_scope_domains(PROGRAM))
+    assert constraints.is_in_scope("https://api.example.test") is True
+    assert constraints.is_in_scope("https://admin.example.test") is True  # this list has no exclusions
+    agent = fuzz_env.FuzzAgent("demo", PROGRAM)
+    assert agent.is_in_scope("https://api.example.test/") is True
+    result = agent._run_target(campaign={}, constraints=constraints, fuzz_state={},
+                               target="https://admin.example.test", max_requests=10, raw_file=io.StringIO())
+    assert result["requests_used"] == 0
 
 
 def test_fuzz_agent_without_program_fails_closed(fuzz_env):

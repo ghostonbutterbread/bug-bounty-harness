@@ -110,9 +110,9 @@ reports as inspiration.
 
 ## Input drop folder
 
-`~/Shared/bounty_recon/{program}/manual/`
+`~/Shared/{family}/{program}/{lane}/working/manual_drop/`
 
-Drop markdown notes here. They will be ingested on the next run.
+Notes dropped here are ingested only while `--watch` is running for that program and lane.
 
 ## How it works
 
@@ -143,7 +143,7 @@ Editable fields are `title`, `type`, `file`, `line`, `class_name`, `category`,
 `trust_boundary`, `flow_path`, `exploitability`, `blocked_reason`,
 `chain_requirements`, `review_notes`, `review_reason`, `scoring_authority`,
 `severity_rationale`, `program_constraint`, `context`, `url`, `endpoint`,
-`asset`, `review_tier`, and `status`. `severity_label` is derived from
+`asset`, `review_tier`, and `status` (an unknown tier or status is refused with the valid ones). `severity_label` is derived from
 `severity`, not editable; remove it from a correction patch rather than
 retrying a rejected multi-field update unchanged.
 

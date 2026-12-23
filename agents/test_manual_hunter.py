@@ -840,6 +840,15 @@ class ManualHunterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must be a string"):
             main([self.program, "--lane", "apk", "--edit-finding", "D01", "--patch-file", str(patch_file)])
         self.assertEqual(self._ledger_path().read_bytes(), before)
+        for bad in ('{"status":"archived"}', '{"review_tier":"banana"}'):
+            patch_file.write_text(bad, encoding="utf-8")
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "is not valid; use one of .*(archive|CONFIRMED)"):
+                main([self.program, "--lane", "apk", "--edit-finding", "D01", "--patch-file", str(patch_file)])
+            self.assertEqual(self._ledger_path().read_bytes(), before)
+        for good in ("pending-review", "archive", "older-status", "confirmed"):  # an archived finding can be restored as it was
+            patch_file.write_text(json.dumps({"status": good}), encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main([self.program, "--lane", "apk", "--edit-finding", "D01", "--patch-file", str(patch_file)]), 0)
 
     def test_edit_finding_is_lane_scoped_and_keeps_hand_edited_report(self) -> None:
         note = self.tmp / "finding.md"
@@ -1686,9 +1695,19 @@ class ManualHunterTests(unittest.TestCase):
         self.assertIn("session_handoff.md", bundle)
         self.assertIn("Child-agent rules", bundle)
 
+    def test_a_call_without_a_mode_prints_usage_and_starts_nothing(self) -> None:
+        for extra in ([], ["--fresh"], ["--from-file", ""]):
+            with self.subTest(extra=extra), patch("agents.manual_hunter.ManualHunter") as hunter, \
+                    patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit) as stopped:
+                main([self.program, "--lane", "apk", *extra])
+            self.assertEqual(stopped.exception.code, 2)
+            self.assertIn("usage:", err.getvalue())
+            self.assertIn("--hunt to start a Codex hunt", err.getvalue())
+            hunter.assert_not_called()
+
     @patch("agents.sync_reports.sync_reports_main", return_value=0)
     @patch("agents.manual_hunter._run_codex_hunt")
-    def test_default_mode_runs_hunt_then_sync_reports(
+    def test_hunt_mode_runs_hunt_then_sync_reports(
         self,
         mock_run_codex_hunt: patch,
         mock_sync_reports_main: patch,
@@ -1700,7 +1719,7 @@ class ManualHunterTests(unittest.TestCase):
 
         stdout = io.StringIO()
         with redirect_stdout(stdout):
-            rc = main([self.program, "--lane", "apk"])
+            rc = main([self.program, "--lane", "apk", "--hunt"])
 
         self.assertEqual(rc, 0, stdout.getvalue())
         mock_run_codex_hunt.assert_called_once()

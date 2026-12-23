@@ -60,7 +60,7 @@ from agents.verbosity import clamp_verbosity
 from agents.web_finding_identity import finding_web_route
 
 
-from bounty_core.finding import normalize_severity  # noqa: E402
+from bounty_core.finding import VALID_STATUSES, normalize_severity  # noqa: E402
 from bounty_core.reports import EVIDENCE_ONLY  # noqa: E402
 
 
@@ -74,6 +74,8 @@ EDITABLE_FINDING_FIELDS = {
     "review_tier", "status",
 }
 REVIEW_TIERS = {"CONFIRMED", "DORMANT_ACTIVE", "DORMANT_HYPOTHETICAL"}
+# Core's lifecycle values plus the two that core and ingest use before review.
+EDITABLE_STATUSES = VALID_STATUSES | {"active", "pending-review"}
 KNOWN_CLASSES = {
     "dom-xss",
     "exec-sink-reachability",
@@ -1597,6 +1599,11 @@ class ManualHunter:
         )
         if current is None:
             raise ValueError(f"no finding found for fid {target_fid}")
+        # Bounty Board restores an archived finding to the exact status it had, which can be an older value.
+        restoring = _normalize_text(current.get("status")).lower() in {"archive", "archived"}
+        for key, allowed in (("status", EDITABLE_STATUSES), ("review_tier", REVIEW_TIERS)):
+            if patch.get(key) and patch[key] not in allowed and not (key == "status" and restoring):
+                raise ValueError(f"{key} {patch[key]!r} is not valid; use one of {', '.join(sorted(allowed))}")
         merged = {**current, **patch}
         promotes = _normalize_text(patch.get("review_tier")).upper() == "CONFIRMED"
         blanks = any(key in patch and not _normalize_text(patch[key]) for key, _ in CONFIRMED_GATE_FIELDS)
@@ -2021,6 +2028,10 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("--edit-finding and --patch-file must be used together")
     if (args.dry_run or args.apply) and not (args.repair_report_dirs or args.compact_review_errors):
         parser.error("--dry-run/--apply are only valid with --repair-report-dirs or --compact-review-errors")
+    if not (args.hunt or args.watch or args.add is not None or args.from_file or args.interactive
+            or args.set_submission or args.edit_finding or args.delete_finding or args.repair_report_dirs
+            or args.compact_review_errors):
+        parser.error("choose what to do, for example --from-file NOTE to add a finding, or --hunt to start a Codex hunt")
     if args.delete_finding:
         return delete_finding_cli(args)
     if args.repair_report_dirs:
@@ -2074,9 +2085,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.edit_finding:
         return hunter.edit_finding(args.edit_finding, Path(args.patch_file).expanduser())
-    if args.hunt or not any((args.watch, args.add is not None, args.from_file, args.interactive, args.set_submission,
-                             args.edit_finding, args.delete_finding, args.repair_report_dirs,
-                             args.compact_review_errors)):
+    if args.hunt:
         if verbosity.verbose:
             print(f"[/ledger] verbosity={verbosity.level}")
             print(f"[/ledger] storage_root={hunter.storage.lane_root}")

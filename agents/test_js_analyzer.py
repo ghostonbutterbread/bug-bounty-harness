@@ -1430,12 +1430,13 @@ def test_browser_observed_php_script_requires_target_host_for_input(tmp_path: Pa
         "proxy_request_id": "req-17", "initiator": "script",
         "status": 200, "content_type": "application/javascript",
     }) + "\n")
-    with patch.object(J, "http_get", return_value=(b"const x = 1;", 200, "application/javascript")) as get:
-        assert J.main([
+    with patch.object(J, "http_get", return_value=(b"const x = 1;", 200, "application/javascript")) as get, \
+         pytest.raises(SystemExit, match="needs --target-host"):
+        J.main([
             "inventory", "demo", "--source-map-wayback", "off", "--input", str(source), "--provenance-input", str(hints),
             "--output-root", str(tmp_path / "out"), "--library-root", str(tmp_path / "lib"),
             "--integration-index-root", str(tmp_path / "integrations"),
-        ]) == 1
+        ])
     get.assert_not_called()
     assert J.read_jsonl(tmp_path / "out" / "metadata.jsonl") == []
 
@@ -2797,3 +2798,48 @@ def test_packets_speak_of_this_program_and_state_what_a_zero_leaves_open(tmp_pat
     packet = J.build_packet(record, 0, 0, 10, 'let a = 1;')
     assert 'Canva' not in packet and "this program's in-scope hosts" in packet
     assert all(spot in packet for spot in J.XSS_CENSUS_BLIND_SPOTS)
+
+
+def test_a_url_list_without_a_scope_host_is_not_fetched(tmp_path: Path):
+    source = tmp_path / 'urls.txt'
+    source.write_text('https://app.example.com/a.js\nhttps://other.test/b.js\n')
+    argv = [arg for arg in _run_args(tmp_path, '--input', str(source)) if arg not in ('--target-host', 'example.com')]
+    with patch.object(J, 'http_get', side_effect=AssertionError('unexpected fetch')), \
+         pytest.raises(SystemExit, match='needs --target-host'):
+        J.main(argv)
+
+
+def test_target_requests_share_one_pace_and_a_429_is_heard(tmp_path: Path):
+    events = []
+
+    class Limiter:
+        def wait_for_host(self, host):
+            events.append(('wait', host))
+
+        def adapt_to_response(self, response):
+            events.append((response.status_code, response.headers.get('Retry-After')))
+
+    source = tmp_path / 'urls.txt'
+    source.write_text('https://app.example.com/a.js\nhttps://app.example.com/b.js\n')
+    answers = {'https://app.example.com/a.js': J.HttpResult((b'', 429, ''), headers={'Retry-After': '9'}),
+               'https://app.example.com/b.js': (b'let b;\n//# sourceMappingURL=b.js.map', 200, 'application/javascript')}
+    with patch.object(J, 'create_http_limiter', return_value=Limiter()) as create, \
+         patch.object(J, 'http_get', side_effect=lambda url, **_: answers[url]), \
+         patch.object(J, 'http_get_limited', return_value=J.HttpResult((b'', 404, '', False))):
+        assert J.main(_run_args(tmp_path, '--input', str(source))) == 3
+    create.assert_called_once_with('demo')
+    wait = ('wait', 'app.example.com')
+    assert events == [wait, (429, '9'), wait, (200, None), wait, (404, None)]
+
+
+@pytest.mark.parametrize('damaged', ['{"urls": {"https://app.example.com/old.js": {', '[]'])
+def test_a_damaged_ledger_stops_the_run_and_is_kept(tmp_path: Path, damaged: str):
+    (tmp_path / 'lib').mkdir()
+    ledger = tmp_path / 'lib' / 'ledger.json'
+    ledger.write_text(damaged)
+    source = tmp_path / 'urls.txt'
+    source.write_text('https://app.example.com/a.js\n')
+    with patch.object(J, 'http_get', side_effect=AssertionError('unexpected fetch')), \
+         pytest.raises(SystemExit, match='download ledger'):
+        J.main(_run_args(tmp_path, '--input', str(source)))
+    assert ledger.read_text() == damaged

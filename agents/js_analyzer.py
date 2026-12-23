@@ -34,12 +34,14 @@ import urllib.request
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Iterable, Iterator
 
 if __package__:
     from .artifact_root import preflight_artifact_paths, resolve_artifact_root
     from .js_literal_forms import NOT_QUOTE, QUOTE, object_key
     from .js_profiles import build_profile, detect_chunked_signals, merge_signals, read_profile
+    from .rate_limiter import RateLimiter, create_http_limiter
     from .xss_sink_sites import (
         DEFAULT_SINK_MAX_HITS, DEFAULT_SINK_PER_RULE, DEFAULT_SINK_REGION, scan_sink_sites)
     from .xss_source_sites import SERVER_DATA_NOT_COVERED, scan_source_sites
@@ -48,6 +50,7 @@ else:
     from artifact_root import preflight_artifact_paths, resolve_artifact_root
     from js_literal_forms import NOT_QUOTE, QUOTE, object_key
     from js_profiles import build_profile, detect_chunked_signals, merge_signals, read_profile
+    from rate_limiter import RateLimiter, create_http_limiter
     from xss_sink_sites import (
         DEFAULT_SINK_MAX_HITS, DEFAULT_SINK_PER_RULE, DEFAULT_SINK_REGION, scan_sink_sites)
     from xss_source_sites import SERVER_DATA_NOT_COVERED, scan_source_sites
@@ -640,12 +643,15 @@ class HttpResult(tuple):
     map_header: tuple[str, str]
     reason: str
     bytes_read: int | None
+    headers: dict
 
-    def __new__(cls, values: tuple, *, map_header: tuple[str, str] = ("", ""), reason: str = "", bytes_read: int | None = None):
+    def __new__(cls, values: tuple, *, map_header: tuple[str, str] = ("", ""), reason: str = "", bytes_read: int | None = None,
+                headers=None):
         result = super().__new__(cls, values)
         result.map_header = map_header
         result.reason = reason
         result.bytes_read = bytes_read
+        result.headers = dict(headers or {})
         return result
 
 
@@ -673,10 +679,10 @@ def http_get(url: str, timeout: int = 20, *, include_program_headers: bool = Tru
                 body.extend(chunk)
                 if len(body) > limit:
                     return HttpResult((b"", int(getattr(resp, "status", 0) or 0), resp.headers.get("content-type", "")), reason="bundle_memory")
-            return HttpResult((bytes(body), int(getattr(resp, "status", 0) or 0), resp.headers.get("content-type", "")), map_header=source_map_header(resp.headers))
+            return HttpResult((bytes(body), int(getattr(resp, "status", 0) or 0), resp.headers.get("content-type", "")), map_header=source_map_header(resp.headers), headers=resp.headers)
     except urllib.error.HTTPError as exc:
         exc.close()
-        return b"", exc.code, exc.headers.get("content-type", "") if exc.headers else ""
+        return HttpResult((b"", exc.code, exc.headers.get("content-type", "") if exc.headers else ""), headers=exc.headers)
     except Exception:
         return b"", None, ""
 
@@ -730,7 +736,7 @@ def http_get_limited(url: str, *, timeout: int, max_bytes: int, include_program_
             return HttpResult((data[:max_bytes], int(getattr(resp, "status", 0) or 0), content_type, len(data) > max_bytes), map_header=source_map_header(resp.headers), bytes_read=len(data))
     except urllib.error.HTTPError as exc:
         exc.close()
-        return HttpResult((b"", exc.code, "", False), reason=f"http_{exc.code}", bytes_read=0)
+        return HttpResult((b"", exc.code, "", False), reason=f"http_{exc.code}", bytes_read=0, headers=exc.headers)
     except (OSError, urllib.error.URLError, http.client.HTTPException) as exc:
         cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
         reason = "tls" if isinstance(cause, ssl.SSLError) else "timeout" if isinstance(cause, TimeoutError) else "transport"
@@ -1713,10 +1719,12 @@ def load_ledger(path: Path) -> dict:
         return {"schema_version": 1, "urls": {}, "files": {}}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {"schema_version": 1, "urls": {}, "files": {}}
+    except (OSError, ValueError) as exc:
+        data = exc
     if not isinstance(data, dict):
-        return {"schema_version": 1, "urls": {}, "files": {}}
+        # Starting over here would save an empty ledger on top of every earlier download.
+        raise SystemExit(f"cannot read the download ledger {path} ({data if isinstance(data, Exception) else 'not an object'}); "
+                         "restore it, or move it away to start a new one")
     data.setdefault("schema_version", 1)
     data.setdefault("urls", {})
     data.setdefault("files", {})
@@ -2922,6 +2930,14 @@ def _validate_inventory_args(args: argparse.Namespace) -> None:
         raise SystemExit(f"invalid --header: {exc}")
 
 
+def paced_fetch(limiter: RateLimiter, fetch, url: str, **options) -> tuple:
+    """One request to a target host at the run's pace; a 429 or Retry-After holds back the next one."""
+    limiter.wait_for_host(url_host(url))
+    response = fetch(url, **options)
+    limiter.adapt_to_response(SimpleNamespace(status_code=response[1], headers=getattr(response, "headers", {})))
+    return response
+
+
 def _command_inventory(args: argparse.Namespace) -> int:
     run_id = args._inventory_run_id
     root, library_root, integration_index_root, config_summary = args._inventory_paths
@@ -2951,6 +2967,7 @@ def _command_inventory(args: argparse.Namespace) -> int:
     wayback = WaybackRecovery(args, scope_hosts, ledger, source_maps_dir)
     if args.page and (not normalize_url(args.page) or not in_scope_url(args.page, scope_hosts)):
         raise SystemExit("--page is outside --target-host scope or is not an HTTP URL")
+    limiter = RateLimiter(1 / args.delay, burst=1) if args.delay else create_http_limiter(args.program)
 
     urls: list[str] = []
     page_urls: list[str] = []
@@ -2958,6 +2975,8 @@ def _command_inventory(args: argparse.Namespace) -> int:
     inline_bodies: dict[str, bytes] = {}
     if args.input:
         urls.extend(read_lines(Path(args.input).expanduser()))
+        if urls and not scope_hosts:
+            raise SystemExit("--input needs --target-host: without a scope host every URL in the file would be fetched")
     if args.page:
         page_urls, page_rows, inline_bodies = collect_from_page(args.page, args.page_context or "", scope_hosts)
         urls.extend(page_urls)
@@ -3147,14 +3166,12 @@ def _command_inventory(args: argparse.Namespace) -> int:
                     map_header = (cached_response.get("source_map_header", ""), cached_response.get("source_map_header_name", ""))
                 reused_download = True
             else:
-                if args.delay and url not in inline_bodies:
-                    time.sleep(args.delay)
                 response = None
                 if url in inline_bodies:
                     body, status, content_type = inline_bodies[url], None, "application/javascript"
                 else:
-                    response = (http_get(url, timeout=args.timeout, include_program_headers=False)
-                                if url in vendor_script_urls else http_get(url, timeout=args.timeout))
+                    options = {"include_program_headers": False} if url in vendor_script_urls else {}
+                    response = paced_fetch(limiter, http_get, url, timeout=args.timeout, **options)
                     body, status, content_type = response
                     map_header = getattr(response, "map_header", ("", ""))
                 if getattr(response, "reason", "") == "bundle_memory":
@@ -3278,10 +3295,8 @@ def _command_inventory(args: argparse.Namespace) -> int:
                             source_map_reason = "ok"
                             source_maps_reused += 1
                     else:
-                        if args.delay:
-                            time.sleep(args.delay)
-                        map_response = http_get_limited(
-                            signals["source_map"],
+                        map_response = paced_fetch(
+                            limiter, http_get_limited, signals["source_map"],
                             timeout=args.timeout,
                             max_bytes=args.source_map_max_bytes,
                         )
@@ -3928,7 +3943,7 @@ def build_parser() -> argparse.ArgumentParser:
     inv.add_argument("--timeout", type=int, default=20)
     inv.add_argument("--bundle-max-bytes", type=int, default=64 * 1024 * 1024,
                      help="Per-bundle in-memory read limit; a larger bundle stays pending while the rest go on, raise after resource review")
-    inv.add_argument("--delay", type=float, default=0.0, help="Delay between JS downloads")
+    inv.add_argument("--delay", type=float, default=0.0, help="Seconds between requests to a host (default: the shared 15 per second); a 429 or Retry-After waits longer")
     inv.add_argument(
         "--source-maps",
         choices=("auto", "off"),

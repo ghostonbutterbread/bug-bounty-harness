@@ -191,7 +191,7 @@ bbh agents/js_analyzer.py inventory <program> \
 Record those fields from the authorized browser's Network/proxy evidence,
 not from a guessed URL. `initiator` may also be `parser`; the row needs a
 saved request ID and loading page URL, a 2xx status, and a JavaScript MIME
-type. `--target-host` is required for non-JS-suffix inputs. A matching row
+type. `--target-host` is required with `--input`. A matching row
 alone is not enough: a fresh or cached response must
 also be 2xx with JavaScript MIME before inventory. If the refetch instead
 returns HTML (for example an auth page), keep the browser observation as a

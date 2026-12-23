@@ -466,3 +466,16 @@ def test_a_write_that_overlaps_another_keeps_both_changes(tmp_path, monkeypatch,
     assert started[0].wait(timeout=30) == 0
     accounts = {row["alias"]: row for row in module.load_inventory("demo")["accounts"]}
     assert set(accounts) == {"blue", "green"} and accounts["blue"]["role"] == "owner"
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_show_says_when_there_is_no_inventory(tmp_path, monkeypatch, capsys, flags):
+    module = load_inventory_module()
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    with pytest.raises(SystemExit, match="no account inventory at .*/demo-typo/credentials/"):
+        module.main(["show", "demo-typo", *flags])
+    assert capsys.readouterr().out == ""
+    assert not (tmp_path / "shared").exists()
+
+    assert module.main(["init", "demo"]) == 0
+    assert module.main(["show", "demo", *flags]) == 0

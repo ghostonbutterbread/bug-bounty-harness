@@ -285,12 +285,14 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 
 def cmd_show(args: argparse.Namespace) -> int:
+    path = inventory_path(args.program)
+    if not path.exists():
+        raise SystemExit(f"no account inventory at {path}; check the program name, or create it with `init {args.program}`")
     data = load_inventory(args.program)
     if args.json:
         print(json.dumps(data, indent=2, sort_keys=True))
         return 0
 
-    path = inventory_path(args.program)
     print(f"Path: {path}")
     print(f"Accounts: {len(data.get('accounts', []))}")
     profile = data.get("integration_profile")

@@ -116,6 +116,7 @@ def test_resolve_attempts_path_uses_generic_run_stream_not_vulnerability_filenam
     path = resolve_attempts_path(
         "Example Program",
         run_id="run-test-001",
+        lane="recon",
         root_override=tmp_path,
     )
 
@@ -127,8 +128,8 @@ def test_resolve_attempts_path_uses_generic_run_stream_not_vulnerability_filenam
 def test_read_attempt_bucket_queries_all_runs_and_filters_without_exact_run_path(tmp_path: Path) -> None:
     from agents.attempts import append_attempt, read_attempt_bucket, resolve_attempts_path
 
-    first = resolve_attempts_path("example", run_id="run-001", root_override=tmp_path)
-    second = resolve_attempts_path("example", run_id="run-002", root_override=tmp_path)
+    first = resolve_attempts_path("example", run_id="run-001", lane="recon", root_override=tmp_path)
+    second = resolve_attempts_path("example", run_id="run-002", lane="recon", root_override=tmp_path)
     for path, timestamp, vuln_class in (
         (first, "2026-08-06T00:00:00Z", "lfi"),
         (second, "2026-08-07T00:00:00Z", "xss"),
@@ -168,11 +169,25 @@ def test_read_attempt_bucket_keeps_the_newest_matches_and_the_latest_written_run
     assert [row["outcome"] for row in rows] == ["n7", "n6", "n5"]
 
 
-def test_read_attempt_bucket_needs_a_lane(tmp_path: Path) -> None:
-    from agents.attempts import read_attempt_bucket
+def test_attempts_need_a_lane(tmp_path: Path) -> None:
+    from agents.attempts import read_attempt_bucket, resolve_attempts_path
 
     with pytest.raises(TypeError, match="lane"):
         read_attempt_bucket("example", root_override=tmp_path)
+    with pytest.raises(TypeError, match="lane"):
+        resolve_attempts_path("example", run_id="run-1", root_override=tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("empty", [None, "", "  "])
+def test_a_null_or_blank_required_field_is_missing(tmp_path: Path, empty: object) -> None:
+    from agents.attempts import REQUIRED_ATTEMPT_FIELDS, append_attempt
+
+    path = tmp_path / "attempts.jsonl"
+    for field in REQUIRED_ATTEMPT_FIELDS:
+        with pytest.raises(ValueError, match=f"missing required fields: {field}"):
+            append_attempt(path, {**_bucket_attempt("inert"), field: empty})
+    assert not path.exists()
 
 
 def test_append_after_an_unterminated_last_line_keeps_both_rows(tmp_path: Path) -> None:
@@ -202,7 +217,7 @@ def test_resolve_attempts_path_rejects_path_like_run_id(tmp_path: Path) -> None:
 
     for invalid_run_id in ("../escape", ".", ".."):
         try:
-            resolve_attempts_path("example", run_id=invalid_run_id, root_override=tmp_path)
+            resolve_attempts_path("example", run_id=invalid_run_id, lane="web", root_override=tmp_path)
         except ValueError as exc:
             assert "path-safe" in str(exc)
         else:

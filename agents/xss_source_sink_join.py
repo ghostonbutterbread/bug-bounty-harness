@@ -69,6 +69,7 @@ SINK_WEIGHTS: dict[str, int] = {
     "jquery_selector_candidate": 1,
     "event_handler": 1,
     "trusted_types_policy_candidate": 0,  # a defence marker, not a sink
+    "inert_parse_candidate": 0,  # points at a sanitizer; the write that follows is its own site
 }
 _DEFAULT_WEIGHT = 1
 # Within this many characters the two sites may share a function, so the pair is

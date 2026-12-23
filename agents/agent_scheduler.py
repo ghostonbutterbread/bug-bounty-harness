@@ -342,6 +342,7 @@ def bundle_category_masters(
         grouped.setdefault((item.surface_family, focus_key), []).append(item)
 
     bundled: list[AgentAssignment] = []
+    key_counts: dict[str, int] = {}
     for (family, _focus_key), group in grouped.items():
         for offset in range(0, len(group), max_hypotheses_per_master_agent):
             chunk = group[offset : offset + max_hypotheses_per_master_agent]
@@ -351,11 +352,13 @@ def bundle_category_masters(
             first = chunk[0]
             hypotheses: list[dict[str, Any]] = []
             for assignment in chunk:
-                if assignment.assigned_hypotheses:
-                    hypotheses.extend(assignment.assigned_hypotheses)
-                else:
-                    hypotheses.append(_assignment_hypothesis_record(assignment))
+                records = assignment.assigned_hypotheses or (_assignment_hypothesis_record(assignment),)
+                hypotheses.extend({**record, "coverage_status": assignment.coverage_status} for record in records)
             key = MASTER_AGENT_BY_FAMILY.get(family, f"{family}-master")
+            # Run state and reports are stored per key, so a second master needs its own.
+            key_counts[key] = key_counts.get(key, 0) + 1
+            if key_counts[key] > 1:
+                key = f"{key.removesuffix('-master')}-{key_counts[key]}-master"
             priority_score = max(item.priority_score for item in chunk)
             final_score = max(item.final_score for item in chunk) + min(len(chunk), max_hypotheses_per_master_agent)
             bundled.append(
@@ -363,6 +366,9 @@ def bundle_category_masters(
                     first,
                     key=key,
                     hypothesis_id=None,
+                    coverage_status=(
+                        "deferred" if any(item.coverage_status == "deferred" for item in chunk) else first.coverage_status
+                    ),
                     priority_score=priority_score,
                     final_score=final_score,
                     assigned_hypotheses=tuple(hypotheses),
@@ -380,6 +386,15 @@ def bundle_category_masters(
 def plan_agent_wave(assignments: Sequence[AgentAssignment], config: SchedulerConfig | None = None) -> SchedulerPlan:
     config = config or SchedulerConfig()
     normalized = list(assignments)
+    skipped: list[AgentAssignment] = []
+    if config.mode not in {"off", "legacy"} and not config.fresh:
+        # Before bundling: a master takes one status, so a covered member would skip the untested ones.
+        skipped = [
+            item.with_decision("skip", f"terminal coverage status: {item.coverage_status}")
+            for item in normalized
+            if item.coverage_status in TERMINAL_COVERED_STATUSES
+        ]
+        normalized = [item for item in normalized if item.coverage_status not in TERMINAL_COVERED_STATUSES]
 
     if config.category_master_mode:
         normalized = bundle_category_masters(
@@ -402,14 +417,7 @@ def plan_agent_wave(assignments: Sequence[AgentAssignment], config: SchedulerCon
             )
         return SchedulerPlan(selected=selected, deferred=(), skipped=(), all_assignments=selected, mode=config.mode)
 
-    skipped: list[AgentAssignment] = []
-    eligible: list[AgentAssignment] = []
-    for item in normalized:
-        if not config.fresh and item.coverage_status in TERMINAL_COVERED_STATUSES:
-            skipped.append(item.with_decision("skip", f"terminal coverage status: {item.coverage_status}"))
-        else:
-            eligible.append(item)
-
+    eligible = normalized
     wave_size = len(eligible) if config.agent_wave_size == "all" else max(0, int(config.agent_wave_size))
     max_agents = None if config.max_agents is None else max(0, int(config.max_agents))
     selection_limit = wave_size if max_agents is None else min(wave_size, max_agents)
@@ -431,6 +439,7 @@ def plan_agent_wave(assignments: Sequence[AgentAssignment], config: SchedulerCon
     family_counts: dict[str, int] = {}
     amplifier_selected = 0
     remaining = _ranked(eligible, prefer_deferred=config.prefer_deferred)
+    passed_over: dict[int, str] = {}  # id of an item that lost its turn to a lower-ranked one -> the cap that did it
 
     while remaining and len(selected) < selection_limit:
         choice_index = _next_selectable_index(
@@ -441,6 +450,8 @@ def plan_agent_wave(assignments: Sequence[AgentAssignment], config: SchedulerCon
         )
         if choice_index is None:
             choice_index = 0  # all remaining are capped; fall back instead of returning empty
+        for item in remaining[:choice_index]:
+            passed_over[id(item)] = _cap_reason(item, family_counts, amplifier_selected, config)
         item = remaining.pop(choice_index)
         family_counts[item.surface_family] = family_counts.get(item.surface_family, 0) + 1
         if item.family_role == "amplifier":
@@ -451,13 +462,9 @@ def plan_agent_wave(assignments: Sequence[AgentAssignment], config: SchedulerCon
         deferred.append(
             item.with_decision(
                 "defer",
-                _defer_reason(
-                    item,
-                    family_counts,
-                    amplifier_selected,
-                    config,
-                    selected_count=len(selected),
-                ),
+                "max agents cap reached"
+                if max_agents is not None and len(selected) >= max_agents
+                else passed_over.get(id(item), "outside configured agent wave size"),
             )
         )
 
@@ -497,7 +504,8 @@ def _decision_event(
     run_id: str | None,
     hypothesis: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    skip_event = "agent_skipped_covered" if item.coverage_status in TERMINAL_COVERED_STATUSES else "agent_skipped_policy_budget"
+    # A status of "skipped" means nobody tested it, so it must not be logged as covered.
+    skip_event = "agent_skipped_covered" if item.coverage_status == "covered" else "agent_skipped"
     event_name = {
         "spawn": "agent_selected",
         "defer": "agent_deferred",
@@ -514,7 +522,7 @@ def _decision_event(
         "secondary_families": list(item.secondary_families),
         "family_role": item.family_role,
         "policy_id": item.policy_id,
-        "coverage_status": item.coverage_status,
+        "coverage_status": hypothesis.get("coverage_status") or item.coverage_status,
         "final_score": item.final_score,
         "decision_reason": item.decision_reason,
         "scheduler_mode": plan.mode,
@@ -606,22 +614,15 @@ def _selection_reason(item: AgentAssignment, family_count: int) -> str:
     return "; ".join(parts)
 
 
-def _defer_reason(
+def _cap_reason(
     item: AgentAssignment,
     family_counts: dict[str, int],
     amplifier_selected: int,
     config: SchedulerConfig,
-    *,
-    selected_count: int | None = None,
 ) -> str:
-    max_agents = None if config.max_agents is None else max(0, int(config.max_agents))
-    if max_agents is not None and selected_count is not None and selected_count >= max_agents:
-        return "max agents cap reached"
-    if item.family_role == "amplifier" and amplifier_selected >= config.max_amplifier_family_first_wave and not _is_standalone_critical(item):
+    if item.family_role == "amplifier" and amplifier_selected >= config.max_amplifier_family_first_wave:
         return "first-wave amplifier family cap reached"
-    if family_counts.get(item.surface_family, 0) >= config.max_per_surface_family and not _is_standalone_critical(item):
-        return "first-wave surface-family cap reached"
-    return "outside configured agent wave size"
+    return "first-wave surface-family cap reached"
 
 
 def _score_assignment(

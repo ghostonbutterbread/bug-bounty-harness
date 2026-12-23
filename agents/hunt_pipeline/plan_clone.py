@@ -125,6 +125,12 @@ def _sample_scheduler_records(
     runnable = [*selected_source, *deferred_source]
     selected = [dict(item) for item in runnable[:sample_agents]]
     deferred = [dict(item) for item in runnable[sample_agents:]]
+    reason = f"not in this clone's sample of {sample_agents} agents"
+    for item in deferred:
+        if item.get("decision") == "spawn":  # selected in the source plan, but not here
+            item.update(decision="defer", reason=reason)
+            if isinstance(item.get("event"), Mapping):
+                item["event"] = {**item["event"], "event": "agent_deferred", "decision_reason": reason}
     return selected, deferred, skipped
 
 

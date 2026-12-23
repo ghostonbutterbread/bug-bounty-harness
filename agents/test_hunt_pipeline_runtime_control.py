@@ -1287,6 +1287,9 @@ def test_clone_plan_samples_agents_and_regenerates_scoped_runtime_artifacts(
     assert payload["scheduler_plan"]["config"]["max_agents"] == 3
     assert payload["scheduler_plan"]["config"]["concurrent_agents"] == 2
     assert [item["agent_key"] for item in payload["scheduler_plan"]["selected"]] == ["agent-1", "agent-2", "agent-3"]
+    left_out = {item["agent_key"]: (item["decision"], item["reason"]) for item in payload["scheduler_plan"]["deferred"]}
+    assert left_out["agent-4"] == ("defer", "not in this clone's sample of 3 agents")
+    assert left_out["agent-6"] == ("defer", "max agents cap reached")
     assert payload["scheduler_plan"]["selected_batches"][0]["agent_keys"] == ["agent-1", "agent-2"]
     assert payload["scheduler_plan"]["decision_artifacts"]["selected_agents"]["path"] == str(clone_out / "selected_agents.jsonl")
     assert not (clone_out / "run_state.json").exists()

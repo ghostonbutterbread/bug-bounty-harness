@@ -6,6 +6,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -329,6 +330,69 @@ def test_checkpoint_rejects_unspecific_bounded_stop_and_mismatched_class(tmp_pat
                                vulnerability_class="idor", decision="map", reason="New pass",
                                next_step="Find surface")
     assert "last_checkpoint" not in json.loads((run / "goal-state.json").read_text())
+
+
+@pytest.mark.parametrize(("objective", "mode"), [
+    ("Find a high impact bug, skip anything previously tested", "broad-program"),
+    ("Find new vulnerabilities; don't retest old issues", "broad-program"),
+    ("Hunt for XSS and retest the old sanitizer bypass along the way", "broad-program"),
+    ("Pull all of the JavaScript from Vimeo and then dig through legacy API endpoints and other possible "
+     "locations to be able to get ATO post-XSS on Vimeo.", "broad-program"),
+    ("Find an IDOR in the GraphQL parser", "broad-program"),
+    ("Retest D12, then hunt for siblings", "revalidation"),
+    ("Check whether the previously tested redirect is fixed", "revalidation"),
+    ("Understand how the parser library handles nested tags", "technology-review"),
+    ("Review the framework source code for how sessions are stored", "technology-review"),
+])
+def test_a_hunt_keeps_its_backlog_and_done_gate_whatever_else_it_mentions(tmp_path: Path, objective: str, mode: str) -> None:
+    plan = goal.build_plan(program="example", objective=objective, lead_root=tmp_path)
+    assert plan["mode"] == mode
+    hunting = mode == "broad-program"
+    assert (goal.HUNT_DONE_SURFACE[0] in plan["completion_contract"]) is hunting
+    assert plan["leads_backlog"]["applicable"] is hunting
+
+
+def test_bounded_stop_names_surfaces_nobody_gave_a_class(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    goal.initialize_run(goal.build_plan(program="sample", objective="Find a vulnerability"), run)
+    store = SurfaceCoverageStore("sample", family="web_bounty", lane="web", root_override=tmp_path / "data")
+    reviewed = store.discover(kind="route", host="app.example", surface_key="GET /search", class_name="xss",
+                              source_ref="recon/map.jsonl", run_id="map-1")
+    store.assess(reviewed, class_name="xss", status="bounded_review", expected_fingerprint="", evidence_refs=["A-1"],
+                 reason="encoded", boundary="search text", axes=["encoding"], reopen_when="a new build")
+    for number in range(4):
+        store.discover(kind="route", host="app.example", surface_key=f"GET /{number}",
+                       source_ref="recon/map.jsonl", run_id="map-1")
+
+    def stop(**kwargs) -> dict:
+        return goal.record_checkpoint(run, family="web_bounty", lane="web", root=tmp_path / "data",
+                                      decision="bounded-stop", reason="Search is covered", next_step="Resume later",
+                                      inventory_refs=["recon/map.jsonl"], **kwargs)
+
+    with pytest.raises(ValueError, match="4 mapped surface") as refused:
+        stop()
+    command = "brief --program sample --family web_bounty --lane web --unclassified"
+    assert command in str(refused.value)
+    listed = subprocess.run([sys.executable, str(SCRIPT_PATH.parents[1] / "agents/coverage.py"), *command.split(),
+                             "--root", str(tmp_path / "data")], capture_output=True, text=True, check=True)
+    assert len(json.loads(listed.stdout)["items"]) == 4
+    receipt = stop(remaining=["four help pages have no class question; static content"])
+    assert receipt["goal_outcome"] == "paused_bounded"
+
+
+def test_parallel_checkpoints_all_stay_in_the_history(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    goal.initialize_run(goal.build_plan(program="sample", objective="Find a vulnerability"), run)
+
+    def checkpoint(number: int) -> None:
+        goal.record_checkpoint(run, family="web_bounty", lane="web", root=tmp_path / "data", decision="map",
+                               reason=f"worker {number}", next_step="Map inputs")
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        list(pool.map(checkpoint, range(24)))
+    state = json.loads((run / "goal-state.json").read_text())
+    assert {row["reason"] for row in state["checkpoints"]} == {f"worker {number}" for number in range(24)}
+    assert state["last_checkpoint"] == state["checkpoints"][-1]
 
 
 def test_bounded_stop_cannot_hide_open_questions_behind_inventory_pointer_or_host(tmp_path: Path) -> None:

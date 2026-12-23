@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts import memory_limit
+
 _RELOCATED_FROM = pytest.StashKey[Path]()
 
 
@@ -37,6 +39,7 @@ def pytest_configure(config: pytest.Config) -> None:
     caller's directory rather than the code. pytest's and tempfile's own 0700
     directories cannot help: the writable ancestor above them is the problem.
     """
+    memory_limit.apply()  # one runaway test must not take the machine down
     requested = Path(tempfile.gettempdir())
     if _replaceable_by_others(requested):
         os.environ["TMPDIR"] = tempfile.tempdir = "/tmp"

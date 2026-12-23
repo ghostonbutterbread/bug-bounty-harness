@@ -22,6 +22,7 @@ for _path in (_AGENT_DIR, _PROJECT_ROOT):
     if _path_str not in sys.path:
         sys.path.insert(0, _path_str)
 
+from scripts.memory_limit import lift as lift_memory_limit
 
 try:
     from subagent_logger import SubagentLogger, compute_pte_lite
@@ -231,6 +232,7 @@ def review_with_claude(content: str, filepath: str) -> str:
                 "--output-format", "json",
                 f"SYSTEM: {SYSTEM_PROMPT}\n\nUSER: {prompt}"
             ],
+            preexec_fn=lift_memory_limit,
             capture_output=True,
             text=True,
             timeout=120,

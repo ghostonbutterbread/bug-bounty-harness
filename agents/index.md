@@ -41,6 +41,9 @@ is selected, the normal published scope and AI Policies gates below still apply.
    `bbh scripts/memory_guard.py wait --timeout-seconds 300` before retrying.
    Browser launches are already gated by `browser_provisioner.py`; follow its
    admission and cleanup route instead of pre-checking around it.
+   Run Python through `bbh` or `.venv/bin/python`: both stop a runaway script at
+   a memory limit. If one ends with a `MemoryError` or gets killed, find out what
+   grew before you run it again.
 2. Authority order is published program rules and scope → AI Policies → BBH
    runtime mechanics. BBH does not override scope, account, rate, or impact
    decisions. To check a host or URL, run

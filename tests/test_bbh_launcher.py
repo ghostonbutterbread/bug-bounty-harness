@@ -77,7 +77,7 @@ class BbhLauncherTests(unittest.TestCase):
                 checkout = temp / lane
                 (checkout / "scripts").mkdir(parents=True)
                 (checkout / "agents").mkdir()
-                for source in ("bbh", "bbh.py"):
+                for source in ("bbh", "bbh.py", "memory_limit.py"):
                     shutil.copy2(ROOT / "scripts" / source, checkout / "scripts" / source)
                 (checkout / "agents" / "lane_probe.py").write_text(
                     f"print({lane!r})\n", encoding="utf-8"
@@ -203,6 +203,7 @@ class BbhLauncherTests(unittest.TestCase):
         venv_python.chmod(0o755)
         (root / "scripts").mkdir()
         shutil.copy2(ROOT / "scripts" / "bbh.py", root / "scripts" / "bbh.py")
+        shutil.copy2(ROOT / "scripts" / "memory_limit.py", root / "scripts" / "memory_limit.py")
         (root / "tools").mkdir()
         (root / "tools" / "dummy.py").write_text("# dummy dispatched tool\n")
         old = venv_lib.stat().st_mtime - 3600
@@ -287,6 +288,7 @@ class BbhLauncherTests(unittest.TestCase):
         worktree = Path(tempfile.mkdtemp())
         (worktree / "scripts").mkdir()
         shutil.copy2(ROOT / "scripts" / "bbh.py", worktree / "scripts" / "bbh.py")
+        shutil.copy2(ROOT / "scripts" / "memory_limit.py", worktree / "scripts" / "memory_limit.py")
         (worktree / "tools").mkdir()
         (worktree / "tools" / "dummy.py").write_text("# dummy dispatched tool\n")
         (worktree / "requirements.txt").write_text(manifest)
@@ -384,6 +386,7 @@ class BbhLauncherTests(unittest.TestCase):
         root = Path(tempfile.mkdtemp())
         (root / "scripts").mkdir()
         shutil.copy2(ROOT / "scripts" / "bbh.py", root / "scripts" / "bbh.py")
+        shutil.copy2(ROOT / "scripts" / "memory_limit.py", root / "scripts" / "memory_limit.py")
         (root / "tools").mkdir()
         (root / "tools" / "dummy.py").write_text("# dummy dispatched tool\n", encoding="utf-8")
         manifest = root / "requirements.txt"

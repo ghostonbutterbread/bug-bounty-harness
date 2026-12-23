@@ -13,6 +13,7 @@ from agents.base_team.reporting_compat import display_file_reference, is_placeho
 from agents.base_team.reports import write_report_indexes
 from agents.base_team.review_logs import summarize_review_failure
 from agents.base_team.storage import resolve_team_storage
+from scripts.memory_limit import lift as lift_memory_limit
 
 ReviewSingleFn = Callable[[dict[str, Any], Path], dict[str, Any]]
 NormalizeTierFn = Callable[[Any], str]
@@ -208,6 +209,7 @@ def run_review_cli(cli_name: str, prompt: str, timeout: int, *, workdir: Path) -
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        preexec_fn=lift_memory_limit if cli_name == "claude" else None,
     )
     try:
         stdout_text, stderr_text = process.communicate(prompt, timeout=max(1, int(timeout)))

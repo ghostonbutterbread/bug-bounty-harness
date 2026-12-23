@@ -597,6 +597,28 @@ checkout-local interpreter.
 - **Owner/scope:** Bug Bounty Harness CLI adapter / read-only Attempts view.
 - **Last verified:** 2026-12-16.
 
+## `memory_limit.py`
+
+- **Purpose:** Stop one runaway script at a memory limit, before the machine
+  runs out and every agent session goes down with it. `bbh`, pytest and every
+  Python started from the checkout's `.venv` apply it by themselves; there's
+  nothing to call.
+- **Inputs:** `show`, or `install` (which `setup.sh --install-python-deps` runs).
+  `BBH_MEMORY_LIMIT_MB=<MB>` sets another limit for one run; `0` turns it off.
+- **Outputs:** The limit in MB per process: a quarter of the machine's memory,
+  at least 2048. A Python script that reaches it ends with a `MemoryError` and a
+  line saying so; its result is incomplete, so don't read it as clean.
+- **Mutates:** `show` nothing; `install` writes `bbh_memory_limit.pth` into the
+  environment's `site-packages`.
+- **Example:** `bbh scripts/memory_limit.py show`.
+- **Verification:** `.venv/bin/python -m pytest tests/test_memory_limit.py tests/test_script_policy.py -q`
+- **Owner/scope:** Bug Bounty Harness / per-process memory. A script that starts
+  `claude` passes `preexec_fn=lift`, because one session reserves more than the
+  limit. System `python3` and other tools started outside `bbh` are not covered,
+  and several scripts at once can still fill the machine: check
+  `memory_guard.py` before a wave.
+- **Last verified:** 2026-12-23.
+
 ## `memory_guard.py`
 
 - **Purpose:** Read-only host memory headroom check and bounded backoff wait for

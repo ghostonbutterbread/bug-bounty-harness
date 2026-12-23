@@ -165,6 +165,24 @@ cleanup, and evidence rules. A resource pause or failed request must leave a
 retryable checkpoint; no batch limit or whole-run speed deadline should silently
 remove a scoped item from the run.
 
+### Every item, but never all of it in memory
+
+This is an explicit behavioral requirement: one script that kept growing has
+taken down every agent session on the machine at once.
+
+- Read and write in pieces. Go through a file line by line, page through a
+  database query, and write results as you go. Memory should stay about the same
+  whether the input has a thousand rows or ten million.
+- Don't use `read_text()`, `.read()`, `json.load()` or `fetchall()` on something
+  whose size you don't control, and don't collect a whole corpus in a list.
+- Check that an input is a regular file before you read it. A device, or a huge
+  file without line breaks, never gives a line reader its first line.
+- Every process has a memory limit (`bbh scripts/memory_limit.py show`). `bbh`,
+  pytest and the checkout's `.venv/bin/python` apply it by themselves. A script
+  that reaches it ends with a `MemoryError`, and that run is incomplete. Fix how
+  it reads its input before you run it again; raise `BBH_MEMORY_LIMIT_MB` only
+  when it really needs the memory at once.
+
 ### Pace bounds volume; item counts do not
 
 This is an explicit behavioral requirement because it is mechanically checkable

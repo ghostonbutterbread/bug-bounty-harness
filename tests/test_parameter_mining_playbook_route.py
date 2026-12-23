@@ -34,6 +34,7 @@ def test_playbook_resolver_uses_launcher_checkout_and_fails_if_missing(tmp_path:
         (root / "skills/parameter-mining").mkdir(parents=True)
         (root / "skills/parameter-mining/SKILL.md").write_text(lane, encoding="utf-8")
         shutil.copyfile(ROOT / "scripts/bbh.py", root / "scripts/bbh.py")
+        shutil.copyfile(ROOT / "scripts/memory_limit.py", root / "scripts/memory_limit.py")
         (root / "prompts/parameter-mining-playbook.md").write_text(lane, encoding="utf-8")
         result = subprocess.run(
             [sys.executable, str(root / "scripts/bbh.py"), "--print-command", "prompts/parameter-mining-playbook.md"],

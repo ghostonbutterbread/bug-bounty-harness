@@ -49,9 +49,9 @@ def sibling_candidates(value: str) -> list[str]:
     return found
 
 
-def load_catalog():
-    """Import the sibling catalog module from this checkout, not from sys.path."""
-    spec = importlib.util.spec_from_file_location("bbh_script_catalog", REPO_ROOT / "scripts" / "script_catalog.py")
+def load_sibling(name: str):
+    """Import a module next to this file from this checkout, not from sys.path."""
+    spec = importlib.util.spec_from_file_location(f"bbh_{name}", REPO_ROOT / "scripts" / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -61,7 +61,7 @@ def load_catalog():
 def catalog_candidates(value: str, limit: int = 3) -> list[str]:
     """Return tools whose own name matches a guessed one (agents/accounts.py)."""
     try:
-        catalog = load_catalog()
+        catalog = load_sibling("script_catalog")
         guess = catalog.words(Path(value).stem)
         hits = catalog.find(catalog.build(REPO_ROOT), " ".join(guess))
     except (OSError, ImportError, AttributeError):
@@ -405,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return 0
     if args[0] in {"--list", "--find"}:
-        return load_catalog().main(REPO_ROOT, args)
+        return load_sibling("script_catalog").main(REPO_ROOT, args)
     if args[0].startswith("-"):
         print(f"bbh: unknown option {args[0]!r}", file=sys.stderr)
         print(usage(), file=sys.stderr)
@@ -423,6 +423,7 @@ def main(argv: list[str] | None = None) -> int:
     # Package-style BBH imports must resolve from the same physical checkout as
     # the selected launcher; inherited PYTHONPATH must not select another tree.
     environment["PYTHONPATH"] = str(REPO_ROOT)
+    load_sibling("memory_limit").apply()
     os.execvpe(command[0], command, environment)
     raise AssertionError("os.execvpe returned unexpectedly")
 

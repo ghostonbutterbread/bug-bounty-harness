@@ -1128,7 +1128,8 @@ def command_for_engine(engine: EngineConfig, *, prompt_path: Path, workdir: Path
             "Use ./scratch for temporary files; do not use /tmp or paths outside the packet output directory.'"
         )
     if name == "claude":
-        return f"claude --print --permission-mode bypassPermissions < {shlex.quote(str(prompt_path))}"
+        # One claude session reserves more memory than BBH's limit for a script.
+        return f"ulimit -Sd hard; claude --print --permission-mode bypassPermissions < {shlex.quote(str(prompt_path))}"
     raise ValueError(f"unsupported hybrid CLI engine: {engine.engine}")
 
 

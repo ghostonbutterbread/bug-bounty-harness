@@ -161,6 +161,7 @@ def check_projected_skill_and_launcher_resolve_the_same_lane(tmp_path):
         (root / "prompts").mkdir()
         (root / "skills/mullvad").mkdir(parents=True)
         shutil.copyfile(ROOT / "scripts/bbh.py", root / "scripts/bbh.py")
+        shutil.copyfile(ROOT / "scripts/memory_limit.py", root / "scripts/memory_limit.py")
         (root / "prompts/mullvad-playbook.md").write_text(lane)
         shutil.copyfile(SKILL, root / "skills/mullvad/SKILL.md")
     projected = tmp_path / "projected/mullvad"

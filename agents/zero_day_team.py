@@ -48,6 +48,7 @@ from agents.coverage_store import CoverageStore
 from agents.base_team.promotion import promote_reviewed_findings
 from agents.base_team.review import stage2_ghost_review as shared_stage2_ghost_review
 from agents.base_team.storage import resolve_team_storage
+from scripts.memory_limit import lift as lift_memory_limit
 from agents.brainstorm_adapters import (
     brainstorm_intents_to_dynamic_agent_specs,
     spec_uses_category_master_agents,
@@ -1656,6 +1657,7 @@ def _review_single_finding(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                preexec_fn=lift_memory_limit,
             )
         except OSError:
             return "", "", "claude not available", -1

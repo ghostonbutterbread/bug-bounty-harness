@@ -368,9 +368,9 @@ Use this pressure-state vocabulary when merging specialist results:
 - `cold`: no signal yet; use small probes to learn whether the vector exists.
 - `warm`: signal exists but no exploit; keep classifying defenses.
 - `hot`: partial control or bypass clue; continue deliberate mutation.
-- `exhausted`: representative families failed and the block is understood.
+- `exhausted`: every fitting family and a research pass are spent; understanding the block isn't enough.
 
-The parent may pivot automatically from `cold` or `exhausted`. For `warm` or
+The parent may pivot from `cold` or `exhausted`, parked with what reopens it. For `warm` or
 `hot`, send the next discriminating probe on the same vector before pivoting
 unless policy, ownership, rate, or safety gates block it; record the gate as
 the wake condition.

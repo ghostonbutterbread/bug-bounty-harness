@@ -2107,6 +2107,18 @@ def _run_init(store: MapStore) -> int:
     return 0
 
 
+_SAYS_WHAT_REOPENS = re.compile(
+    r"re-?open|wake|re-?test (?:if|when|only)|re-?check (?:if|when)|re-?visit (?:if|when)|come back (?:if|when)|"
+    r"supersed|duplicate|merged into|moved to|promoted", re.IGNORECASE)
+
+
+def _nudge_reopen(status: str | None, text: str) -> None:
+    if status and normalize_status(status) in {ARCHIVED_STATUS, DEFENDED_STATUS} and not _SAYS_WHAT_REOPENS.search(text):
+        print("NOTE: saved, but nothing here says what would reopen this. Add it (a new build or browser, a gadget "
+              "that supplies the missing link, another consumer or role) so the next agent knows when to come back.",
+              file=sys.stderr)
+
+
 def _run_write(store: MapStore, args: argparse.Namespace) -> int:
     body = args.body
     if args.body_file:
@@ -2147,6 +2159,7 @@ def _run_write(store: MapStore, args: argparse.Namespace) -> int:
         gives=args.gives,
     )
     print(str(path))
+    _nudge_reopen(args.status, body or "")
     if "gadget" in {slugify(t) for t in tags}:
         rel_path = path.relative_to(store.maps_root).as_posix()
         _print_chain_summary(store.chain_summary(rel_path, vuln_class=args.vuln_class),
@@ -2470,6 +2483,7 @@ def _run_update_status(store: MapStore, args: argparse.Namespace) -> int:
         print(json.dumps(entry, indent=2, sort_keys=True))
     else:
         print(f"{entry.get('path')} -> {entry.get('status')}")
+    _nudge_reopen(args.status, args.reason)
     return 0
 
 

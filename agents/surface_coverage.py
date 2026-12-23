@@ -21,6 +21,18 @@ from agents.map_store import MAP_DIRNAME
 STATES = {"no_assessment", "in_progress", "blocked", "bounded_review"}
 # Read old lane-local SQLite rows without rewriting history or changing XSS pressure.
 LEGACY_STATUSES = {"untested": "no_assessment", "exhausted": "bounded_review"}
+# A browser rule only holds for the engine it was tested in; another client may ship an older one.
+_BROWSER_RULE = re.compile(
+    r"\b(?:csp(?!\.\w|-report)|content-security-policy|strict-dynamic|trusted types|samesite|corb|orb|"
+    r"sandbox(?:ed)? iframe|iframe sandbox|same-origin policy)\b", re.IGNORECASE)
+_RULE_ABSENT = re.compile(r"\b(?:no|without|neither|lacks?|missing)[\s-]+(?:(?:an?|any|enforced|script-src)\s+)*csp\b", re.IGNORECASE)
+_BROWSER_VERSION = re.compile(
+    r"\b(?:chrome|chromium|edge|firefox|safari|webkit|webview|electron)\b[\s/]*v?\d{2,}", re.IGNORECASE)
+
+
+def is_browser_rule(boundary: str) -> bool:
+    """True when the closure rests on something the browser enforces, such as CSP or a sandboxed iframe."""
+    return bool(_BROWSER_RULE.search(_RULE_ABSENT.sub("", boundary or "")))
 
 
 def _review_status(status: str) -> str:
@@ -383,6 +395,15 @@ class SurfaceCoverageStore:
             raise ValueError("blocked assessment requires reopen_when")
         if status == "bounded_review" and (not boundary or not axes):
             raise ValueError("bounded_review assessment requires boundary and axes")
+        if status == "bounded_review" and not reopen_when:
+            raise ValueError("bounded_review assessment requires reopen_when: name what would bring someone back "
+                             "(a new build or browser, a gadget that supplies the missing link, another consumer, "
+                             "account or role). If you can't say yet, save in_progress")
+        if (status == "bounded_review" and is_browser_rule(boundary)
+                and not _BROWSER_VERSION.search(" ".join((boundary, reason, reviewed_version, *axes)))):
+            raise ValueError("the boundary is a browser rule, so name the browser and version it held in "
+                             "(for example Chrome 159) in boundary or reviewed_version; "
+                             "another client may ship an older engine")
         if not self.path.exists():
             raise ValueError(f"surface not discovered: no coverage store at {self.path}; "
                              "check --family/--lane")

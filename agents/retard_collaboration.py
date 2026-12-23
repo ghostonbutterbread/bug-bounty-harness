@@ -538,8 +538,11 @@ def _load_state(program: str) -> dict:
         try:
             import json
             return json.loads(state_path.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+        except ValueError as exc:
+            # The next save would replace it: keep the damaged copy and say so.
+            kept = state_path.with_name(f"state.damaged-{int(time.time())}.json")
+            state_path.rename(kept)
+            print(f"[collab] saved state was damaged ({exc}); starting fresh, old copy kept at {kept}", file=sys.stderr)
     return {
         "areas_explored": [],
         "unexplored_vectors": [

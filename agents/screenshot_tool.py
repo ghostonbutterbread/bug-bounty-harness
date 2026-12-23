@@ -245,8 +245,9 @@ class ScreenshotTool:
                     selector = f"[name={field}], [id={field}]"
                     try:
                         page.fill(selector, str(value))
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        raise RuntimeError(f"login field '{field}' could not be filled on {login_target}, so the "
+                                           f"screenshot would show a logged-out page ({type(exc).__name__})") from exc
                 try:
                     page.click("[type=submit]", timeout=3_000)
                 except Exception:
@@ -374,23 +375,24 @@ def screenshot_file(input_file: str, output_dir: str = "screenshots",
 
             # Probe first to get status code (fast timeout)
             status_code = "error"
+            problem = ""
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
                 with urllib.request.urlopen(req, timeout=3) as resp:
                     status_code = str(resp.status)
             except urllib.error.HTTPError as e:
                 status_code = str(e.code)
-            except Exception:
-                pass
+            except Exception as exc:
+                problem = str(getattr(exc, "reason", "") or exc or type(exc).__name__)
 
             print(f"[{status_code}] ", end="", flush=True)
 
             screenshot_ok = False
             if status_code == "error":
-                # Skip browser for DNS/connection errors
-                print("[DNS fail] skip")
+                # Skip browser for hosts the probe couldn't reach
+                print(f"[no response: {problem}] skip")
                 stats["error"] += 1
-                results.append({"url": url, "status_code": status_code, "status": "dns_fail"})
+                results.append({"url": url, "status_code": status_code, "status": "no_response", "error": problem})
             else:
                 try:
                     out_path = tool.output_dir / f"{tool._safe_name(url, None)}.png"

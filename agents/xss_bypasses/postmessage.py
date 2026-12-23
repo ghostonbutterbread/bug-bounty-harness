@@ -156,12 +156,16 @@ class PostMessageBypass:
     def _collect_js(self, base_url: str, html: str) -> list[str]:
         js_blobs = [m.group(1) for m in re.finditer(r'<script[^>]*>(.*?)</script>', html, re.S | re.I)]
         src_urls = re.findall(r'<script[^>]+src=["\']([^"\']+)', html, re.I)
+        failed: list[str] = []
         for src in src_urls:
             if self.limiter:
                 self.limiter.wait()
             full = src if src.startswith("http") else base_url.rstrip("/") + "/" + src.lstrip("/")
             try:
                 js_blobs.append(self.session.get(full, timeout=10).text)
-            except Exception:
-                pass
+            except Exception as exc:
+                failed.append(f"{full} ({type(exc).__name__})")
+        if failed:
+            print(f"[postmessage] {len(failed)} of {len(src_urls)} script(s) could not be read, so handlers in them "
+                  f"are unknown: {'; '.join(failed)}")
         return js_blobs

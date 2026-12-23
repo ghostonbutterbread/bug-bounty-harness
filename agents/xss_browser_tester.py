@@ -358,8 +358,8 @@ def test_hash_fragment(
         try:
             page.evaluate(f"location.hash = {json.dumps('#' + payload)}")
             page.wait_for_timeout(600)
-        except Exception:
-            pass
+        except Exception as exc:
+            result.notes = f"hash-change step failed ({type(exc).__name__}); only the page load was tested"
 
         if dialogs:
             result.executed = True
@@ -409,14 +409,21 @@ def test_postmessage(
             f"window.postMessage({{type:'xss',value:{json.dumps(payload)}}}, '*')",
             f"window.postMessage({{message:{json.dumps(payload)}}}, '*')",
         ]
+        failed: list[str] = []
         for script in pm_variants:
             try:
                 page.evaluate(script)
                 page.wait_for_timeout(500)
                 if dialogs:
                     break
-            except Exception:
-                continue
+            except Exception as exc:
+                failed.append(type(exc).__name__)
+        if failed and not dialogs:
+            problem = f"{len(failed)} of {len(pm_variants)} messages could not be sent ({failed[-1]})"
+            if len(failed) == len(pm_variants):
+                result.error = problem
+            else:
+                result.notes = problem
 
         if dialogs:
             result.executed = True
@@ -483,15 +490,19 @@ def test_eval_inject(
                 wait_for_spa(page, 4000)
             except Exception:
                 # fallback: click first submit button
+                submitted = False
                 for btn_sel in ["button[type='submit']", "input[type='submit']", "button"]:
                     try:
                         btn = page.query_selector(btn_sel)
                         if btn:
                             btn.click()
                             wait_for_spa(page, 4000)
+                            submitted = True
                             break
                     except Exception:
                         continue
+                if not submitted:
+                    result.error = "payload was filled in but the form was never submitted"
 
         if dialogs:
             result.executed = True
@@ -561,6 +572,8 @@ def test_form_input(
                         break
                     except Exception:
                         continue
+        if not submitted:
+            result.error = "payload was filled in but the form was never submitted"
 
         if dialogs:
             result.executed = True
@@ -602,6 +615,7 @@ def discover_inputs(context: BrowserContext, url: str) -> list[dict]:
             "input[type='url']", "input[type='tel']", "input:not([type])", "textarea",
         ]
         seen: set[str] = set()
+        unread = 0
         for sel in selectors:
             for el in page.query_selector_all(sel):
                 try:
@@ -618,7 +632,9 @@ def discover_inputs(context: BrowserContext, url: str) -> list[dict]:
                         seen.add(css)
                         inputs.append({"tag": tag, "name": name, "id": el_id, "selector": css})
                 except Exception:
-                    continue
+                    unread += 1
+        if unread:
+            print(f"[!] {unread} input field(s) could not be read and will not be tested")
     except Exception as exc:
         print(f"[!] Input discovery failed: {exc}")
     finally:

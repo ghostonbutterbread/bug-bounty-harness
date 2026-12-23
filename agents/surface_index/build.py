@@ -1512,8 +1512,11 @@ class SurfaceBuilder:
             try:
                 card = json.loads((candidate.parent / "control.json").read_text(encoding="utf-8"))
                 break
-            except Exception:
+            except FileNotFoundError:
                 continue
+            except (OSError, ValueError) as exc:
+                self.warnings.append(f"control card not readable, its raw value is missing: "
+                                     f"{candidate.parent / 'control.json'} ({type(exc).__name__})")
         if not isinstance(card, dict):
             return None
         value = card.get("raw_control")

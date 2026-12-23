@@ -183,6 +183,7 @@ class XSSFinding:
     bypass_tier: str
     evidence: str
     confirmed: bool = False  # True if browser-verified execution
+    browser_check: str = ""  # why browser verification could not decide; empty when it ran or wasn't asked for
 
 
 # ---------------------------------------------------------------------------
@@ -483,6 +484,7 @@ class ParameterDiscovery(_PacedPhase):
         found: list[DiscoveredParam] = []
         marker = f"FUZZ{uuid4().hex[:8]}"
         base = _strip_query(target)
+        failed: list[str] = []
 
         for word in COMMON_PARAMS_WORDLIST:
             self._pace(base)
@@ -500,9 +502,12 @@ class ParameterDiscovery(_PacedPhase):
                     ))
                     if self.verbose:
                         print(f"  [fuzz] reflected param: {word}")
-            except Exception:
-                continue
+            except Exception as exc:
+                failed.append(_fetch_problem(exc))
 
+        if failed:
+            self.partial_sources.append(
+                f"fuzz:{len(failed)} of {len(COMMON_PARAMS_WORDLIST)} parameter names ({failed[-1]})")
         return found
 
     def _get_script_urls(self, html_text: str, base_url: str) -> list[str]:
@@ -866,6 +871,7 @@ class StoredTester(_PacedPhase):
     def __init__(self, session: httpx.Client, rate_limit: float = DEFAULT_PAYLOAD_RPS):
         self.session = session
         self._init_pace(rate_limit)
+        self.partial_sources: list[str] = []
 
     def test(
         self,
@@ -919,7 +925,8 @@ class StoredTester(_PacedPhase):
             resp = self.session.get(test_url, timeout=12)
             self._observe(resp)
             return resp.status_code < 500
-        except Exception:
+        except Exception as exc:
+            self.partial_sources.append(f"stored:submit {param} ({_fetch_problem(exc)})")
             return False
 
     def _find_render(self, render_urls: list[str], token: str) -> list[str]:
@@ -931,8 +938,8 @@ class StoredTester(_PacedPhase):
                 self._observe(resp)
                 if token in resp.text:
                     found.append(url)
-            except Exception:
-                continue
+            except Exception as exc:
+                self.partial_sources.append(f"stored:render page {url} ({_fetch_problem(exc)})")
         return found
 
     def _check_execution(self, url: str, payload: str, token: str) -> dict:
@@ -1234,8 +1241,8 @@ class BypassEngine:
                 for category, payloads in bypass_payloads.items():
                     if category in ('hpp', 'mutation_xss', 'encoding', 'waf_specific'):
                         variants.extend(payloads)
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"  [warn] extra bypass payloads were not added: {type(exc).__name__}: {exc}")
         
         return variants
 
@@ -1245,8 +1252,14 @@ class BypassEngine:
 # ---------------------------------------------------------------------------
 
 def verify_with_browser(finding: XSSFinding) -> bool:
-    """Use Playwright to confirm actual JS execution."""
+    """Use Playwright to confirm actual JS execution.
+
+    False with ``finding.browser_check`` set means the browser never got to run
+    the payload, which is not the same as the payload not executing.
+    """
+    finding.browser_check = ""
     if not _HAS_PLAYWRIGHT:
+        finding.browser_check = "not run: Playwright isn't installed"
         return False
 
     executed = False
@@ -1267,8 +1280,9 @@ def verify_with_browser(finding: XSSFinding) -> bool:
 
             executed = bool(dialogs)
             browser.close()
-    except Exception:
-        pass
+    except Exception as exc:
+        if not executed:
+            finding.browser_check = f"not measured: {type(exc).__name__}: {str(exc).splitlines()[0][:160] if str(exc) else ''}"
 
     return executed
 
@@ -1344,6 +1358,7 @@ class XSSFramework(_PacedPhase):
             attempt_recorder=self._record_reflected_attempt,
         )
         self.stored_tester = StoredTester(self.session, self.payload_rate)
+        self.browser_gaps: list[str] = []
         self.dom_tester = DOMTester(self.session, rate_limit)
         self.bypass_engine = BypassEngine()
 
@@ -1448,6 +1463,8 @@ class XSSFramework(_PacedPhase):
                     if finding.confirmed:
                         finding.severity = "P1"
                         print(f"  [CONFIRMED] {finding.poc[:80]}")
+                    elif finding.browser_check:
+                        self.browser_gaps.append(f"browser:{finding.param} ({finding.browser_check})")
 
         self.findings = self._dedupe(self.findings)
         self._save_report()
@@ -1592,8 +1609,8 @@ class XSSFramework(_PacedPhase):
         return unique
 
     def partial_sources(self) -> list[str]:
-        return [source for phase in (self.discovery, self.screener, self.dom_tester)
-                for source in getattr(phase, "partial_sources", [])]
+        return [source for phase in (self.discovery, self.screener, self.stored_tester, self.dom_tester)
+                for source in getattr(phase, "partial_sources", [])] + getattr(self, "browser_gaps", [])
 
     def status(self) -> str:
         """Say `not measured` when the app never answered: zero findings then mean nothing."""

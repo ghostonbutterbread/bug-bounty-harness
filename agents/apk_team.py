@@ -1303,8 +1303,9 @@ def orchestrate_apk_team(
                     evidence=[str(findings_path / "findings.jsonl")],
                     confidence=0.85,
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"[apk-team] {fid} was promoted but not shared with other agents: {type(exc).__name__}: {exc}",
+                      file=sys.stderr)
 
     promotion = promote_reviewed_findings(
         program=program_slug,

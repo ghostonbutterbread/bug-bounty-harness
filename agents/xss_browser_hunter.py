@@ -174,6 +174,7 @@ def make_page(context: BrowserContext) -> tuple[Page, list[str]]:
 def find_inputs(page: Page) -> list[dict]:
     """Return all testable input fields on the current page."""
     inputs = []
+    unread = 0
     selectors = [
         "input[type='text']",
         "input[type='search']",
@@ -205,7 +206,9 @@ def find_inputs(page: Page) -> list[dict]:
                     "selector": css,
                 })
             except Exception:
-                continue
+                unread += 1
+    if unread:
+        print(f"[!] {unread} input field(s) could not be read and will not be tested")
     # dedupe by selector
     seen: set[str] = set()
     unique = []
@@ -341,6 +344,8 @@ def test_form_input(
                         break
                     except Exception:
                         continue
+        if not submitted:
+            result.error = "payload was filled in but the form was never submitted"
 
         page.wait_for_timeout(800)
 

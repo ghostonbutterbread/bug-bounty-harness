@@ -147,14 +147,18 @@ class DOMXSS:
     def collect_sinks(self, resp: httpx.Response) -> list[DOMSink]:
         """Extract DOM sinks from inline and external JS."""
         sinks: list[DOMSink] = []
+        self.unread_scripts: list[str] = []
         scripts = self._inline_scripts(resp.text)
         for script_url in self._script_urls(resp.text):
             try:
                 js_resp = self.session.get(script_url)
                 js_resp.raise_for_status()
                 scripts.append(js_resp.text)
-            except Exception:
-                pass
+            except Exception as exc:
+                self.unread_scripts.append(f"{script_url} ({type(exc).__name__})")
+        if self.unread_scripts:
+            print(f"[dom] {len(self.unread_scripts)} script(s) could not be read, so their sinks are unknown: "
+                  + "; ".join(self.unread_scripts))
 
         for js in scripts:
             sinks.extend(self._find_sinks(js))

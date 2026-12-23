@@ -90,6 +90,26 @@ class EscalationPath:
     severity: str = "Unknown"
     cvss: str = ""
     recommendation: str = ""
+    answered: int = 0            # probes that got a response
+    errors: list[str] = field(default_factory=list)  # probes that got none, with the reason
+
+    def failed(self, label: str, exc: Exception) -> None:
+        self.errors.append(f"{label}: {type(exc).__name__}")
+
+    def missed(self, conclusion: str) -> None:
+        """Record a negative result, saying how much of it was really measured."""
+        if self.errors:
+            self.escalation_steps.append(f"{len(self.errors)} probe(s) got no response: {'; '.join(self.errors)}")
+        if self.answered:
+            self.escalation_steps.append(conclusion)
+        else:
+            self.escalation_steps.append("NOT MEASURED: no probe got a response, so this path is still open")
+
+    @property
+    def outcome(self) -> str:
+        if self.success:
+            return "confirmed"
+        return "not confirmed" if self.answered else "not measured"
 
 
 @dataclass
@@ -209,6 +229,7 @@ def try_aws_metadata(config: SSRFEscalationConfig) -> EscalationPath:
         test_url = build_ssrf_url(config.ssrf_url, config.ssrf_param, target)
         try:
             resp = httpx.get(test_url, timeout=REQUEST_TIMEOUT, follow_redirects=False)
+            path.answered += 1
             if resp.status_code in (200, 301, 302):
                 evidence = resp.text[:300].strip()
                 path.escalation_steps.append(f"AWS metadata accessible: {label} → {resp.status_code}")
@@ -234,10 +255,10 @@ def try_aws_metadata(config: SSRFEscalationConfig) -> EscalationPath:
                                 path.evidence = f"AWS credentials leaked for role: {role_name}"
                                 path.escalation_steps.append(f"AWS credentials obtained for IAM role: {role_name}")
                                 break
-                    except Exception:
-                        pass
-        except Exception:
-            pass
+                    except Exception as exc:
+                        path.failed(f"credentials for {role_name}", exc)
+        except Exception as exc:
+            path.failed(label, exc)
 
     if creds_found:
         path.success = True
@@ -255,7 +276,7 @@ def try_aws_metadata(config: SSRFEscalationConfig) -> EscalationPath:
         )
         path.escalation_steps.append("CONFIRMED: AWS credentials accessible via SSRF")
     else:
-        path.escalation_steps.append("AWS metadata endpoint reached but no IAM credentials found")
+        path.missed("No IAM credentials in the responses")
 
     return path
 
@@ -291,6 +312,7 @@ def try_gcp_metadata(config: SSRFEscalationConfig) -> EscalationPath:
         test_url = build_ssrf_url(config.ssrf_url, config.ssrf_param, target)
         try:
             resp = httpx.get(test_url, timeout=REQUEST_TIMEOUT, headers=headers, follow_redirects=False)
+            path.answered += 1
             if resp.status_code == 200:
                 evidence = resp.text[:300].strip()
                 path.escalation_steps.append(f"GCP metadata accessible: {label} → {resp.status_code}")
@@ -302,8 +324,8 @@ def try_gcp_metadata(config: SSRFEscalationConfig) -> EscalationPath:
                     path.evidence = "GCP OAuth2 access token leaked via metadata service"
                     path.escalation_steps.append("CONFIRMED: GCP access token obtained")
                     break
-        except Exception:
-            pass
+        except Exception as exc:
+            path.failed(label, exc)
 
     if token_found:
         path.success = True
@@ -319,7 +341,7 @@ def try_gcp_metadata(config: SSRFEscalationConfig) -> EscalationPath:
             "Enable OS Login or Shielded VMs for additional hardening."
         )
     else:
-        path.escalation_steps.append("GCP metadata endpoint reached but no access token found")
+        path.missed("No access token in the responses")
 
     return path
 
@@ -354,6 +376,7 @@ def try_k8s_escalation(config: SSRFEscalationConfig) -> EscalationPath:
         test_url = build_ssrf_url(config.ssrf_url, config.ssrf_param, target)
         try:
             resp = httpx.get(test_url, timeout=REQUEST_TIMEOUT, follow_redirects=False)
+            path.answered += 1
             if resp.status_code in (200, 201, 401, 403):
                 path.escalation_steps.append(f"K8s API accessible: {label} → {resp.status_code}")
                 if accessible_path is None:
@@ -375,11 +398,11 @@ def try_k8s_escalation(config: SSRFEscalationConfig) -> EscalationPath:
                     )
                     path.escalation_steps.append("CONFIRMED: K8s API accessible")
                     break
-        except Exception:
-            pass
+        except Exception as exc:
+            path.failed(label, exc)
 
     if not path.success:
-        path.escalation_steps.append("K8s API not accessible or returned unexpected response")
+        path.missed("K8s API not accessible or returned unexpected response")
         if accessible_path:
             path.escalation_steps.append(f"API was reachable at: {accessible_path} but returned no data")
 
@@ -419,13 +442,14 @@ def try_redis_escalation(config: SSRFEscalationConfig) -> EscalationPath:
         test_url = build_ssrf_url(config.ssrf_url, config.ssrf_param, target)
         try:
             resp = httpx.get(test_url, timeout=REQUEST_TIMEOUT, follow_redirects=False)
+            path.answered += 1
             # Redis returns non-HTTP responses, but httpx may parse them oddly
             if resp.status_code < 500:
                 path.escalation_steps.append(f"Redis appears accessible: {label} → HTTP {resp.status_code}")
                 redis_reachable = True
                 break
-        except Exception:
-            pass
+        except Exception as exc:
+            path.failed(label, exc)
 
     # Try Gopher-based exploitation (commonly used for Redis via SSRF)
     if not redis_reachable:
@@ -437,11 +461,12 @@ def try_redis_escalation(config: SSRFEscalationConfig) -> EscalationPath:
         )
         try:
             resp = httpx.get(test_url, timeout=REQUEST_TIMEOUT)
+            path.answered += 1
             path.escalation_steps.append(f"Redis gopher probe: HTTP {resp.status_code}")
             if resp.status_code < 500:
                 redis_reachable = True
-        except Exception:
-            path.escalation_steps.append("Redis gopher probe failed")
+        except Exception as exc:
+            path.failed("redis_gopher", exc)
 
     if redis_reachable:
         path.success = True
@@ -459,7 +484,7 @@ def try_redis_escalation(config: SSRFEscalationConfig) -> EscalationPath:
         )
         path.escalation_steps.append("CONFIRMED: Redis accessible via SSRF")
     else:
-        path.escalation_steps.append("Redis not accessible via SSRF")
+        path.missed("Redis not accessible via SSRF")
 
     return path
 
@@ -493,6 +518,7 @@ def try_docker_escalation(config: SSRFEscalationConfig) -> EscalationPath:
         test_url = build_ssrf_url(config.ssrf_url, config.ssrf_param, target)
         try:
             resp = httpx.get(test_url, timeout=REQUEST_TIMEOUT, follow_redirects=False)
+            path.answered += 1
             if resp.status_code == 200:
                 docker_reachable = True
                 path.escalation_steps.append(f"Docker API accessible: {label} → {resp.status_code}")
@@ -501,11 +527,11 @@ def try_docker_escalation(config: SSRFEscalationConfig) -> EscalationPath:
                         import json as _json
                         data = _json.loads(resp.text)
                         docker_version = data.get("Version", "unknown")
-                    except Exception:
-                        pass
+                    except ValueError:
+                        pass  # not JSON: the version stays unknown
                 break
-        except Exception:
-            pass
+        except Exception as exc:
+            path.failed(label, exc)
 
     if docker_reachable:
         path.success = True
@@ -524,7 +550,7 @@ def try_docker_escalation(config: SSRFEscalationConfig) -> EscalationPath:
         )
         path.escalation_steps.append("CONFIRMED: Docker API accessible → potential container escape to host root")
     else:
-        path.escalation_steps.append("Docker API not accessible via SSRF")
+        path.missed("Docker API not accessible via SSRF")
 
     return path
 
@@ -557,14 +583,15 @@ def try_vault_escalation(config: SSRFEscalationConfig) -> EscalationPath:
         test_url = build_ssrf_url(config.ssrf_url, config.ssrf_param, target)
         try:
             resp = httpx.get(test_url, timeout=REQUEST_TIMEOUT, follow_redirects=False)
+            path.answered += 1
             if resp.status_code in (200, 201, 429):
                 vault_reachable = True
                 path.escalation_steps.append(f"Vault API accessible: {label} → {resp.status_code}")
                 if resp.status_code == 429:
                     path.escalation_steps.append("Vault is sealed (needs unseal) — API still reachable")
                 break
-        except Exception:
-            pass
+        except Exception as exc:
+            path.failed(label, exc)
 
     if vault_reachable:
         path.success = True
@@ -583,7 +610,7 @@ def try_vault_escalation(config: SSRFEscalationConfig) -> EscalationPath:
         )
         path.escalation_steps.append("CONFIRMED: Vault API accessible")
     else:
-        path.escalation_steps.append("Vault API not accessible via SSRF")
+        path.missed("Vault API not accessible via SSRF")
 
     return path
 
@@ -721,7 +748,9 @@ def run_escalation(
                 log.step(f"No escalation module for: {env_name}")
 
     if log:
-        log.step(f"Escalation complete. {len(confirmed)}/{len(all_paths)} paths confirmed.")
+        unmeasured = [item.name for item in all_paths if item.outcome == "not measured"]
+        log.step(f"Escalation complete. {len(confirmed)}/{len(all_paths)} paths confirmed."
+                 + (f" Not measured, no response: {', '.join(unmeasured)}." if unmeasured else ""))
 
     # ── Phase 3: Write Output ───────────────────────────────────────────
     result = EscalationResult(
@@ -770,6 +799,8 @@ def write_output(result: EscalationResult) -> str:
                     "name": p.name,
                     "description": p.description,
                     "success": p.success,
+                    "outcome": p.outcome,
+                    "errors": p.errors,
                     "evidence": p.evidence,
                     "escalation_steps": p.escalation_steps,
                     "impact": p.impact,
@@ -827,7 +858,7 @@ def write_output(result: EscalationResult) -> str:
     ])
 
     for path in result.paths_attempted:
-        status = "✅ CONFIRMED" if path.success else "❌ FAILED"
+        status = {"confirmed": "✅ CONFIRMED", "not confirmed": "❌ NOT CONFIRMED"}.get(path.outcome, "⚠️ NOT MEASURED")
         evidence_short = (path.evidence[:60] + "...") if len(path.evidence) > 60 else path.evidence
         lines.append(f"| {path.name} | {status} | {path.severity} | {evidence_short} |")
 

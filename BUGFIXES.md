@@ -1173,3 +1173,18 @@ the exit code is 0. The other measuring scripts use 3. 54 existing tests expect 
   expired" instead of saying the result is unknown. The exit code is still a failure.
 - Impact: a false red in the suite. If the same race happens live, the holder is told to re-acquire a lease that may
   still be held.
+
+## ssrf_escalation confirms internal services from the app's own response
+
+**Location:** `agents/ssrf_escalation.py`, `try_redis_escalation`,
+`try_docker_escalation`, `try_vault_escalation`.
+
+**Evidence (2026-12-22, from reading the code):** every probe goes to the
+vulnerable app, and the check looks only at the app's status code. Any answer
+below 500 counts as "Redis accessible"; any 200 counts as Docker or Vault. An app
+that answers 200 or 404 to every URL is reported as three confirmed High or
+Critical escalations. It also sends its probes without the shared rate limiter.
+
+**Impact:** false confirmations. Direction: compare against a baseline probe to a
+closed port and require service-specific content. No skill names this script; the
+`ssrf-impact-escalation` skill covers the same job.

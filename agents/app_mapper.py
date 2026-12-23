@@ -2950,7 +2950,9 @@ def _assignment_identities_for_status(spec_path: Path) -> list[dict[str, str]]:
             continue
         try:
             intents = hypothesis_to_agent_intents(spec, hypothesis)
-        except Exception:
+        except Exception as exc:
+            print(f"[status] hypothesis {getattr(hypothesis, 'id', '?')} left out of {spec_path}: "
+                  f"{type(exc).__name__}: {exc}", file=sys.stderr)
             continue
         for intent in intents:
             identities.append(

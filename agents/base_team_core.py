@@ -982,7 +982,8 @@ class BaseTeam(abc.ABC):
                 continue
             try:
                 spec = AgentSpec.from_dict(payload)
-            except Exception:
+            except Exception as exc:
+                logging.getLogger(__name__).warning("cached agent spec skipped: %s (%s)", path, exc)
                 continue
             if spec.key:
                 specs.append(spec)

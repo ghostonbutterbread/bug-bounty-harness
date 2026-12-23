@@ -343,14 +343,16 @@ If no vulns: {{"surface_analysis": {{...}}, "findings": []}}"""
             _safe_log_span(logger, "phase", "STEP", f"[{label}] {len(surf_findings)} findings", surface=surf_name, finding_count=len(surf_findings))
         except json.JSONDecodeError:
             _safe_log_span(logger, "phase", "WARN", f"JSON parse error for {surf_name}", surface=surf_name, raw=stdout[:200])
+            print(f"[deep-dive] {surf_name}: the answer wasn't readable JSON, so it is not marked as tested", file=sys.stderr)
+            continue
 
         # Record in MGP that this surface was tested (regardless of findings count)
         if mem is not None:
             try:
                 result_str = f"findings={len(surf_findings)}" if surf_findings else "no_findings"
                 mem.claim_tested(program, surface_key, result=result_str)
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"[deep-dive] {surf_name} was tested but not recorded: {type(exc).__name__}: {exc}", file=sys.stderr)
 
     elapsed = int((time.time() - t0) * 1000)
     _safe_log_span(logger, "phase", "RESULT", f"Deep Strike: {len(findings)} raw findings", finding_count=len(findings), latency_ms=elapsed)

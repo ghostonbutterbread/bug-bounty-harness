@@ -382,6 +382,7 @@ class BrowserBlockFix:
                 self._context.set_extra_http_headers({str(k): str(v) for k, v in headers.items()})
             self._page.goto(url, wait_until="domcontentloaded", timeout=30_000)
 
+            unfilled: list[str] = []
             for key, value in payload.items():
                 selector = f"[name={key}], [id={key}], input[placeholder*={key}]"
                 try:
@@ -390,7 +391,10 @@ class BrowserBlockFix:
                     self._page.type(selector, str(value), delay=random.randint(40, 120))
                     time.sleep(random.uniform(0.1, 0.3))
                 except Exception:
-                    pass  # field not found — best effort
+                    unfilled.append(str(key))
+            if payload and len(unfilled) == len(payload):
+                return _error_response(url, f"no form field matched {', '.join(unfilled)}; nothing was submitted",
+                                       via="browser")
 
             time.sleep(random.uniform(0.3, 0.7))
 
@@ -409,6 +413,7 @@ class BrowserBlockFix:
                 "headers": {},
                 "url": self._page.url,
                 "via": "browser",
+                "unfilled_fields": unfilled,  # sent without these: the page had no matching field
             }
         except Exception as exc:
             return _error_response(url, str(exc), via="browser")

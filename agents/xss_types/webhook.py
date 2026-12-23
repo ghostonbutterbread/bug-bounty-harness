@@ -179,12 +179,14 @@ class WebhookXSS:
         try:
             resp = self.session.get(self.base_url)
             resp.raise_for_status()
-        except Exception:
+        except Exception as exc:
+            print(f"[webhook] not measured: {self.base_url} could not be read ({type(exc).__name__})")
             return endpoints
 
         service = self._detect_service(resp.text)
         baseline = self._catch_all_baseline()
         suppressed = 0
+        failed: list[str] = []
         for path in WEBHOOK_PATH_HINTS:
             self._pace()
             url = urljoin(self.base_url, path)
@@ -202,8 +204,11 @@ class WebhookXSS:
                     fields={"text": "string", "message": "string"},
                     notification_url=self._infer_notification_url(),
                 ))
-            except Exception:
-                continue
+            except Exception as exc:
+                failed.append(type(exc).__name__)
+        if failed:
+            print(f"[webhook] {len(failed)} of {len(WEBHOOK_PATH_HINTS)} path(s) got no response "
+                  f"({', '.join(sorted(set(failed)))}) and were not checked")
         if suppressed:
             # "No endpoints found" must not hide "every hint matched the
             # catch-all response", which is a different fact about the host.

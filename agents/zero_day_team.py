@@ -3435,8 +3435,9 @@ def _annotate_scheduler_deferred_status(
     if coverage_path is not None and coverage_path.exists():
         try:
             events.extend(read_coverage_jsonl(coverage_path))
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[scheduler] deferred work may be missing: {coverage_path} can't be read "
+                  f"({type(exc).__name__}: {exc})", file=sys.stderr)
     if not events:
         return list(profiles)
     for profile in profiles:

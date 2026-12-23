@@ -845,6 +845,7 @@ def phase_analyze(result: ReconResult, scope=None) -> None:
 
     # Probe interesting paths
     _log("Probing interesting paths …")
+    unanswered: list[str] = []
     for path in INTERESTING_PATHS:
         url = urllib.parse.urljoin(result.target, path)
         if not _same_host(url, result.target_host) or not is_in_scope(url, active_scope):
@@ -890,8 +891,11 @@ def phase_analyze(result: ReconResult, scope=None) -> None:
             if e.code in (401, 403):
                 result.interesting_paths_found.append(f"{url} [{e.code}]")
                 _log(f"  Found (restricted): {url} [{e.code}]", "OK")
-        except Exception:
-            pass
+        except Exception as exc:
+            unanswered.append(f"{path} ({type(exc).__name__})")
+    if unanswered:
+        result.analysis_status = "partial"
+        _log(f"{len(unanswered)} path(s) got no response and were not checked: {'; '.join(unanswered)}", "WARN")
 
     _log(
         f"Analysis complete: {len(result.secrets_found)} secrets, "

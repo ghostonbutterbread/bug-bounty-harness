@@ -425,6 +425,7 @@ class SubdomainCollector:
                 js_urls = [line.strip() for line in f if line.strip()]
             # Every collected JS file is parsed: the list is the discovery
             # surface, so a count cap would silently drop in-scope subdomains.
+            failed: list[str] = []
             for js_url in js_urls:
                 host = _extract_host(js_url)
                 if not is_safe_url(js_url) or not is_target_host(host, self.target) or not self.is_in_scope(js_url):
@@ -439,9 +440,11 @@ class SubdomainCollector:
                         self.target_limiter.adapt_to_response(r)
                     for m in pattern.finditer(r.text):
                         subs.add(m.group(1).lower())
-                except Exception:
-                    pass
+                except Exception as exc:
+                    failed.append(type(exc).__name__)
             self.log(f"JS extraction → {len(subs)} subs")
+            if failed:
+                print(f"  [warn] JS extraction missed {len(failed)} of {len(js_urls)} files ({', '.join(sorted(set(failed)))})")
         except OSError:
             raise
         except Exception as e:
@@ -808,19 +811,28 @@ async def _run_takeover_checks(dead_results: list[ProbeResult],
 # Dedup helpers
 # ---------------------------------------------------------------------------
 
+def _filter_lines(command: list[str], lines: list[str]) -> list[str] | None:
+    """Pipe lines through a tool; None, with a warning, when it failed, so the caller keeps its own list."""
+    try:
+        proc = subprocess.run(command, input="\n".join(lines), capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        problem = type(exc).__name__
+    else:
+        kept = [line for line in proc.stdout.splitlines() if line.strip()]
+        if proc.returncode == 0 and (kept or not lines):
+            return kept
+        problem = f"exit {proc.returncode}, {len(kept)} of {len(lines)} lines returned"
+    print(f"  [warn] {Path(command[0]).name} failed ({problem}); keeping the unfiltered list")
+    return None
+
+
 def dedup_with_anew(subs: set[str]) -> list[str]:
     """Try to use `anew` for order-preserving dedup; fall back to sorted set."""
     anew_bin = _which("anew")
     if anew_bin:
-        try:
-            proc = subprocess.run(
-                [anew_bin],
-                input="\n".join(sorted(subs)),
-                capture_output=True, text=True, timeout=30,
-            )
-            return [l for l in proc.stdout.splitlines() if l.strip()]
-        except Exception:
-            pass
+        kept = _filter_lines([anew_bin], sorted(subs))
+        if kept is not None:
+            return kept
     return sorted(subs)
 
 
@@ -828,15 +840,9 @@ def normalize_with_uro(urls: list[str]) -> list[str]:
     """Run `uro` for URL normalization if available; otherwise return as-is."""
     uro_bin = _which("uro")
     if uro_bin:
-        try:
-            proc = subprocess.run(
-                [uro_bin],
-                input="\n".join(urls),
-                capture_output=True, text=True, timeout=30,
-            )
-            return [l for l in proc.stdout.splitlines() if l.strip()]
-        except Exception:
-            pass
+        kept = _filter_lines([uro_bin], urls)
+        if kept is not None:
+            return kept
     return urls
 
 

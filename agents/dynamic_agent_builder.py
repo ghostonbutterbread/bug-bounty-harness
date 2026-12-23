@@ -160,7 +160,8 @@ class AgentRegistry:
                 continue
             try:
                 spec = AgentSpec.from_dict(payload)
-            except Exception:
+            except Exception as exc:
+                print(f"[registry] agent spec skipped: {path} ({type(exc).__name__}: {exc})", file=sys.stderr)
                 continue
             if spec.key:
                 specs.append(spec)

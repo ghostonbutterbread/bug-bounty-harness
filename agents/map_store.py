@@ -2072,8 +2072,9 @@ class MapStore:
                                     f"{family_name}/{lane}"
                                 )
                                 results.append(entry)
-                except Exception:
-                    continue
+                except (OSError, ValueError) as exc:
+                    print(f"map_store: other-family entries are missing, {maps_index} can't be read "
+                          f"({type(exc).__name__})", file=sys.stderr)
 
         if surface:
             results = [e for e in results if _on_surface(e, surface)]

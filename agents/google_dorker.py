@@ -430,8 +430,12 @@ class GoogleDorker:
                     # "try somewhere else": returning here keeps the run from
                     # scraping an HTML search engine once per dork.
                     return results
-            except Exception:
-                pass
+            except Exception as exc:
+                reason = f"error:{type(exc).__name__}"
+                self.provider_errors.append({"provider": "brave", "status": reason, "query": query,
+                                             "partial": False, "results_before_refusal": 0})
+                if len(self.provider_errors) == 1:
+                    print(f"   ⚠️  Brave Search could not be used ({reason}: {exc}); this run falls back to HTML search")
 
         # Fallback: direct HTTP with Brave SERP or Google
         try:

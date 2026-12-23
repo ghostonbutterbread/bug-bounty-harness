@@ -473,6 +473,7 @@ HUNT_DONE_SURFACE = [
     "Read pressure state before closing: warm or hot means continue the chain and skip this gate; cold or exhausted makes this gate required.",
     "At cold or exhausted, load the owning skill rather than running a new sweep: surface-expansion for another consumer, API, parameter, or JavaScript corpus; live-map when the runtime map is thin; technology-research when an observed component could change the next decision; bypass when a filter, parser, or access control stopped the path, or waf when that skill's trigger applies; access-control or assumption-testing when an auth, role, or client-claimed rule the goal could depend on is untested.",
     "At cold or exhausted this gate must return either one named direction now under test, or a specific reason each direction is unavailable on this program; no further surface was found is not such a reason, and a packet budget, rotation, or time limit explains a pause rather than a closure.",
+    "A find that is likely a duplicate or impractical does not complete the goal: log it, write a quick report, and keep hunting for something more novel (bug-goals, Found a bug? Check whether it ends the goal).",
     "Only verified fulfillment completes the goal; otherwise record a bounded stop with the residual and wake condition. Do not reopen a locally exhausted lane without a new wake condition.",
 ]
 

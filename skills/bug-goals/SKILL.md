@@ -182,6 +182,33 @@ the stated objective merits goal completion. This BBH helper does not intercept
 the external goal runner; for goal wording that admits a bounded stop, and for
 runner re-fires, see `references/goal-runner-stops.md`.
 
+## Found a bug? Check whether it ends the goal
+
+This goes for every bug type. Once a find is real, ask two things:
+
+- **Is it likely a duplicate?** You judge it: how fast it turned up, what you had
+  to get past, how crowded this class is here (the program's
+  `duplicate-intelligence.md`), and whether one fix would close it and something
+  already known. `impact-fit-policy` (*Duplicates set the depth*) has the details.
+- **Could a real attacker use it?** Look at what the victim has to do or be. A long
+  list of victim steps or an unlikely account state makes it impractical. Hard for
+  you to find or build is fine; that's often what makes it new.
+
+**If it's likely a duplicate or impractical, log it, write the report quickly, and
+get back to hunting for something more novel.** Write the normal report in one
+pass from the evidence you already have. Skip the impact escalation, even where a
+class skill says to load it, unless this bug is the missing piece of a chain. If
+you have a reporter, hand it over so the hunt doesn't wait. Tell Ryushe in a line
+and keep working: the goal is still open. Go past the spot you just found instead
+of collecting more of the same, and keep an impractical one as a gadget with what
+would make it practical.
+
+**If it's practical and not a likely duplicate, it meets the goal,** and the run can
+finish once it's escalated and reported; the *Stop rule* above is for stopping
+without one. No duplicate data means unknown, not likely, so it still counts; say
+it's unknown. If the goal says what counts, such as a severity or "duplicates are
+fine", go by that. Just naming a bug type, like "find XSS", doesn't say so.
+
 ## Before calling a hunt goal done
 
 Applies to a vulnerability-hunt `/goal`. Agents were closing the objective when
@@ -355,7 +382,7 @@ External material is hypothesis input, never proof of target behavior. Preserve
 each materially distinct, grounded hypothesis; prioritize a scoped,
 safety-compliant discriminator while retaining other plausible branches.
 
-Before declaring a line exhausted, apply the **Depth loop** exhaustion rule,
+Before declaring a line exhausted, apply the **Stop rule**,
 including research when there was no next grounded test.
 
 ## Run state and promotion

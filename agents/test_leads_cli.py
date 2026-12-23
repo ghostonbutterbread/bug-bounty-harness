@@ -38,6 +38,9 @@ def test_search_keeps_listing_after_a_legacy_lead_without_path(monkeypatch, caps
         def init(self):
             pass
 
+        def missing_note(self):
+            return ""
+
         def query(self, **kwargs):
             assert kwargs["tags"] == ["lead"]
             return entries
@@ -99,4 +102,15 @@ def test_reading_a_mistyped_program_creates_nothing(tmp_path: Path, capsys) -> N
     for command in (["search"], ["search", "--rank"], ["summary"]):
         _run(tmp_path, capsys, *command)
     assert leads.main(["show", "x", "--program", "testprog", "--root", str(tmp_path)]) == 2
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_mistyped_program_gets_no_tree_and_a_reason_for_the_empty_answer(tmp_path, capsys) -> None:
+    for command in (["search"], ["summary"]):
+        assert leads.main([*command, "--program", "tesprog", "--root", str(tmp_path)]) == 0
+        assert "no MapStore at" in capsys.readouterr().err
+    assert leads.main([
+        "create", "--program", "tesprog", "--root", str(tmp_path), "--class", "xss", "--surface", "profile",
+        "--title", "t", "--observed-basis", "o", "--candidate-chain", "c", "--exact-unknown", "q",
+        "--next-discriminator", "n", "--evidence-ref", "e", "--control", "no-such-card"]) == 2
     assert list(tmp_path.iterdir()) == []

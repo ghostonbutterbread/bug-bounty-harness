@@ -174,7 +174,7 @@ bbh agents/me_ledger.py cover \
   --class-name <vuln-class> --agent <agent>
 ```
 
-Completion: the command reports the selected lane and updates the pipeline.
+Adding a finding that's already there only records that you saw it too; use `--edit-finding` to change it.
 Never edit `ledger.json`, `coverage.json`, or generated indexes by hand.
 
 **Board starter before the final report.** After a finding has a ledger FID and

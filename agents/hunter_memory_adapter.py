@@ -106,9 +106,10 @@ def harvest_hunter_memory_from_log(log_path: Path, ref: HunterMemoryRef | None) 
         return {"enabled": True, "attempts": 0, "claims": 0, "errors": [f"core load failed: {exc}"]}
 
     text = log_path.read_text(encoding="utf-8", errors="replace")
-    attempts = _parse_fenced_jsonl(text, ATTEMPT_FENCE_RE)
-    claims = _parse_fenced_jsonl(text, CLAIM_FENCE_RE)
-    errors: list[str] = []
+    attempts, unread_attempts = _parse_fenced_jsonl(text, ATTEMPT_FENCE_RE)
+    claims, unread_claims = _parse_fenced_jsonl(text, CLAIM_FENCE_RE)
+    errors: list[str] = [f"{count} {kind} row(s) skipped: not a JSON object"
+                         for kind, count in (("attempt", unread_attempts), ("claim", unread_claims)) if count]
     skipped_errors = [0]
     written_attempts = 0
 
@@ -122,8 +123,6 @@ def harvest_hunter_memory_from_log(log_path: Path, ref: HunterMemoryRef | None) 
     # Every recorded attempt and claim is ingested: a row dropped here is a
     # hunt step the next agent never learns about.
     for row in attempts:
-        if not isinstance(row, dict):
-            continue
         try:
             agent.append_attempt(
                 goal=_clean_field(row.get("goal")),
@@ -139,12 +138,9 @@ def harvest_hunter_memory_from_log(log_path: Path, ref: HunterMemoryRef | None) 
         except Exception as exc:
             _record_error(errors, f"attempt row skipped: {exc}")
 
-    if ref.run_path is not None and claims:
-        try:
-            run = _run_from_path(ref.run_path, "codex")
-            for row in claims:
-                if not isinstance(row, dict):
-                    continue
+    if run is not None:
+        for row in claims:
+            try:
                 run.append_claim(
                     agent_id=ref.agent_key,
                     claim=_clean_field(row.get("claim")),
@@ -152,8 +148,8 @@ def harvest_hunter_memory_from_log(log_path: Path, ref: HunterMemoryRef | None) 
                     confidence=_clean_field(row.get("confidence") or "medium"),
                 )
                 written_claims += 1
-        except Exception as exc:
-            _record_error(errors, f"claim rows skipped: {exc}")
+            except Exception as exc:
+                _record_error(errors, f"claim row skipped: {exc}")
 
     if skipped_errors[0]:
         errors.append(f"{skipped_errors[0]} further row error(s) not listed")
@@ -191,8 +187,10 @@ private headers, or secret material.
 """.rstrip()
 
 
-def _parse_fenced_jsonl(text: str, pattern: re.Pattern[str]) -> list[dict[str, Any]]:
+def _parse_fenced_jsonl(text: str, pattern: re.Pattern[str]) -> tuple[list[dict[str, Any]], int]:
+    """The JSON object rows in the matching fenced blocks, and how many lines weren't one."""
     rows: list[dict[str, Any]] = []
+    unread = 0
     for match in pattern.finditer(text):
         block = match.group(1)
         for line in block.splitlines():
@@ -202,10 +200,12 @@ def _parse_fenced_jsonl(text: str, pattern: re.Pattern[str]) -> list[dict[str, A
             try:
                 payload = json.loads(stripped)
             except json.JSONDecodeError:
-                continue
+                payload = None
             if isinstance(payload, dict):
                 rows.append(payload)
-    return rows
+            else:
+                unread += 1
+    return rows, unread
 
 
 def _clean_field(value: Any) -> str:
@@ -218,10 +218,12 @@ def _clean_field(value: Any) -> str:
 
 
 def _clean_list(value: Any) -> list[str]:
-    if not isinstance(value, Iterable) or isinstance(value, (str, bytes, dict)):
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, Iterable) or isinstance(value, (bytes, dict)):
         return []
     cleaned: list[str] = []
-    for item in list(value)[:50]:
+    for item in value:
         text = _clean_field(item)
         if text:
             cleaned.append(text)

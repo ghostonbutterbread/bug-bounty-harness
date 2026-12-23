@@ -14,6 +14,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 PY = sys.executable
 
@@ -189,3 +191,82 @@ def test_capture_queue_and_index_read_the_same_lane():
         shared_base="/tmp/bbh-contract/web_bounty",
     ).splitlines()
     assert roots == ["/tmp/bbh-contract/web_bounty/demo/web"] * 5
+
+
+# --- every store, not only the callers of resolve() --------------------------
+
+STORE_WRITES = {
+    "findings ledger": ["agents/me_ledger.py", "add", "--program", "demo", "--family", "web_bounty", "--lane", "web",
+                        "--file", "https://app.example.test/x", "--class", "idor", "--type", "t", "--severity", "LOW",
+                        "--verification", "attempt:r:1", "--version", "v1"],
+    "blockers": ["agents/blockers.py", "record", "--program", "demo", "--producer", "t", "--run-id", "r",
+                 "--subject", "https://app.example.test/x", "--test-scope", "idor", "--blocker-key", "k",
+                 "--blocker-type", "auth-state", "--reason", "r", "--unblock-condition", "u",
+                 "--remediation-evidence", "e"],
+    "errors": ["agents/error_store.py", "record", "--program", "demo", "--producer", "t", "--subject", "s",
+               "--reason", "r", "--layer", "application", "--channel", "http", "--status-or-event", "500",
+               "--fingerprint", "f", "--trigger-family", "type"],
+    "manual finding": ["agents/manual_hunter.py", "demo", "--lane", "web", "--add",
+                       "Title: IDOR on orders\nClass: idor\nURL: https://app.example.test/orders\nSeverity: LOW\n"
+                       "Duplicate risk: LOW - t\nReview Tier: CONFIRMED\nDescription: reads another order\n"
+                       "Attacker gets: the order\nAttacker needs: an account\nProof: marker read back\n"],
+    "program": ["scripts/program_init.py", "demo", "--skip-scope", "--artifact-root", "{tmp}/artifacts"],
+}
+
+
+@pytest.mark.parametrize("store", sorted(STORE_WRITES))
+def test_a_store_write_lands_under_the_configured_root_only(store, tmp_path):
+    """An isolated run used to write its findings and program state into the real ~/Shared."""
+    home, isolated = tmp_path / "home", tmp_path / "isolated"
+    home.mkdir()
+    env = {**os.environ, "HOME": str(home), "HARNESS_SHARED_BASE": str(isolated / "web_bounty"),
+           "BBH_SKIP_DEP_CHECK": "1"}
+    command = [part.replace("{tmp}", str(tmp_path)) for part in STORE_WRITES[store]]
+    proc = subprocess.run([PY, *command], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert (isolated / "web_bounty" / "demo" / "web").is_dir()
+    assert not (home / "Shared").exists()
+
+
+def test_the_default_root_stays_shared_default(monkeypatch):
+    """Naming the default in the variable must not turn every layout into an explicit local one."""
+    from agents import storage_resolver
+
+    monkeypatch.setenv("HARNESS_SHARED_BASE", "~/Shared/web_bounty")
+    assert storage_resolver.default_root() is None
+    assert storage_resolver.default_root("/tmp/x") == "/tmp/x"
+
+
+@pytest.mark.parametrize("program, lane", [("..", "web"), (".", "web"), ("demo", ".."), ("demo", " . ")])
+def test_folder_shortcuts_are_not_program_or_lane_names(program, lane, tmp_path):
+    from agents import ledger, storage_resolver
+
+    with pytest.raises(ValueError, match="folder shortcut"):
+        storage_resolver.resolve_storage(program, family="web_bounty", lane=lane, root_override=tmp_path, create=True)
+    with pytest.raises(ValueError, match="folder shortcut"):
+        ledger.ledger_list(program, family="web_bounty", lane=lane, root_override=tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_edited_context_file_survives_the_next_run(tmp_path):
+    from agents import storage_resolver
+
+    layout = storage_resolver.resolve_storage("demo", lane="web", root_override=tmp_path)
+    context = storage_resolver.write_context_files(layout)["me_context"]
+    context.write_text("Ryushe's own notes\n", encoding="utf-8")
+    storage_resolver.write_context_files(layout)
+    assert context.read_text(encoding="utf-8") == "Ryushe's own notes\n"
+
+
+def test_no_ledger_reader_creates_the_lane_it_was_asked_about(tmp_path):
+    from agents import ledger, ledger_v2
+
+    lane = {"family": "web_bounty", "lane": "web", "root_override": tmp_path}
+    assert ledger.read_team_findings("typo", **lane) == []
+    assert ledger.create_team_ledger("typo", target_root=tmp_path, snapshot_loader=dict, **lane).list_all() == []
+    for module in (ledger, ledger_v2):
+        assert module.ledger_list("typo", **lane) == []
+        assert module.ledger_get("typo", "D01", **lane) is None
+        assert module.ledger_check("typo", "a.js", 1, "xss", **lane) == (False, None)
+        assert module.ledger_sightings("typo", "D01", **lane) == []
+    assert list(tmp_path.iterdir()) == []

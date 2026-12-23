@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 from datetime import datetime, timezone
@@ -2038,3 +2039,99 @@ def test_a_lead_created_again_with_another_impact_replaces_the_first(cli):
     _note(cli, "maybe idor", surface="idor", tags="lead,idor,impact-waiver", status="candidate")
     current = json.loads(cli("query", "--tags", "lead", "--json")[1])
     assert sorted(entry["tags"] for entry in current) == [["idor", "impact-high", "lead"], ["idor", "impact-waiver", "lead"]]
+
+
+class TestNothingIsLostOrInvented:
+    """A typo makes no tree, a re-write drops nothing, and a card points at the current evidence."""
+
+    URL = "https://a.example.test/upload"
+
+    @pytest.fixture
+    def store(self, tmp_path: Path) -> MapStore:
+        return MapStore("testprog", root=str(tmp_path))
+
+    def _write(self, store: MapStore, body: str, title: str = "Upload form") -> str:
+        path = store.write(url=self.URL, surface="web", title=title, body=body)
+        return path.relative_to(store.maps_root).as_posix()
+
+    @pytest.mark.parametrize("command", [
+        ["update-status", "--path", "x", "--status", "archived", "--reason", "r"],
+        ["tag", "--path", "x", "--add", "close-to-bug", "--reason", "r"],
+        ["chain", "--path", "x", "--gives", "ato", "--reason", "r"],
+        ["rebuild-crossref"],
+    ])
+    def test_changing_a_program_that_has_no_store_fails_and_creates_nothing(self, tmp_path, capsys, command):
+        assert map_store_main([command[0], "--program", "typo", "--root", str(tmp_path), *command[1:]]) == 2
+        assert "no MapStore at" in capsys.readouterr().err
+        assert list(tmp_path.iterdir()) == []
+
+    def test_an_empty_query_says_when_there_is_no_store(self, tmp_path, capsys):
+        assert map_store_main(["query", "--program", "typo", "--root", str(tmp_path)]) == 0
+        assert "no MapStore at" in capsys.readouterr().err
+        MapStore("testprog", root=str(tmp_path)).init()
+        assert map_store_main(["query", "--program", "testprog", "--root", str(tmp_path)]) == 0
+        assert capsys.readouterr().err == ""
+
+    @pytest.mark.parametrize("tail", ["authorize?state=" + "a" * 400, "/".join(f"segment-{n}" for n in range(60))])
+    def test_a_url_longer_than_a_folder_name_is_stored(self, store, tail):
+        first, second = (f"https://login.example.test/{tail}{end}" for end in ("x", "y"))
+        paths = [store.write(url=url, surface="auth", title="t", body="b") for url in (first, second)]
+        assert paths[0].parent.parent != paths[1].parent.parent
+        assert [entry["path"] for entry in store.query(url=first)] == [
+            paths[0].relative_to(store.maps_root).as_posix()]
+        assert store.rebuild_crossref() == 2
+
+    def test_a_row_that_cannot_be_read_is_named_and_kept(self, store, capsys):
+        self._write(store, "one")
+        broken = '{"path": "web/hand/index.md", "title": "by hand",}'
+        with store.index_path.open("a", encoding="utf-8") as index:
+            index.write(broken + "\n")
+        self._write(store, "two", title="Another fact")
+        self._write(store, "three", title="A third fact")
+        assert store.index_path.read_text(encoding="utf-8").count(broken) == 1
+        assert len(store.query()) == 3
+        assert capsys.readouterr().err.count("isn't a JSON object") == 1
+
+    def test_a_card_edited_by_hand_is_kept_when_an_agent_rewrites_it(self, store, capsys):
+        evidence = self._write(store, "one")
+        card = {"name": "Upload", "kinds": ["upload"], "observation_paths": [evidence]}
+        path = store.write_behavior(**card, body="first")
+        store.write_behavior(**card, body="second")
+        assert not list(path.parent.glob("edited-*"))
+        path.write_text(path.read_text(encoding="utf-8") + "Only PNG is allowed\n", encoding="utf-8")
+        later = path.stat().st_mtime + 120
+        os.utime(path, (later, later))
+        store.write_behavior(**card, body="third")
+        kept, = path.parent.glob("edited-*.md")
+        assert "Only PNG is allowed" in kept.read_text(encoding="utf-8")
+        assert "third" in path.read_text(encoding="utf-8")
+        assert str(kept) in capsys.readouterr().err
+
+    def test_a_behavior_lookup_points_past_superseded_evidence(self, store, tmp_path, capsys):
+        old = self._write(store, "one")
+        store.write_behavior(name="Upload", kinds=["upload"], observation_paths=[old], body="b")
+        assert "superseded_observations" not in store.query_behaviors(kind="upload")[0]
+        self._write(store, "two")
+        current = self._write(store, "three")
+        found = store.query_behaviors(kind="upload")[0]
+        assert found["observation_paths"] == [old]  # the stored link isn't rewritten
+        assert found["superseded_observations"] == {old: current}
+        assert store.behavior_detail("upload")["observations"][0]["current_path"] == current
+        assert "superseded_observations" not in store.behavior_index_path.read_text(encoding="utf-8")
+        capsys.readouterr()
+        for command in (["query"], ["show", "--id", "upload"]):
+            assert map_store_main(["behavior", *command, "--program", "testprog", "--root", str(tmp_path)]) == 0
+            assert f"read {current}" in capsys.readouterr().out
+
+    def test_a_supersede_loop_ends(self, store):
+        rows = {"a": {"path": "a", "superseded_by": "b"}, "b": {"path": "b", "superseded_by": "a"}}
+        assert store.current_path("a", rows) == "b"
+
+    def test_a_workspace_folder_named_after_a_bug_class_is_not_filed_under_canva(self, tmp_path, capsys):
+        (tmp_path / "work" / "idor-orders").mkdir(parents=True)
+        (tmp_path / "work" / "idor-orders" / "notes.md").write_text("https://a.example.test/orders\n")
+        assert map_store_main(["migrate-workspace", "--source-dir", str(tmp_path / "work"),
+                               "--root", str(tmp_path / "shared")]) == 0
+        assert "pass --program" in capsys.readouterr().out
+        assert not (tmp_path / "shared").exists()
+        assert (tmp_path / "work" / "idor-orders").is_dir()

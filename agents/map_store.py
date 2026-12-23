@@ -172,6 +172,8 @@ OLD_LEAD_SOURCES = {
 CROSSREF_DIR = "_crossref"
 APP_DIR = "_app"
 BEHAVIORS_DIR = "_behaviors"
+# A card changed this long after its recorded write was edited by someone else.
+HAND_EDIT_SECONDS = 30
 SURFACE_INDEX_DIR = "_surface"
 OBSERVATION_FILE = "index.md"
 
@@ -692,6 +694,10 @@ def url_to_dirname(url: str) -> str:
     # Collapse multiple underscores
     cleaned = re.sub(r"_+", "_", cleaned)
     cleaned = cleaned.strip("_")
+    # One path component holds 255 bytes; an OAuth URL or a deep route is longer, and the write used to crash.
+    if len(cleaned.encode("utf-8")) > 255:
+        head = cleaned.encode("utf-8")[:200].decode("utf-8", errors="ignore")
+        cleaned = f"{head}-{hashlib.sha256(url.encode('utf-8')).hexdigest()[:16]}"
     return cleaned or "_root"
 
 
@@ -728,6 +734,7 @@ class MapStore:
             program, family=family, lane=lane, root_override=root, create=False
         )
         self._maps_root = self._layout.recon_root / MAP_DIRNAME
+        self._named_damage: set[tuple[Path, str]] = set()
 
     # -- properties ----------------------------------------------------------
 
@@ -758,10 +765,29 @@ class MapStore:
 
     # -- init ----------------------------------------------------------------
 
+    def missing_note(self) -> str:
+        """Why an answer is empty when this program and lane has no MapStore at all; "" when it has one."""
+        if self._maps_root.is_dir():
+            return ""
+        return (f"no MapStore at {self._maps_root}: nothing is recorded for this program and lane, so check "
+                "--program, --family and --lane")
+
+    def require_store(self) -> None:
+        note = self.missing_note()
+        if note:
+            raise ValueError(note)
+
     @contextmanager
-    def _locked(self):
-        """Serialize MapStore writers across concurrent agent processes."""
-        self._maps_root.mkdir(parents=True, exist_ok=True)
+    def _locked(self, *, create: bool = False):
+        """Serialize MapStore writers across concurrent agent processes.
+
+        Only a write that adds something passes ``create``. Changing an entry in
+        place needs a store that exists, so a mistyped program never becomes a tree.
+        """
+        if create:
+            self._maps_root.mkdir(parents=True, exist_ok=True)
+        else:
+            self.require_store()
         with self.lock_path.open("a+", encoding="utf-8") as lock_file:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
             try:
@@ -771,8 +797,7 @@ class MapStore:
 
     def init(self) -> Path:
         """Create the maps directory structure. Idempotent."""
-        self._maps_root.mkdir(parents=True, exist_ok=True)
-        with self._locked():
+        with self._locked(create=True):
             # App-wide
             (self._maps_root / APP_DIR).mkdir(parents=True, exist_ok=True)
             app_index = self._maps_root / APP_DIR / OBSERVATION_FILE
@@ -801,27 +826,41 @@ class MapStore:
 
     # -- index read/write ----------------------------------------------------
 
-    def _read_index(self) -> list[dict]:
-        if not self.index_path.exists():
-            return []
+    def _split_rows(self, path: Path) -> tuple[list[dict], list[str]]:
+        """An index file's entries, and the lines that aren't one, which are named once on stderr."""
         entries: list[dict] = []
-        with self.index_path.open("r", encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
+        damaged: list[str] = []
+        if not path.exists():
+            return entries, damaged
+        with path.open("r", encoding="utf-8") as handle:
+            for number, raw in enumerate(handle, 1):
+                line = raw.strip()
                 if not line:
                     continue
                 try:
                     entry = json.loads(line)
-                    if isinstance(entry, dict):
-                        entries.append(entry)
                 except json.JSONDecodeError:
+                    entry = None
+                if isinstance(entry, dict):
+                    entries.append(entry)
                     continue
-        return entries
+                damaged.append(line)
+                if (path, line) not in self._named_damage:
+                    self._named_damage.add((path, line))
+                    print(f"WARNING: {path} line {number} isn't a JSON object, so that entry is missing from every "
+                          "answer. It's kept as it is; repair the line by hand", file=sys.stderr)
+        return entries, damaged
+
+    def _write_rows(self, path: Path, entries: list[dict]) -> None:
+        """Replace an index file, carrying over the lines that can't be read rather than dropping them."""
+        lines = [json.dumps(entry, ensure_ascii=False) for entry in entries] + self._split_rows(path)[1]
+        _atomic_write_text(path, "".join(line + "\n" for line in lines))
+
+    def _read_index(self) -> list[dict]:
+        return self._split_rows(self.index_path)[0]
 
     def _write_index(self, entries: list[dict]) -> None:
-        self.index_path.parent.mkdir(parents=True, exist_ok=True)
-        content = "".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in entries)
-        _atomic_write_text(self.index_path, content)
+        self._write_rows(self.index_path, entries)
 
     def _upsert_entry(self, entry: dict) -> None:
         entries = self._read_index()
@@ -910,23 +949,44 @@ class MapStore:
     # -- application behaviors ----------------------------------------------
 
     def _read_behavior_index(self) -> list[dict]:
-        if not self.behavior_index_path.exists():
-            return []
-        entries: list[dict] = []
-        for line in self.behavior_index_path.read_text(encoding="utf-8").splitlines():
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(entry, dict):
-                entries.append(entry)
-        return entries
+        return self._split_rows(self.behavior_index_path)[0]
 
     def _write_behavior_index(self, entries: list[dict]) -> None:
-        _atomic_write_text(
-            self.behavior_index_path,
-            "".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in entries),
-        )
+        self._write_rows(self.behavior_index_path, entries)
+
+    def _keep_hand_edit(self, path: Path, entry: dict) -> None:
+        """Copy a behavior card aside when someone edited it after the last write.
+
+        A behavior write replaces the whole card, so without this an edit made by
+        hand is gone. The store writes the file and its timestamp together, so a
+        file changed later than that was changed by someone else.
+        """
+        written = _entry_time(entry)
+        if written is None or not path.is_file() or path.stat().st_mtime <= written.timestamp() + HAND_EDIT_SECONDS:
+            return
+        kept = path.with_name(f"edited-{datetime.fromtimestamp(path.stat().st_mtime, timezone.utc):%Y%m%dT%H%M%SZ}.md")
+        _atomic_write_text(kept, path.read_text(encoding="utf-8", errors="replace"))
+        print(f"MapStore: {path} was edited after its last write. That version is kept at {kept}; carry over what's "
+              "still true", file=sys.stderr)
+
+    def current_path(self, path: str, rows: dict[str, dict] | None = None) -> str:
+        """The entry that replaced this one, through every re-write; the path itself when it's still current."""
+        rows = rows if rows is not None else {str(row.get("path")): row for row in self._read_index()}
+        seen = {path}
+        while (following := str((rows.get(path) or {}).get("superseded_by") or "")) and following in rows \
+                and following not in seen:
+            seen.add(following)
+            path = following
+        return path
+
+    def superseded(self, paths: list[str], rows: dict[str, dict] | None = None) -> dict[str, dict[str, str]]:
+        """``{"superseded_observations": {old: current}}`` for cited paths a later write replaced, else empty.
+
+        A card keeps the paths it was written with; this only tells its reader where the fact is now.
+        """
+        rows = rows if rows is not None else {str(row.get("path")): row for row in self._read_index()}
+        replaced = {path: current for path in paths if (current := self.current_path(path, rows)) != path}
+        return {"superseded_observations": replaced} if replaced else {}
 
     def write_behavior(self, *, name: str, kinds: list[str], observation_paths: list[str], body: str,
                        tags: list[str] | None = None, anchors: list[str] | None = None,
@@ -968,6 +1028,7 @@ class MapStore:
             )
             path = self._maps_root / BEHAVIORS_DIR / behavior_id / OBSERVATION_FILE
             path.parent.mkdir(parents=True, exist_ok=True)
+            self._keep_hand_edit(path, existing)
             header = [f"# {name.strip()}", "", "Record Type: application-behavior",
                       f"Kinds: {', '.join(normalized_kinds)}", "Observation Paths:",
                       *[f"- {path}" for path in normalized_paths], "URLs:",
@@ -1022,7 +1083,9 @@ class MapStore:
             if len(hosts) > 1:
                 raise ValueError("Location matches multiple hosts (" + ", ".join(sorted(hosts))
                                  + "); add --url for an exact host/route lookup")
-        return results[:limit] if limit is not None and limit >= 0 else results
+        results = results[:limit] if limit is not None and limit >= 0 else results
+        rows = {str(row.get("path")): row for row in self._read_index()} if results else {}
+        return [{**entry, **self.superseded(entry.get("observation_paths", []), rows)} for entry in results]
 
     def behavior_detail(self, behavior_id: str) -> dict:
         """Read one selected behavior and its evidence-linked observation state."""
@@ -1039,7 +1102,8 @@ class MapStore:
                  "status": _entry_status(observations[path]),
                  "timestamp": observations[path].get("timestamp", ""),
                  "url": observations[path].get("url", ""),
-                 **({"superseded_by": observations[path]["superseded_by"]}
+                 **({"superseded_by": observations[path]["superseded_by"],
+                     "current_path": self.current_path(path, observations)}
                     if observations[path].get("superseded_by") else {})}
                 if path in observations else {"path": path, "missing": True}
                 for path in entry.get("observation_paths", [])
@@ -1111,7 +1175,7 @@ class MapStore:
         behaviors = self._behavior_ids(behaviors or [])
         status = normalize_status(status)
 
-        with self._locked():
+        with self._locked(create=True):
             obs_path = self._write_observation_unlocked(
                 url=url,
                 surface=surface,
@@ -1962,6 +2026,7 @@ class MapStore:
             normalized = normalize_url(entry_url)
             by_url.setdefault(normalized, []).append(entry)
 
+        self.require_store()
         crossref_root = self._maps_root / CROSSREF_DIR
         crossref_root.mkdir(parents=True, exist_ok=True)
 
@@ -2406,7 +2471,7 @@ def _run_behavior(store: MapStore, args: argparse.Namespace) -> int:
             print(detail["body"].rstrip())
             print("\nLinked observations (lifecycle status is not test coverage):")
             for obs in detail["observations"]:
-                superseded = f" | superseded by {obs['superseded_by']}" if obs.get("superseded_by") else ""
+                superseded = f" | superseded; read {obs['current_path']}" if obs.get("superseded_by") else ""
                 print(f"- {obs['path']} | {obs.get('status', 'missing')}{superseded}")
         return 0
     if args.limit < 1:
@@ -2434,6 +2499,8 @@ def _run_behavior(store: MapStore, args: argparse.Namespace) -> int:
             print(f"  ID: {entry['id']}")
             print(f"  URLs: {', '.join(entry['urls'])}")
             print(f"  Path: {entry['path']}")
+            for old, current in entry.get("superseded_observations", {}).items():
+                print(f"  Superseded evidence: {old}; read {current}")
         if truncated:
             print("(more matches; narrow --location/--kind/--url or raise --limit)")
     return 0
@@ -3034,9 +3101,7 @@ def _run_sync_url_ingest(store: MapStore, args: argparse.Namespace) -> int:
 
 _PROGRAM_MAP: dict[str, str | None] = {
     "canva": "canva", "flourish": "flourish", "portswigger": "portswigger",
-    "juice": "juice-shop", "hacky": "hacky", "csv": "flourish",
-    "tracking": "canva", "access": "canva", "idor": "canva",
-    "ssrf": "canva", "dompurify": "canva", "human": None,
+    "juice": "juice-shop", "hacky": "hacky", "human": None,
 }
 
 _SURFACE_FROM_DIR: dict[str, str] = {
@@ -3127,7 +3192,7 @@ def _run_migrate_workspace(args: argparse.Namespace) -> int:
         dirname = subdir.name
         program = args.program or _parse_program(dirname)
         if not program:
-            print(f"SKIP {dirname}: cannot determine program")
+            print(f"SKIP {dirname}: its name doesn't say which program it is; pass --program")
             skipped += 1
             continue
 
@@ -3242,7 +3307,9 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
     if args.command == "init":
         return _run_init(store)
-    elif args.command == "behavior":
+    if args.command in ("query", "show", "unlocked", "chain-results", "behavior") and store.missing_note():
+        print(f"NOTE: {store.missing_note()}", file=sys.stderr)
+    if args.command == "behavior":
         return _run_behavior(store, args)
     elif args.command == "write":
         return _run_write(store, args)

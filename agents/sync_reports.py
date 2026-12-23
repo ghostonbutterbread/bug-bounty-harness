@@ -278,6 +278,7 @@ def _normalize_candidate(
             "vulnerability_name": _normalize_text(finding.get("vulnerability_name")) or title,
             "class_name": class_name,
             "vuln_class": class_name,
+            "class_inferred": explicit_class is None,
             "category": category,
             "status": status,
             "review_tier": review_tier,
@@ -297,6 +298,24 @@ def _normalize_candidate(
         }
     )
     return normalized
+
+
+def _keep_stored_class(hunter: ManualHunter, candidate: dict[str, Any]) -> None:
+    """Give a report without a class the class its finding already has.
+
+    The class is part of a finding's identity. A guessed one must not file the
+    same report a second time because the guess changed.
+    """
+    if not candidate.get("class_inferred"):
+        return
+
+    def place(finding: dict[str, Any]) -> str:
+        return hunter.ledger.fingerprint_for({**finding, "class_name": "any", "vuln_class": "any"})
+
+    stored = [str(finding.get("class_name") or finding.get("vuln_class") or "")
+              for finding in hunter.ledger.list_all() if place(finding) == place(candidate)]
+    if stored and candidate["class_name"] not in stored:
+        candidate["class_name"] = candidate["vuln_class"] = stored[0]
 
 
 def _is_present_value(value: Any) -> bool:
@@ -721,6 +740,10 @@ def main(argv: list[str] | None = None) -> int:
         if verbosity.verbose:
             print(f"[sync_reports] memory_write_ok={ok} files_after_write={len(report_files)}")
 
+    if not source_dir.is_dir():
+        print(f"[sync_reports] no reports folder at {source_dir}, so nothing was read. "
+              "Check the program, --lane and --source-dir.", file=sys.stderr)
+        return 1
     if not report_files:
         print("sync_reports complete")
         print(f"  Found: 0 reports in {source_dir}")
@@ -762,7 +785,10 @@ def main(argv: list[str] | None = None) -> int:
         if verbosity.verbose:
             print(f"[sync_reports] parsed {len(candidates)} findings from {report_path}")
 
+        if candidates:
+            hunter.prepare_storage()
         for candidate in candidates:
+            _keep_stored_class(hunter, candidate)
             try:
                 is_duplicate, existing_fid, finding = hunter.ledger.import_finding(
                     candidate, packet_mode="evidence_only"

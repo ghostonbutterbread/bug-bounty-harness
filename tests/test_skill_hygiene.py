@@ -146,6 +146,23 @@ def test_reference_paths_resolve():
     assert not bad, "unresolvable reference paths:\n  " + "\n  ".join(bad)
 
 
+def test_a_skill_cites_its_own_references_from_its_own_folder():
+    """An agent reads a skill from a target lane, where ``skills/<name>/references/x.md`` doesn't exist.
+
+    Location declarations keep the full path. ``js`` says its paths start at the BBH root, and
+    ``xss/references/waf-evasion.md`` has its wording pinned by agents/test_xss_waf_adaptive_skill.py.
+    """
+    allowed = {"js/SKILL.md", "xss/references/waf-evasion.md"}
+    bad = []
+    for p in sorted(SKILLS.rglob("*.md")):
+        rel = p.relative_to(SKILLS)
+        own = f"skills/{rel.parts[0]}/references/"
+        bad += [f"{rel}:{number}" for number, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
+                if re.search(rf"{re.escape(own)}[^`\s]+\.md", line) and rel.as_posix() not in allowed
+                and not re.search(r"canonical path:|supersedes", line, re.I)]
+    assert not bad, "cite as references/<file>.md:\n  " + "\n  ".join(bad)
+
+
 # A reference nothing points at is invisible in practice: agents reach one only by
 # following a pointer from SKILL.md, or from another reference they already loaded.
 # test_reference_paths_resolve checks that a cited path exists; this checks the

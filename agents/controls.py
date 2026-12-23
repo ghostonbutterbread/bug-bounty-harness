@@ -391,7 +391,10 @@ def read_card(directory: Path) -> dict:
     path = directory / CONTROL_FILE
     if not path.exists():
         return {}
-    return _migrate(json.loads(path.read_text(encoding="utf-8")))
+    try:
+        return _migrate(json.loads(path.read_text(encoding="utf-8")))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path} isn't valid JSON ({exc}); repair or restore that card, then run this again") from exc
 
 
 def read_rows(directory: Path) -> list[dict]:
@@ -971,7 +974,8 @@ class ControlStore:
                     if row["kind"] == "control" and row["id"] == key), None)
         return {**record, "matrix": self.matrix(key), "families": list(self.families(key).values()),
                 "revisions": [row for row in self._read_rows(key) if row.get("type") == "revision"],
-                **self.links(key), **({"computed": row} if row else {})}
+                **self.links(key), **self.store.superseded(record.get("observation_paths", [])),
+                **({"computed": row} if row else {})}
 
     def sightings(self) -> dict[str, dict]:
         """Attempts that carry a ``control_id``, rolled up per control (count, input locations, verdicts, runs)."""
@@ -2793,11 +2797,10 @@ def _existing_card(controls: ControlStore, wanted: str) -> str:
         raise
 
 
-def _store(args: argparse.Namespace, *, write: bool) -> ControlStore:
-    store = MapStore(args.program, family=args.family, lane=args.lane, root=args.root, create=write)
-    if write:
-        store.init()
-    elif not store.maps_root.is_dir():
+def _store(args: argparse.Namespace) -> ControlStore:
+    store = MapStore(args.program, family=args.family, lane=args.lane, root=args.root)
+    # `add` is the only command that can start a program's MapStore, and it checks everything first.
+    if args.command != "add" and not store.maps_root.is_dir():
         # a mapped program with no behaviors yet reads as empty; a missing MapStore is usually a typo
         raise ValueError(f"no MapStore behaviors for program {args.program!r}: no MapStore at {store.maps_root}")
     return ControlStore(store)
@@ -2998,7 +3001,7 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
-        controls = _store(args, write=args.command in ("record", "observe", "family", "add"))
+        controls = _store(args)
         if args.command == "record":
             fields = {"layer": args.layer, "origin": args.origin, "library": _one_line(args.library, "--library"),
                       "visibility": args.visibility, "code_ref": _one_line(args.code_ref, "--code-ref"),
@@ -3072,7 +3075,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(controls.render(detail).rstrip())
                 print("\nEvidence observations:")
                 for path in detail["observation_paths"]:
-                    print(f"- {path}")
+                    current = detail.get("superseded_observations", {}).get(path)
+                    print(f"- {path}" + (f" | superseded; read {current}" if current else ""))
                 print("Linked observations (map_store.py write --behavior):")
                 for entry in detail["observations"]:
                     print(f"- {entry.get('path')} | {entry.get('status', '')} | {entry.get('title', '')}")

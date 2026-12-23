@@ -64,6 +64,30 @@ def test_hunter_memory_adapter_harvests_attempts_and_claims(tmp_path: Path, monk
     assert claims[0]["claim"] == "Upload accepts png baseline"
 
 
+def test_one_bad_claim_row_does_not_stop_the_rest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure_hunter_memory(monkeypatch)
+    ref = build_hunter_memory_ref(program="adapter-smoke", agent_key="xss", vulnerability="xss", surface="upload",
+                                  goal="learn", target="/tmp/target", root=tmp_path)
+    log_path = tmp_path / "agent.log"
+    refs = [f"evidence/{number}.txt" for number in range(60)]
+    attempts = [json.dumps({"goal": "learn", "action": "a", "result": "inconclusive", "evidence_refs": value})
+                for value in ("evidence/one.txt", refs)]
+    rows = [json.dumps({"claim": "first"}), json.dumps({"claim": "bad", "status": "no-such-status"}),
+            '{"claim": "cut off', json.dumps({"claim": "last"})]
+    log_path.write_text("```hunter-memory-attempts\n" + "\n".join(attempts) + "\n```\n"
+                        "```hunter-memory-claims\n" + "\n".join(rows) + "\n```\n", encoding="utf-8")
+
+    result = harvest_hunter_memory_from_log(log_path, ref)
+
+    stored = [json.loads(line)["claim"] for line in (ref.run_path / "claims.jsonl").read_text().splitlines()]
+    assert stored == ["first", "last"]
+    assert result["claims"] == 2
+    assert len(result["errors"]) == 2
+    assert "1 claim row(s) skipped: not a JSON object" in result["errors"]
+    saved = [json.loads(line) for line in (ref.agent_path / "attempts.jsonl").read_text().splitlines()]
+    assert [row["evidence_refs"] for row in saved] == [["evidence/one.txt"], refs]
+
+
 def test_hunter_memory_adapter_ignores_missing_disabled_ref(tmp_path: Path) -> None:
     log_path = tmp_path / "agent.log"
     log_path.write_text("{}", encoding="utf-8")

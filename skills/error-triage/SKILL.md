@@ -19,13 +19,13 @@ next step that answers the open question under the current goal.
 3. Read `prompts/error-triage-context-pack.md` — resolve with `bbh --print-command`.
 4. Classify by current goal plus observed response. For a CAPTCHA-bearing `403`,
    follow `captcha-policy` before `/403`; keep applicable rate-control stops:
-   - login/session/account setup errors -> `skills/error-triage/references/technique-packs/auth-errors.md`
-   - `401`, `403`, ownership, or authorization errors -> `skills/error-triage/references/technique-packs/access-errors.md`
-   - `500`, framework, server, or infrastructure errors -> `skills/error-triage/references/technique-packs/server-errors.md`
-   - `400`, `415`, schema, content-type, or parser errors -> `skills/error-triage/references/technique-packs/parser-errors.md`
-   - `405` or method mismatch -> `skills/error-triage/references/technique-packs/method-errors.md`
-   - `429`, WAF, CAPTCHA, bot challenge, or temporary block -> `skills/error-triage/references/technique-packs/rate-limit-waf.md`
-   - unclear, mixed, custom, or unhandled errors -> `skills/error-triage/references/technique-packs/unhandled-errors.md`
+   - login/session/account setup errors -> `references/technique-packs/auth-errors.md`
+   - `401`, `403`, ownership, or authorization errors -> `references/technique-packs/access-errors.md`
+   - `500`, framework, server, or infrastructure errors -> `references/technique-packs/server-errors.md`
+   - `400`, `415`, schema, content-type, or parser errors -> `references/technique-packs/parser-errors.md`
+   - `405` or method mismatch -> `references/technique-packs/method-errors.md`
+   - `429`, WAF, CAPTCHA, bot challenge, or temporary block -> `references/technique-packs/rate-limit-waf.md`
+   - unclear, mixed, custom, or unhandled errors -> `references/technique-packs/unhandled-errors.md`
 5. Read `prompts/error-triage-playbook.md` for deep review, stuck analysis, or report writing.
 6. Route instead of duplicating:
    - concrete owned `403` without a CAPTCHA -> `/403`

@@ -53,7 +53,7 @@ from bounty_core.reports import (
     is_generated_safe_finding_report,
     refresh_report_indexes,
 )
-from bounty_core.storage import StorageLayout, resolve_storage
+from agents.storage_resolver import StorageLayout, default_root, resolve_storage
 
 from agents.ledger_report_dirs import apply_pointer_issues, find_pointer_issues
 
@@ -715,6 +715,7 @@ def delete_finding_by_fid(
     target = str(fid or "").strip()
     if not target:
         raise LedgerDeleteError("finding fid is required")
+    root_override = default_root(root_override)
     layout = _layout(program, family=family, lane=lane, root_override=root_override)
     path = core_ledger_path(layout.program, lane=layout.lane, family=layout.family, root_override=root_override)
     tombstone = tombstone_path_for(layout)

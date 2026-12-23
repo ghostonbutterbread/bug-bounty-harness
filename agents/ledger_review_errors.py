@@ -26,7 +26,7 @@ from typing import Any
 from bounty_core.ledger import _locked_payload, _timestamp_iso, _write_json_atomic  # noqa: E402
 from bounty_core.ledger import migrate_ledger_payload  # noqa: E402
 from bounty_core.ledger import ledger_path as core_ledger_path  # noqa: E402
-from bounty_core.storage import resolve_storage
+from agents.storage_resolver import default_root, resolve_storage
 
 from agents.base_team.review_logs import (
     SUMMARY_CAP,
@@ -106,6 +106,7 @@ def compact_review_errors(
     root_override: str | Path | None = None,
     apply: bool = False,
 ) -> CompactResult:
+    root_override = default_root(root_override)
     layout = resolve_storage(program, family=family, lane=lane, root_override=root_override, create=False)
     ledger_file = core_ledger_path(layout.program, lane=layout.lane, family=layout.family, root_override=root_override)
     result = CompactResult(ledger_path=ledger_file)

@@ -169,12 +169,13 @@ FIELD_RE = re.compile(
 # is authoritative and remains able to carry more unusual filenames.
 FILE_HINT_RE = re.compile(
     r"(?<![\w.-])"
-    r"(?P<path>(?:[\w-]+/)*[\w-]+\.(?:js|jsx|ts|tsx|py|rb|java|go|rs|php|c|cc|cpp|h|hpp|swift|kt|mjs|cjs|json|html|md))"
+    r"(?P<path>(?:\.?[\w-]+/)*[\w-]+\.(?:js|jsx|ts|tsx|py|rb|java|go|rs|php|c|cc|cpp|h|hpp|swift|kt|mjs|cjs|json|html|md))"
     r"(?![A-Za-z0-9_])"
     r"(?:[:#](?P<line>\d+))?"
 )
 CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_$.]*\([^()\n]{0,160}\))")
-FIELD_URL_RE = re.compile(r"https?://[^\s<>\"'`()\[\]]+", re.IGNORECASE)
+FIELD_URL_RE = re.compile(r"https?://(?:\[[0-9a-f:.]+\])?[^\s<>\"'`\[\]]+", re.IGNORECASE)
+SCOPE_NOTE_RE = re.compile(r"\((?:in|out[ -]of)[ -]scope\)", re.IGNORECASE)
 
 
 def _utc_now() -> datetime:
@@ -573,10 +574,23 @@ def _plain_value(value: Any) -> str:
     return text
 
 
+def _without_open_parenthesis(url: str) -> str:
+    """Cut a URL at its first unpaired parenthesis: that one belongs to the text or Markdown link around it."""
+    opened: list[int] = []
+    for index, character in enumerate(url):
+        if character == "(":
+            opened.append(index)
+        elif character == ")":
+            if not opened:
+                return url[:index]
+            opened.pop()
+    return url[:opened[0]] if opened else url
+
+
 def _declared_url(value: Any) -> str:
     """Return the single http(s) URL a URL/Endpoint/Asset field declares, else ''."""
-    text = _plain_value(value)
-    urls = {match.group().rstrip(".,;:") for match in FIELD_URL_RE.finditer(text)}
+    text = SCOPE_NOTE_RE.sub(" ", _plain_value(value))
+    urls = {_without_open_parenthesis(match.group()).rstrip(".,;:") for match in FIELD_URL_RE.finditer(text)}
     return next(iter(urls)) if len(urls) == 1 else ""
 
 
@@ -661,6 +675,11 @@ def _derive_title(
     return sentence[:140] if sentence else fallback
 
 
+# These also sit inside ordinary words ("source", "force", "PowerShell", "stackoverflow.com").
+EXEC_WORD_RE = re.compile(r"child_process|exec\(|spawn\(|(?<![a-z0-9])(?:(?:web|reverse)?shell|rce(?![a-z0-9]))")
+MEMORY_WORD_RE = re.compile(r"(?<![a-z0-9])overflow|use-after-free|out-of-bounds|unsafe\.pointer")
+
+
 def _infer_class(text_blob: str) -> str:
     text = text_blob.lower()
     if any(token in text for token in ("better-sqlite3", "sqlite", "native module", "preload bridge")):
@@ -679,9 +698,9 @@ def _infer_class(text_blob: str) -> str:
         return "unsafe-deserialization"
     if any(token in text for token in ("nodeintegration", "contextisolation", "remote module")):
         return "node-integration"
-    if any(token in text for token in ("child_process", "exec(", "spawn(", "shell", "rce")):
+    if EXEC_WORD_RE.search(text):
         return "exec-sink-reachability"
-    if any(token in text for token in ("overflow", "use-after-free", "out-of-bounds", "unsafe.pointer")):
+    if MEMORY_WORD_RE.search(text):
         return "memory-unsafe-parser"
     return "unknown"
 
@@ -893,6 +912,32 @@ def _precondition_text(value: Any) -> str:
 CHAIN_PREREQUISITES = (
     "needs prior", "requires prior", "needs xss", "requires xss", "renderer compromise", "local foothold",
 )
+# Ordinary preconditions. A manual note states these under 'Attacker needs', so there they aren't blockers.
+ORDINARY_PRECONDITIONS = ("depends on", "user interaction", "admin role", "authenticated access")
+# Whole words, so "impossible" and a date such as "May 2026" aren't hedges.
+HEDGE_RE = re.compile(
+    r"\b(?:inconclusive|not confirmed|needs more research|unclear|possible|potential(?:ly)?|might|appears? to|"
+    r"theoretical(?:ly)?)\b|\bmay\b(?![\s,-]+\d)"
+)
+DENIED_BEFORE_RE = re.compile(
+    r"(?:\b(?:no|not|without|never|zero)|n't)\s+"
+    r"(?:(?:need|require|involve|any|a|an|the|further|additional|prior|extra|special|victim|or|nor|and"
+    r"|[\w-]+,|[\w-]+(?=\s+(?:or|nor|and)\s))\s+)*$"
+)
+# "Not exploitable without user interaction" asks for it after all.
+NEEDED_AFTER_ALL_RE = re.compile(r"(?:\b(?:not|cannot|only|never|nor)\b|n't)[^.;\n]{0,80}\bwithout\s[^.;\n]*$")
+DENIED_AFTER_RE = re.compile(r"\s+(?:is|are|was|were)(?:\s+not|n't)\s+(?:required|needed|necessary)\b")
+
+
+def _states_any(text: str, phrases: tuple[str, ...]) -> bool:
+    """Whether the text says one of these is needed, not that it isn't ("no user interaction")."""
+    for phrase in phrases:
+        for match in re.finditer(rf"\b{re.escape(phrase)}s?\b", text):
+            before = text[:match.start()][-200:]
+            denied = DENIED_BEFORE_RE.search(before) and not NEEDED_AFTER_ALL_RE.search(before)
+            if not denied and not DENIED_AFTER_RE.match(text[match.end():]):
+                return True
+    return False
 
 
 def _infer_review_tier(parsed: dict[str, Any], *, read_exploitability: bool = True) -> str:
@@ -918,35 +963,11 @@ def _infer_review_tier(parsed: dict[str, Any], *, read_exploitability: bool = Tr
         for key in ("blocked_reason", "chain_requirements", "exploitability", "description", "review_notes")
         if read_exploitability or key != "exploitability"
     ).lower()
-    vague = (
-        "inconclusive",
-        "not confirmed",
-        "needs more research",
-        "unclear",
-        "possible",
-        "potential",
-        "might",
-        "may",
-        "appear to",
-        "appears to",
-        "theoretical",
-    )
-    blocked = (
-        "needs prior",
-        "requires prior",
-        "depends on",
-        "needs xss",
-        "requires xss",
-        "renderer compromise",
-        "user interaction",
-        "admin role",
-        "authenticated access",
-        "local foothold",
-    )
+    blocked = CHAIN_PREREQUISITES + (ORDINARY_PRECONDITIONS if read_exploitability else ())
     needs = "" if read_exploitability else _precondition_text(parsed.get("exploitability")).lower()
-    if any(marker in blob for marker in vague):
+    if HEDGE_RE.search(blob):
         return "DORMANT_HYPOTHETICAL"
-    if (any(marker in blob for marker in blocked) or any(marker in needs for marker in CHAIN_PREREQUISITES)
+    if (_states_any(blob, blocked) or _states_any(needs, CHAIN_PREREQUISITES)
             or _precondition_text(parsed.get("chain_requirements"))):
         return "DORMANT_ACTIVE"
     if _precondition_text(parsed.get("blocked_reason")):
@@ -976,10 +997,9 @@ class ManualStateStore:
             family=family,
             lane=lane,
             root_override=root_override,
-            create=True,
+            create=False,
         )
         self.path = storage.context_root / "manual_hunter_state.json"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def load(self) -> dict[str, Any]:
         if not self.path.exists():
@@ -994,6 +1014,7 @@ class ManualStateStore:
         return payload
 
     def save(self, payload: dict[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -1011,10 +1032,9 @@ class DuplicateCommentStore:
             family=family,
             lane=lane,
             root_override=root_override,
-            create=True,
+            create=False,
         )
         self.path = storage.ledgers_root / "manual_comments.jsonl"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def append(
         self,
@@ -1403,10 +1423,10 @@ class ManualHunter:
             family=self.family,
             lane=self.lane,
             root_override=self.storage_root,
-            create=True,
+            create=False,
         )
-        write_context_files(self.storage)
         if self.migrate:
+            self.prepare_storage()
             print(
                 f"[/ledger] Migration mode requested for {self.program} ({self.family}/{self.lane}). "
                 "Full migration helper is not implemented yet; current behavior only prepares canonical roots/context."
@@ -1431,6 +1451,15 @@ class ManualHunter:
             lane=self.lane,
             root_override=self.storage_root,
         )
+
+    def prepare_storage(self) -> None:
+        """Create the lane's folders and context files.
+
+        Called once there is something to store, so a mistyped program or a
+        refused note doesn't leave a tree behind.
+        """
+        resolve_storage(self.program, family=self.family, lane=self.lane, root_override=self.storage_root, create=True)
+        write_context_files(self.storage)
 
     @property
     def snapshot_identity(self) -> dict[str, Any]:
@@ -1492,6 +1521,7 @@ class ManualHunter:
         )
 
     def ingest(self, parsed: ParsedFinding, *, link_duplicate_comment: bool = False) -> int:
+        self.prepare_storage()
         candidate = parsed.finding
         # The importing agent (Herdr pane, CLI session), so Bounty Board can attach to it from the report.
         writer = current_agent_session()
@@ -1600,7 +1630,11 @@ class ManualHunter:
 
     def edit_finding(self, fid: str, patch_path: Path) -> int:
         """Apply explicit content corrections from a JSON file to an existing FID only."""
-        return self.apply_finding_patch(fid, json.loads(patch_path.read_text(encoding="utf-8")))
+        try:
+            patch = json.loads(patch_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"--patch-file {patch_path} isn't valid JSON: {exc}") from exc
+        return self.apply_finding_patch(fid, patch)
 
     def apply_finding_patch(self, fid: str, patch: Any) -> int:
         if not isinstance(patch, dict) or not patch:
@@ -1742,6 +1776,7 @@ class ManualHunter:
         return self.ingest(parsed, link_duplicate_comment=link_duplicate_comment)
 
     def watch(self, *, poll_interval: float = 2.0, link_duplicate_comment: bool = False) -> int:
+        self.prepare_storage()
         state = self.state_store.load()
         print(f"Watching {self.drop_dir}")
         try:
@@ -1767,6 +1802,7 @@ class ManualHunter:
             return 0
 
     def hunt(self, *, timeout: int = 1800, fresh: bool = False) -> int:
+        self.prepare_storage()
         target_root = self._effective_source_root()
         reports_dir = (self.storage.reports_root / "raw").resolve(strict=False)
         reports_dir.mkdir(parents=True, exist_ok=True)
@@ -2139,7 +2175,7 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (ClassConflictError, MissingNoteFieldError, ReviewTierDecisionRequired) as exc:
+    except (ValueError, OSError) as exc:  # a refused note, an unknown FID, a file that isn't there
         print(f"[manual_hunter] {exc}", file=sys.stderr)
         raise SystemExit(1)
     except LedgerDeleteError as exc:  # e.g. a corrupt tombstone log blocks ingest fail-closed

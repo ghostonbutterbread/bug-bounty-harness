@@ -80,14 +80,15 @@ def resolve_attempts_path(
     *,
     run_id: str,
     family: str = WEB_FAMILY,
-    lane: str = "recon",
+    lane: str,
     root_override: str | Path | None = None,
     create: bool = True,
 ) -> Path:
     """Return the generic run-owned Attempts stream for a resolved storage lane.
 
     Payload family, vulnerability class, target, and parameter remain event
-    fields; the canonical filename is never class-specific. ``create=False``
+    fields; the canonical filename is never class-specific. ``lane`` has no
+    default: a default filed attempts where nobody looked for them. ``create=False``
     resolves without scaffolding the lane layout (which also rewrites its
     ``context/target_profile.json``); the writer creates the run directory.
     """
@@ -121,7 +122,8 @@ def append_attempt(
     Preserve the pre-Core BBH required-field contract while Core normalizes the
     equivalent generic event envelope for shared readers.
     """
-    missing = [field for field in REQUIRED_ATTEMPT_FIELDS if not str(attempt.get(field, "")).strip()]
+    missing = [field for field in REQUIRED_ATTEMPT_FIELDS
+               if attempt.get(field) is None or not str(attempt[field]).strip()]
     if missing:
         raise ValueError(f"attempt missing required fields: {', '.join(missing)}")
     event = dict(attempt)

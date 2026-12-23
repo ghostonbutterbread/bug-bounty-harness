@@ -18,6 +18,7 @@ from bounty_core import BlockerStore  # noqa: E402
 from bounty_core.evidence import redact_event_value  # noqa: E402
 
 from agents.cli_parser import AgentParser, accept_json, run_cli  # noqa: E402
+from agents.storage_resolver import default_root, resolve_storage  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -119,7 +120,17 @@ def related_blockers(rows: list[dict[str, Any]], *, program: str, subject: str, 
 
 
 def _store(args: argparse.Namespace) -> BlockerStore:
-    return BlockerStore(args.program, family=args.family, lane=args.lane, root_override=args.root)
+    # Core opens its own path: resolve it here first, for the shared root, the name check and the second-tree warning.
+    resolve_storage(args.program, family=args.family, lane=args.lane, root_override=args.root)
+    return BlockerStore(args.program, family=args.family, lane=args.lane, root_override=default_root(args.root))
+
+
+def _no_lane(store: BlockerStore) -> dict[str, str]:
+    """A warning when the program lane doesn't exist, so a typo isn't read as "nothing blocks this"."""
+    lane_root = store.root.parent
+    if lane_root.is_dir():
+        return {}
+    return {"warning": f"no program lane at {lane_root}; check --program, --family and --lane"}
 
 
 def _as_stored(**values: str | None) -> dict[str, str]:
@@ -165,6 +176,11 @@ def _brief_item(row: dict[str, Any]) -> dict[str, Any]:
 
 def run(args: argparse.Namespace) -> dict[str, Any]:
     store = _store(args)
+    result = _run(args, store)
+    return result if args.command == "record" else {**result, **_no_lane(store)}
+
+
+def _run(args: argparse.Namespace, store: BlockerStore) -> dict[str, Any]:
     if args.command == "record":
         details = _details(args.details_json)
         remediation_evidence = str(args.remediation_evidence or "").strip()
@@ -234,7 +250,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     where = _as_stored(subject=args.subject, test_scope=args.test_scope, blocker_key=args.blocker_key)
     if args.intent == "active":
         return {"events": _matching(_open_rows(store), where)[:_limit(args)]}
-    return {"events": store.query(where=where, limit=args.limit)}
+    # Core stops at the first N, which are the oldest; the newest are the ones that still matter.
+    events = store.query(where=where, limit=sys.maxsize)
+    shown = events[max(0, len(events) - _limit(args)):]
+    return {"events": shown, **({"older_not_shown": len(events) - len(shown)} if len(shown) < len(events) else {})}
 
 
 def main(argv: list[str] | None = None) -> None:

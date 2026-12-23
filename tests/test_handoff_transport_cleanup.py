@@ -37,6 +37,13 @@ class HandoffCleanupTests(unittest.TestCase):
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
+    def test_start_says_why_it_refuses_a_dead_handoff_page(self):
+        (self.dir / "curl").write_text("#!/bin/sh\nprintf 000\nexit 7\n")
+        result = self.run_helper("start", HANDOFF_PORT="9501")
+        self.assertEqual(result.returncode, 69)
+        self.assertIn("health check failed (HTTP 000)", result.stderr)
+        self.assertEqual(self.calls(), [])
+
     def test_documented_stop_examples_match_their_published_route(self):
         workflow = SKILL.read_text().split("6. On resume", 1)[1].split("## Failure", 1)[0]
         blocks = re.findall(r"```bash\n(.*?)\n\s*```", workflow, re.S)

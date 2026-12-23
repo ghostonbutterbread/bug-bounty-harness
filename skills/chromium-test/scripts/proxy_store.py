@@ -740,6 +740,19 @@ def index_lane(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def one_more(limit: int) -> int:
+    """SQL limit that shows whether rows were left out; a negative limit means all of them."""
+    return limit + 1 if limit >= 0 else -1
+
+
+def cut(rows: list[Any], limit: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The first ``limit`` rows of a listing that asked for one more, and a note when that one existed."""
+    if limit < 0 or len(rows) <= limit:
+        return [dict(row) for row in rows], {}
+    note = f"showing the newest {limit}; more match, raise --limit or narrow the filters"
+    return [dict(row) for row in rows[:limit]], {"more": True, "note": note}
+
+
 def query_requests(args: argparse.Namespace) -> dict[str, Any]:
     db_path = Path(args.db).expanduser()
     if not db_path.exists():
@@ -795,18 +808,18 @@ def query_requests(args: argparse.Namespace) -> dict[str, Any]:
         ORDER BY ts_start DESC
         LIMIT ?
     """
-    values.append(args.limit)
+    values.append(one_more(args.limit))
     with connect(db_path, read_only=True) as conn:
         columns = {r['name'] for r in conn.execute('PRAGMA table_info(requests)')}
         if {'capture_dev', 'capture_ino'} <= columns:
             sql = sql.replace('tags_json, raw_flow_file', 'tags_json, raw_flow_file, capture_dev, capture_ino')
-        rows = [dict(row) for row in conn.execute(sql, values).fetchall()]
+        rows, more = cut(conn.execute(sql, values).fetchall(), args.limit)
     for row in rows:
         dev, ino = row.pop('capture_dev', None), row.pop('capture_ino', None)
         row['capture_identity'] = 'recorded-not-checked' if dev is not None and ino is not None else 'unavailable-legacy'
         for key in ("query_names_json", "body_field_names_json", "tags_json"):
             row[key.removesuffix("_json")] = json.loads(row.pop(key))
-    return {"status": "ok", "db": str(db_path), "count": len(rows), "rows": rows}
+    return {"status": "ok", "db": str(db_path), "count": len(rows), "rows": rows, **more}
 
 
 def lane_summary(args: argparse.Namespace) -> dict[str, Any]:
@@ -823,9 +836,10 @@ def lane_summary(args: argparse.Namespace) -> dict[str, Any]:
             ORDER BY last_indexed_at DESC
             LIMIT ?
             """,
-            (args.limit,),
+            (one_more(args.limit),),
         ).fetchall()
-    return {"status": "ok", "db": str(db_path), "lanes": [dict(row) for row in rows]}
+    lanes, more = cut(rows, args.limit)
+    return {"status": "ok", "db": str(db_path), "lanes": lanes, **more}
 
 
 def active_lease_where(now: float) -> str:
@@ -995,9 +1009,10 @@ def lease_list(args: argparse.Namespace) -> dict[str, Any]:
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = conn.execute(
             f"SELECT * FROM proxy_leases {where} ORDER BY started_at DESC LIMIT ?",
-            (*values, args.limit),
+            (*values, one_more(args.limit)),
         ).fetchall()
-    return {"status": "ok", "db": str(db_path), "leases": [dict(row) for row in rows]}
+    leases, more = cut(rows, args.limit)
+    return {"status": "ok", "db": str(db_path), "leases": leases, **more}
 
 
 def lease_release(args: argparse.Namespace) -> dict[str, Any]:
@@ -1214,6 +1229,8 @@ def main() -> int:
             print(json.dumps(result["lease"], sort_keys=True))
         for row in result.get("rows", result.get("lanes", result.get("leases", []))):
             print(json.dumps(row, sort_keys=True))
+        if result.get("more"):
+            print(result["note"], file=sys.stderr)
     return 0 if result.get("status") not in {"missing-flow-file", "missing-db", "missing-output", "missing-selector", "not-found", "task-port-reserved", "task-proxy-state-unavailable", "no-free-port", "lease-unavailable", "capture-unavailable"} else 2
 
 

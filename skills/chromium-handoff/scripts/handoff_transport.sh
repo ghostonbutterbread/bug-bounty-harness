@@ -116,7 +116,7 @@ case "$ACTION" in
     # Refuse to publish a dead or misbound handoff server. KasmVNC correctly
     # returns 401 before its own authenticated browser login; screenshot UI
     # returns 200. Both prove the loopback service is alive.
-    health_status="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 3 "http://${HANDOFF_HOST}:${HANDOFF_PORT}/")"
+    health_status="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 3 "http://${HANDOFF_HOST}:${HANDOFF_PORT}/")" || true  # no answer is 000, reported below
     case "$health_status" in
       200|401) ;;
       *) printf 'handoff UI health check failed (HTTP %s)\n' "$health_status" >&2; exit 69 ;;

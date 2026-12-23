@@ -106,3 +106,46 @@ def test_fuzz_failure_falls_back_to_type_only_when_the_log_write_fails(monkeypat
     out = capsys.readouterr().out
     assert "SYNTHETIC-MARKER" not in out
     assert "RuntimeError" in out and "not recorded (ValueError)" in out
+
+
+def test_init_scopes_the_host_of_a_full_url_and_finds_its_program(monkeypatch, tmp_path, capsys):
+    import run_campaign
+
+    scopes = tmp_path / "scopes"
+    (scopes / "synthetic").mkdir(parents=True)
+    monkeypatch.setattr(run_campaign, "scopes_base", lambda: scopes)
+    saved = {}
+
+    class State:
+        def exists(self, _name):
+            return False
+
+        def create(self, _name, target, domains):
+            return {"target": target, "scope": {"domains": domains}, "stats": {}}
+
+        def save(self, _name, campaign):
+            saved.update(campaign)
+
+    monkeypatch.setattr(run_campaign, "CampaignState", State)
+    monkeypatch.setattr(run_campaign.ProgramConfig, "load", classmethod(lambda cls, program: cls(program=program)))
+    args = SimpleNamespace(campaign="demo", target="HTTPS://www.synthetic.com/app", domains=None, program=None,
+                           creds=None, account_a=None, account_b=None, force=False)
+    assert run_campaign.cmd_init(args) == 0
+    assert saved["scope"]["domains"] == ["www.synthetic.com"]
+    assert saved["program_config"]["program"] == "synthetic"
+
+
+def test_fuzz_run_names_the_paths_it_did_not_send(monkeypatch, tmp_path, capsys):
+    import run_campaign
+
+    class Agent:
+        def __init__(self, campaign_id, program=""):
+            pass
+
+        def run(self, max_requests):
+            return {"not_sent": ["https://synthetic.invalid: 40 paths of common.txt"]}
+
+    monkeypatch.setattr(run_campaign, "FuzzAgent", Agent)
+    run_campaign.run_fuzz(SimpleNamespace(campaign="demo", max_requests=10),
+                          {"program_config": {"program": "synthetic"}}, SimpleNamespace(CAMPAIGNS_DIR=tmp_path))
+    assert "NOT SENT: https://synthetic.invalid: 40 paths of common.txt" in capsys.readouterr().out

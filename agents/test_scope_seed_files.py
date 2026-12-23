@@ -137,3 +137,9 @@ def test_malformed_ipv6_brackets_are_deferred_from_both_scope_files() -> None:
         assert deferred == excluded_deferred == [malformed]
         assert not scope_seed_files.is_dns_scope_value(malformed)
     assert scope_seed_files.recon_scope_file_lines(["[2001:db8::1]"])[0] == ["[2001:db8::1]"]
+
+
+def test_a_url_with_a_capital_scheme_is_still_a_url() -> None:
+    assert scope_seed_files.host_from_scope_value("HTTPS://App.Example.com/login") == "app.example.com"
+    urls, wild = scope_seed_files.recon_seed_lines(set(), {"HTTPS://app.example.com/login"})
+    assert urls == ["HTTPS://app.example.com/login"] and wild == []

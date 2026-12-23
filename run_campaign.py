@@ -35,26 +35,19 @@ from baseline_capture import BaselineStore
 from verifier import FindingVerifier, VulnType
 from agents.bypass_redaction import safe_text
 from agents.fuzz_runner import FuzzAgent
-from program_config import ProgramConfig
+from agents.scope_seed_files import host_from_scope_value, legacy_recon_base, scopes_base
+from program_config import BASE_DIR, ProgramConfig
 
 
 # ─── Helpers ───────────────────────────────────────────────────────────────────
 
 def _infer_program(target: str, domains: list) -> str:
     """Try to match a target URL/domain to a known program name."""
-    from urllib.parse import urlparse
-    try:
-        host = urlparse(target).netloc.lower()
-    except Exception:
-        host = ""
-    # Match against known program directories
-    import os
-    for domain in [host] + domains:
-        domain = domain.lower().replace(".com", "").replace(".co.uk", "")
-        if domain.startswith("www."):
-            domain = domain[4:]
-        safe = "".join(c if c.isalnum() else "_" for c in domain).strip("_")
-        if safe and os.path.isdir(f"/home/ryushe/Shared/bounty_recon/{safe}"):
+    roots = (scopes_base(), BASE_DIR, legacy_recon_base())
+    for value in [target, *domains]:
+        name = host_from_scope_value(value).removeprefix("www.").removesuffix(".com").removesuffix(".co.uk")
+        safe = "".join(c if c.isalnum() else "_" for c in name).strip("_")
+        if safe and any((root / safe).is_dir() for root in roots):
             return safe
     return ""
 
@@ -70,7 +63,9 @@ def cmd_init(args):
         if not args.force:
             return 1
 
-    scope_domains = args.domains.split() if args.domains else [args.target]
+    # A scope entry is a host: a full URL here matches nothing, so nothing would be in scope.
+    scope_domains = [host_from_scope_value(value) if "://" in value else value
+                     for value in (args.domains.split() if args.domains else [args.target])]
     campaign = state.create(args.campaign, args.target, scope_domains)
 
     # Load program-specific config (rate limits from rate_limit.conf, etc.)
@@ -314,6 +309,8 @@ def run_fuzz(args, campaign, state):
         print(f"   - Interesting findings: {result.get('interesting_findings', 0)}")
         print(f"   - Rate limited: {result.get('rate_limited', False)}")
         print(f"   - Deferred (backoff): {result.get('deferred', False)}")
+        for item in result.get("not_sent", []):
+            print(f"   - NOT SENT: {item}")
         if result.get("findings_output"):
             print(f"   - Raw output: {result.get('raw_output', '')}")
             print(f"   - Findings: {result.get('findings_output', '')}")

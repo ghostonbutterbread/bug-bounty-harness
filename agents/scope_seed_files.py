@@ -51,7 +51,7 @@ def host_from_scope_value(value: str) -> str:
     value = clean_scope_value(value)
     if not value:
         return ""
-    if value.startswith(("http://", "https://")):
+    if value.lower().startswith(("http://", "https://")):
         return (urlparse(value).hostname or "").lower()
     try:
         address = ip_address(value.strip("[]"))
@@ -128,7 +128,7 @@ def is_dns_scope_value(value: str) -> bool:
 
 def optional_host_variants(value: str) -> list[str]:
     """Expand only host-only optional groups that produce valid exact hosts."""
-    if value.startswith(("http://", "https://")) or "(" not in value:
+    if value.lower().startswith(("http://", "https://")) or "(" not in value:
         return [value]
     if len(value) > MAX_OPTIONAL_PATTERN_LENGTH:
         raise ValueError(f"optional host pattern exceeds {MAX_OPTIONAL_PATTERN_LENGTH} characters")
@@ -253,7 +253,7 @@ def recon_seed_lines(domains: set[str] | list[str], urls: set[str] | list[str]) 
                 if base and is_dns_scope_value(base):
                     wild_lines.append(base)
             continue
-        if value.startswith(("http://", "https://")):
+        if value.lower().startswith(("http://", "https://")):
             url_lines.append(value)
             continue
         if "*" in value:
@@ -295,7 +295,7 @@ def recon_scope_file_lines(values: set[str] | list[str]) -> tuple[list[str], lis
         value = clean_scope_value(raw)
         if not value:
             continue
-        if value.startswith(("http://", "https://")):
+        if value.lower().startswith(("http://", "https://")):
             parsed = urlparse(value)
             if parsed.path.strip("/"):
                 deferred.append(value)

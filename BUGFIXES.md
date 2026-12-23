@@ -1164,3 +1164,12 @@ the status line; without `--program`, allow loopback only.
 the exit code is 0. The other measuring scripts use 3. 54 existing tests expect 0.
 
 **Impact:** a caller that reads only the exit code takes a partial run as whole.
+
+## Nebula interrupt test fails about 1 time in 60 under load
+
+- Where: `tests/test_nebula_browser_isolation.py::test_interrupted_control_returns_failure`
+- Seen 2026-12-22: once in a full suite run, then 1 of 60 repeats on plain beta (`c728b4fb`) with 12 at a time.
+- What happens: the test sends SIGHUP while `renew` waits for a reply. Sometimes `renew` answers "lease unavailable or
+  expired" instead of saying the result is unknown. The exit code is still a failure.
+- Impact: a false red in the suite. If the same race happens live, the holder is told to re-acquire a lease that may
+  still be held.

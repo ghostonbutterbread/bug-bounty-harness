@@ -23,6 +23,7 @@ from agents.coverage import register_commands
 from agents.finding_visibility import is_confirmed_finding, normalize_submission, visible_for_default_work
 from agents.ledger import ledger_add, ledger_check, ledger_get, ledger_list, ledger_path, update_team_finding
 from agents.ledger_tombstones import skip_message, tombstone_guard
+from agents.map_store import finding_headline
 from agents.snapshot_identity import _normalize_version_label, get_snapshot_identity
 from agents.storage_resolver import resolve_storage
 from agents.web_finding_identity import finding_web_route, is_legacy_web_label, web_route
@@ -461,18 +462,19 @@ def cmd_add(args: argparse.Namespace) -> int:
         family=args.family,
         root_override=root_override,
     )
-    print(
-        json.dumps(
-            {
-                "added": bool(is_new_fid),
-                "duplicate": not bool(is_new_fid),
-                "snapshot_id": snapshot.get("snapshot_id"),
-                "version_label": snapshot.get("version_label"),
-                "finding": entry,
-            },
-            indent=2,
-        )
-    )
+    receipt = {
+        "added": bool(is_new_fid),
+        "duplicate": not bool(is_new_fid),
+        "snapshot_id": snapshot.get("snapshot_id"),
+        "version_label": snapshot.get("version_label"),
+        "finding": entry,
+    }
+    # Last, because agents read this receipt through `tail`; inside the JSON, because some parse it.
+    opens = finding_headline(args.program, {**finding, "fid": fid}, family=args.family, lane=args.lane,
+                             root=root_override, added=bool(is_new_fid))
+    if opens:
+        receipt["opens"] = opens
+    print(json.dumps(receipt, indent=2))
     return 0
 
 

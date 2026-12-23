@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 import pytest
 
-from agents.base_team import AgentSpec, BaseTeam
-from agents.base_team.findings import normalize_finding
+from agents.base_team import AgentSpec, BaseTeam, load_findings
+from agents.base_team.findings import normalize_finding, read_findings_jsonl, unusable_finding_lines
 from agents.base_team.review import run_review_cli
 from agents.base_team.runtime import spawn_agent
 from agents import base_team_core, single_agent_runner, zero_day_team  # after agents.base_team, which base_team_core imports from
@@ -359,3 +359,10 @@ def test_base_team_main_exit_codes(main_run) -> None:
     assert code == 3 and "--hunter-memory was asked for but is off" in error
     code, _, error, _ = main_run()
     assert code == 1 and "no agent was selected" in error
+
+
+@pytest.mark.parametrize("read", [load_findings, read_findings_jsonl, unusable_finding_lines])
+def test_findings_are_only_read_from_a_regular_file(tmp_path, read) -> None:
+    assert read(tmp_path / "missing.jsonl") == []
+    with pytest.raises(ValueError, match="is not a regular file"):
+        read(tmp_path)

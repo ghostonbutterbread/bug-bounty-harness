@@ -56,9 +56,16 @@ def normalize_relpath(value: Any) -> str:
     return relpath
 
 
+def findings_file_exists(findings_path: Path) -> bool:
+    """False when there is no file. A device or pipe is refused: reading one can block, or never end."""
+    if findings_path.exists() and not findings_path.is_file():
+        raise ValueError(f"{findings_path} is not a regular file, so no findings can be read from it")
+    return findings_path.exists()
+
+
 def read_findings_jsonl(findings_path: Path) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
-    if not findings_path.exists():
+    if not findings_file_exists(findings_path):
         return findings
     try:
         with findings_path.open("r", encoding="utf-8", errors="replace") as handle:
@@ -128,7 +135,7 @@ def normalize_finding(
 def unusable_finding_lines(findings_path: Path) -> list[str]:
     """Lines an agent wrote that `read_findings_jsonl` and `normalize_finding` drop, apart from templates and `{}`."""
     unusable: list[str] = []
-    if not findings_path.exists():
+    if not findings_file_exists(findings_path):
         return unusable
     for raw_line in findings_path.read_text(encoding="utf-8", errors="surrogateescape").splitlines():
         line = raw_line.strip()

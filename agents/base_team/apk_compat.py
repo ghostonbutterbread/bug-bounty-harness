@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from .compat import AgentSession
-from .findings import normalize_finding
+from .findings import findings_file_exists, normalize_finding
 from .reporting_compat import is_placeholder_finding
 from .runtime import AGENT_TIMEOUT_SECONDS, EXIT_NOT_SAVED, EXIT_NOT_STARTED, wait_for_process
 
@@ -19,7 +19,7 @@ NormalizeFindingFn = Callable[[Any, str], dict[str, Any] | None]
 
 def load_findings(findings_path: Path) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
-    if not findings_path.exists():
+    if not findings_file_exists(findings_path):
         return findings
 
     with findings_path.open("r", encoding="utf-8", errors="replace") as handle:

@@ -89,7 +89,7 @@ def _ghost_root(
         family=family,
         lane=lane,
         root_override=root_override,
-        create=True,
+        create=False,  # only readers come through here; a read never creates a program tree
     )
     return layout.ledgers_root
 
@@ -678,8 +678,9 @@ def _add_common_arguments(
     include_root: bool = True,
 ) -> None:
     parser.add_argument("--program", required=True)
-    parser.add_argument("--family", default="binaries", help="Storage family, e.g. binaries or web_bounty.")
-    parser.add_argument("--lane", default="apk", help="Storage lane, e.g. apk, exe, mac, web, api.")
+    # No default: a default lane silently read another lane's (often empty) ledger, so recorded findings looked new.
+    parser.add_argument("--family", required=True, help="Storage family, e.g. binaries or web_bounty.")
+    parser.add_argument("--lane", required=True, help="Storage lane, e.g. apk, exe, mac, web, api.")
     if include_root:
         parser.add_argument("--root", dest="root_override", help="Explicit local canonical root override.")
     if include_file:

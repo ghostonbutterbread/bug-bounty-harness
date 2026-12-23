@@ -196,7 +196,7 @@ Leave a handoff even when no finding was produced.
 
 ## Safety and Verification
 
-- Always specify `--lane`; do not guess between web, API, and binary lanes.
+- Always pass `--family` and `--lane` (`me_ledger.py` refuses without both); do not guess between web, API, and binary lanes.
 - Prefer non-disruptive validation and ask before state-changing vendor actions.
 - Keep credentials, cookies, tokens, and raw request/response dumps out of
   notes and reports.

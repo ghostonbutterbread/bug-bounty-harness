@@ -7,6 +7,7 @@ import argparse
 import json
 import math
 import statistics
+import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -207,6 +208,7 @@ class HarnessEfficiencyScorer:
         self._ledger_cache: list[dict[str, Any]] | None = None
         self._report_meta_cache: dict[tuple[str, str], dict[str, Any]] | None = None
         self._finding_cache: list[FindingOutcome] | None = None
+        self.unreadable: list[str] = []
 
     def _trace_files(self) -> list[Path]:
         if not self.traces_dir.exists():
@@ -222,6 +224,7 @@ class HarnessEfficiencyScorer:
 
         entries: list[dict[str, Any]] = []
         for path in self._trace_files():
+            bad_lines = 0
             try:
                 with path.open("r", encoding="utf-8", errors="replace") as handle:
                     for raw_line in handle:
@@ -231,6 +234,7 @@ class HarnessEfficiencyScorer:
                         try:
                             payload = json.loads(line)
                         except json.JSONDecodeError:
+                            bad_lines += 1
                             continue
                         if not isinstance(payload, dict):
                             continue
@@ -243,8 +247,10 @@ class HarnessEfficiencyScorer:
                         payload["span_type"] = str(payload.get("span_type") or "").strip()
                         payload["pte_lite"] = _compute_pte_lite(payload)
                         entries.append(payload)
-            except OSError:
-                continue
+            except OSError as exc:
+                self.unreadable.append(f"{path}: {exc}")
+            if bad_lines:
+                self.unreadable.append(f"{path}: {bad_lines} lines are not JSON")
 
         self._trace_cache = entries
         return entries
@@ -259,13 +265,17 @@ class HarnessEfficiencyScorer:
                 lane=self.lane,
                 root_override=self.root_override,
             )
-        except Exception:
+        except Exception as exc:
+            self.unreadable.append(f"findings ledger: {type(exc).__name__}: {exc}")
             findings = []
         if not findings and self.root_override is None:
             legacy_path = self.ghost_dir / "ledger.json"
             try:
                 legacy_payload = json.loads(legacy_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+            except FileNotFoundError:
+                legacy_payload = {}
+            except (OSError, json.JSONDecodeError) as exc:
+                self.unreadable.append(f"{legacy_path}: {exc}")
                 legacy_payload = {}
             legacy_findings = legacy_payload.get("findings", []) if isinstance(legacy_payload, dict) else []
             if isinstance(legacy_findings, list):
@@ -680,6 +690,12 @@ class HarnessEfficiencyScorer:
                 )
             )
 
+        run_ids = {run_id for profile in profiles for run_id in profile["run_ids"]}
+        untraced = len(run_ids - set(self._runs_from_traces()))
+        if untraced:
+            lines.extend(["", f"{untraced} of {len(run_ids)} runs have no trace in {self.traces_dir}. "
+                          "Their cost is unknown and counted as the minimum, so their worth scores are not comparable."])
+
         good = [item["agent_name"] for item in profiles if item["profile_worth"] >= 0.75][:3]
         wasteful = [item["agent_name"] for item in profiles if item["profile_worth"] < 0.25 or item["dup_rate"] >= 0.40][:3]
         lines.extend(["", "## Highlights", ""])
@@ -757,16 +773,31 @@ def main(argv: list[str] | None = None) -> int:
         root_override=args.root_override,
     )
 
+    known = scorer._all_agents()
+    for item in scorer.unreadable:
+        print(f"could not read {item}", file=sys.stderr)
+    asked = [*(args.compare or []), *([args.inefficiency] if args.inefficiency else []), *([args.agent] if args.agent else [])]
+    missing = [name for name in asked if _normalize_agent_name(name) not in known]
+    if not known or missing:
+        what = f"agent {', '.join(missing)}" if known else "any agent"
+        print(
+            f"no runs or findings for {what} in program {scorer.program}, lane {scorer.lane}, traces {scorer.traces_dir}; "
+            f"known agents: {', '.join(known) or 'none'}",
+            file=sys.stderr,
+        )
+        return 1
+    status = 1 if scorer.unreadable else 0
+
     if args.compare:
         left = scorer.score_agent_profile(args.compare[0])
         right = scorer.score_agent_profile(args.compare[1])
         print(_format_compare(left, right))
-        return 0
+        return status
 
     if args.inefficiency:
         patterns = scorer.get_inefficiency_patterns(args.inefficiency)
         print("\n".join(patterns) if patterns else "No inefficiency patterns flagged.")
-        return 0
+        return status
 
     if args.recommend:
         profiles = [scorer.score_agent_profile(agent) for agent in scorer._all_agents()]
@@ -775,7 +806,7 @@ def main(argv: list[str] | None = None) -> int:
             print("\n".join(f"- {item}" for item in recommendations))
         else:
             print("- No strong recommendations yet; more traced runs are needed.")
-        return 0
+        return status
 
     if args.report or not any((args.inefficiency, args.compare, args.recommend)):
         if args.agent:
@@ -784,7 +815,7 @@ def main(argv: list[str] | None = None) -> int:
             print(_format_profile(profile, patterns))
         else:
             print(scorer.generate_audit_report())
-        return 0
+        return status
 
     parser.print_help()
     return 1

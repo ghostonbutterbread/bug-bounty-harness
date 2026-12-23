@@ -212,11 +212,11 @@ secret-looking query parameters.
   naming the chunk and line. Covers the gap `agents/xss_sink_sites.py` names in its own
   coverage note ("dynamic property names, unpacketized modules and runtime-only consumers
   require ... browser review").
-- **Inputs:** `--url <url>` or `--routes <file>` with `--base <origin>`; optional
-  `--proxy`, `--limit`. No target artifact is read from disk; it drives a live page.
+- **Inputs:** `--url <url>` or `--routes <file>` with `--base <origin>`, and `--program
+  <program>` for anything not on this machine; optional `--proxy`, `--limit`. No target artifact is read from disk; it drives a live page.
 - **Runner:** `python3 -P skills/xss/scripts/domtaint.py selftest` then
-  `... domtaint.py scan --url <url> [--routes routes.txt --base <origin>] [--proxy
-  http://127.0.0.1:8080] [--limit N] --out findings.json`.
+  `... domtaint.py scan --program <program> --url <url> [--routes routes.txt --base <origin>]
+  [--proxy http://127.0.0.1:8080] [--limit N] --out findings.json`.
 - **Hooks:** property setters (`innerHTML`, `outerHTML`, `srcdoc`, `src`, `href`, `action`,
   `formAction`, `srcset`, `text`, `data`), `setAttribute`/`setAttributeNS` **with the
   attribute name plus a danger flag**, `eval`, `Function()`
@@ -232,11 +232,12 @@ secret-looking query parameters.
   `sessionStorage`, and two delayed `postMessage` shapes.
 - **Outputs:** JSON with `canary`, `status`, `pages_ok`, `pages_err`, `by_sink`, and `findings[]`
   carrying sink, truncated value, value length, stack, page URL and seeded URL. Exits 0 when
-  every navigation was traced, 3 when some weren't, 1 when none were.
+  every navigation was traced, 3 when some weren't (or `--limit` left some out), 1 when none
+  were. URLs outside the saved scope are not opened; `status` counts them.
 - **Mutates:** Nothing server-side. It loads pages and writes browser-local storage keys in
-  its own ephemeral context. Page loads are live traffic: keep within program rate and
-  scope, and use `browser-session-policy` / `chromium-test` for an owned-account session.
-- **Verification:** `domtaint.py selftest` — requires 7 source-to-sink flows, five
+  its own ephemeral context. Navigations are paced per host, but one page load sends many
+  requests. A redirect out of scope loads once, as in any browser, and is not traced. Use `browser-session-policy` / `chromium-test` for an owned-account session.
+- **Verification:** `domtaint.py selftest` — requires 8 source-to-sink flows, five
   `location` forms and an iframe, requires decoys (a constant write, a constant navigation,
   `history.replaceState`) NOT be attributed to the canary, and deliberately includes a flow that
   hashes the canary so the known blind spot is demonstrated rather than assumed. **Run it

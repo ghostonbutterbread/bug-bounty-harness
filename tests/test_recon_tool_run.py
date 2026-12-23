@@ -272,6 +272,8 @@ class ReconToolRunTests(unittest.TestCase):
              "--shared-base", str(self.shared_base), "--tool", "scanner", "--run-id", run_id,
              "--no-promote", *extra, "--", *scanner],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            # A suite started with `&` inherits an ignored SIGINT, and so would tool-run.
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
         )
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
         deadline = time.monotonic() + 30

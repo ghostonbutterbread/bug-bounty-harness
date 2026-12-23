@@ -30,6 +30,7 @@ from agents.manual_hunter import (
     _fenced_lines,
     _infer_class,
     _infer_review_tier,
+    _note_severity,
     _normalize_text,
     _tier_field_value,
 )
@@ -199,6 +200,16 @@ def _flexible_findings_for_file(hunter: ManualHunter, path: Path, text: str, *, 
     return findings
 
 
+def _stated_severity(text: str) -> str:
+    """Read the report's own Severity line, which can say more than a level: ``High (CVSS 3.1: 8.1)``."""
+    fenced = _fenced_lines(text)
+    for index, line in enumerate(text.splitlines()):
+        field = FIELD_RE.match(line)
+        if index not in fenced and field and field.group("label").strip().lower() == "severity":
+            return _note_severity(field.group("value"))
+    return "UNKNOWN"
+
+
 def _normalize_candidate(
     record: FindingRecord, raw_text: str, source_path: Path, *, explicit_tier: str | None = None,
     explicit_class: str | None = None,
@@ -255,6 +266,10 @@ def _normalize_candidate(
     if not review_notes:
         review_notes = f"Imported from {source_path}"
 
+    severity = _normalize_text(finding.get("severity")).upper()
+    if severity in {"", "UNKNOWN"}:
+        severity = _stated_severity(raw_text)
+
     normalized = dict(finding)
     normalized.update(
         {
@@ -274,8 +289,8 @@ def _normalize_candidate(
             "blocked_reason": blocked_reason,
             "chain_requirements": chain_requirements,
             "exploitability": exploitability,
-            "severity": _normalize_text(finding.get("severity")).upper() or "UNKNOWN",
-            "severity_label": _normalize_text(finding.get("severity_label") or finding.get("severity")).upper() or "UNKNOWN",
+            "severity": severity,
+            "severity_label": severity,
             "agent": _normalize_text(finding.get("agent")) or "sync-reports",
             "run_id": _normalize_text(finding.get("run_id")) or _default_run_id(),
             "manual_source_label": str(source_path),
@@ -330,7 +345,9 @@ def _candidates_for_file(
     hunt_type: str,
     hunter: ManualHunter,
     source_path: Path,
+    unread: list[str] | None = None,
 ) -> list[dict[str, Any]]:
+    """Read a report's findings; those that name no file or route are added to ``unread``."""
     raw_text = source_path.read_text(encoding="utf-8", errors="replace")
     fenced = _fenced_lines(raw_text)
     # The report reader uses line-based splitting; indent fake headings inside
@@ -405,6 +422,9 @@ def _candidates_for_file(
         else:
             merged = flexible
 
+    unread = [] if unread is None else unread
+    if not merged:
+        unread.append(source_path.name)
     candidates: list[dict[str, Any]] = []
     seen_fingerprints: set[str] = set()
     for index, record in enumerate(merged):
@@ -413,6 +433,7 @@ def _candidates_for_file(
         explicit_class = class_values[index] if explicit_headings else class_values[0]
         normalized = _normalize_candidate(record, block_text, source_path, explicit_tier=explicit_tier, explicit_class=explicit_class)
         if not _normalize_text(normalized.get("file")):
+            unread.append(f"{source_path.name}: {normalized['title']}")
             continue
         fingerprint = hunter.ledger.fingerprint_for(normalized)
         if fingerprint in seen_fingerprints:
@@ -724,11 +745,12 @@ def main(argv: list[str] | None = None) -> int:
     review_tier_errors: list[Path] = []
     class_conflicts: list[Path] = []
     fid_collisions: list[tuple[Path, str]] = []
+    unread: list[str] = []
     chain_lines: list[str] = []
 
     for report_path in report_files:
         try:
-            candidates = _candidates_for_file(program, hunt_type, hunter, report_path)
+            candidates = _candidates_for_file(program, hunt_type, hunter, report_path, unread)
         except ClassConflictError as exc:
             class_conflicts.append(report_path)
             print(f"[sync_reports] skipped {report_path}: {exc}", file=sys.stderr)
@@ -782,6 +804,8 @@ def main(argv: list[str] | None = None) -> int:
     print(_format_summary_count("Skipped", len(skipped_fids), "duplicates", duplicate_summary))
     if tombstoned_fids:
         print(_format_summary_count("Skipped", len(tombstoned_fids), "deleted findings", tombstoned_fids))
+    if unread:
+        print(_format_summary_count("Not imported", len(unread), "without a File: or URL:", unread))
     if review_tier_errors:
         print(f"  Review-tier decisions required: {len(review_tier_errors)}")
     if class_conflicts:
@@ -793,7 +817,7 @@ def main(argv: list[str] | None = None) -> int:
         ))
     if chain_lines:
         print(f"  Chain suggestions: {'; '.join(chain_lines)}")
-    return 1 if (review_tier_errors or class_conflicts or fid_collisions) else 0
+    return 1 if (review_tier_errors or class_conflicts or fid_collisions or unread) else 0
 
 
 if __name__ == "__main__":

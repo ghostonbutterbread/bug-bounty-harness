@@ -73,6 +73,7 @@ EDITABLE_FINDING_FIELDS = {
     "severity_rationale", "program_constraint", "context", "url", "endpoint", "asset",
     "review_tier", "status",
 }
+REVIEW_TIERS = {"CONFIRMED", "DORMANT_ACTIVE", "DORMANT_HYPOTHETICAL"}
 KNOWN_CLASSES = {
     "dom-xss",
     "exec-sink-reachability",
@@ -891,7 +892,7 @@ def _infer_review_tier(parsed: dict[str, Any], *, read_exploitability: bool = Tr
     """
     explicit = _normalize_text(parsed.get("review_tier")).upper()
     if explicit:
-        if explicit not in {"CONFIRMED", "DORMANT_ACTIVE", "DORMANT_HYPOTHETICAL"}:
+        if explicit not in REVIEW_TIERS:
             raise InvalidReviewTierError(
                 "Invalid Review Tier; use CONFIRMED, DORMANT_ACTIVE, or DORMANT_HYPOTHETICAL."
             )
@@ -1079,6 +1080,15 @@ def _require_exploit_fields(parsed: dict[str, Any]) -> None:
         )
 
 
+def _is_proof_text(key: str | None, value: str, parsed: dict[str, str]) -> bool:
+    """Whether a label directly under ``Proof:`` is part of the evidence, such as ``URL:`` or ``Status: 200``."""
+    if key == "review_tier":
+        return _tier_field_value(value).upper() not in REVIEW_TIERS
+    return key in {"title", "type", "file", "url", "endpoint", "line"} and any(
+        _normalize_text(parsed.get(name)) for name in ("file", "url", "endpoint")
+    )
+
+
 def parse_finding_text(
     raw_text: str, *, source_label: str, family: str, lane: str,
     source_path: Path | None = None, class_decision_start: int = 0,
@@ -1131,6 +1141,9 @@ def parse_finding_text(
                 # A URL-valued Asset can declare the web route; the line stays
                 # narrative context because a bare hostname is not an identity.
                 parsed.setdefault("asset", value)
+            elif manual_note and current_key == "poc" and _is_proof_text(key, value, parsed):
+                print(f"warning: kept {line.strip()!r} as Proof text; if it describes the finding, put it above "
+                      "'Proof:' or after a blank line.", file=sys.stderr)
             elif key:
                 if key == "review_tier":
                     value = _tier_field_value(value)
@@ -1140,6 +1153,9 @@ def parse_finding_text(
                         raise ReviewTierDecisionRequired(
                             "Conflicting Review Tier fields; supply one explicit decision."
                         )
+                if manual_note and key in MULTILINE_FIELDS and parsed.get(key):
+                    # 'Impact:' and 'Attacker gets:' share a field; keep what both say.
+                    value = parsed[key] if value in parsed[key] else f"{parsed[key]}\n{value}"
                 parsed[key] = value
                 current_key = key if key in MULTILINE_FIELDS else None
                 continue
@@ -2077,7 +2093,7 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (ClassConflictError, MissingNoteFieldError) as exc:
+    except (ClassConflictError, MissingNoteFieldError, ReviewTierDecisionRequired) as exc:
         print(f"[manual_hunter] {exc}", file=sys.stderr)
         raise SystemExit(1)
     except LedgerDeleteError as exc:  # e.g. a corrupt tombstone log blocks ingest fail-closed

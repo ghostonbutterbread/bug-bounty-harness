@@ -3,9 +3,9 @@
 A compatibility facade over :mod:`bounty_core.storage`. This module also owns BBH's side of the ``HARNESS_SHARED_BASE`` contract.
 ``bounty_core`` is a pinned library that takes an explicit root and reads no
 environment; the variable is documented in this repository's README, so the
-root is resolved here and passed down. Without that, ``resolve_storage()`` and
-the env-reading callers (``agents/recon/bus.py``, ``agents/live_map.py``,
-``agents/hybrid_runner.py``) would disagree whenever the variable is set.
+root is resolved here and passed down. Take ``resolve_storage`` from this module,
+never from ``bounty_core``, and pass ``default_root()`` to a Core function that
+resolves its own path; otherwise that store ignores the variable.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 try:
     from bounty_core.storage import (  # noqa: E402
@@ -29,11 +30,11 @@ try:
         ensure_layout,
         infer_family_from_lane,
         normalize_family,
-        normalize_lane,
-        normalize_program,
         resolve_family_lane,
-        resolve_storage,
     )
+    from bounty_core.storage import normalize_lane as _core_normalize_lane  # noqa: E402
+    from bounty_core.storage import normalize_program as _core_normalize_program  # noqa: E402
+    from bounty_core.storage import resolve_storage as _core_resolve_storage  # noqa: E402
     from bounty_core.target_identity import (  # noqa: E402
         TargetIdentity,
         TargetIdentityEvidence,
@@ -77,10 +78,80 @@ def wordlists_root() -> Path:
     return Path(os.environ.get(HARNESS_WORDLISTS) or WORDLISTS_DEFAULT).expanduser()
 
 
+def _above_family(base: Path) -> Path:
+    """The variable names the root including its family; Core wants the folder above that."""
+    return base.parent if base.name in VALID_FAMILIES else base
+
+
+def default_root(root_override: str | Path | None = None) -> str | Path | None:
+    """The root to hand Bounty Core: the caller's, else ``HARNESS_SHARED_BASE``'s, else None for ``~/Shared``."""
+    if root_override is not None or not os.environ.get(HARNESS_SHARED_BASE):
+        return root_override
+    base = _above_family(shared_base())
+    return None if base.resolve(strict=False) == (Path.home() / "Shared").resolve(strict=False) else base
+
+
 def default_scopes_base() -> Path:
     """``<shared root>/scopes``: the sibling of the family root (``~/Shared/scopes``)."""
-    base = shared_base()
-    return (base.parent if base.name in VALID_FAMILIES else base) / "scopes"
+    return _above_family(shared_base()) / "scopes"
+
+
+def _named(kind: str, value: str, name: str) -> str:
+    # Core keeps dots, so "." and ".." would land a store outside the program's own folder.
+    if name in {".", ".."}:
+        raise ValueError(f"{kind} {value!r} is a folder shortcut, not a name; pass the {kind}'s own name")
+    return name
+
+
+def normalize_program(value: str) -> str:
+    return _named("program", value, _core_normalize_program(value))
+
+
+def normalize_lane(value: str) -> str:
+    return _named("lane", value, _core_normalize_lane(value))
+
+
+#: Second trees already named in this process, so a command that opens four stores says it once.
+_NAMED_TREES: set[Path] = set()
+
+
+def warn_second_tree(layout: StorageLayout) -> None:
+    """Say on stderr when this program also has a tree under its other name.
+
+    ``scopes/<alias>`` symlinks give one program two names, and stores written
+    under each name sit in separate trees. A store opens exactly the name it was
+    given: switching names here would hide whatever sits in the tree it stopped
+    reading. So the answer stays, and the reader is told what it leaves out.
+    """
+    scopes = layout.base_root / "scopes"
+    canonical = _alias_target(layout.program, scopes) or layout.program
+    names = {canonical}
+    try:
+        names |= {entry.name for entry in scopes.iterdir()
+                  if entry.is_symlink() and _alias_target(entry.name, scopes) == canonical}
+    except OSError:
+        return  # no saved scope here, so no alias to know about
+    for name in sorted(names - {layout.program}):
+        other = layout.family_root / name
+        if other in _NAMED_TREES or other.is_symlink() or not other.is_dir():
+            continue
+        _NAMED_TREES.add(other)
+        print(f"[storage] {layout.program!r} and {name!r} are the same program, and {other} holds a separate tree. "
+              f"This command used only {layout.program!r}; run it again as {name!r} to cover both", file=sys.stderr)
+
+
+def resolve_storage(
+    program: str,
+    *,
+    lane: str,
+    root_override: str | Path | None = None,
+    **kwargs: Any,
+) -> StorageLayout:
+    """Bounty Core's ``resolve_storage`` with ``HARNESS_SHARED_BASE`` applied and folder shortcuts refused."""
+    layout = _core_resolve_storage(normalize_program(program), lane=normalize_lane(lane),
+                                   root_override=default_root(root_override), **kwargs)
+    warn_second_tree(layout)
+    return layout
 
 
 def canonical_program(program: str, *, scopes_base: Path | None = None, family_root: Path | None = None) -> str:
@@ -95,23 +166,31 @@ def canonical_program(program: str, *, scopes_base: Path | None = None, family_r
     base = scopes_base if scopes_base is not None else default_scopes_base()
     if not name or "/" in name or name in {".", ".."}:
         return name
-    entry = base / name
-    if not entry.is_symlink():
+    target = _alias_target(name, base)
+    if target is None:
         return name
-    try:
-        target = entry.resolve(strict=True)
-        base_dir = base.resolve(strict=True)
-    except OSError:
-        return name
-    if not target.is_dir() or target.parent != base_dir or target.name == name:
-        return name
-    print(f"[storage] program alias {name!r} resolves to {target.name!r} via {entry}; using {target.name!r}",
+    print(f"[storage] program alias {name!r} resolves to {target!r} via {base / name}; using {target!r}",
           file=sys.stderr)
     legacy = (family_root if family_root is not None else shared_base()) / name
     if legacy.is_dir() and not legacy.is_symlink():
+        _NAMED_TREES.add(legacy)
         print(f"[storage] a separate tree still exists at {legacy}; merge it into "
-              f"{legacy.with_name(target.name)} (operator step) so nothing is read from two places",
+              f"{legacy.with_name(target)} (operator step) so nothing is read from two places",
               file=sys.stderr)
+    return target
+
+
+def _alias_target(name: str, scopes: Path) -> str | None:
+    """The program ``scopes/<name>`` points at when it is a symlink to a sibling program folder."""
+    entry = scopes / name
+    if not entry.is_symlink():
+        return None
+    try:
+        target = entry.resolve(strict=True)
+        if not target.is_dir() or target.parent != scopes.resolve(strict=True) or target.name == name:
+            return None
+    except OSError:
+        return None
     return target.name
 
 
@@ -125,19 +204,11 @@ def resolve(
 ) -> StorageLayout:
     """``resolve_storage()`` under this repository's documented env contract.
 
-    ``HARNESS_SHARED_BASE`` names the root *including* its family segment
-    (default ``~/Shared/web_bounty``), while ``resolve_storage`` wants the base
-    above the family and appends the family itself. Strip a trailing known
-    family so a configured root is not doubled into ``.../web_bounty/web_bounty``.
-    An explicit ``root_override`` wins over the environment.
+    Also follows a program alias, unless the caller names an explicit ``root_override``.
     """
-    if root_override is not None:
-        return resolve_storage(program, family=family, lane=lane, root_override=root_override, create=create)
-    base = shared_base()
-    override = base.parent if base.name in VALID_FAMILIES else base
-    return resolve_storage(
-        canonical_program(program), family=family, lane=lane, root_override=override, create=create
-    )
+    if root_override is None:
+        program = canonical_program(program)
+    return resolve_storage(program, family=family, lane=lane, root_override=root_override, create=create)
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -198,7 +269,8 @@ def write_context_files(
     handoff_path = layout.context_root / "session_handoff.md"
 
     profile_path.write_text(json.dumps(layout.to_dict(), indent=2) + "\n", encoding="utf-8")
-    me_context_path.write_text(build_me_context(layout), encoding="utf-8")
+    if not me_context_path.exists():  # ensure_layout keeps an edited one, so this must too
+        me_context_path.write_text(build_me_context(layout), encoding="utf-8")
 
     if handoff_text:
         handoff_path.write_text(handoff_text.rstrip() + "\n", encoding="utf-8")
@@ -234,6 +306,7 @@ __all__ = [
     "VALID_FAMILIES",
     "WEB_FAMILY",
     "build_me_context",
+    "default_root",
     "ensure_layout",
     "infer_family_from_lane",
     "normalize_family",

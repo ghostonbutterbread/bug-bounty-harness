@@ -174,6 +174,9 @@ bbh agents/me_ledger.py cover \
   --class-name <vuln-class> --agent <agent>
 ```
 
+Adding a finding that's already there only records that you saw it too. Its
+severity, tier and status stay as they are; use `--edit-finding` to change them.
+
 Completion: the command reports the selected lane and updates the pipeline.
 Never edit `ledger.json`, `coverage.json`, or generated indexes by hand.
 

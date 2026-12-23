@@ -21,12 +21,12 @@ from agents.agent_session import current_agent_session
 from agents.cli_parser import AgentParser, accept_json, run_cli
 from agents.coverage_store import CoverageStore, is_reviewed_coverage_entry
 from agents.coverage import register_commands
-from agents.finding_visibility import is_confirmed_finding, normalize_submission, visible_for_default_work
+from agents.finding_visibility import is_confirmed_finding, stored_submission, visible_for_default_work
 from agents.ledger import ledger_add, ledger_check, ledger_get, ledger_list, ledger_path, update_team_finding
 from agents.ledger_tombstones import skip_message, tombstone_guard
 from agents.map_store import finding_headline
 from agents.snapshot_identity import _normalize_version_label, get_snapshot_identity
-from agents.storage_resolver import resolve_storage
+from agents.storage_resolver import default_root, resolve_storage
 from agents.web_finding_identity import finding_web_route, is_legacy_web_label, web_route
 from bounty_core.finding import normalize_severity
 
@@ -140,12 +140,11 @@ def _read_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
     if not path.exists():
         return default
     try:
-        with path.open("r", encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, json.JSONDecodeError):
-        return default
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{path} can't be read ({exc}); repair or restore it, then run this again") from exc
     if not isinstance(data, dict):
-        return default
+        raise ValueError(f"{path} isn't a JSON object; repair or restore it, then run this again")
     return data
 
 
@@ -328,6 +327,15 @@ def _resolve_snapshot(
     return get_snapshot_identity(target_root, version_label=version_label)
 
 
+def _no_ledger(args: argparse.Namespace) -> dict[str, str]:
+    """A warning when this lane has no ledger, so an empty answer isn't read as "nothing was ever found"."""
+    path = ledger_path(args.program, lane=args.lane, family=args.family, root_override=_root_override(args))
+    if path.exists():
+        return {}
+    return {"warning": f"no findings ledger at {path}; nothing is recorded in this lane, so check "
+                       "--program, --family and --lane before reading this as no prior findings"}
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     root_override = _root_override(args)
     exists, fid = ledger_check(
@@ -339,7 +347,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         root_override=root_override,
     )
     if not exists or not fid:
-        print(json.dumps({"exists": False}))
+        print(json.dumps({"exists": False, **_no_ledger(args)}))
         return 0
 
     finding = ledger_get(
@@ -386,7 +394,7 @@ def cmd_get(args: argparse.Namespace) -> int:
         family=args.family,
         root_override=_root_override(args),
     )
-    print(json.dumps({"exists": finding is not None, "fid": fid, "finding": finding}, indent=2))
+    print(json.dumps({"exists": finding is not None, "fid": fid, "finding": finding, **({} if finding else _no_ledger(args))}, indent=2))
     return 0
 
 
@@ -395,6 +403,24 @@ VERIFICATION_REQUIRED_MESSAGE = (
     "verifier's 'reproduced, boundary crossed' verdict (e.g. attempt:<run-id>:<attempt-id>). "
     "Get one from a fresh verifier first; the hunter's own conclusion does not count."
 )
+
+
+def _keep_recorded(stored: dict[str, Any], finding: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """What a repeated add may still write to a finding that's already recorded, and what it left alone.
+
+    Someone may have corrected the severity, review tier or status since. An add
+    says "I saw this too", so it only fills gaps; ``--edit-finding`` changes a value.
+    """
+    write, kept = {}, []
+    for key, value in finding.items():
+        recorded = stored.get(key)
+        blank = recorded in (None, "") or (key == "severity" and recorded == "UNKNOWN")
+        if blank or recorded == value or key in ("type", "class_name", "file", *duplicate_risk.FIELDS):
+            write[key] = value
+        elif key not in ("agent", "agent_session", "review_tier", "status"):
+            kept.append(f"{key} stays {recorded} (you passed {value})")
+    # The sighting takes its state from these; without them Core repeats the finding's own.
+    return {k: v for k, v in write.items() if k not in ("review_tier", "status")}, kept
 
 
 def cmd_add(args: argparse.Namespace) -> int:
@@ -443,9 +469,15 @@ def cmd_add(args: argparse.Namespace) -> int:
     if tombstoned:
         print(f"[me_ledger] {skip_message(tombstoned, 'me_ledger add')}", file=sys.stderr)
         return 1
+    known, known_fid = ledger_check(args.program, finding["file"], finding["class_name"], finding_type=finding["type"],
+                                    lane=args.lane, family=args.family, root_override=root_override)
+    record, kept = finding, []
+    if known:
+        stored = ledger_get(args.program, str(known_fid), lane=args.lane, family=args.family, root_override=root_override)
+        record, kept = _keep_recorded(stored or {}, finding)
     is_new_fid, fid = ledger_add(
         args.program,
-        finding,
+        record,
         str(snapshot.get("snapshot_id") or ""),
         str(snapshot.get("version_label") or ""),
         _default_run_id(),
@@ -475,6 +507,10 @@ def cmd_add(args: argparse.Namespace) -> int:
         "version_label": snapshot.get("version_label"),
         "finding": entry,
     }
+    if kept:
+        receipt["not_changed"] = (f"{fid} was already recorded, so its {'; '.join(kept)}. To change it: "
+                                  f"bbh agents/manual_hunter.py {args.program} --lane {args.lane} "
+                                  f"--edit-finding {fid} --patch-file <json>")
     # First and last, because agents read this 57-line receipt through `head` or `tail`; in the JSON, because some parse it.
     opens = finding_headline(args.program, {**finding, "fid": fid}, family=args.family, lane=args.lane,
                              root=root_override, added=bool(is_new_fid))
@@ -572,6 +608,7 @@ def cmd_list(args: argparse.Namespace) -> int:
                     ledger_path(args.program, lane=args.lane, family=args.family, root_override=root_override)
                 ),
                 "findings": findings,
+                **({} if findings else _no_ledger(args)),
             },
             indent=2,
         )
@@ -607,7 +644,7 @@ def cmd_prior_work(args: argparse.Namespace) -> int:
                 continue
         elif stored_file != file_name:
             continue
-        submission = normalize_submission(finding.get("submission"))
+        submission = stored_submission(finding)
         confirmed |= is_confirmed_finding(finding)
         submitted |= submission["state"] == "submitted"
         duplicate |= submission.get("result") == "duplicate"
@@ -623,6 +660,8 @@ def cmd_prior_work(args: argparse.Namespace) -> int:
     if incomplete and not response["known_prior_work"]:
         response["identity_incomplete"] = True
         response["warning"] = "Some same-class web findings lack an unambiguous route; this miss is not definitive."
+    if not response["known_prior_work"]:
+        response.update(_no_ledger(args))
     print(json.dumps(response, indent=2))
     return 0
 
@@ -796,6 +835,9 @@ def main() -> int:
         parser.print_help(sys.stderr)
         return 1
     try:
+        args.root_override = default_root(args.root_override)
+        # Core's ledger resolves its own path, so refuse "." and ".." and name a second tree here.
+        resolve_storage(args.program, family=args.family, lane=args.lane, root_override=args.root_override)
         return int(args.func(args) or 0)
     except ValueError as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)

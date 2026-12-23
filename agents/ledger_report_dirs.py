@@ -32,7 +32,7 @@ from typing import Any, Iterable
 from bounty_core.ledger import _locked_payload, _timestamp_iso, _write_json_atomic  # noqa: E402
 from bounty_core.ledger import ledger_path as core_ledger_path  # noqa: E402
 from bounty_core.reports import _is_legacy_report_for_fid, _packet_dir, is_finding_packet_path  # noqa: E402
-from bounty_core.storage import StorageLayout, resolve_storage
+from agents.storage_resolver import StorageLayout, default_root, resolve_storage
 
 try:  # Bounty Core >= 5f5a66ac refuses malformed ledgers with LedgerReadError.
     from bounty_core.ledger import LedgerReadError as _LedgerReadError  # noqa: E402
@@ -203,7 +203,7 @@ def normalize_lane_packet_pointers(
     caller's own write would raise anyway. Unsafe values are untouched so the
     subsequent Bounty Core call still refuses them.
     """
-    root = root_override if root_override is not None else storage_root
+    root = default_root(root_override if root_override is not None else storage_root)
     layout = _layout(program, family=family, lane=lane, root_override=root)
     ledger_file = core_ledger_path(layout.program, lane=layout.lane, family=layout.family, root_override=root)
     if not ledger_file.is_file():
@@ -239,6 +239,7 @@ def repair_report_dirs(
     """
     from agents.ledger_tombstones import _assert_ledger_well_formed  # shared fail-closed reader
 
+    root_override = default_root(root_override)
     layout = _layout(program, family=family, lane=lane, root_override=root_override)
     ledger_file = core_ledger_path(layout.program, lane=layout.lane, family=layout.family, root_override=root_override)
     result = RepairResult(ledger_path=ledger_file)

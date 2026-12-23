@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from agents.cli_parser import AgentParser, accept_json, options_anywhere  # noqa: E402
+from agents.storage_resolver import default_root, resolve_storage  # noqa: E402
 from bounty_core import PublicArtifactStore  # noqa: E402
 
 
@@ -56,7 +57,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _store(args: argparse.Namespace) -> PublicArtifactStore:
-    return PublicArtifactStore(args.program, family=args.family, lane=args.lane, root_override=args.root)
+    # Core opens its own path: resolve it here first, for the shared root, the name check and the second-tree warning.
+    resolve_storage(args.program, family=args.family, lane=args.lane, root_override=args.root)
+    return PublicArtifactStore(args.program, family=args.family, lane=args.lane, root_override=default_root(args.root))
 
 
 def _validate_canonical_url(url: str) -> None:

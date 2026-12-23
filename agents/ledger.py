@@ -7,22 +7,19 @@ read/write the shared version-aware ledger while preserving the existing
 
 from __future__ import annotations
 
+import functools
+import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from agents.storage_resolver import StorageLayout
+from agents.storage_resolver import StorageLayout, default_root, normalize_lane, normalize_program
 
 
+from bounty_core import ledger as _core  # noqa: E402
 from bounty_core.ledger import (  # noqa: E402
     VersionedFindingsLedger,
-    ledger_add,
-    ledger_check,
-    ledger_get,
-    ledger_list,
-    ledger_path,
-    patch_finding_by_fid as core_patch_finding_by_fid,
     update_coverage_state as core_update_coverage_state,
 )
 from bounty_core.reports import EVIDENCE_ONLY
@@ -35,6 +32,36 @@ from agents.ledger_tombstones import (
     tombstone_guard,
     tombstone_guard_for_layout,
 )
+
+
+def _in_bbh_root(core: Callable[..., Any], *, missing: Callable[[], Any] | None = None) -> Callable[..., Any]:
+    """A Core ledger function under BBH's storage rules.
+
+    Core reads no environment, so ``HARNESS_SHARED_BASE`` is applied here, and
+    folder shortcuts (``.``, ``..``) are refused. Core also makes the lane folder
+    and its lock before it reads, so a mistyped lane became a real one: with
+    ``missing``, a lane that has no ledger answers that instead of being created.
+    """
+    @functools.wraps(core)
+    def call(program: str, *args: Any, lane: str = "apk", root_override: str | Path | None = None,
+             storage_root: str | Path | None = None, **kwargs: Any) -> Any:
+        normalize_program(program), normalize_lane(lane)
+        if root_override is None and storage_root is None:
+            root_override = default_root()
+        where = {"lane": lane, "root_override": root_override, "storage_root": storage_root}
+        if missing is not None and not os.path.lexists(
+                _core.ledger_path(program, family=kwargs.get("family"), **where)):
+            return missing()
+        return core(program, *args, **where, **kwargs)
+    return call
+
+
+ledger_path = _in_bbh_root(_core.ledger_path)
+ledger_add = _in_bbh_root(_core.ledger_add)
+ledger_check = _in_bbh_root(_core.ledger_check, missing=lambda: (False, None))
+ledger_get = _in_bbh_root(_core.ledger_get, missing=lambda: None)
+ledger_list = _in_bbh_root(_core.ledger_list, missing=list)
+core_patch_finding_by_fid = _in_bbh_root(_core.patch_finding_by_fid, missing=lambda: None)
 
 
 def _log_tombstone_skip(fid: str, source: str) -> None:
@@ -188,6 +215,8 @@ def create_team_ledger(
     centralized. Pass ``snapshot_loader`` instead of ``snapshot_identity`` to
     defer identity computation until a write stamps a snapshot.
     """
+    if root_override is None and storage_root is None:
+        root_override = default_root()
     return TombstoneAwareFindingsLedger(
         program,
         target_root=target_root,
@@ -252,6 +281,8 @@ def patch_finding_by_fid(
     """
     if packet_mode is not None:
         kwargs["packet_mode"] = packet_mode
+    if root_override is None and storage_root is None:
+        root_override = default_root()
     if refresh or write_report or packet_mode is not None:
         normalize_lane_packet_pointers(program, family=family, lane=lane,
                                        root_override=root_override, storage_root=storage_root)

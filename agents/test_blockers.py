@@ -98,6 +98,7 @@ def test_blocker_cli_has_no_coverage_gate(tmp_path):
 
 
 def test_check_does_not_require_or_create_a_blocker(tmp_path):
+    (tmp_path / "web_bounty" / "ad-signal" / "web").mkdir(parents=True)
     checked = run_cli(
         tmp_path, "check", "--program", "ad-signal", "--subject", "https://ads.example.test/campaigns",
         "--test-scope", "access-control:horizontal:campaign",
@@ -193,3 +194,21 @@ def test_brief_counts_every_open_blocker_past_the_limit(tmp_path):
     out = run_cli(tmp_path, "brief", "--program", "acme", "--run-id", "run", "--limit", "1")
     assert (out["open_blocker_count"], len(out["open_blockers"])) == (2, 1)
     assert "2 external blocker(s)" in out["what_happened"] and "Showing 1" in out["what_happened"]
+
+
+def test_a_read_of_a_lane_that_does_not_exist_says_so_and_creates_nothing(tmp_path):
+    """"No known blocker" for a mistyped program was the same answer as for a real one."""
+    place = ("--subject", "s", "--test-scope", "t")
+    for args in (("check", "--program", "ad-signl", *place), ("list", "--program", "ad-signl"),
+                 ("query", "--program", "ad-signl")):
+        assert "no program lane at" in run_cli(tmp_path, *args)["warning"]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_query_keeps_the_newest_events_and_counts_the_rest(tmp_path):
+    for number in range(4):
+        record_open(tmp_path, run_id=f"run-{number}", subject=f"https://a.example.test/{number}")
+    shown = run_cli(tmp_path, "query", "--program", "ad-signal", "--limit", "2")
+    assert [row["run_id"] for row in shown["events"]] == ["run-2", "run-3"]
+    assert shown["older_not_shown"] == 2
+    assert "older_not_shown" not in run_cli(tmp_path, "query", "--program", "ad-signal")

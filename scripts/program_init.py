@@ -24,11 +24,12 @@ if str(HARNESS_ROOT) not in sys.path:
 
 from agents.artifact_root import preflight_artifact_paths, resolve_artifact_root
 from agents.scope_puller import UNPARSED_EXCLUSIONS_EXIT, canonical_program_slug, run_pull
-from agents.scope_seed_files import recon_seed_lines
+from agents.scope_seed_files import recon_seed_lines, scopes_base
 from agents.scope_manager import ScopeManager
 from agents.storage_resolver import (
     BINARIES_FAMILY,
     WEB_FAMILY,
+    canonical_program,
     ensure_layout,
     normalize_program,
     resolve_storage,
@@ -264,10 +265,13 @@ def initialize_program(
         raise ValueError(f"{mode} mode requires --platform and saved scope; --skip-scope is not eligible")
     if mode != "basic" and not any(lane in {"web", "api"} for lane in lanes):
         raise ValueError(f"{mode} mode requires a web or api lane")
-    # pull_scope and ScopeManager both use ~/Shared/scopes. Reject an alternate
-    # layout before the network pull rather than claiming its scope is aligned.
-    if mode != "basic" and shared_root.expanduser().resolve() != (Path.home() / "Shared").resolve():
-        raise ValueError("--shared-root is not supported with non-basic initialization: scope pull and reads use ~/Shared/scopes")
+    # The scope tools use one scopes folder. Reject an alternate layout before
+    # the network pull rather than claiming its scope is aligned.
+    if mode != "basic" and shared_root.expanduser().resolve() != scopes_base().parent.resolve():
+        raise ValueError(f"--shared-root is not supported with non-basic initialization: scope pull and reads use {scopes_base()}")
+    # A program with no tree yet gets one under its own name, not under an alias of it.
+    if not any((shared_root / family / slug).is_dir() for family in (WEB_FAMILY, BINARIES_FAMILY)):
+        slug = canonical_program(slug, scopes_base=shared_root / "scopes")
 
     # Existing initialization pointers are write-once. Do not create a second
     # artifact tree while those pointers still identify a different root.
@@ -309,7 +313,7 @@ def initialize_program(
         elif code != 0:
             raise RuntimeError("scope pull failed; no program layout was created")
 
-    scope_state = "skipped" if skip_scope else "pulled" if platform else "unknown"
+    scope_state = "skipped" if skip_scope else "not pulled" if dry_run else "pulled"
     if mode != "basic" and dry_run:
         scope_state = "saved"
     domains, urls = _read_scope(slug) if not dry_run else (set(), set())
@@ -439,7 +443,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", choices=["basic", "full", "js", "api", "params"], default="basic", help="Basic bootstrap (default), or an agent-facing recon + discovery handoff (CLI does not dispatch)")
     parser.add_argument("--include-docs", action="store_true", default=None, help="Bounded public docs; included by default in full, api and params")
     parser.add_argument("--auth", dest="auth_alias", help="Approved owned-account alias for the authenticated app drive (never a raw credential)")
-    parser.add_argument("--shared-root", type=Path, default=Path.home() / "Shared", help="Shared base root (default: ~/Shared)")
+    parser.add_argument("--shared-root", type=Path, default=None, help="Shared base root (default: the folder above HARNESS_SHARED_BASE, or ~/Shared)")
     parser.add_argument("--artifact-root", type=Path, default=None, help="Non-secret artifact root (default: BOUNTY_ARTIFACT_ROOT or /mnt/bounty)")
     parser.add_argument("--dry-run", action="store_true", help="Show the initialization plan without creating files")
     parser.add_argument("--json", action="store_true", help="Print the result as JSON")
@@ -452,7 +456,7 @@ def main(argv: list[str] | None = None) -> int:
         result = initialize_program(
             args.program,
             lanes=args.lanes or ["web"],
-            shared_root=args.shared_root.expanduser(),
+            shared_root=(args.shared_root or scopes_base().parent).expanduser(),
             artifact_root=(args.artifact_root or resolve_artifact_root()).expanduser(),
             platform=args.platform,
             skip_scope=args.skip_scope,
@@ -473,7 +477,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(result, indent=2))
     else:
-        print(f"Initialized {result['program']} ({result['scope_state']})")
+        print(f"{'Would initialize' if result['dry_run'] else 'Initialized'} {result['program']} (scope {result['scope_state']})")
         for lane, path in result["lanes"].items():
             print(f"  Shared {lane}: {path}")
         print(f"  Artifacts: {result['artifact_root']} (on {result['artifact_host']})")

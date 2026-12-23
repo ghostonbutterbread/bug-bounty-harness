@@ -266,7 +266,9 @@ class MeLedgerCliAdapterTests(unittest.TestCase):
         stdout = io.StringIO()
         with redirect_stdout(stdout):
             self.assertEqual(args.func(args), 0)
-        self.assertEqual(json.loads(stdout.getvalue()), {"exists": False, "fid": "D99", "finding": None})
+        answer = json.loads(stdout.getvalue())
+        answer.pop("warning", None)  # the real demo lane may or may not have a ledger
+        self.assertEqual(answer, {"exists": False, "fid": "D99", "finding": None})
         mock_get.assert_called_once()
 
     @patch("agents.me_ledger.ledger_list")
@@ -677,6 +679,78 @@ class MeLedgerCliAdapterTests(unittest.TestCase):
                 self.assertEqual(args.func(args), 0)
             self.assertIn("shared_brain index not found", stdout.getvalue())
             self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_a_read_of_a_lane_without_a_ledger_says_so_and_creates_nothing(self) -> None:
+        """A typo in the lane made that lane on disk and answered "nothing found"."""
+        where = ["--family", "web_bounty", "--lane", "wbe"]
+        pair = ["--file", "/a", "--class-name", "idor"]
+        with tempfile.TemporaryDirectory() as tmp:
+            for command in (["list"], ["check", *pair], ["prior-work", *pair], ["get", "--fid", "D01"]):
+                args = me_ledger.build_parser().parse_args(
+                    [command[0], "--program", "demo", *where, "--root", tmp, *command[1:]])
+                with self.subTest(command=command[0]), redirect_stdout(io.StringIO()) as stdout:
+                    self.assertEqual(args.func(args), 0)
+                    self.assertIn("no findings ledger at", json.loads(stdout.getvalue())["warning"])
+            self.assertIsNone(ledger_adapter.patch_finding_by_fid(
+                "demo", "D01", {"severity": "LOW"}, family="web_bounty", lane="wbe", root_override=tmp))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_a_damaged_coverage_index_is_not_read_as_nothing_examined(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            index = Path(tmp) / "web_bounty/demo/web/ledgers/shared_brain/index.json"
+            index.parent.mkdir(parents=True)
+            index.write_text('{"files": {', encoding="utf-8")
+            args = me_ledger.build_parser().parse_args(
+                ["unexplored", "--program", "demo", "--family", "web_bounty", "--lane", "web", "--root", tmp])
+            with self.assertRaisesRegex(ValueError, "index.json can't be read"):
+                args.func(args)
+
+    def test_a_legacy_submission_state_does_not_fail_the_lane_read(self) -> None:
+        """One finding stored as ``raw`` made list and prior-work raise for every finding in the lane."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for number, submission in enumerate(({"state": "raw"}, {"state": "submitted", "result": "paid-out"})):
+                ledger_adapter.ledger_add("demo", {"type": "t", "class_name": "idor", "file": f"/{number}",
+                                                   "submission": submission},
+                                          "", "", "r", "t", lane="web", family="web_bounty", root_override=tmp)
+
+            def run(command: str, *extra: str) -> dict:
+                args = me_ledger.build_parser().parse_args(
+                    [command, "--program", "demo", "--family", "web_bounty", "--lane", "web", "--root", tmp, *extra])
+                with redirect_stdout(io.StringIO()) as stdout:
+                    self.assertEqual(args.func(args), 0)
+                return json.loads(stdout.getvalue())
+
+            self.assertEqual([row["file"] for row in run("list")["findings"]], ["/0"])
+            self.assertFalse(run("prior-work", "--file", "/0", "--class-name", "idor")["submitted"])
+            self.assertTrue(run("prior-work", "--file", "/1", "--class-name", "idor")["submitted"])
+
+    def test_adding_a_recorded_finding_again_keeps_what_a_person_corrected(self) -> None:
+        """A second add put a confirmed MEDIUM back to an active, unreviewed HIGH."""
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("agents.me_ledger._default_run_id", side_effect=["run-1", "run-2"]):
+            def add(severity: str, verification: str, *extra: str) -> dict:
+                args = me_ledger.build_parser().parse_args([
+                    "add", "--program", "demo", "--family", "web_bounty", "--lane", "web", "--root", tmp,
+                    "--file", "/orders", "--class", "idor", "--type", "t", "--severity", severity,
+                    "--verification", verification, "--version", "v1", *extra])
+                with redirect_stdout(io.StringIO()) as stdout:
+                    self.assertEqual(args.func(args), 0)
+                return json.loads(stdout.getvalue())
+
+            fid = add("HIGH", "attempt:a:1")["finding"]["fid"]
+            ledger_adapter.patch_finding_by_fid(
+                "demo", fid, {"severity": "MEDIUM", "review_tier": "CONFIRMED", "status": "confirmed"},
+                family="web_bounty", lane="web", root_override=tmp, update_current=True)
+            again = add("HIGH", "attempt:b:2", "--severity-rationale", "reads another order", "--duplicate-risk", "LOW")
+            stored = again["finding"]
+            self.assertTrue(again["duplicate"])
+            self.assertEqual([stored[k] for k in ("severity", "review_tier", "status", "verification")],
+                             ["MEDIUM", "CONFIRMED", "confirmed", "attempt:a:1"])
+            self.assertEqual((stored["current"]["review_tier"], stored["current"]["status"]), ("CONFIRMED", "confirmed"))
+            self.assertEqual(len(stored["sightings"]), 2)
+            self.assertEqual((stored["severity_rationale"], stored["duplicate_risk"]), ("reads another order", "LOW"))
+            self.assertIn("severity stays MEDIUM (you passed HIGH)", again["not_changed"])
+            self.assertIn(f"--edit-finding {fid}", again["not_changed"])
 
     def test_unexplored_cli_parses_version_and_root_for_handler(self) -> None:
         args = me_ledger.build_parser().parse_args(

@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from agents.storage_resolver import default_root, resolve_storage  # noqa: E402
 from bounty_core import ErrorStore  # noqa: E402
 
 
@@ -57,7 +58,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _store(args: argparse.Namespace) -> ErrorStore:
-    return ErrorStore(args.program, family=args.family, lane=args.lane, root_override=args.root)
+    # Core opens its own path: resolve it here first, for the shared root, the name check and the second-tree warning.
+    resolve_storage(args.program, family=args.family, lane=args.lane, root_override=args.root)
+    return ErrorStore(args.program, family=args.family, lane=args.lane, root_override=default_root(args.root))
 
 
 def _details(value: str) -> dict[str, Any]:

@@ -339,6 +339,12 @@ and don't leave an executing payload planted to wait for a future consumer.
 Ownership, status and cleanup belong to the stored and blind lanes; staff
 queues, notifications and broadcasts follow `public-forums` and `blind-xss`.
 
+**Record a callback run too.** Once a payload executes, run it again on an owned
+account with a webhook callback in place of `alert`, and record the hit.
+Reviewer PoCs call back by default (`triager-first-poc-authoring`), and a
+report-only writer can't run it for you. If nothing can get out, record what
+blocked it. Blind payloads keep the `blind-xss` rules.
+
 After a validated XSS finding is captured, load `impact-escalation`, which
 routes to `xss-escalation` for victim-action and durable-access ideas before
 the final report. It doesn't delay the initial finding or replace the selected

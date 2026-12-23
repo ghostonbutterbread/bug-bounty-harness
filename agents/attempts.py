@@ -155,6 +155,21 @@ def _end_last_line(path: Path) -> None:
                 handle.write(b"\n")
 
 
+def redacted_fields(sent: Any, stored: Any, *, path: str = "") -> dict[str, str]:
+    """Dotted path to stored value for every field the writer redacted, given what was sent."""
+    if isinstance(sent, Mapping) and isinstance(stored, Mapping):
+        pairs = [(f"{path}.{key}" if path else str(key), value, stored[str(key)])
+                 for key, value in sent.items() if str(key) in stored]
+    elif isinstance(sent, (list, tuple)) and isinstance(stored, list):
+        pairs = [(f"{path}[{index}]", value, kept) for index, (value, kept) in enumerate(zip(sent, stored))]
+    else:
+        return {path: stored} if "REDACTED" in str(stored) and sent != stored else {}
+    found: dict[str, str] = {}
+    for child, value, kept in pairs:
+        found.update(redacted_fields(value, kept, path=child))
+    return found
+
+
 def read_attempts(
     path: str | Path,
     *,
@@ -255,6 +270,7 @@ __all__ = [
     "read_attempts",
     "read_attempt_bucket",
     "redact_attempt_value",
+    "redacted_fields",
     "resolve_attempts_path",
     "utc_timestamp",
 ]

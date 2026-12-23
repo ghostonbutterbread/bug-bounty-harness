@@ -36,6 +36,7 @@ try:
     from agents.attempts import (
         REQUIRED_ATTEMPT_FIELDS,
         append_attempt,
+        redacted_fields,
         resolve_attempts_path,
         utc_timestamp,
     )
@@ -69,8 +70,15 @@ LOG_CONTROL = (
     + "|".join(VERDICTS) + ">\", \"bypass\": \"immediate|chain|unknown\" (a chain adds \"next\": \"<what the next hop "
     "needs>\"; add \"unsure\": true if you can't tell it's a security control) and this command logs it. A CAPTCHA, "
     "challenge page, 429 or dead session that only stops you working is a blocker, not a control")
+_SIGNAL = r"(?:confirmed|executed|exploited|bypassed|leaked|exfiltrated|vulnerable)\b"
+SIGNAL = re.compile(r"\b" + _SIGNAL, re.I)
+# "not executed", "no script executed", "could not be confirmed": the negation, up to three words, then
+# the verdict. It stops at punctuation and at and/but, so "not filtered and executed" stays a signal.
+NEGATED_SIGNAL = re.compile(
+    r"(?:\b(?:not|no|never|none|nothing|without|neither|nor|cannot)|n't)"
+    r"(?:-|(?:\s+(?!(?:and|but|yet|so|then|still)\b)[\w'-]+){0,3}\s+)" + _SIGNAL, re.I)
 NEXT_STEPS = (
-    (re.compile(r"\b(confirmed|executed|exploited|bypassed|leaked|exfiltrated|vulnerable)\b", re.I),
+    (SIGNAL,
      "signal: load impact-escalation after capturing the finding; "
      "if not yet validated, keep varying it (hypothesis-live-testing)"),
     (BLOCKED, BLOCKED_HINT + LOG_CONTROL),
@@ -81,6 +89,12 @@ EXECUTABLE_PAYLOAD = re.compile(
 CANARY_HINT = ("canary-only: follow with a context-fit executable payload on this path in this "
                "pass; a marker locates context, not execution (xss core, injection-testing-policy)")
 
+# The writer wipes these by field name, so a harmless label ("absent") is lost along with real values.
+REDACTED_FIX = (
+    "stored as REDACTED whatever the value was, because the field or axis name contains authorization, cookie, token, "
+    "secret, password, nonce, state, csrf or api_key, so a grid or --where cannot tell these rows apart. For a label "
+    "such as absent or other-user, use another name next time: axes {\"tok\": \"absent\", \"jar\": \"none\", "
+    "\"xsrf\": \"malformed\"}, or auth_as instead of auth_state. Labels only: never rename a field to keep a real value")
 
 
 class UsageError(Exception):
@@ -442,6 +456,13 @@ def main(argv: list[str] | None = None) -> int:
     body.update({"attempts": receipts, "path": str(path)} if batch else {**receipts[0], "path": str(path)})
     if logged:
         body["controls"] = logged
+    redacted: dict[str, str] = {}
+    for attempt, row in zip(attempts, stored):
+        redacted.update(redacted_fields(attempt, row))
+    if redacted:
+        body["redacted"] = list(redacted)
+        if any(value == "REDACTED" or field == "variable_changed" for field, value in redacted.items()):
+            body["redacted_fix"] = REDACTED_FIX
     print(json.dumps(body))
     return 0
 
@@ -459,8 +480,12 @@ def _canary_only(attempt: dict) -> bool:
                     ("payload", "payload_sent", "payload_sample", "outcome", "stop_reason"))
     if EXECUTABLE_PAYLOAD.search(sent):
         return False
-    verdict = f"{attempt.get('stop_reason', '')} {attempt.get('outcome', '')}"
-    return not NEXT_STEPS[0][0].search(verdict)
+    return not SIGNAL.search(_verdict(attempt))
+
+
+def _verdict(attempt: dict) -> str:
+    """What the attempt says happened, without negated signals ("not executed" is not a signal)."""
+    return NEGATED_SIGNAL.sub(" ", f"{attempt.get('stop_reason', '')} ; {attempt.get('outcome', '')}")
 
 
 def next_steps(attempts: list[dict]) -> list[str]:
@@ -471,7 +496,7 @@ def next_steps(attempts: list[dict]) -> list[str]:
     hints: list[str] = []
     logged: list[str] = []  # cards the blocked attempts were logged on, in order
     for attempt in attempts:
-        verdict = f"{attempt.get('stop_reason', '')} {attempt.get('outcome', '')}"
+        verdict = _verdict(attempt)
         for pattern, hint in NEXT_STEPS:
             if not pattern.search(verdict):
                 continue

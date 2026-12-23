@@ -449,6 +449,71 @@ def test_stop_reason_verdict_routes_even_when_the_outcome_is_descriptive(tmp_pat
     assert "impact-escalation" in result.stdout[:200]
 
 
+@pytest.mark.parametrize("stop_reason", [
+    "marker rendered inert, no script executed", "not executed", "defence not bypassed", "could not be confirmed",
+    "couldn't be confirmed", "tested, not-vulnerable",
+])
+def test_negated_signal_words_do_not_route_to_impact_and_keep_the_canary_hint(tmp_path: Path, stop_reason: str) -> None:
+    attempt = {**ATTEMPT, "payload_family": "canary", "outcome": "reflected as text", "stop_reason": stop_reason}
+    result = _run([*_resolver_args(_shared(tmp_path)), "--timestamp-now"], tmp_path, stdin=json.dumps(attempt))
+    assert result.returncode == 0, result.stderr
+    hints = json.loads(result.stdout)["next"]
+    assert [hint.split(":")[0] for hint in hints] == ["canary-only"]
+
+
+@pytest.mark.parametrize("stop_reason", [
+    "not filtered and executed in Chrome 159", "no filter; payload executed", "inline no-CSP delivery confirmed",
+])
+def test_a_signal_beside_an_unrelated_negation_still_routes_to_impact(tmp_path: Path, stop_reason: str) -> None:
+    attempt = {**ATTEMPT, "outcome": "200", "stop_reason": stop_reason}
+    result = _run([*_resolver_args(_shared(tmp_path)), "--timestamp-now"], tmp_path, stdin=json.dumps(attempt))
+    assert json.loads(result.stdout)["next"][0].startswith("signal:")
+
+
+# -- fields the writer wipes, and streams another tool left unterminated ---------------------------------
+
+@pytest.mark.parametrize("value", [
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+    "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    "c2VjcmV0LXNlc3Npb24tdmFsdWUtMTIzNDU2Nzg5MA==",
+    "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+])
+def test_real_values_under_secret_axis_names_stay_redacted_and_are_never_echoed(tmp_path: Path, value: str) -> None:
+    attempt = {**ATTEMPT, "axes": {"token": value, "cookie": value, "csrf": value}}
+    result = _run([*_resolver_args(_shared(tmp_path)), "--timestamp-now"], tmp_path, stdin=json.dumps(attempt))
+    assert result.returncode == 0, result.stderr
+    receipt = json.loads(result.stdout)
+    stored = Path(receipt["path"]).read_text(encoding="utf-8")
+    assert json.loads(stored)["axes"] == {"token": "REDACTED", "cookie": "REDACTED", "csrf": "REDACTED"}
+    assert value not in stored + result.stdout + result.stderr
+    assert receipt["redacted"] == ["axes.token", "axes.cookie", "axes.csrf"]
+
+
+def test_receipt_names_wiped_labels_and_the_spelling_it_suggests_works_in_the_grid(tmp_path: Path) -> None:
+    shared = _shared(tmp_path)
+    wiped = {**ATTEMPT, "auth_state": "anonymous", "axes": {"token": "absent", "origin": "foreign"}}
+    result = _run([*_resolver_args(shared), "--timestamp-now"], tmp_path, stdin=json.dumps([wiped, wiped]))
+    receipt = json.loads(result.stdout)
+    assert receipt["redacted"] == ["auth_state", "axes.token"]
+    assert '"tok"' in receipt["redacted_fix"] and "never rename a field to keep a real value" in receipt["redacted_fix"]
+
+    labels = ("absent", "other-user", "malformed")
+    renamed = [{**ATTEMPT, "auth_as": "anonymous", "axes": {"tok": label, "origin": "foreign"}} for label in labels]
+    receipt = json.loads(_run([*_resolver_args(shared, "run-2"), "--timestamp-now"], tmp_path,
+                              stdin=json.dumps(renamed)).stdout)
+    assert "redacted" not in receipt and "redacted_fix" not in receipt
+    grid = _run(["--path", receipt["path"], "--axis", "tok=" + ",".join(labels), "--axis", "origin=foreign", "--json"],
+                tmp_path, command=[sys.executable, str(ROOT / "scripts/render_grid.py")])
+    assert (json.loads(grid.stdout)["filled"], json.loads(grid.stdout)["total"]) == (3, 3)
+
+
+def test_a_redacted_url_value_is_named_without_the_axis_advice(tmp_path: Path) -> None:
+    attempt = {**ATTEMPT, "target": "https://app.example/cb?code=abc123"}
+    receipt = json.loads(_run([*_resolver_args(_shared(tmp_path)), "--timestamp-now"], tmp_path,
+                              stdin=json.dumps(attempt)).stdout)
+    assert receipt["redacted"] == ["target"] and "redacted_fix" not in receipt
+
+
 # -- logging a control from the attempt itself ---------------------------------------------------------
 
 BLOCKED = {**ATTEMPT, "outcome": "blocked", "stop_reason": "sanitizer stripped the handler",

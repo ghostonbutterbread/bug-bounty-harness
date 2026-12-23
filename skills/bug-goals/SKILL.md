@@ -44,7 +44,8 @@ then takes the `live-map` handoff for each worked lead's class, then maps fresh
 surface. A lead is worked, never only read; each one taken from the backlog gets
 a `/leads` disposition before the run ends.
 
-Ahead of the leads the plan carries `unlocked_gadgets` and `close_gadgets`.
+Ahead of the leads the plan carries `unlocked_gadgets` and `close_gadgets`. The
+printed plan opens with `work_first`, one line for each; the full entries are below.
 `unlocked_gadgets` lists complete stored chains for the goal class and host: a
 waiting gadget and the thing we already have that feeds it (a gadget, a
 `finding:<FID>`, or a bypassed `control:<id>`), host-confirmed first, then best

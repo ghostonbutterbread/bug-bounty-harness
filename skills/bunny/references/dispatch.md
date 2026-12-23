@@ -38,7 +38,7 @@ lines without a mode skill.
 - **Unlocked:** at the top of the work order, the program's complete gadget
   chains for the packet's class and host: `bbh agents/map_store.py unlocked
   --program <program> --family <family> --lane <lane> --class <class> [--host
-  <host>] --json`. Each names the waiting gadget and what we have that feeds it
+  <host>]`, one line per chain first. Each names the waiting gadget and what we have that feeds it
   (a gadget, finding or bypassed control). The hunter works these before
   close-to-bug gadgets and leads: re-observe each step, confirm
   `grants`/`requires` in the real actor, origin, and consumer, prove the joined
@@ -102,7 +102,7 @@ lines without a mode skill.
 ```text
 Role: bunny-hunter · Mode: collaborative · Class: xss
 Surface: https://app.example/search?q= (the router writes q into innerHTML)
-Unlocked: bbh agents/map_store.py unlocked --program acme --family web_bounty --lane web --class xss --json
+Unlocked: bbh agents/map_store.py unlocked --program acme --family web_bounty --lane web --class xss
   → e.g. "OneConnect token theft to ATO" (needs xss@*.acme.test + one-click, gives ato) supplied by
   "PRAS widget XSS" (gives xss@pras.acme.test, host-confirmed) — prove this chain first; or none
 Load first: `general-security-testing-policy`, `live-testing-policy`, `bunny-collaborative`,
@@ -236,7 +236,7 @@ workers or require a harness-specific monitoring adapter.
 
 Every hunter packet first names the program's unlocked chains for the packet's
 class and host (`bbh agents/map_store.py unlocked --program <program> --family
-<family> --lane <lane> --class <class> [--host <host>] --json`); the hunter
+<family> --lane <lane> --class <class> [--host <host>]`); the hunter
 works those first, proving each supplied chain before anything else in the
 packet. Next the packet names the program's `close-to-bug` gadgets (`bbh
 agents/map_store.py query --program <program> --family <family> --lane <lane>

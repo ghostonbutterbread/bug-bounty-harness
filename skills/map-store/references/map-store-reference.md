@@ -309,9 +309,11 @@ stderr (stdout keeps the saved path): every door the gadget opens, straight or
 through others, best payoff first, with `NEW` on the ones nothing else opened;
 partial advances; and this gadget's needs with their suppliers, or the next
 `--gives` query. When nothing feeds the gadget itself yet, it says so and lists
-what it would open. `map_store.py unlocked --program <program> --class <class>
+what it would open. The last line sums it up (doors, NEW, best one, saved path), so
+it survives `2>&1 | tail -1`. `map_store.py unlocked --program <program> --class <class>
 [--host <host>] [--json]` lists chains still to prove: host-confirmed first, then
-best payoff, shortest chain, newest supplier. Three or more guesses that
+best payoff, shortest chain, newest supplier. One line each comes first
+(`at_a_glance` in the JSON), then the details. Three or more guesses that
 share one missing host are folded into one entry (`folded` in the JSON): settle
 that host instead of working them one by one. The same list opens the goal plan and
 Bunny hunter packets, and is an **Unlocked chain** row on the bypass board.
@@ -434,7 +436,7 @@ bbh agents/map_store.py query \
 List complete gadget chains for a class before opening a fresh surface:
 
 ```bash
-bbh agents/map_store.py unlocked --program canva --family web_bounty --lane web --class xss --json
+bbh agents/map_store.py unlocked --program canva --family web_bounty --lane web --class xss
 ```
 
 Default queries hide `archived` entries. Use `--status active,candidate` for

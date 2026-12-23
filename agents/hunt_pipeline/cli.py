@@ -16,6 +16,7 @@ from agents.hunt_pipeline.dry_run import build_dry_run_plan
 from agents.hunt_pipeline.plan_clone import clone_pipeline_plan
 from agents.hunt_pipeline.operator_approval_schema import write_runtime_operator_approval_schema
 from agents.hunt_pipeline.preflight_report import write_runtime_preflight_report
+from agents.hunt_pipeline.program_ledger import save_findings_to_program_ledger
 from agents.hunt_pipeline.promotion_readiness import write_runtime_promotion_readiness_checklist
 from agents.hunt_pipeline.promotion_request_packet import write_runtime_promotion_request_packet
 from agents.hunt_pipeline.run_state import (
@@ -35,7 +36,10 @@ from agents.hunt_pipeline.run_state import (
 from agents.hunt_pipeline.promotion_decision import evaluate_runtime_promotion_decision
 from agents.hunt_pipeline.runtime import execute_next_wave
 
-COMMANDS = {"plan", "clone-plan", "status", "runs", "list-runs", "run", "resume", "live", "live-test", "pause", "stop"}
+COMMANDS = {
+    "plan", "clone-plan", "status", "runs", "list-runs", "run", "resume", "live", "live-test", "pause", "stop",
+    "save-findings",
+}
 DEFAULT_RUN_HYPOTHESES = 10
 DEFAULT_OUTPUT_ROOT = Path("hunt_pipeline_out")
 DEFAULT_RECENT_RUN_LIMIT = 10
@@ -164,6 +168,12 @@ def build_parser() -> argparse.ArgumentParser:
     _add_retry_failed_arg(live_parser)
     live_parser.set_defaults(func=_cmd_live)
 
+    save_parser = subparsers.add_parser(
+        "save-findings", help="add findings that are only in a run's own ledger to the program's ledger"
+    )
+    _add_state_locator_args(save_parser)
+    save_parser.set_defaults(func=_cmd_save_findings)
+
     pause_parser = subparsers.add_parser("pause", help="request that no new waves start")
     _add_state_locator_args(pause_parser)
     pause_parser.set_defaults(func=_cmd_pause)
@@ -228,6 +238,16 @@ def _cmd_clone_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_save_findings(args: argparse.Namespace) -> int:
+    try:
+        result = save_findings_to_program_ledger(_plan_path_from_args(args))
+    except (OSError, KeyError, RuntimeError, ValueError) as exc:
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
 def _cmd_status(args: argparse.Namespace) -> int:
     plan_path = _plan_path_from_args(args)
     run_cap = _run_hypotheses_cap(args)
@@ -269,6 +289,14 @@ def _cmd_status(args: argparse.Namespace) -> int:
         summary["runtime_promotion_request_packet_path"] = str(packet_path)
     if args.format == "text":
         print(_format_status_text(summary))
+        findings = summary["findings"]
+        if findings:
+            print(f"findings: {findings['saved']} saved in {findings['ledger']}, "
+                  f"{findings['held_for_chain']} held for a chain in {findings['held_for_chain_folder']}")
+        if findings.get("note"):
+            print(f"note: {findings['note']}")
+        if findings.get("save_command"):
+            print(f"to add them: {findings['save_command']}")
     else:
         print(json.dumps(summary, sort_keys=True))
     return 0

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Mapping, Protocol, Sequence
 
 from agents.base_team import AgentSpec, BaseTeam
+from agents.hunt_pipeline.program_ledger import add_wave_findings, describe_findings
 from agents.hunt_pipeline.promotion_decision import evaluate_runtime_promotion_decision
 from agents.hunt_pipeline.run_state import (
     SIMULATED_STATUS,
@@ -107,6 +108,7 @@ class LiveBaseTeamAdapter:
         self.last_execution_details: dict[str, dict[str, Any]] = {}
         self.last_promising_entry_ids: tuple[str, ...] = ()
         self.last_review_error = ""
+        self.last_findings: dict[str, Any] = {}
 
     def execute(self, specs: Sequence[AgentSpec]) -> dict[str, str]:
         handles = {}
@@ -192,6 +194,14 @@ class LiveBaseTeamAdapter:
         confirmed, dormant, novel = self.team.stage2_review(new_findings, self.team.target_path)
         self.last_review_error = review_error_summary(confirmed + dormant + novel)
         reviewed = self.team.update_reviewed_findings(confirmed + dormant + novel)
+        self.last_findings = {
+            "saved": len(reviewed),
+            "held_for_chain": len(amplifier_findings),
+            "held_for_chain_folder": str(self.team.storage.reports_root / "findings"),
+            "ledger": str(self.team.ledger_path),
+            "family": self.team.family,
+            "lane": self.team.lane,
+        }
         for key, spec in specs_by_key.items():
             if statuses.get(key) != "completed":
                 continue  # a crashed or timed-out agent did not cover its surface
@@ -610,6 +620,12 @@ def execute_next_wave(
         except Exception as exc:  # the agents already ran; losing their status would run them all again
             efficiency_error = f"usage was not recorded for this wave: {type(exc).__name__}: {exc}"
         review_error = str(getattr(runtime_adapter, "last_review_error", "") or "")
+        wave_findings = getattr(runtime_adapter, "last_findings", None)
+        if wave_findings:
+            state["findings"] = add_wave_findings(
+                state["findings"], wave_findings, program=str(plan.get("program") or "").strip()
+            )
+        findings = describe_findings(state["findings"], plan=plan, plan_path=resolved_plan_path)
         state["last_wave"] = {
             "agent_keys": [record["agent_key"] for record in wave],
             "specs_path": str(specs_path),
@@ -657,6 +673,7 @@ def execute_next_wave(
             "efficiency_dir": str(efficiency_dir),
             **({"efficiency_error": efficiency_error} if efficiency_error else {}),
             **({"review_error": review_error} if review_error else {}),
+            "findings": findings,
         }
 
 

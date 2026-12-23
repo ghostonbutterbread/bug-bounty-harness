@@ -72,7 +72,7 @@ def discover_durable_runs(
             continue
         try:
             plan = load_pipeline_plan(plan_path)
-            if _is_tmp_output_plan(plan):
+            if is_tmp_output_plan(plan):
                 continue
             summary = summarize_run(plan_path)
         except (OSError, ValueError) as exc:
@@ -169,6 +169,7 @@ def initialize_run_state(plan_path: str | Path, plan: Mapping[str, Any] | None =
         "run_config": run_config,
         "pending_trigger_entry_ids": _normalized_string_list(existing.get("pending_trigger_entry_ids")),
         "last_wave": existing.get("last_wave") if isinstance(existing.get("last_wave"), dict) else {},
+        "findings": existing.get("findings") if isinstance(existing.get("findings"), dict) else {},
     }
 
 
@@ -318,8 +319,11 @@ def summarize_run(
     }
     environment_approval = evaluate_runtime_environment_approval(plan, plan_path=plan_path)
     action_policy = evaluate_runtime_action_policy(plan, plan_path=plan_path)
+    from agents.hunt_pipeline.program_ledger import describe_findings  # it imports this module
+
     return {
         **counts,
+        "findings": describe_findings(state["findings"], plan=plan, plan_path=plan_path),
         "run_id": str(state.get("run_id") or _stored_run_id(plan, plan_path)),
         "updated_at": _run_updated_at(plan_path, state=state, plan=plan),
         "pause_requested": bool(state.get("pause_requested", False)),
@@ -734,7 +738,7 @@ def _stored_run_id(plan: Mapping[str, Any], plan_path: str | Path | None = None)
     return ""
 
 
-def _is_tmp_output_plan(plan: Mapping[str, Any]) -> bool:
+def is_tmp_output_plan(plan: Mapping[str, Any]) -> bool:
     metadata = plan.get("artifact_metadata") if isinstance(plan.get("artifact_metadata"), Mapping) else {}
     tmp_output = metadata.get("tmp_output") if isinstance(metadata.get("tmp_output"), Mapping) else {}
     return bool(tmp_output.get("enabled", False))

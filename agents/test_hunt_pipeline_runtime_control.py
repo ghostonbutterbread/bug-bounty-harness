@@ -723,6 +723,125 @@ def test_wave_says_when_the_reviewer_failed(tmp_path: Path, monkeypatch: pytest.
     assert _load_state(plan_path)["last_wave"]["review_error"] == result["review_error"]
 
 
+def _wave_with_two_findings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_folder: Path) -> tuple[Path, dict]:
+    """Run one source wave that saves two findings. HOME and the shared base are throwaway folders."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "home" / "Shared" / "web_bounty"))
+    target = tmp_path / "target"
+    (target / "src").mkdir(parents=True)
+    (target / "src" / "ipc.ts").write_text("ipcMain.handle('x', run)\n", encoding="utf-8")
+    made = _write_plan(tmp_path, selected_count=1, deferred_count=0)
+    payload = json.loads(made.read_text(encoding="utf-8"))
+    payload["target_path"] = str(target)
+    plan_path = run_folder / "pipeline_plan.json"
+    run_folder.mkdir(parents=True)
+    plan_path.write_text(json.dumps(payload), encoding="utf-8")
+    adapter = LiveBaseTeamAdapter(
+        program="demo", target_path=target, output_root=run_folder, max_agents=1, target_kind="electron-exe"
+    )
+    rows = [
+        {"file": "src/ipc.ts", "line": 1, "type": "Open bridge", "class_name": "ipc", "description": "calls run"},
+        {"file": "src/nav.ts", "line": 4, "type": "Weak origin check", "class_name": "navigation"},
+    ]
+
+    def fake_spawn(prompt: str, key: str, log_path: Path):
+        log_path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        return subprocess.Popen([sys.executable, "-c", ""])
+
+    adapter.team.spawn_agent = fake_spawn
+    adapter.team.stage2_review = lambda findings, target: (
+        [{**findings[0], "review_tier": "CONFIRMED", "review_notes": "reached run()"}],
+        [{**findings[1], "review_tier": "DORMANT"}],
+        [],
+    )
+    result = execute_next_wave(plan_path, execute_live=True, adapter=adapter)
+    assert result["ok"] is True
+    return plan_path, result
+
+
+def _ledger_findings(path: Path) -> list[dict]:
+    return json.loads(path.read_text(encoding="utf-8"))["findings"]
+
+
+def test_findings_in_a_run_folder_are_reported_and_can_be_added_to_the_program(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import shlex
+
+    from agents.hunt_pipeline.cli import main
+
+    plan_path, result = _wave_with_two_findings(tmp_path, monkeypatch, tmp_path / "my runs" / "run-1")
+    program_ledger = tmp_path / "home" / "Shared" / "binaries" / "demo" / "exe" / "ledgers" / "ledger.json"
+
+    findings = result["findings"]
+    assert findings["saved"] == len(_ledger_findings(Path(findings["ledger"]))) == 2
+    assert findings["in_program_ledger"] is False
+    assert not program_ledger.exists()
+    assert main(["status", str(plan_path), "--format", "text"]) == 0
+    text = capsys.readouterr().out
+    assert "findings: 2 saved in" in text and findings["save_command"] in text
+
+    command = shlex.split(findings["save_command"])
+    assert command[:2] == ["bbh", "agents/hunt_pipeline/cli.py"]
+    # The program already has an unrelated D01, so the run's own ids must not be reused.
+    program_ledger.parent.mkdir(parents=True)
+    program_ledger.write_text(
+        json.dumps({"version": 2, "program": "demo", "findings": [
+            {"fid": "D01", "type": "Old bug", "class_name": "xss", "file": "old.js", "line": 1, "status": "submitted"}
+        ]}),
+        encoding="utf-8",
+    )
+    assert main(command[2:]) == 0
+    assert json.loads(capsys.readouterr().out)["added"] == ["D02", "D03"]
+    stored = {item["fid"]: item for item in _ledger_findings(program_ledger)}
+    assert (stored["D01"]["type"], stored["D01"]["status"]) == ("Old bug", "submitted")
+    assert (stored["D02"]["type"], stored["D02"]["status"], stored["D02"]["review_notes"]) == (
+        "Open bridge", "confirmed", "reached run()",
+    )
+    assert (stored["D03"]["type"], stored["D03"]["status"]) == ("Weak origin check", "dormant")
+    assert str(program_ledger.parent.parent) in stored["D02"]["evidence_path"]
+
+    assert main(command[2:]) == 0
+    assert json.loads(capsys.readouterr().out)["added"] == []
+    assert len(_ledger_findings(program_ledger)) == 3
+    assert "save_command" not in summarize_run(plan_path)["findings"]
+
+
+def test_run_inside_the_program_folder_saves_to_the_program_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lane = tmp_path / "home" / "Shared" / "binaries" / "demo" / "exe"
+
+    _, result = _wave_with_two_findings(tmp_path, monkeypatch, lane / "hunt_pipeline" / "run-1")
+
+    assert result["findings"]["in_program_ledger"] is True
+    assert "save_command" not in result["findings"]
+    assert len(_ledger_findings(lane / "ledgers" / "ledger.json")) == 2
+
+
+def test_tmp_and_dry_runs_never_reach_the_program_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agents.hunt_pipeline.cli import main
+
+    plan_path, _ = _wave_with_two_findings(tmp_path, monkeypatch, tmp_path / "runs" / "run-1")
+    payload = json.loads(plan_path.read_text(encoding="utf-8"))
+    payload["artifact_metadata"] = {"tmp_output": {"enabled": True}}
+    plan_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    findings = summarize_run(plan_path)["findings"]
+    assert "--tmp run" in findings["note"] and "save_command" not in findings
+    assert main(["save-findings", str(plan_path)]) == 1
+    assert "--tmp run" in capsys.readouterr().err
+
+    (tmp_path / "dry").mkdir()
+    dry_plan = _write_plan(tmp_path / "dry", selected_count=1, deferred_count=0)
+    assert execute_next_wave(dry_plan)["findings"] == {}
+    assert main(["save-findings", str(dry_plan)]) == 1
+    assert "has not saved any findings" in capsys.readouterr().err
+    assert not (tmp_path / "home" / "Shared").exists()
+
+
 def _load_state(plan_path: Path) -> dict:
     return json.loads(run_state_path_for_plan(plan_path).read_text(encoding="utf-8"))
 

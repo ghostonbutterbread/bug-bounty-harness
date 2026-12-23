@@ -16,6 +16,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agents import url_ingest
+from agents.map_store import main as map_store_main
 from agents.map_store import (
     MapStore,
     iso_now,
@@ -795,6 +796,23 @@ class TestMapStore:
         results = store.query(statuses=[DEFENDED_STATUS])
         assert len(results) == 1
         assert results[0]["status_reason"] == "Current preview enforces the tested ownership boundary."
+        assert "nothing here says what would reopen this" in proc.stderr
+
+    @pytest.mark.parametrize("status, reason, nudged", [
+        ("archived", "Title never reaches the preview.", True),
+        ("archived", "Title never reaches the preview; reopen when the preview build changes.", False),
+        ("archived", "Superseded by the corrected preview entry.", False),
+        ("active", "Title reaches the preview again.", False),
+    ])
+    def test_closing_status_is_saved_and_nudges_for_a_way_back(self, store: MapStore, capsys, status, reason, nudged):
+        store.init()
+        path = store.write(url="https://app.com/gadget", surface="xss", body="Stored title.\n", title="stored title")
+        code = map_store_main(["update-status", "--program", "testprog", "--root", str(store._layout.base_root),
+                               "--path", path.relative_to(store.maps_root).as_posix(),
+                               "--status", status, "--reason", reason])
+        assert code == 0
+        assert ("NOTE: saved" in capsys.readouterr().err) is nudged
+        assert store.query(statuses=[status])[0]["status_reason"] == reason
 
     def test_query_by_url_and_surface(self, store: MapStore):
         store.init()

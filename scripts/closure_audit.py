@@ -11,7 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from agents.closure_audit import ClosureAuditError, audit, render_markdown
+from agents.closure_audit import ClosureAuditError, audit, render_browser_recheck, render_markdown
 
 
 class _Parser(argparse.ArgumentParser):
@@ -33,6 +33,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-axes", type=int, default=2, help="Shallow axes_count threshold (default: 2)")
     parser.add_argument("--class", dest="classes", metavar="CLASS[,CLASS...]",
                         help="Restrict to vulnerability class(es)")
+    parser.add_argument("--browser", metavar="NAME VERSION",
+                        help="List closures that rest on a browser rule (CSP, sandboxed iframe) and don't record "
+                             "a test in this browser, e.g. 'Chrome 156' for an app that ships an older engine")
+    parser.add_argument("--limit", type=int, default=20, help="Most --browser rows to show (default: 20)")
     parser.add_argument("--json", action="store_true", help="Emit JSON instead of Markdown")
     return parser
 
@@ -45,12 +49,15 @@ def main(argv: list[str] | None = None) -> int:
             family=args.family, lane=args.lane, root=args.root,
             programs=programs, max_axes=args.max_axes,
             classes=[args.classes] if args.classes else None,
+            browser=args.browser, limit=args.limit,
         )
     except (ClosureAuditError, OSError) as exc:
         print(f"closure_audit: {exc}", file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(result, indent=2))
+    elif args.browser is not None:
+        sys.stdout.write(render_browser_recheck(result["browser_recheck"]))
     else:
         sys.stdout.write(render_markdown(result))
     return 0

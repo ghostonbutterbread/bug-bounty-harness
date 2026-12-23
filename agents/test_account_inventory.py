@@ -395,3 +395,43 @@ def test_add_account_create_defaults_lifecycle_unknown(tmp_path, monkeypatch):
     assert account["destructible"] == "unknown"
     assert account["source"] == "manual"
     assert account["auth_check"] == {"method": "GET"}
+
+
+@pytest.mark.parametrize("move", [
+    ["link-pwnfox", "demo", "--color", "blue", "--account", "attacker"],
+    ["add-account", "demo", "--alias", "attacker", "--pwnfox-color", "Blue"],
+])
+def test_moving_a_pwnfox_color_changes_the_owner_every_reader_sees(tmp_path, monkeypatch, move):
+    module = load_inventory_module()
+    scripts = Path(__file__).resolve().parents[1] / "skills"
+    resolver = load_module("resolver_color_move", scripts / "account-management" / "scripts" / "auth_resolver.py")
+    lease = load_module("lease_color_move", scripts / "chromium-test" / "scripts" / "browser_profile_lease.py")
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    assert module.main(["add-account", "demo", "--alias", "victim", "--pwnfox-color", "blue",
+                        "--auth-refresh-hint", "pwnfox:blue"]) == 0
+    assert module.main(["add-account", "demo", "--alias", "attacker"]) == 0
+
+    assert module.main(move) == 0
+
+    data = module.load_inventory("demo")
+    victim = next(account for account in data["accounts"] if account["alias"] == "victim")
+    assert [(lane["color"], lane["account"]) for lane in data["pwnfox_lanes"]] == [("blue", "attacker")]
+    assert "pwnfox_color" not in victim and "auth_refresh_hint" not in victim
+    assert resolver.resolve_account(data, "blue", "demo")["account"]["alias"] == "attacker"
+    assert lease.resolve_account("demo", "blue")[0]["alias"] == "attacker"
+
+
+def test_link_pwnfox_refuses_an_unknown_account_and_empty_color_clears_it(tmp_path, monkeypatch):
+    module = load_inventory_module()
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    assert module.main(["add-account", "demo", "--alias", "victim", "--pwnfox-color", "blue"]) == 0
+
+    with pytest.raises(SystemExit, match="unknown account alias 'typo'"):
+        module.main(["link-pwnfox", "demo", "--color", "blue", "--account", "typo"])
+    assert module.load_inventory("demo")["pwnfox_lanes"][0]["account"] == "victim"
+
+    assert module.main(["add-account", "demo", "--alias", "victim", "--role", "member"]) == 0
+    assert module.load_inventory("demo")["accounts"][0]["pwnfox_color"] == "blue"
+    assert module.main(["add-account", "demo", "--alias", "victim", "--pwnfox-color", ""]) == 0
+    data = module.load_inventory("demo")
+    assert "pwnfox_color" not in data["accounts"][0] and data["pwnfox_lanes"] == []

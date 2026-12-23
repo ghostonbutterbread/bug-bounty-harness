@@ -39,7 +39,7 @@ secret material.
   designated as the central account for explicitly requested integrations. It
   is a non-secret alias/status/source record, not a new email, credential, or
   permission to select a different account silently.
-- PwnFox color to account alias mapping
+- PwnFox color to account alias mapping: a color has one owner, so giving it to an account takes it from the old one; `add-account --pwnfox-color ''` clears it
 - owned resource type, resource ID, display name, owner account, full source URL, run/session ID, cleanup/destructible status
 - evidence source: browser, Caido, manual note, API response, signup flow, or child-agent output
 

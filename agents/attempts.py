@@ -16,7 +16,9 @@ if __name__ == "__main__":
         "(locate it with bbh --print-command docs/attempt-recording-contract.md)."
     )
 
+import fcntl
 import json
+import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -133,7 +135,24 @@ def append_attempt(
     event_path = Path(path)
     if event_path.name == "attempts.jsonl" and event_path.parent.parent.name == "_runs":
         event.setdefault("run_id", event_path.parent.name)
+    _end_last_line(event_path)
     return append_event(event_path, event)
+
+
+def _end_last_line(path: Path) -> None:
+    """End a hand-written last line, which would otherwise swallow the next row and hide both.
+
+    Takes the same lock as the Core writer. A row is one write under that lock, so an
+    unterminated line seen here is never another writer's row in progress.
+    """
+    if not path.is_file():
+        return
+    with path.open("ab+") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        if handle.seek(0, os.SEEK_END):
+            handle.seek(-1, os.SEEK_END)
+            if handle.read(1) != b"\n":
+                handle.write(b"\n")
 
 
 def read_attempts(
@@ -151,14 +170,17 @@ def read_attempts(
 def read_attempt_bucket(
     program: str,
     *,
+    lane: str,
     family: str = WEB_FAMILY,
-    lane: str = "recon",
     root_override: str | Path | None = None,
     where: Mapping[str, Any] | None = None,
     limit: int = 100,
     run_limit: int = 100,
 ) -> list[dict[str, Any]]:
-    """Read a bounded, newest-first view across generic Attempts run streams.
+    """Read a bounded, newest-first view across one lane's Attempts run streams.
+
+    ``run_limit`` takes the most recently written runs. ``lane`` has no default: a
+    default silently read another lane's (often empty) history.
 
     The run JSONL files remain canonical. This is a read-time bucket query, not
     a second writable index or source of truth. Callers that need a specific
@@ -178,9 +200,11 @@ def read_attempt_bucket(
         return []
 
     events: list[dict[str, Any]] = []
-    run_files = sorted(runs_root.glob("*/attempts.jsonl"), reverse=True)
+    run_files = sorted(runs_root.glob("*/attempts.jsonl"), key=lambda path: path.stat().st_mtime, reverse=True)
     for run_file in run_files[:run_limit]:
-        events.extend(read_attempts(run_file, where=where, limit=limit))
+        # The Core reader stops at the first ``limit`` matches, the oldest ones. Read them all, last
+        # appended first, so the sort below keeps the newest even when timestamps tie.
+        events.extend(reversed(read_attempts(run_file, where=where, limit=sys.maxsize)))
 
     events.sort(key=lambda event: str(event.get("timestamp", "")), reverse=True)
     return events[:limit]

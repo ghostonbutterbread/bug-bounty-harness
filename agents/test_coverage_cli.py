@@ -183,11 +183,34 @@ class CoverageCliTests(_CoverageCliBase):
         path = resolve_attempts_path("sample", family="web_bounty", lane="web",
                                      root_override=self.tmp.name, run_id="probe-1")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('{"attempt_id":"A-present"}\n[]\n', encoding="utf-8")
+        row = {"attempt_id": "A-present", "timestamp": "2026-10-14T00:00:00Z", "tool": "probe",
+               "target": "https://shop.example/", "outcome": "inert", "stop_reason": "encoded"}
+        path.write_text(json.dumps(row) + "\n[]\n", encoding="utf-8")
         refs = ["attempt:probe-1:A-present", "attempt:probe-1:A-absent"]
         self.assertEqual([row["status"] for row in verify_references(
             "sample", family="web_bounty", lane="web", root_override=self.tmp.name, refs=refs)],
             ["resolved", "unverified"])
+
+    def test_attempt_row_no_reader_can_see_does_not_back_a_review(self) -> None:
+        from agents.attempts import read_attempts, resolve_attempts_path
+
+        path = resolve_attempts_path("sample", family="web_bounty", lane="web",
+                                     root_override=self.tmp.name, run_id="probe-1")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"attempt_id":"A-partial","outcome":"blocked","payload_family":"x"}\n', encoding="utf-8")
+        self.assertEqual(read_attempts(path), [])
+        surface_id = self.invoke("coverage.py", "discover", "--kind", "route", "--host", "shop.example",
+                                 "--surface-key", "GET /search", "--class-name", "xss",
+                                 "--source-ref", "map/routes.jsonl", "--run-id", "map-1")["surface_ids"][0]
+        rejected = subprocess.run([sys.executable, str(REPO_ROOT / "agents/coverage.py"), "assess",
+                                   *self.common, "--surface-id", surface_id, "--class-name", "xss",
+                                   "--status", "bounded_review", "--expected-fingerprint", "", "--reason", "encoded",
+                                   "--boundary", "search text renderer", "--axis", "encoding",
+                                   "--reopen-when", "a new build", "--evidence-ref", "attempt:probe-1:A-partial"],
+                                  cwd=REPO_ROOT, capture_output=True, text=True)
+        self.assertEqual(rejected.returncode, 2)
+        self.assertIn("scripts/append_attempt.py", rejected.stderr)
+        self.assertEqual(self.invoke("coverage.py", "brief")["counts"], {"no_assessment": 1})
 
     def test_verify_and_brief_do_not_migrate_older_coverage_database(self) -> None:
         discovered = self.invoke("coverage.py", "discover", "--kind", "route", "--host", "shop.example",

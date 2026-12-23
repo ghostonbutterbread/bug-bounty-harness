@@ -159,11 +159,11 @@ not a reason to load the findings `/ledger` skill.
    stored status, fingerprint, agent, boundary and pointer audit, even if another
    worker has since updated the surface/class (surface ID/class without
    `--event-id` audit the latest). Save the returned `event_id` in receipts.
-   `resolved` means the ID/path exists in that lane;
-   `missing` means a fully specified pointer was not found; `unverified` means
-   a legacy/unsupported ref or incomplete evidence stream. This read-only
-   audit does not copy evidence bodies or rewrite historic assessments; refs
-   that disappear later can be flagged. Legacy opaque references remain accepted
+   `resolved` means the ID/path exists in that lane; `missing` means a fully
+   specified pointer was not found; `invalid` means the Attempt row lacks a required
+   field, so no reader shows it; `unverified` means a legacy/unsupported ref or
+   incomplete evidence stream. This read-only audit does not copy evidence bodies or
+   rewrite historic assessments; refs that disappear later can be flagged. Legacy opaque references remain accepted
    for compatibility but are `unverified`, not proof of a completed review.
 
 Never put payloads, tokens, raw requests, or sensitive responses in coverage

@@ -417,6 +417,10 @@ class SurfaceCoverageStore:
             for number, result in enumerate(checked, 1):
                 if result["status"] != "resolved":
                     kind = "Attempt" if typed[number - 1].startswith("attempt:") else "MapStore"
+                    if result["status"] == "invalid":
+                        raise ValueError(f"evidence reference {number} (Attempt) is a row missing timestamp, tool, "
+                                         "target, outcome or stop_reason, which every Attempts reader skips; "
+                                         "record it again with bbh scripts/append_attempt.py and use that attempt_id")
                     raise ValueError(f"evidence reference {number} ({kind}) is {result['status']}; "
                                      "use the returned attempt_id and exact stream or a retained indexed map path")
         with self._connect() as db:

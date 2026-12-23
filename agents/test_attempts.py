@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 
 def test_attempts_module_cli_fails_with_actionable_library_guidance(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[1]
@@ -140,9 +142,48 @@ def test_read_attempt_bucket_queries_all_runs_and_filters_without_exact_run_path
             "vuln_class": vuln_class,
         })
 
-    all_rows = read_attempt_bucket("example", root_override=tmp_path)
+    all_rows = read_attempt_bucket("example", lane="recon", root_override=tmp_path)
     assert [row["vuln_class"] for row in all_rows] == ["xss", "lfi"]
-    assert read_attempt_bucket("example", root_override=tmp_path, where={"vuln_class": "lfi"})[0]["run_id"] == "run-001"
+    assert read_attempt_bucket("example", lane="recon", root_override=tmp_path, where={"vuln_class": "lfi"})[0]["run_id"] == "run-001"
+
+
+def _bucket_attempt(outcome: str, timestamp: str = "2026-08-06T00:00:00Z") -> dict:
+    return {"timestamp": timestamp, "tool": "test_agent", "target": "https://example.test/check",
+            "outcome": outcome, "stop_reason": "test_fixture"}
+
+
+def test_read_attempt_bucket_keeps_the_newest_matches_and_the_latest_written_runs(tmp_path: Path) -> None:
+    from agents.attempts import append_attempt, read_attempt_bucket, resolve_attempts_path
+
+    def stream(run_id: str) -> Path:
+        return resolve_attempts_path("example", run_id=run_id, lane="web", root_override=tmp_path)
+
+    for number in range(8):  # a batch shares one timestamp, so order within the file decides
+        append_attempt(stream("aaa-newest-run"), _bucket_attempt(f"n{number}", "2026-08-09T00:00:00Z"))
+    for number in range(3):  # sorts after the newest run by name, was written before it
+        append_attempt(stream(f"zzz-old-{number}"), _bucket_attempt(f"old{number}"))
+        os.utime(stream(f"zzz-old-{number}"), (1, 1))
+
+    rows = read_attempt_bucket("example", lane="web", root_override=tmp_path, limit=3, run_limit=1)
+    assert [row["outcome"] for row in rows] == ["n7", "n6", "n5"]
+
+
+def test_read_attempt_bucket_needs_a_lane(tmp_path: Path) -> None:
+    from agents.attempts import read_attempt_bucket
+
+    with pytest.raises(TypeError, match="lane"):
+        read_attempt_bucket("example", root_override=tmp_path)
+
+
+def test_append_after_an_unterminated_last_line_keeps_both_rows(tmp_path: Path) -> None:
+    from agents.attempts import append_attempt, read_attempts
+
+    path = tmp_path / "attempts.jsonl"
+    path.write_text(json.dumps(_bucket_attempt("hand-written")), encoding="utf-8")  # no newline
+    append_attempt(path, _bucket_attempt("second"))
+    append_attempt(path, _bucket_attempt("third"))
+    assert [row["outcome"] for row in read_attempts(path)] == ["hand-written", "second", "third"]
+    assert "\n\n" not in path.read_text(encoding="utf-8")
 
 
 def test_resolve_attempts_path_without_create_leaves_storage_untouched(tmp_path: Path) -> None:

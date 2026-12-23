@@ -14,6 +14,10 @@ from agents.surface_coverage import SurfaceCoverageStore, _evidence_ref, _plain
 from agents import me_ledger
 
 
+ATTEMPT = {"timestamp": "2026-10-14T00:00:00Z", "tool": "probe", "target": "https://shop.example/",
+           "outcome": "inert", "stop_reason": "encoded"}
+
+
 class SurfaceCoverageTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -129,7 +133,7 @@ class SurfaceCoverageTests(unittest.TestCase):
         surface_id = self.discover()
         stream = Path(self.tmp.name) / "web_bounty/sample/web/attempts/_runs/probe-1/attempts.jsonl"
         stream.parent.mkdir(parents=True)
-        stream.write_text(json.dumps({"attempt_id": "A-actual", "media": "other-id"}) + "\n")
+        stream.write_text(json.dumps({**ATTEMPT, "attempt_id": "A-actual", "media": "other-id"}) + "\n")
         for ref in ("attempt:probe-1:other-id", "attempt:wrong-stream:A-actual", "attempt:probe-1:",
                     "map:missing.jsonl"):
             with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, "evidence reference"):
@@ -390,7 +394,7 @@ class SurfaceCoverageTests(unittest.TestCase):
         run_id = "goal-media-accesstoken-original-h25"
         stream = Path(self.tmp.name) / f"web_bounty/sample/web/attempts/_runs/{run_id}/attempts.jsonl"
         stream.parent.mkdir(parents=True)
-        stream.write_text(json.dumps({"attempt_id": "A-1"}) + "\n", encoding="utf-8")
+        stream.write_text(json.dumps({**ATTEMPT, "attempt_id": "A-1"}) + "\n", encoding="utf-8")
         result = self.assess(surface_id, class_name="xss", status="in_progress",
                              evidence_refs=[f"attempt:{run_id}:A-1"], reason="token parameter consumer open")
         self.assertEqual(result["evidence_refs"], [f"attempt:{run_id}:A-1"])
@@ -443,7 +447,7 @@ class SurfaceCoverageTests(unittest.TestCase):
                                         source_ref=f"recon/xss/source-{number}.jsonl", run_id=f"map-{number}")
             stream = Path(self.tmp.name) / f"web_bounty/sample/web/attempts/_runs/probe-{number}/attempts.jsonl"
             stream.parent.mkdir(parents=True)
-            stream.write_text(json.dumps({"attempt_id": f"A-{number}"}) + "\n")
+            stream.write_text(json.dumps({**ATTEMPT, "attempt_id": f"A-{number}"}) + "\n")
             store.assess(surface_id, class_name="xss", status="in_progress",
                          expected_fingerprint="", evidence_refs=[f"attempt:probe-{number}:A-{number}"],
                          reason=f"consumer {number} remains open", run_id=f"probe-{number}")

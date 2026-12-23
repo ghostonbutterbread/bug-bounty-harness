@@ -773,8 +773,13 @@ def chain_states(entries: list[dict], results: ChainResults | None = None) -> li
 
 
 def _payoff_key(row: dict) -> tuple:
-    """Host-confirmed first, then the best payout the chain adds, then the shorter chain."""
-    return (not row["host_confirmed"], payoff_rank(row["gain"]), row["depth"])
+    """Host-confirmed first, then the best payout the chain adds, then the shorter chain.
+
+    On equal payout, a gadget that also gives back something the chain already had
+    goes last: with XSS in hand, "HTML injection to XSS, then ATO" is the long way round.
+    """
+    gives_back = any(term not in row["gain"] for term in row.get("gives") or [])
+    return (not row["host_confirmed"], payoff_rank(row["gain"]), gives_back, row["depth"])
 
 
 def _by_payoff(rows: list[dict]) -> list[dict]:

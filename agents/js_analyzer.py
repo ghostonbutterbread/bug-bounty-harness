@@ -42,16 +42,16 @@ if __package__:
     from .js_profiles import build_profile, detect_chunked_signals, merge_signals, read_profile
     from .xss_sink_sites import (
         DEFAULT_SINK_MAX_HITS, DEFAULT_SINK_PER_RULE, DEFAULT_SINK_REGION, scan_sink_sites)
-    from .xss_source_sites import scan_source_sites
-    from .xss_source_sink_join import join_source_sink_sites, top_pair_lines
+    from .xss_source_sites import SERVER_DATA_NOT_COVERED, scan_source_sites
+    from .xss_source_sink_join import SINK_WEIGHTS, join_source_sink_sites, top_pair_lines
 else:
     from artifact_root import preflight_artifact_paths, resolve_artifact_root
     from js_literal_forms import NOT_QUOTE, QUOTE, object_key
     from js_profiles import build_profile, detect_chunked_signals, merge_signals, read_profile
     from xss_sink_sites import (
         DEFAULT_SINK_MAX_HITS, DEFAULT_SINK_PER_RULE, DEFAULT_SINK_REGION, scan_sink_sites)
-    from xss_source_sites import scan_source_sites
-    from xss_source_sink_join import join_source_sink_sites, top_pair_lines
+    from xss_source_sites import SERVER_DATA_NOT_COVERED, scan_source_sites
+    from xss_source_sink_join import SINK_WEIGHTS, join_source_sink_sites, top_pair_lines
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG_PATHS = (
     REPO_ROOT / "config" / "js_analyzer.json",
@@ -275,6 +275,15 @@ def deterministic_signal_coverage() -> dict[str, object]:
     }
 
 
+# What a zero from the two site scans does not rule out. Printed in every packet and manifest.
+XSS_CENSUS_BLIND_SPOTS = (
+    "sinks: v-html, x-html, set:html and {@html exist only in source, never in a built bundle; "
+    "Svelte 5's compiled $.html() loses its name when minified; a write through a computed name "
+    "(e[key] = value) is not seen",
+    f"sources: {SERVER_DATA_NOT_COVERED}, so a sink fed any other way reports source_sites: 0 and is not ranked",
+    "an offset is not code: it cannot separate .innerHTML = \"literal\" from .innerHTML = untrusted, nor "
+    "show an extra argument such as $.parseHTML(x, document, !0) enabling keepScripts",
+)
 EXECUTABLE_SCRIPT_TYPES = frozenset((
     "", "module", "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript",
 ))
@@ -1362,11 +1371,8 @@ def build_source_map_packet(*, record: JsRecord, source_map_sha256: str, module:
         "- Deterministic seed coverage: non-exhaustive starting points for agent review",
         "- Coverage limit: Zero hits do not mean the bundle or technology was fully searched",
         "- This census lists call sites; it does not map the surface, and running it again will "
-        "not. Three measured blind spots: the sink vocabulary is 226 rules but only 8 are Angular, "
-        "2 Vue, 1 React, 1 Svelte; there is NO source family for a value arriving in a server "
-        "response, so an API-fed sink reports source_sites: 0 and ranks nowhere; and an offset is "
-        "not code, so it cannot separate .innerHTML = \"literal\" from .innerHTML = untrusted, nor "
-        "show an extra argument such as $.parseHTML(x, document, !0) enabling keepScripts.",
+        "not. Blind spots:",
+        *(f"  - {spot}" for spot in XSS_CENSUS_BLIND_SPOTS),
         "- Run the ten deterministic steps alongside this census, and use their "
         "definition-of-done before recording any zero: skills/xss/references/deterministic-surface-pass.md",
         f"- Bundle SHA256: {record.sha256}",
@@ -2722,6 +2728,23 @@ def rank_source_sink_artifacts(records: list[JsRecord], limit: int = 25) -> list
     return ranked[:limit]
 
 
+def sinks_without_named_input(records: list[JsRecord]) -> list[dict]:
+    """The artifacts the ranking above has no place for, most dangerous sinks first."""
+    rows = []
+    for record in records:
+        if record.source_sites or not record.sink_sites:
+            continue
+        weights = Counter()
+        for site in record.sink_sites:
+            weights[site["signature"]] = SINK_WEIGHTS.get(site["family"], 1)
+        strongest, weight = weights.most_common(1)[0]
+        if weight:
+            rows.append({"url": record.url, "sha256": record.sha256, "strongest_sink": strongest,
+                         "strongest_sink_weight": weight, "sink_sites": len(record.sink_sites)})
+    rows.sort(key=lambda row: (-row["strongest_sink_weight"], -row["sink_sites"], row["url"]))
+    return rows
+
+
 def sample_line(values: list[str], limit: int) -> str:
     """A comma-separated sample that says how much of the list it shows."""
     shown = ", ".join(values[:limit]) or "none detected"
@@ -2746,11 +2769,8 @@ def build_packet(record: JsRecord, chunk_index: int, start: int, end: int, chunk
         "- Deterministic seed coverage: non-exhaustive starting points for agent review",
         "- Coverage limit: Zero hits do not mean the bundle or technology was fully searched",
         "- This census lists call sites; it does not map the surface, and running it again will "
-        "not. Three measured blind spots: the sink vocabulary is 226 rules but only 8 are Angular, "
-        "2 Vue, 1 React, 1 Svelte; there is NO source family for a value arriving in a server "
-        "response, so an API-fed sink reports source_sites: 0 and ranks nowhere; and an offset is "
-        "not code, so it cannot separate .innerHTML = \"literal\" from .innerHTML = untrusted, nor "
-        "show an extra argument such as $.parseHTML(x, document, !0) enabling keepScripts.",
+        "not. Blind spots:",
+        *(f"  - {spot}" for spot in XSS_CENSUS_BLIND_SPOTS),
         "- Run the ten deterministic steps alongside this census, and use their "
         "definition-of-done before recording any zero: skills/xss/references/deterministic-surface-pass.md",
         f"- Page context: {record.page_context or 'unknown'}",
@@ -2780,7 +2800,7 @@ def build_packet(record: JsRecord, chunk_index: int, start: int, end: int, chunk
         "- Check hidden page state: hidden inputs, data-* attributes, non-rendered JSON/script blobs, hydration/bootstrap globals, feature flags, and DOM nodes read by this chunk but not visible in the page UI.",
         "- If a function looks important, inspect nearby callers/callees in adjacent chunks from the same chunk set before deciding confidence.",
         "- Treat regex hits as hints, not findings. Verify impact before promotion.",
-        "- Keep scope boundaries explicit: Canva-owned endpoints can become test targets; external integration/reference endpoints are read-only context/evidence only unless program scope explicitly includes them.",
+        "- Keep scope boundaries explicit: endpoints on this program's in-scope hosts can become test targets; external integration/reference endpoints are read-only context/evidence only unless program scope explicitly includes them.",
         "- Produce structured notes: endpoints, params, interesting keys, flows, sources, sinks, high-value key signals, confidence, and next tests.",
         "",
         "## Expected Review Output",
@@ -2808,12 +2828,9 @@ def build_packet(record: JsRecord, chunk_index: int, start: int, end: int, chunk
         lines.extend([
             "", "## Sinks Here, No Named Input: UNMEASURED, NOT CLEAN", "",
             "This chunk has sink sites and zero named input sites. That is a limit of "
-            "the source vocabulary, not evidence the sinks are unreachable: the eight "
-            "source families are all named BROWSER inputs (url_param, url_fragment, "
-            "route_param, form_field, cookie, web_storage, dom_data, postmessage), and "
-            "none represents a value arriving in a server response and rendered by the "
-            "client. On an API-driven SPA that is the usual shape of the highest-value "
-            "XSS, and such an artifact scores nothing in the ranked join below.",
+            "the source vocabulary, not evidence the sinks are unreachable: "
+            f"{SERVER_DATA_NOT_COVERED}. On an API-driven SPA such a value is the usual "
+            "shape of the highest-value XSS, and this chunk is in no ranked list.",
             "Read this chunk by hand: find what fills the sink from the response, store, "
             "selector, hydration blob, or template parameter, and trace it back to the "
             "request that produced it.",
@@ -3667,6 +3684,7 @@ def _command_inventory(args: argparse.Namespace) -> int:
         "source_sites_capped": sum(record.source_sites_truncated for record in records),
     }
     ranked_artifacts = rank_source_sink_artifacts(records, limit=max(1, len(records)))
+    unranked = sinks_without_named_input(records)
     collected = sum(bool(record.artifact_path) for record in records) + skipped_cached_urls
     status = ("incomplete" if pending_urls or any(limitations.values()) else
               "complete" if normalized_urls else "empty")
@@ -3742,15 +3760,12 @@ def _command_inventory(args: argparse.Namespace) -> int:
         # puts library internals on top. Co-occurrence only, never a flow.
         "top_source_sink_artifacts": ranked_artifacts[:25],
         "source_sink_artifacts_total": len(ranked_artifacts),
+        # What that list leaves out: these have sinks and no named input, so read them by hand.
+        "sinks_without_named_input": unranked[:25],
+        "sinks_without_named_input_total": len(unranked),
         "xss_census_is_not_a_surface_map": {
             "basis": "co-occurrence of two literal scans; NOT a data-flow edge",
-            "blind_spots": [
-                "vocabulary: 226 sink rules, of which 8 Angular, 2 Vue, 1 React, 1 Svelte",
-                "no source family for a server-response field, so an API-fed sink"
-                " reports source_sites: 0 and ranks nowhere",
-                "an offset is not code: literal vs variable argument, and extra"
-                " arguments such as keepScripts, are invisible in a site record",
-            ],
+            "blind_spots": list(XSS_CENSUS_BLIND_SPOTS),
             "run_alongside": "skills/xss/references/deterministic-surface-pass.md",
             "before_recording_a_zero": "that reference's definition-of-done",
         },
@@ -3791,11 +3806,14 @@ def _command_inventory(args: argparse.Namespace) -> int:
     write_text_atomic(root / "manifest.json", json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     print(json.dumps(manifest, indent=2, sort_keys=True))
     print(f"[js_analyzer] {status}: {collected} of {len(normalized_urls)} script(s) collected, {len(pending_urls)} pending"
+          + "".join(f"; {count} {reason}" for reason, count in sorted(Counter(retryable_failed.values()).items()))
           + (f" (limit: {paused_reason})" if paused_reason else "")
           + "".join(f"; page not read: {row['page_url']} ({row['page_scan_reason']})"
                     for row in page_records if row.get("page_scan_reason"))
           + ("" if collected or packet_rows else "; nothing was collected, so this is not a result"), file=sys.stderr)
-    return 0 if collected or packet_rows else 1  # an archived source map counts as a result
+    if not (collected or packet_rows):  # an archived source map counts as a result
+        return 1
+    return 3 if status == "incomplete" else 0
 
 
 def _command_observe(args: argparse.Namespace) -> int:

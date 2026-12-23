@@ -19,8 +19,10 @@ def _invoke(root: Path, library: Path, source: Path, extra: list[str] | None = N
     ]
     if extra:
         argv.extend(extra)
-    assert J.main(argv) == 0
-    return json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    code = J.main(argv)
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    assert code == {"complete": 0, "incomplete": 3}[manifest["coverage_state"]["status"]]
+    return manifest
 
 
 def _rows(path: Path) -> list[dict]:

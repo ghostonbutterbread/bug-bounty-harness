@@ -247,7 +247,7 @@ def test_cached_source_map_obeys_lowered_byte_cap_without_refetch(tmp_path: Path
     with patch.object(J, "http_get", return_value=(b"//# sourceMappingURL=app.js.map\n", 200, "application/javascript")), patch.object(J, "http_get_limited", return_value=(body, 200, "application/json", False)) as fetch:
         assert J.main(common + ["--output-root", str(tmp_path / "first"), "--run-id", "first"]) == 0
         with patch.object(Path, "open", track_map_open), patch.object(J, "is_source_map_body", wraps=J.is_source_map_body) as validate_map:
-            assert J.main(common + ["--output-root", str(tmp_path / "second"), "--run-id", "second", "--source-map-max-bytes", "10"]) == 0
+            assert J.main(common + ["--output-root", str(tmp_path / "second"), "--run-id", "second", "--source-map-max-bytes", "10"]) == 3
         validate_map.assert_not_called()
     assert map_reads == [11]
     assert fetch.call_count == 1
@@ -1331,7 +1331,7 @@ def test_limit_bounds_inline_script_inventory(tmp_path: Path):
             "--target-host", "example.com", "--limit", "1",
             "--output-root", str(tmp_path / "out"), "--library-root", str(tmp_path / "library"),
             "--integration-index-root", str(tmp_path / "integrations"),
-        ]) == 0
+        ]) == 3
     rows = (tmp_path / "out" / "metadata.jsonl").read_text().splitlines()
     manifest = json.loads((tmp_path / "out" / "manifest.json").read_text())
     assert len(rows) == 1
@@ -1660,8 +1660,8 @@ def test_inventory_does_not_store_or_count_source_map_error_body(tmp_path: Path)
     with patch.object(J, "http_get", return_value=(b"//# sourceMappingURL=app.js.map\n", 200, "application/javascript")), patch.object(
         J, "http_get_limited", return_value=(body, 403, "application/xml", False)
     ):
-        assert J.main(common + ["--output-root", str(tmp_path / "run1"), "--run-id", "map-error-1"]) == 0
-        assert J.main(common + ["--output-root", str(tmp_path / "run2"), "--run-id", "map-error-2"]) == 0
+        assert J.main(common + ["--output-root", str(tmp_path / "run1"), "--run-id", "map-error-1"]) == 3
+        assert J.main(common + ["--output-root", str(tmp_path / "run2"), "--run-id", "map-error-2"]) == 3
     for name in ("run1", "run2"):
         metadata = [json.loads(line) for line in (tmp_path / name / "metadata.jsonl").read_text().splitlines()]
         manifest = json.loads((tmp_path / name / "manifest.json").read_text())
@@ -1680,7 +1680,7 @@ def test_inventory_rejects_successful_non_map_body(tmp_path: Path):
     ):
         assert J.main(["inventory", "demo", "--source-map-wayback", "off", "--input", str(input_file), "--target-host", "example.com",
                        "--output-root", str(tmp_path / "out"), "--library-root", str(tmp_path / "library"),
-                       "--run-id", "invalid-map"]) == 0
+                       "--run-id", "invalid-map"]) == 3
     metadata = [json.loads(line) for line in (tmp_path / "out" / "metadata.jsonl").read_text().splitlines()]
     manifest = json.loads((tmp_path / "out" / "manifest.json").read_text())
     assert metadata[0]["source_map_status"] == "invalid"
@@ -1721,7 +1721,7 @@ def test_inventory_records_too_large_source_map_without_reading_it(tmp_path: Pat
             "inventory", "demo", "--source-map-wayback", "off", "--input", str(input_file), "--target-host", "example.com",
             "--output-root", str(tmp_path / "out"), "--library-root", str(tmp_path / "library"),
             "--run-id", "source-map-limit-unit",
-        ]) == 0
+        ]) == 3
 
     metadata = [json.loads(line) for line in (tmp_path / "out" / "metadata.jsonl").read_text().splitlines()]
     manifest = json.loads((tmp_path / "out" / "manifest.json").read_text())
@@ -1734,7 +1734,7 @@ def test_inventory_records_source_map_packet_budget_truncation(tmp_path: Path):
     input_file.write_text("https://app.example.com/static/app.js\n", encoding="utf-8")
     source_map = {"version": 3, "sources": ["src/large.ts"], "sourcesContent": ["x" * 100]}
     with patch.object(J, "http_get", return_value=(b"//# sourceMappingURL=app.js.map\n", 200, "application/javascript")), patch.object(J, "http_get_limited", return_value=(json.dumps(source_map).encode(), 200, "application/json", False)):
-        assert J.main(["inventory", "demo", "--source-map-wayback", "off", "--input", str(input_file), "--target-host", "example.com", "--output-root", str(tmp_path / "out"), "--library-root", str(tmp_path / "library"), "--source-map-max-expanded-bytes", "10"]) == 0
+        assert J.main(["inventory", "demo", "--source-map-wayback", "off", "--input", str(input_file), "--target-host", "example.com", "--output-root", str(tmp_path / "out"), "--library-root", str(tmp_path / "library"), "--source-map-max-expanded-bytes", "10"]) == 3
 
     modules = [json.loads(line) for line in (tmp_path / "out" / "source_map_modules.jsonl").read_text().splitlines()]
     manifest = json.loads((tmp_path / "out" / "manifest.json").read_text())
@@ -1776,7 +1776,7 @@ def test_inventory_rejects_cached_source_map_after_byte_cap_is_lowered(tmp_path:
     ) as limited:
         assert J.main(common + ["--output-root", str(tmp_path / "first"), "--run-id", "seed-map"]) == 0
         assert J.main(common + ["--output-root", str(tmp_path / "second"), "--run-id", "lower-cap",
-                                "--source-map-max-bytes", "10"]) == 0
+                                "--source-map-max-bytes", "10"]) == 3
     assert limited.call_count == 1, "cached over-limit map must not be fetched again"
     metadata = [json.loads(line) for line in (tmp_path / "second" / "metadata.jsonl").read_text().splitlines()]
     manifest = json.loads((tmp_path / "second" / "manifest.json").read_text())
@@ -2094,7 +2094,7 @@ def test_inventory_resume_after_url_limit_keeps_intended_boundary(tmp_path: Path
             '--run-id', 'stable', '--output-root', str(tmp_path / 'out'),
             '--library-root', str(tmp_path / 'lib'), '--integration-index-root', str(tmp_path / 'integrations')]
     with patch.object(J, 'http_get', return_value=(b'const ok = 1;', 200, 'application/javascript')) as fetch:
-        assert J.main(base + ['--limit', '1']) == 0
+        assert J.main(base + ['--limit', '1']) == 3
         first = json.loads((tmp_path / 'out' / 'manifest.json').read_text())
         assert first['coverage_state']['pending'] == [urls[1]]
         assert J.main(base + ['--resume']) == 0
@@ -2185,9 +2185,9 @@ def test_failed_resume_does_not_reappend_library_rows(tmp_path: Path):
             '--library-root', str(tmp_path / 'lib'), '--integration-index-root', str(tmp_path / 'integrations')]
     with (patch.object(J, 'http_get', return_value=(b'//# sourceMappingURL=bad.map', 200, 'application/javascript')),
           patch.object(J, 'http_get_limited', return_value=(b'', 404, '', False))):
-        assert J.main(base) == 0
+        assert J.main(base) == 3
         time.sleep(1.1)  # provenance times are whole seconds; a retry must reuse the first one
-        assert J.main(base + ['--resume']) == 0
+        assert J.main(base + ['--resume']) == 3
     # The bundle itself is in the library once, though its source map keeps failing.
     assert [row['url'] for row in J.read_jsonl(tmp_path / 'lib' / 'metadata.jsonl')] == [url]
     assert len(J.read_jsonl(tmp_path / 'lib' / 'provenance.jsonl')) == 1
@@ -2291,8 +2291,8 @@ def test_unchanged_module_budget_pauses_with_action(tmp_path: Path):
     map_body = json.dumps({'version': 3, 'sources': ['one.js'], 'sourcesContent': ['const x=1;']}).encode()
     with (patch.object(J, 'http_get', return_value=(b'//# sourceMappingURL=a.js.map', 200, 'application/javascript')),
           patch.object(J, 'http_get_limited', return_value=(map_body, 200, 'application/json', False))):
-        assert J.main(base) == 0
-        assert J.main(base + ['--resume']) == 0
+        assert J.main(base) == 3
+        assert J.main(base + ['--resume']) == 3
     state = json.loads((tmp_path / 'out' / 'manifest.json').read_text())['coverage_state']
     assert state['status'] == 'incomplete' and state['pause_reason'] == 'module_budget'
     assert '--source-map-module-limit' in state['action']
@@ -2637,7 +2637,7 @@ def test_bundle_with_unavailable_map_is_indexed_and_updated_when_the_map_arrives
     files = {url: b'fetch("/api/a");\n//# sourceMappingURL=a.js.map'}
     get, get_map = _site(files)
     with get, get_map:
-        assert J.main(_run_args(tmp_path, '--input', str(source))) == 0
+        assert J.main(_run_args(tmp_path, '--input', str(source))) == 3
         assert _state(tmp_path)['retryable_failed'] == {url: 'source_map_fetch_failed'}
         database = tmp_path / 'lib' / 'js_info.sqlite'
         with sqlite3.connect(database) as db:
@@ -2704,7 +2704,7 @@ def test_bundle_over_its_module_budget_is_parked_and_the_rest_go_on(tmp_path: Pa
     get, get_map = _site(files)
     with get, get_map:
         for resume in ((), ('--resume',)):
-            assert J.main(_run_args(tmp_path, '--input', str(source), '--source-map-module-limit', '1', *resume)) == 0
+            assert J.main(_run_args(tmp_path, '--input', str(source), '--source-map-module-limit', '1', *resume)) == 3
             state = _state(tmp_path)
             assert state['pending'] == [urls[0]] and state['succeeded'] == urls[1:]
             assert state['pause_reason'] == 'module_budget' and state['collected_count'] == 3
@@ -2753,3 +2753,47 @@ def test_signal_lists_are_stored_in_full_and_packets_say_what_they_show(tmp_path
     packet = Path(row['packet_paths'][0]).read_text()
     assert '(showing 20 of 120; all in metadata.jsonl)' in packet
     assert '- showing 80 of 320; all in metadata.jsonl' in packet
+
+
+def test_a_run_that_missed_a_script_or_a_map_does_not_exit_clean(tmp_path: Path, capsys):
+    good, gone, mapless = (f'https://app.example.com/{name}.js' for name in ('good', 'gone', 'mapless'))
+    files = {good: b'let a=1;', mapless: b'let b=1;\n//# sourceMappingURL=mapless.js.map'}
+
+    def run(run_id: str, *urls: str) -> tuple[int, str]:
+        source = tmp_path / f'{run_id}.txt'
+        source.write_text(''.join(url + '\n' for url in urls))
+        page, asset = _site(files)
+        with page, asset:
+            return J.main(_run_args(tmp_path, '--input', str(source), run_id=run_id)), capsys.readouterr().err
+
+    assert run('all', good)[0] == 0
+    assert run('none', gone)[0] == 1
+    code, said = run('part', good, gone, mapless)
+    assert code == 3
+    assert '2 pending; 1 bundle_unavailable; 1 source_map_fetch_failed' in said
+
+
+def test_manifest_names_the_files_the_ranking_leaves_out(tmp_path: Path):
+    files = {'https://app.example.com/angular.js': b'p("innerHTML", i.label, s);',
+             'https://app.example.com/write.js': b'el.innerHTML = store.note; el.innerHTML = b;',
+             'https://app.example.com/ranked.js': b'el.innerHTML = location.hash;',
+             'https://app.example.com/plain.js': b'let a = 1;'}
+    source = tmp_path / 'urls.txt'
+    source.write_text(''.join(url + '\n' for url in files))
+    page, asset = _site(files)
+    with page, asset:
+        assert J.main(_run_args(tmp_path, '--input', str(source))) == 0
+    manifest = json.loads((tmp_path / 'out-one' / 'manifest.json').read_text())
+    assert [row['url'].rsplit('/')[-1] for row in manifest['top_source_sink_artifacts']] == ['ranked.js']
+    assert manifest['sinks_without_named_input_total'] == 2
+    assert [(row['url'].rsplit('/')[-1], row['strongest_sink'], row['sink_sites'])
+            for row in manifest['sinks_without_named_input']] == [
+        ('write.js', 'Element.innerHTML', 2), ('angular.js', 'Angular.compiledBinding(innerHTML)', 1)]
+
+
+def test_packets_speak_of_this_program_and_state_what_a_zero_leaves_open(tmp_path: Path):
+    record = J.JsRecord(url='https://app.example.com/a.js', status=200, content_type='application/javascript',
+                        byte_count=10, sha256='a' * 64, artifact_path='', chunk_count=1)
+    packet = J.build_packet(record, 0, 0, 10, 'let a = 1;')
+    assert 'Canva' not in packet and "this program's in-scope hosts" in packet
+    assert all(spot in packet for spot in J.XSS_CENSUS_BLIND_SPOTS)

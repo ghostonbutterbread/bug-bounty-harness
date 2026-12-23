@@ -23,9 +23,9 @@ Canonical home for deterministic helper scripts that support the XSS skill.
 Run them in that order; each narrows the input to the next. The join is what turns two
 unordered lists into a review order: nothing joined them until 2026-12-09, so the only
 inherited ranking was frequency — which is anti-correlated with exploitability.
-**It ranks only what the source vocabulary can see.** There is no server-response-field
-family, so an artifact whose sink is fed by an API response scores nothing and reads as
-`source_sites: 0`. Treat that as unmeasured and read it by hand; see `BUGFIXES.md`.
+**It ranks only what the source vocabulary can see.** Of server data that is only jQuery
+response callbacks, so a sink fed by `fetch`, axios, HttpClient or a store reads as
+`source_sites: 0`. The manifest lists those files as `sinks_without_named_input`: read them by hand.
 
 The two static passes under
 `agents/` are per-signature *seeds* — they are not a census, and by their own

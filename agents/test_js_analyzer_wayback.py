@@ -42,12 +42,14 @@ class Response:
 def inventory(tmp_path, *extra, run='out', urls=None):
     source = tmp_path / 'urls.txt'
     source.write_text('\n'.join(urls or [BUNDLE]) + '\n')
-    assert J.main(['inventory', 'demo', '--input', str(source), '--target-host', 'example.com',
+    code = J.main(['inventory', 'demo', '--input', str(source), '--target-host', 'example.com',
                    '--output-root', str(tmp_path / run), '--run-id', run,
                    '--library-root', str(tmp_path / 'lib'),
-                   '--integration-index-root', str(tmp_path / 'integrations'), *extra]) == 0
-    return (J.read_jsonl(tmp_path / run / 'metadata.jsonl'),
-            json.loads((tmp_path / run / 'manifest.json').read_text()))
+                   '--integration-index-root', str(tmp_path / 'integrations'), *extra])
+    manifest = json.loads((tmp_path / run / 'manifest.json').read_text())
+    # Exit 3 whenever something is still pending, such as a map only the archive had.
+    assert code == {'complete': 0, 'incomplete': 3}[manifest['coverage_state']['status']]
+    return J.read_jsonl(tmp_path / run / 'metadata.jsonl'), manifest
 
 
 @pytest.mark.parametrize(('headers', 'expected', 'origin'), [

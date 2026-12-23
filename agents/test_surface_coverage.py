@@ -117,6 +117,8 @@ class SurfaceCoverageTests(unittest.TestCase):
         for boundary in ("quote stays encoded; the page has no enforced CSP",
                          "local shell is a genuine no-CSP context with no reachable sink",
                          "form page without script-src CSP keeps & escaped",
+                         "S3 AccessDenied XML; neither CSP nor nosniff is set",
+                         "takes application/csp-report JSON and returns 204",
                          "csp.shop.example returns 204 to every report"):  # no browser rule held here
             with self.subTest(boundary=boundary):
                 self.assertEqual(self.assess(surface_id, reason="reviewed", boundary=boundary, **close)["status"],

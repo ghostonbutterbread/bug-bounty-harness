@@ -23,9 +23,9 @@ STATES = {"no_assessment", "in_progress", "blocked", "bounded_review"}
 LEGACY_STATUSES = {"untested": "no_assessment", "exhausted": "bounded_review"}
 # A browser rule only holds for the engine it was tested in; another client may ship an older one.
 _BROWSER_RULE = re.compile(
-    r"\b(?:csp(?!\.\w)|content-security-policy|strict-dynamic|trusted types|samesite|corb|orb|"
+    r"\b(?:csp(?!\.\w|-report)|content-security-policy|strict-dynamic|trusted types|samesite|corb|orb|"
     r"sandbox(?:ed)? iframe|iframe sandbox|same-origin policy)\b", re.IGNORECASE)
-_RULE_ABSENT = re.compile(r"\b(?:no|without|lacks?|missing)[\s-]+(?:(?:an?|any|enforced|script-src)\s+)*csp\b", re.IGNORECASE)
+_RULE_ABSENT = re.compile(r"\b(?:no|without|neither|lacks?|missing)[\s-]+(?:(?:an?|any|enforced|script-src)\s+)*csp\b", re.IGNORECASE)
 _BROWSER_VERSION = re.compile(
     r"\b(?:chrome|chromium|edge|firefox|safari|webkit|webview|electron)\b[\s/]*v?\d{2,}", re.IGNORECASE)
 

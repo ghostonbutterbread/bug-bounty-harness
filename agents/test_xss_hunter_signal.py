@@ -1,6 +1,9 @@
 """Offline signal tests: reflected text is not proof of execution."""
 
+import json
+
 import httpx
+import pytest
 
 from agents.context_detector import ContextType
 from agents.xss_hunter import XSSHunter
@@ -235,3 +238,73 @@ def test_other_quote_inside_js_string_does_not_break_out() -> None:
         assert not result.likely_executable
     finally:
         hunter.close()
+
+
+def _scan(tmp_path, monkeypatch, handler):
+    """Run the CLI against an in-memory server; returns (exit code, saved report)."""
+    import agents.xss_hunter as module
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(module, "RateLimiter", None)
+    monkeypatch.setattr(module, "SubagentLogger", None)
+    monkeypatch.setattr(module.time, "sleep", lambda _: None)
+    real = httpx.Client
+    monkeypatch.setattr(module.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr("sys.argv", ["xss_hunter.py", "--target", "https://example.test/search?q=hello",
+                                     "--output", str(tmp_path / "out.json")])
+    rc = module.main()
+    reports = list((tmp_path / "Shared").rglob("xss_scan_*.json"))
+    return rc, json.loads(reports[0].read_text()) if reports else None
+
+
+def test_one_refused_payload_does_not_end_the_scan(tmp_path, monkeypatch) -> None:
+    def handler(request):
+        value = request.url.params.get("q", "")
+        if "<script" in value:
+            return httpx.Response(403, text="denied")
+        if "<svg" in value:
+            raise httpx.ReadTimeout("slow", request=request)
+        return httpx.Response(200, text=f"<html><body><p>{value}</p></body></html>")
+
+    rc, report = _scan(tmp_path, monkeypatch, handler)
+    assert rc == 0 and report["findings"]
+    assert report["status"].startswith("incomplete") and report["refused_by_status"]["403"] >= 1
+    assert any(e["stage"] == "payload" and "<svg" in e["payload"] for e in report["errors"])
+    assert json.loads((tmp_path / "out.json").read_text())
+
+
+def test_payload_echoed_by_an_error_page_is_still_a_candidate(tmp_path, monkeypatch) -> None:
+    def handler(request):
+        value = request.url.params.get("q", "")
+        return httpx.Response(200 if value == "hello" else 400, text=f"<html><body><p>{value}</p></body></html>")
+
+    rc, report = _scan(tmp_path, monkeypatch, handler)
+    assert rc == 0 and report["findings"] and report["status"] == "complete"
+
+
+def test_scan_where_every_payload_is_refused_is_not_measured(tmp_path, monkeypatch, capsys) -> None:
+    def handler(request):
+        plain = request.url.params.get("q", "") == "hello"
+        return httpx.Response(200 if plain else 403, text="hello" if plain else "denied")
+
+    rc, report = _scan(tmp_path, monkeypatch, handler)
+    assert rc == 2 and report["status"] == "not measured"
+    assert "not measured" in capsys.readouterr().out
+
+
+def test_findings_so_far_are_saved_when_the_scan_breaks(tmp_path, monkeypatch) -> None:
+    from agents import xss_hunter as module
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    hunter = XSSHunter("https://example.test/search?q=hello")
+    ok = httpx.Response(200, text="<p>x</p>", request=httpx.Request("GET", hunter.target_url))
+    monkeypatch.setattr(hunter, "_make_request", lambda params: ok)
+
+    def broken_scan():
+        hunter.findings.append(module.XSSFinding("reflected", "u", "q", "p", "html_body", "s", "poc", "P2", "e"))
+        raise RuntimeError("boom")
+    monkeypatch.setattr(hunter, "_standard_scan", broken_scan)
+    with pytest.raises(RuntimeError):
+        hunter.scan()
+    (report,) = (tmp_path / "Shared").rglob("xss_scan_*.json")
+    assert len(json.loads(report.read_text())["findings"]) == 1

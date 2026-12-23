@@ -333,6 +333,9 @@ def _entry_tags(entry: dict) -> set[str]:
 # ignores them: a re-write with or without a marker still replaces the current
 # entry instead of sitting beside it.
 MARKER_TAGS = frozenset({"close-to-bug"})
+# Ratings, ignored by the supersede identity for the same reason: a lead created again with
+# another --impact is the same lead re-rated, not a second open one.
+IMPACT_TAGS = frozenset({"impact-high", "impact-medium", "impact-low"})
 
 
 def _require_gadget_for_markers(tags: set[str]) -> None:
@@ -396,7 +399,7 @@ def _title_key(title: str) -> str:
 
 
 def _observation_identity(entry: dict) -> tuple:
-    """Identify one current titled fact: scope, surface, location, title and exact tags (markers aside).
+    """Identify one current titled fact: scope, surface, location, title and exact tags (markers and impact aside).
 
     Run, agent and body are deliberately excluded so a corrected re-write of the
     same fact from a later run supersedes the earlier entry instead of sitting
@@ -408,7 +411,7 @@ def _observation_identity(entry: dict) -> tuple:
         slugify(str(entry.get("surface") or ""), fallback=""),
         url.rstrip("/") if url != "/" else url,
         _title_key(str(entry.get("title") or "")),
-        tuple(sorted(_entry_tags(entry) - MARKER_TAGS)),
+        tuple(sorted(_entry_tags(entry) - MARKER_TAGS - IMPACT_TAGS)),
     )
 
 
@@ -1317,7 +1320,7 @@ class MapStore:
             ]
         dropped_markers = sorted({
             tag for old in self._read_index() if str(old.get("path") or "") in superseded
-            for tag in _entry_tags(old) & MARKER_TAGS
+            for tag in _entry_tags(old) & (MARKER_TAGS | IMPACT_TAGS)
         } - set(entry["tags"]))
         if dropped_markers:
             print(

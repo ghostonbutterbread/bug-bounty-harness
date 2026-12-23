@@ -2030,3 +2030,11 @@ def test_tags_repeat_and_split_and_a_second_url_is_refused(cli, capsys):
     with pytest.raises(SystemExit):
         cli(*write, "--url", "https://app.com/y")
     assert "--url: takes one value and was given twice" in capsys.readouterr().err
+
+
+def test_a_lead_created_again_with_another_impact_replaces_the_first(cli):
+    _note(cli, "maybe idor", surface="idor", tags="lead,idor,impact-low", status="candidate")
+    _note(cli, "maybe idor", surface="idor", tags="lead,idor,impact-high", status="candidate")
+    _note(cli, "maybe idor", surface="idor", tags="lead,idor,impact-waiver", status="candidate")
+    current = json.loads(cli("query", "--tags", "lead", "--json")[1])
+    assert sorted(entry["tags"] for entry in current) == [["idor", "impact-high", "lead"], ["idor", "impact-waiver", "lead"]]

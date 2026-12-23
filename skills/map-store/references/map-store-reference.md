@@ -106,8 +106,8 @@ Archived entries remain in MapStore. Query them explicitly with
 
 **Corrections supersede.** Only titled writes supersede. A `write` with the
 same `--title`, scope, surface, URL, and exact tag set is the same fact; case,
-whitespace, tag order, run ID, agent and marker tags such as `close-to-bug`
-do not distinguish it (punctuation does). The new entry becomes the one current entry and lists `supersedes`.
+whitespace, tag order, run ID, agent, the `impact-high|medium|low` rating and
+marker tags such as `close-to-bug` do not distinguish it (punctuation does). The new entry becomes the one current entry and lists `supersedes`.
 Each prior current entry is archived with `superseded_by` and a lifecycle note;
 its file stays on disk as history. Untitled writes always add a separate entry,
 so give each distinct fact its own title; at surface/app scope include the

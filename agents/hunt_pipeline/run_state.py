@@ -87,6 +87,7 @@ def discover_durable_runs(
                 "selected": int(summary.get("selected") or 0),
                 "completed": int(summary.get("completed") or 0),
                 "simulated": int(summary.get("simulated") or 0),
+                "failed": int(summary.get("failed") or 0),
                 "unrun": int(summary.get("unrun") or 0),
                 "next_wave": int(summary.get("next_wave_count") or 0),
                 "path": str(plan_path.parent),
@@ -711,10 +712,17 @@ def _normalized_string_list(value: Any) -> list[str]:
     return normalized
 
 
+def _plan_run_metadata(plan: Mapping[str, Any]) -> Mapping[str, Any]:
+    # Plans from before run ids existed have artifact_metadata without a "run" entry.
+    metadata = plan.get("artifact_metadata")
+    run = metadata.get("run") if isinstance(metadata, Mapping) else None
+    return run if isinstance(run, Mapping) else {}
+
+
 def _stored_run_id(plan: Mapping[str, Any], plan_path: str | Path | None = None) -> str:
     candidates = [
         plan.get("run_id"),
-        ((plan.get("artifact_metadata") or {}).get("run") if isinstance(plan.get("artifact_metadata"), Mapping) else {}).get("run_id"),
+        _plan_run_metadata(plan).get("run_id"),
     ]
     if plan_path is not None:
         candidates.append(Path(plan_path).expanduser().resolve(strict=False).parent.name)

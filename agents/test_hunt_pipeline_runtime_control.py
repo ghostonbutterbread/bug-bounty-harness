@@ -1454,6 +1454,26 @@ def test_runs_shows_the_total_and_runs_it_could_not_read(
     assert "showing 1 of 2 runs" in text and "unreadable run:" in text
 
 
+def test_plan_from_before_run_ids_can_be_listed_and_run(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from agents.hunt_pipeline.cli import main
+
+    plan_path = _write_plan(tmp_path, selected_count=2, deferred_count=0, concurrent_agents=2)
+    payload = json.loads(plan_path.read_text(encoding="utf-8"))
+    payload["artifact_metadata"] = {"hypotheses": {"path": "hypotheses.jsonl", "count": 2}}
+    plan_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert main(["run", "--pipeline-plan", str(plan_path), "--dry-run"]) == 0
+    capsys.readouterr()
+    state = _load_state(plan_path)
+    state["agents"]["agent-2"]["status"] = "failed"
+    save_run_state(state, run_state_path_for_plan(plan_path))
+
+    assert main(["runs", "--output-dir", str(plan_path.parent), "--format", "text"]) == 0
+    assert "simulated=1 failed=1" in capsys.readouterr().out
+    assert main(["status", str(plan_path), "--format", "text"]) == 0
+    assert "simulated=1 failed=1" in capsys.readouterr().out
+
+
 def test_runs_excludes_tmp_and_latest_resume_ignores_tmp(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

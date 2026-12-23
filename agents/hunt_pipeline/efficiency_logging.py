@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from agents.base_team import AgentSpec
+from agents.hunt_pipeline.run_state import _plan_run_metadata
 
 _EFFICIENCY_DIRNAME = "tmp_efficiency"
 _TOOL_OUTPUT_SPIKE_THRESHOLD = 25_000
@@ -530,7 +531,7 @@ def _rollout_matches(path: Path, *, marker: str, session_id: str, cwd: str) -> b
 def _run_id(plan: Mapping[str, Any], plan_path: Path) -> str:
     candidates = [
         plan.get("run_id"),
-        ((plan.get("artifact_metadata") or {}).get("run") if isinstance(plan.get("artifact_metadata"), Mapping) else {}).get("run_id"),
+        _plan_run_metadata(plan).get("run_id"),
         plan_path.parent.name,
     ]
     for candidate in candidates:

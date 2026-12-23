@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import socket
 import sqlite3
 import time
 from argparse import Namespace
@@ -17,6 +18,14 @@ import pytest
 # fallback and its off controls are exercised in test_js_analyzer_wayback.py.
 
 from agents import js_analyzer as J
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    """A bundle without its map makes inventory ask web.archive.org; a test must not, nor wait for it."""
+    def refuse(host, *args, **kwargs):
+        raise OSError(f"test tried to reach {host}")
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
 
 
 def test_fresh_cache_reprocessing_preserves_fetch_time_in_ledger_and_index(tmp_path: Path):

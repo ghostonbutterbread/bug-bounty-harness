@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Chain vulnerabilities into exploitable attack paths.
 
-Reads dormant and novel findings from zero_day_team reports, filters out
+Reads dormant and novel findings from the ledger (or older reports), filters out
 placeholder/template entries, and uses codex to develop concrete exploit chains.
+
+Exits 0 when every finding was analysed, 3 when some were not, 1 when none were.
 
 Outputs two reports:
   - chained_report_*.md         — ONLY actively exploitable findings (real PoC exists)
@@ -24,10 +26,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from agents.ledger import read_team_findings
 from agents.reporting.markdown import markdown_link_destinations
 from agents.report_paths import canonical_reports_root, report_index_roots_for_read, status_report_path_for_read
 from agents.storage_resolver import resolve_target_identity
 
+
+EXIT_FAILED = 1
+EXIT_PARTIAL = 3
 
 # ---------------------------------------------------------------------------
 # Data structures
@@ -138,15 +144,36 @@ def _load_novel_findings(path: Path) -> list[ChainFinding]:
 
 
 def _load_json_findings(path: Path) -> list[ChainFinding]:
-    if not path.exists():
-        return []
-
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, list):
-        return []
+        raise ValueError(f"{path} must hold a JSON array of findings")
+    return _findings_from_rows(payload)
 
+
+def _load_ledger_findings(
+    program: str,
+    *,
+    family: str,
+    lane: str,
+    storage_root: str | None,
+    dormant: bool,
+    novel: bool,
+) -> list[ChainFinding]:
+    rows = []
+    for row in read_team_findings(program, family=family, lane=lane, root_override=storage_root):
+        status = str(row.get("status") or row.get("review_tier") or "").strip().lower()
+        if str(row.get("category") or "").strip().lower() == "novel":
+            wanted = novel and status.startswith(("confirmed", "dormant", "novel"))
+        else:
+            wanted = dormant and status.startswith("dormant")
+        if wanted:
+            rows.append(row)
+    return _findings_from_rows(rows)
+
+
+def _findings_from_rows(rows: list) -> list[ChainFinding]:
     findings: list[ChainFinding] = []
-    for index, item in enumerate(payload, start=1):
+    for index, item in enumerate(rows, start=1):
         if not isinstance(item, dict):
             continue
         fid = str(item.get("fid", "")).strip() or _assign_fid(findings, "J")
@@ -261,7 +288,6 @@ def _is_real_finding(finding: ChainFinding) -> bool:
     combined = " ".join(
         part for part in (title, description, finding.source, finding.sink, finding.blocked_reason) if part
     ).lower()
-    # Placeholder markers (old, to be deprecated)
     placeholder_markers = (
         "identified source",
         "dangerous sink category",
@@ -271,12 +297,6 @@ def _is_real_finding(finding: ChainFinding) -> bool:
         "placeholder",
     )
 
-    # Strong requirement markers — if any, mark as real finding
-    requirement_verbs = (
-        "needs", "requires", "must", "after", "once", "with",
-    )
-    has_requirement = any(v in combined for v in requirement_verbs)
-
     if not title:
         return False
     if title_lc in {"short vulnerability label", "short novel pattern label", "placeholder"}:
@@ -285,9 +305,7 @@ def _is_real_finding(finding: ChainFinding) -> bool:
         return False
     if not description or description == "...":
         return False
-    if any(marker in combined for marker in placeholder_markers):
-        return False
-    return has_requirement
+    return not any(marker in combined for marker in placeholder_markers)
 
 
 # ---------------------------------------------------------------------------
@@ -337,6 +355,7 @@ def _codex_develop_chain(finding: ChainFinding, source_path: Path, output_dir: P
             return _empty_chain("Refusing to write chain report outside output directory")
         resolved_source = _resolve_source_file(source_path, finding.file_ref)
         source_ref_for_prompt = str(resolved_source) if resolved_source is not None else finding.file_ref
+        report_before = report_path.stat().st_mtime_ns if report_path.exists() else None
 
         prompt = f'''TASK: Write a human-readable security report for this dormant finding.
 
@@ -432,14 +451,16 @@ CRITICAL:
         if result.returncode != 0 and result.returncode != 2:  # 2 = write used, not error
             return _empty_chain(f"codex exec failed (exit {result.returncode}): {result.stderr.strip()[:200]}")
 
-        # Read what codex wrote
-        if report_path.exists():
+        # Read what codex wrote, not a report left there by an earlier run
+        if report_path.exists() and report_path.stat().st_mtime_ns != report_before:
             report_text = report_path.read_text(encoding="utf-8", errors="replace")
             # Fall back to stdout if report file is empty
             if len(report_text.strip()) < 50:
                 report_text = (result.stdout or "").strip()
         else:
             report_text = (result.stdout or "").strip()
+        if not report_text:
+            return _empty_chain(f"codex gave no report (exit {result.returncode}): {result.stderr.strip()[:200]}")
 
         # Save raw response too
         (output_dir / f"{finding.fid}_chain_response.txt").write_text(report_text, encoding="utf-8")
@@ -596,8 +617,9 @@ def _parse_markdown_report(report_text: str, finding: ChainFinding) -> dict:
 
 
 def _empty_chain(reason: str) -> dict:
+    """A finding that was not analysed. `error` keeps it out of the hypothetical and unchained groups."""
     return {
-        "chain_viable": False, "exploit_scenario": "", "poc_code": "",
+        "error": reason, "chain_viable": False, "exploit_scenario": "", "poc_code": "",
         "missing_link": reason, "hypothetical_prereq": "",
         "cvss_estimate": "", "severity_estimate": "UNKNOWN", "notes": "",
     }
@@ -740,6 +762,10 @@ def _is_hypothetical(chain: dict) -> bool:
     return False
 
 
+def _is_active_chain(chain: dict) -> bool:
+    return bool(chain.get("chain_viable")) and not _is_hypothetical(chain)
+
+
 def _write_reports(
     findings: list[ChainFinding],
     chains: dict,
@@ -763,10 +789,13 @@ def _write_reports(
     active_viable = []    # chain_viable=True, real PoC, no hypothetical prereq
     hypothetical = []      # entire impact depends on a prior exploit
     unchained = []        # real finding but no working chain
+    not_analysed = []     # codex failed or was skipped: says nothing about the finding
 
     for f in findings:
         chain = chains.get(f.fid, {})
-        if chain.get("chain_viable") and not _is_hypothetical(chain):
+        if chain.get("error"):
+            not_analysed.append((f, chain))
+        elif _is_active_chain(chain):
             active_viable.append((f, chain))
         elif _is_hypothetical(chain):
             hypothetical.append((f, chain))
@@ -835,6 +864,10 @@ def _write_reports(
             finding_path.write_text(_render_unchained_finding(finding, chain), encoding="utf-8")
             hypoth_idx.append(f"- [{finding.fid}] {finding.title} → `{finding.fid}_{s_title}.md`")
 
+    if not_analysed:
+        hypoth_idx.extend(["", "## Not Analysed", ""])
+        hypoth_idx.extend(f"- [{finding.fid}] {finding.title}: {chain['error']}" for finding, chain in not_analysed)
+
     hypoth_path.write_text("\n".join(hypoth_idx), encoding="utf-8")
 
     # ---- Summary JSON ----
@@ -845,6 +878,7 @@ def _write_reports(
         "active_chains": len(active_viable),
         "hypothetical_chains": len(hypothetical),
         "unchained": len(unchained),
+        "not_analysed": len(not_analysed),
         "findings": [
             {
                 "fid": f.fid,
@@ -852,7 +886,8 @@ def _write_reports(
                 "vuln_class": f.vuln_class,
                 "is_novel": f.is_novel,
                 "chain_viable": chains.get(f.fid, {}).get("chain_viable", False),
-                "hypothetical": _is_hypothetical(chains.get(f.fid, {})),
+                "hypothetical": not chains.get(f.fid, {}).get("error") and _is_hypothetical(chains.get(f.fid, {})),
+                "error": chains.get(f.fid, {}).get("error", ""),
                 "severity": chains.get(f.fid, {}).get("severity_estimate", "UNKNOWN"),
             }
             for f in findings
@@ -1109,6 +1144,14 @@ def _default_status_report_paths(
 
 
 def main(argv: list[str] | None = None) -> int:
+    result = run_chainer(argv)
+    if not result["failed"]:
+        return 0
+    return EXIT_FAILED if len(result["failed"]) == result["findings"] else EXIT_PARTIAL
+
+
+def run_chainer(argv: list[str] | None = None) -> dict:
+    """Return how many findings were read, how many chains were developed, and why any were not analysed."""
     args = _parse_args(argv)
     program = args.program
     source_path = Path(args.source).expanduser().resolve()
@@ -1145,10 +1188,30 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[chainer] Reports: dormant={dormant_path}, novel={novel_path}")
 
     findings: list[ChainFinding] = []
+    nothing = {"findings": 0, "developed": 0, "failed": {}}
     if args.findings_json:
         findings = _load_json_findings(Path(args.findings_json).expanduser().resolve())
         print(f"[chainer] Loaded {len(findings)} finding(s) from JSON filter input")
     else:
+        family, lane = _chainer_family_lane(
+            program,
+            args.hunt_type,
+            family=args.family,
+            lane=args.lane,
+            target_kind=args.target_kind,
+            intent_text=args.intent_text,
+            target_path=source_path,
+        )
+        findings = _load_ledger_findings(
+            program,
+            family=family,
+            lane=lane,
+            storage_root=args.storage_root,
+            dormant=not args.novel_only,
+            novel=not args.dormant_only,
+        )
+        print(f"[chainer] Loaded {len(findings)} dormant/novel finding(s) from the {family}/{lane} ledger")
+    if not findings and not args.findings_json:
         if not args.novel_only and dormant_path:
             d = _load_dormant_findings(dormant_path)
             findings.extend(d)
@@ -1160,28 +1223,25 @@ def main(argv: list[str] | None = None) -> int:
 
     if not findings:
         print("[chainer] No real findings found.")
-        return 0
+        return nothing
 
     real_findings: list[ChainFinding] = []
     for finding in findings:
         if not _is_real_finding(finding):
-            print(f"[chainer] SKIPPED placeholder: {finding.fid} {finding.title}")
+            print(f"[chainer] SKIPPED, a placeholder or without a file or description: {finding.fid} {finding.title}")
             continue
         real_findings.append(finding)
     findings = real_findings
 
     if not findings:
         print("[chainer] No real findings found.")
-        return 0
+        return nothing
 
     print(f"[chainer] Total real findings to chain: {len(findings)}")
 
     if args.skip_codex:
         print("[chainer] --skip-codex set — parsing only.")
-        chains = {f.fid: {"chain_viable": False, "poc_code": "", "missing_link": "skipped",
-                          "hypothetical_prereq": "", "severity_estimate": "UNKNOWN",
-                          "exploit_scenario": "", "cvss_estimate": "", "notes": "skipped"}
-                  for f in findings}
+        chains = {f.fid: _empty_chain("codex was skipped (--skip-codex)") for f in findings}
     else:
         chains: dict[str, dict] = {}
         for i, finding in enumerate(findings, start=1):
@@ -1192,6 +1252,9 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as exc:
                 print(f"[chainer] failed to store chain result for {finding.fid}: {exc}")
                 chains[finding.fid] = _empty_chain(f"failed to store chain result: {exc}")
+            if result.get("error"):
+                print(f"[chainer]   NOT ANALYSED: {result['error']}")
+                continue
             hypo = " [HYPOTHETICAL]" if _is_hypothetical(result) else ""
             verdict = result.get("verdict", "?")
             print(f"[chainer]   {verdict}{ hypo}  severity={result.get('severity_estimate','?')}  "
@@ -1200,7 +1263,15 @@ def main(argv: list[str] | None = None) -> int:
     active_path, hypoth_path = _write_reports(findings, chains, output_dir, program)
     print(f"[chainer] Active report:  {active_path}")
     print(f"[chainer] Hypothetical:  {hypoth_path}")
-    return 1
+    failed = {} if args.skip_codex else {fid: chain["error"] for fid, chain in chains.items() if chain.get("error")}
+    if failed:
+        print(f"[chainer] INCOMPLETE: {len(failed)} of {len(findings)} finding(s) were not analysed: "
+              + "; ".join(f"{fid}: {reason}" for fid, reason in failed.items()), file=sys.stderr, flush=True)
+    return {
+        "findings": len(findings),
+        "developed": sum(_is_active_chain(chain) for chain in chains.values()),
+        "failed": failed,
+    }
 
 
 if __name__ == "__main__":

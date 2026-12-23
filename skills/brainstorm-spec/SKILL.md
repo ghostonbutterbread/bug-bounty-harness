@@ -68,7 +68,7 @@ Do not create or update new specs under `$HARNESS_SHARED_BASE`; write to the lan
 
 ## Runtime Handoff
 
-When the user wants to run hypotheses, pass the spec to the team runtime instead of implementing execution here:
+When the user wants to run hypotheses, pass the spec to the team runtime instead of implementing execution here. Exit 3 means part of the run failed and exit 1 that nothing was tested; the `INCOMPLETE` lines name what to rerun:
 
 ```bash
   bbh agents/zero_day_team.py <program> <target> --brainstorm-spec <spec-path>

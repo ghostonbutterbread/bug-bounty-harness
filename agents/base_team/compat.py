@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional, Sequence
+
+from agents.hunter_memory_adapter import _ensure_core_importable
 
 
 @dataclass
@@ -22,6 +25,21 @@ class AgentSession:
 
 def ensure_directory(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
+
+
+def escape_format(value: Any) -> str:
+    """Keep braces from the target's own code from being read as prompt template fields."""
+    return str(value).replace("{", "{{").replace("}", "}}")
+
+
+def hunter_memory_unavailable() -> str:
+    """Why Hunter Memory would record nothing, or "" when it can be used."""
+    try:
+        _ensure_core_importable()
+        importlib.import_module("hunter_memory")
+    except Exception as exc:
+        return str(exc)
+    return ""
 
 
 def reset_findings_store(path: Path) -> None:

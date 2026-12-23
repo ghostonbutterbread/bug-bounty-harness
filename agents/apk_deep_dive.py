@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""
-Solo Deep-Dive APK Hunter
-==========================
-Single-agent 3-pass progressive analysis of an extracted APK.
+"""Rank an Android APK's surfaces from its surface_registry.json, then have one AI agent read the top ones in depth and chain what it finds.
+
+Needs a surface registry first: `bbh agents/apk_prefingerprint.py <program> <apk>`.
 
 Pass 1 — Surface Scout:     Rank all surfaces by exploit potential
 Pass 2 — Deep Strike:       Codex-powered deep dive on top-ranked surfaces
@@ -87,34 +86,31 @@ def _safe_log_span(
         except Exception:
             pass
 
+EXIT_FAILED = 1
+EXIT_PARTIAL = 3
+
+
 # ── Codex runner with PTE tracking ────────────────────────────────────────────
 def _call_codex(
     prompt: str,
     workdir: Path,
-    model: str = "gpt-5.4",
+    model: str | None = None,
     timeout: int = 480,
     logger: Any = None,
     label: str = "codex",
-) -> tuple[str, int]:
-    """Run Codex CLI with PTE tracking and stdin redirect."""
-    task_file = workdir / ".codex_task.txt"
-    task_file.write_text(prompt, encoding="utf-8")
-    cmd = [
-        "bash", "-lc",
-        f"codex exec -s danger-full-access --skip-git-repo-check -C '{workdir}' < '{task_file}'"
-    ]
-    if model != "gpt-5.4":
-        cmd[2] = cmd[2].replace("codex exec", f"codex exec -m {model}")
+) -> tuple[str, int, str]:
+    """Run Codex CLI with PTE tracking; returns (stdout, exit code, stderr)."""
+    # `exec` so a timeout stops codex itself, not just the shell that started it.
+    cmd = ["bash", "-lc", 'exec codex "$@"', "codex", "exec", "-s", "danger-full-access",
+           "--skip-git-repo-check", "-C", str(workdir)]
+    if model:
+        cmd += ["-m", model]
+    cmd.append("-")
+    model = model or "codex default"
 
     prompt_tokens = _estimate_tokens(prompt)
     start = time.time()
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=str(workdir))
-    finally:
-        try:
-            task_file.unlink(missing_ok=True)
-        except Exception:
-            pass
+    result = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout, cwd=str(workdir))
 
     response = result.stdout or result.stderr or ""
     duration_ms = int((time.time() - start) * 1000)
@@ -137,7 +133,23 @@ def _call_codex(
         output_bytes=output_bytes,
         success=result.returncode == 0,
     )
-    return result.stdout or "", result.returncode
+    return result.stdout or "", result.returncode, result.stderr or ""
+
+
+def _read_answer(stdout: str, key: str) -> list[dict[str, Any]] | None:
+    """Return the list under ``key`` in the model's JSON, or None when it isn't there.
+
+    An answer without the list is not an empty one: nothing was reported either way.
+    """
+    match = re.search(r"\{[\s\S]*\}", stdout)
+    try:
+        parsed = json.loads(match.group()) if match else None
+    except json.JSONDecodeError:
+        return None
+    items = parsed.get(key) if isinstance(parsed, dict) else None
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        return None
+    return items
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────
@@ -169,12 +181,13 @@ def _pass1_surface_scout(
     def _norm(comp: dict[str, Any], surf_type: str) -> dict[str, Any]:
         name = comp.get("class_name", comp.get("name", ""))
         metadata = comp.get("metadata", {}) or {}
+        guards = (metadata.get("permission"), metadata.get("read_permission"), metadata.get("write_permission"))
         return {
             "type": surf_type,
             "name": name,
             "exported": comp.get("exported", False),
-            "permissions": metadata.get("permissions", []) or [],
-            "intent_filters": metadata.get("intent_filters", []) or [],
+            "permissions": [item for item in dict.fromkeys(guards) if item],
+            "intent_actions": metadata.get("intent_actions", []) or [],
             "file": comp.get("file_path", comp.get("file", "")),
             "score": 0,
             "reasons": [],
@@ -187,7 +200,14 @@ def _pass1_surface_scout(
         "android.permission.RECORD_AUDIO", "android.permission.SEND_SMS",
     }
 
-    for comp in all_components:
+    # The registry lists each exported provider twice; the provider entry also
+    # holds its read and write permissions, so that one is ranked.
+    provider_names = {item.get("class_name") for item in content_providers}
+    components = [
+        comp for comp in all_components
+        if not (comp.get("component_type") == "provider" and comp.get("class_name") in provider_names)
+    ]
+    for comp in [*components, *content_providers]:
         surf = _norm(comp, comp.get("component_type", "component"))
         if surf["exported"] and not surf["permissions"]:
             surf["score"] += 3
@@ -196,11 +216,10 @@ def _pass1_surface_scout(
             if perm in dangerous:
                 surf["score"] += 2
                 surf["reasons"].append(f"dangerous permission: {perm}")
-        for iff in surf["intent_filters"]:
-            for action in iff.get("actions", []):
-                if any(x in action.lower() for x in ["view", "send", "pick", "process"]):
-                    surf["score"] += 1
-                    surf["reasons"].append(f"interesting action: {action}")
+        for action in surf["intent_actions"]:
+            if any(x in action.lower() for x in ["view", "send", "pick", "process"]):
+                surf["score"] += 1
+                surf["reasons"].append(f"interesting action: {action}")
         if "webview" in surf["name"].lower():
             surf["score"] += 2
             surf["reasons"].append("WebView surface")
@@ -209,12 +228,6 @@ def _pass1_surface_scout(
             surf["reasons"].append("content provider")
         if surf["score"] > 0:
             surfaces.append(surf)
-
-    for provider in content_providers:
-        surf = _norm(provider, "provider")
-        surf["score"] += 2
-        surf["reasons"].append("content provider")
-        surfaces.append(surf)
 
     for webview in webview_classes:
         surf = _norm(webview, "webview")
@@ -235,39 +248,69 @@ def _pass1_surface_scout(
 
     return {
         "all_surfaces": surfaces,
-        "top_surfaces": surfaces,  # caller slices
-        "registry_stats": registry.stats if hasattr(registry, "stats") else {},
+        "source": str(extracted_root),
+        "registry_stats": payload.get("stats") or {},
+        "registry_incomplete": payload.get("incomplete") or [],
+        # In the registry, but this script doesn't rank them.
+        "not_ranked": {key: len(payload.get(key) or []) for key in ("smali_hints", "url_schemes", "native_libs")},
     }
+
+
+def _surface_key(surface: dict[str, Any], version: str) -> str:
+    """Shared-memory key; the version keeps a new release from counting as already tested."""
+    return f"surface:{version or 'unversioned'}:{surface['type']}:{_slugify(surface['name'])}"
+
+
+def _drop_already_tested(
+    surfaces: list[dict[str, Any]], mem: Any, program: str, version: str
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Leave out surfaces shared memory lists as tested, before the top ones are picked."""
+    remaining, tested = [], []
+    for surface in surfaces:
+        try:
+            known = mem.is_tested(program, _surface_key(surface, version))
+        except Exception as exc:
+            print(f"[deep-dive] shared memory could not be read, so nothing is skipped: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+            return surfaces, []
+        if known:
+            tested.append(surface["name"])
+        else:
+            remaining.append(surface)
+    return remaining, tested
 
 
 # ── Pass 2: Deep Strike ──────────────────────────────────────────────────────
 def _pass2_deep_strike(
     top_surfaces: list[dict[str, Any]],
     extracted_root: Path,
-    findings_path: Path,
     program: str,
     logger: Any = None,
     mem: Any = None,
-) -> list[dict[str, Any]]:
-    """Deep-dive on each surface using Codex with full PTE tracking."""
+    version: str = "",
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Deep-dive on each surface with Codex.
+
+    Returns the findings, and why each surface without a usable answer failed.
+    """
     _safe_log_span(logger, "phase", "START", f"Pass 2: Deep Strike on {len(top_surfaces)} surfaces")
     t0 = time.time()
 
     findings: list[dict[str, Any]] = []
-    workdir = extracted_root if extracted_root.exists() else Path("/tmp")
+    failed: dict[str, str] = {}
+
+    def _fail(name: str, reason: str) -> None:
+        failed[name] = reason
+        _safe_log_span(logger, "phase", "WARN", f"{name}: {reason}", surface=name)
+        print(f"[deep-dive] {name}: {reason}, so it is not marked as tested", file=sys.stderr)
 
     for i, surface in enumerate(top_surfaces):
         surf_type = surface["type"]
         surf_name = surface["name"]
         file_path = surface.get("file", "")
 
-        # Build a stable surface key for MGP tracking
-        surface_key = f"surface:{surf_type}:{_slugify(surf_name)}"
-
-        # Skip if MGP says this surface was already tested in a previous run
-        if mem is not None and mem.is_tested(program, surface_key):
-            _safe_log_span(logger, "phase", "SKIP",
-                f"Surface already tested (MGP): {surface_key}", surface=surface_key)
+        if file_path and not (extracted_root / file_path).exists():
+            _fail(surf_name, f"{file_path} is not in {extracted_root}")
             continue
 
         prompt = f"""You are a senior Android security researcher doing DEEP ANALYSIS on a single app surface.
@@ -320,43 +363,39 @@ If no vulns: {{"surface_analysis": {{...}}, "findings": []}}"""
 
         label = f"deep_strike[{i+1}/{len(top_surfaces)}]"
         try:
-            stdout, rc = _call_codex(prompt, workdir, model="gpt-5.4", timeout=600, logger=logger, label=label)
+            stdout, rc, stderr = _call_codex(prompt, extracted_root, timeout=600, logger=logger, label=label)
         except subprocess.TimeoutExpired:
-            _safe_log_span(logger, "phase", "WARN", f"Timeout after 600s for {surf_name}", surface=surf_name)
+            _fail(surf_name, "no answer after 600s")
             continue
 
         if rc != 0:
-            _safe_log_span(logger, "phase", "WARN", f"Codex exited {rc} for {surf_name}", surface=surf_name)
+            detail = stderr.strip().splitlines()[-1][:200] if stderr.strip() else "no message"
+            _fail(surf_name, f"codex exited {rc}: {detail}")
             continue
 
-        try:
-            # Find JSON block
-            match = re.search(r"\{[\s\S]*\}", stdout)
-            parsed = json.loads(match.group()) if match else json.loads(stdout.strip())
-            surf_findings = parsed.get("findings", [])
-            for f in surf_findings:
-                f["agent"] = f"deep_dive.{surf_type}"
-                f["surface"] = surf_name
-                f["source"] = "codex_deep_strike"
-                f["review_tier"] = "deep_dive"
-            findings.extend(surf_findings)
-            _safe_log_span(logger, "phase", "STEP", f"[{label}] {len(surf_findings)} findings", surface=surf_name, finding_count=len(surf_findings))
-        except json.JSONDecodeError:
-            _safe_log_span(logger, "phase", "WARN", f"JSON parse error for {surf_name}", surface=surf_name, raw=stdout[:200])
-            print(f"[deep-dive] {surf_name}: the answer wasn't readable JSON, so it is not marked as tested", file=sys.stderr)
+        surf_findings = _read_answer(stdout, "findings")
+        if surf_findings is None:
+            _fail(surf_name, "the answer had no readable findings list")
             continue
+        for f in surf_findings:
+            f["agent"] = f"deep_dive.{surf_type}"
+            f["surface"] = surf_name
+            f["source"] = "codex_deep_strike"
+            f["review_tier"] = "deep_dive"
+        findings.extend(surf_findings)
+        _safe_log_span(logger, "phase", "STEP", f"[{label}] {len(surf_findings)} findings", surface=surf_name, finding_count=len(surf_findings))
 
         # Record in MGP that this surface was tested (regardless of findings count)
         if mem is not None:
             try:
                 result_str = f"findings={len(surf_findings)}" if surf_findings else "no_findings"
-                mem.claim_tested(program, surface_key, result=result_str)
+                mem.claim_tested(program, _surface_key(surface, version), result=result_str)
             except Exception as exc:
                 print(f"[deep-dive] {surf_name} was tested but not recorded: {type(exc).__name__}: {exc}", file=sys.stderr)
 
     elapsed = int((time.time() - t0) * 1000)
     _safe_log_span(logger, "phase", "RESULT", f"Deep Strike: {len(findings)} raw findings", finding_count=len(findings), latency_ms=elapsed)
-    return findings
+    return findings, failed
 
 
 # ── Pass 3: Chain Forge ─────────────────────────────────────────────────────
@@ -366,22 +405,24 @@ def _pass3_chain_forge(
     program: str,
     output_dir: Path,
     logger: Any = None,
-) -> list[dict[str, Any]]:
-    """Chain Pass 2 findings into multi-step exploit scenarios."""
+) -> tuple[list[dict[str, Any]], str]:
+    """Chain Pass 2 findings into multi-step exploit scenarios.
+
+    Returns the chains and, when the model gave no usable answer, why.
+    """
     _safe_log_span(logger, "phase", "START", "Pass 3: Chain Forge")
-    t0 = time.time()
 
     if not findings:
         _safe_log_span(logger, "phase", "SKIP", "No findings to chain")
-        return []
+        return [], ""
 
     real = [f for f in findings if f.get("type") not in ("parse_error", "info")]
     if len(real) < 2:
         _safe_log_span(logger, "phase", "SKIP", f"Only {len(real)} findings — need 2+ to chain")
-        return []
+        return [], ""
 
     brief = "\n".join(
-        f"- [{f.get('severity','?')}] {f.get('title','?')} ({f.get('type','?')}) on {f.get('surface','?')} — {f.get('impact','?')[:80]}"
+        f"- [{f.get('severity','?')}] {f.get('title','?')} ({f.get('type','?')}) on {f.get('surface','?')} — {str(f.get('impact') or '?')[:80]}"
         for f in real
     )
 
@@ -433,17 +474,19 @@ Respond ONLY with JSON:
 
 If no valid chains: {{"chains": []}}"""
 
-    workdir = extracted_root if extracted_root.exists() else Path("/tmp")
-    stdout, rc = _call_codex(prompt, workdir, model="gpt-4.1", timeout=300, logger=logger, label="chain_forge")
-
-    chains: list[dict[str, Any]] = []
-    if rc == 0:
-        try:
-            match = re.search(r"\{[\s\S]*\}", stdout)
-            parsed = json.loads(match.group()) if match else json.loads(stdout.strip())
-            chains = parsed if isinstance(parsed, list) else parsed.get("chains", [])
-        except json.JSONDecodeError:
-            _safe_log_span(logger, "phase", "WARN", "Chain Forge JSON parse error")
+    chains: list[dict[str, Any]] | None = None
+    problem = ""
+    try:
+        stdout, rc, stderr = _call_codex(prompt, extracted_root, model="gpt-4.1", timeout=300, logger=logger, label="chain_forge")
+        if rc != 0:
+            problem = f"codex exited {rc}: {stderr.strip()[-200:] or 'no message'}"
+        elif (chains := _read_answer(stdout, "chains")) is None:
+            problem = "the answer had no readable chains list"
+    except subprocess.TimeoutExpired:
+        problem = "no answer after 300s"
+    if problem:
+        _safe_log_span(logger, "phase", "WARN", f"Chain Forge did not run: {problem}")
+        return [], problem
 
     if chains:
         chains_file = output_dir / f"chains_{_now_iso().replace(':', '-')}.json"
@@ -452,8 +495,7 @@ If no valid chains: {{"chains": []}}"""
     else:
         _safe_log_span(logger, "phase", "RESULT", "Chain Forge: no valid chains found")
 
-    elapsed = int((time.time() - t0) * 1000)
-    return chains
+    return chains, ""
 
 
 def _persist_pass2_findings(
@@ -463,8 +505,12 @@ def _persist_pass2_findings(
     registry: Any,
     program: str,
     logger: Any = None,
+    unsaved: list[str] | None = None,
 ) -> int:
-    """Reserve new pass-2 findings, then persist through the harness adapter."""
+    """Reserve new pass-2 findings, then persist through the harness adapter.
+
+    Returns how many were new; titles that could not be saved go into ``unsaved``.
+    """
     deduplicated_count = 0
     for f in findings:
         if ledger is not None:
@@ -502,6 +548,8 @@ def _persist_pass2_findings(
                     )
                     deduplicated_count += 1
             except Exception as exc:
+                if unsaved is not None:
+                    unsaved.append(str(f.get("title") or f.get("type") or "untitled"))
                 _safe_log_span(
                     logger,
                     "phase",
@@ -509,48 +557,72 @@ def _persist_pass2_findings(
                     f"Ledger update failed: {exc}",
                     finding=f.get("title", "unknown"),
                 )
+        elif unsaved is not None:
+            unsaved.append(str(f.get("title") or f.get("type") or "untitled"))
         if registry is not None:
             registry.record_progressive_finding(f, requested_by="deep_dive")
     return deduplicated_count
 
 
 # ── Main ─────────────────────────────────────────────────────────────────────
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Solo Deep-Dive APK Hunter")
+def _resolve_source(apk: Path, registry: Any) -> Path:
+    """Return the decoded folder to read: ``apk`` itself, or the one the registry holds for that APK file."""
+    if not apk.exists():
+        raise ValueError(f"{apk} does not exist")
+    source = apk.resolve()
+    if apk.is_file():
+        mapped_apk = str(registry.payload.get("apk_path") or "")
+        if source != Path(mapped_apk).resolve():
+            raise ValueError(f"the registry was built from {mapped_apk or 'an unnamed APK'}, not {apk}")
+        source = registry.extracted_root
+    if not any(source.glob("smali*/")):
+        raise ValueError(f"{source} has no decoded code to read; decode the APK with apk_prefingerprint.py first")
+    return source
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Have one AI agent read the highest-ranked surfaces of a decoded Android APK in depth.",
+        epilog="Exit codes: 0 every selected surface was analysed, 3 part of the run failed, 1 nothing was analysed. "
+               "Build the registry first: bbh agents/apk_prefingerprint.py <program> <apk>",
+    )
     parser.add_argument("program", help="Bug bounty program name")
-    parser.add_argument("--apk", help="Path to APK or already-extracted source")
-    parser.add_argument("--registry", help="Path to surface_registry.json")
+    parser.add_argument("--apk", required=True, help="The APK, or its decoded folder, that the registry was built from")
+    parser.add_argument("--registry", required=True, help="surface_registry.json written by apk_prefingerprint.py")
     parser.add_argument("--output-dir", help="Output directory")
     parser.add_argument("--max-surfaces", type=int, default=5, help="Surfaces for Pass 2 (default: 5)")
     parser.add_argument("--force", action="store_true", help="Re-run even if complete")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     program = args.program
-    apk_path = Path(args.apk) if args.apk else None
-
-    _AGENT_DIR = Path(__file__).resolve().parent
-    _PROJECT_ROOT = _AGENT_DIR.parent
-    SHARED_ROOT = Path.home() / "Shared" / "bounty_recon" / program
-
-    run_id = datetime.now(timezone.utc).strftime("%d-%m-%Y")
-    output_dir = Path(args.output_dir) if args.output_dir else _ensure_dir(SHARED_ROOT / "ghost" / "deep_dive" / run_id)
-
-    if not args.force and (output_dir / "COMPLETE").exists():
-        _log(f"Already complete: {output_dir}. Use --force to re-run.", "⏭️")
-        return
-    _ensure_dir(output_dir)
-
     # APK/extraction and registry are caller-selected external inputs. Do not
     # guess a host-local source or a cross-program registry.
-    if not apk_path:
-        parser.error("--apk is required; provide an APK or already-extracted source path")
-    extracted_root = apk_path if not apk_path.is_file() else Path("/tmp") / f"{program}_dd"
+    registry_path = Path(args.registry).expanduser()
+    if ApkSurfaceRegistry is None:
+        print("[deep-dive] ERROR: nothing was analysed: the harness modules could not be imported", file=sys.stderr)
+        return EXIT_FAILED
+    try:
+        # Progressive findings are recorded in this registry too.
+        registry = ApkSurfaceRegistry.load(registry_path)
+        extracted_root = _resolve_source(Path(args.apk).expanduser(), registry)
+    except (OSError, ValueError) as exc:
+        print(f"[deep-dive] ERROR: nothing was analysed: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    version = str(registry.payload.get("version_name") or "")
 
-    if not args.registry:
-        parser.error("--registry is required; provide the surface_registry.json for this run")
-    registry_path = Path(args.registry)
-
+    if args.output_dir:
+        output_dir = Path(args.output_dir)
+    else:
+        # One folder per app and version, so a second APK on the same day isn't "already complete".
+        app = _slugify(f"{registry.payload.get('package_name') or ''} {version} {extracted_root.name}")
+        run_id = datetime.now(timezone.utc).strftime("%d-%m-%Y")
+        output_dir = Path.home() / "Shared" / "bounty_recon" / program / "ghost" / "deep_dive" / run_id / app
+    if not args.force and (output_dir / "COMPLETE").exists():
+        _log(f"Already complete: {output_dir}. Use --force to re-run.", "⏭️")
+        return 0
     findings_path = _ensure_dir(output_dir / "findings")
+    # A forced run that fails must not leave the older run marked as complete.
+    (output_dir / "COMPLETE").unlink(missing_ok=True)
 
     # Init logger
     logger = None
@@ -579,14 +651,6 @@ def main() -> None:
         except Exception as exc:
             _log(f"Ledger init failed (will run without dedup): {exc}", "⚠️")
 
-    # Init/update surface registry for progressive finding tracking
-    registry = None
-    if ApkSurfaceRegistry:
-        try:
-            registry = ApkSurfaceRegistry.load(registry_path)
-        except Exception as exc:
-            _log(f"Surface registry init failed: {exc}", "⚠️")
-
     # Init MGP — shared memory across all agents; best-effort (never blocks scan)
     mem = None
     if BountyMemory:
@@ -605,71 +669,104 @@ def main() -> None:
     # ── Pass 1 ──
     p1_start = time.time()
     p1_result = _pass1_surface_scout(extracted_root, registry_path, logger)
-    top_surfaces = p1_result["top_surfaces"][:args.max_surfaces]
+    surfaces, already_tested = p1_result["all_surfaces"], []
+    if mem is not None:
+        surfaces, already_tested = _drop_already_tested(surfaces, mem, program, version)
+    top_surfaces = surfaces[:args.max_surfaces]
     p1_time = time.time() - p1_start
 
     p1_file = output_dir / "pass1_surface_scout.json"
-    p1_file.write_text(json.dumps(p1_result, indent=2), encoding="utf-8")
+    p1_file.write_text(json.dumps(
+        {**p1_result, "already_tested": already_tested, "selected": [item["name"] for item in top_surfaces]}, indent=2,
+    ), encoding="utf-8")
+
+    def _finish(success: bool) -> None:
+        if logger is not None:
+            try:
+                logger.finish(success=success)
+            except Exception:
+                pass
 
     if not top_surfaces:
-        _log("No interesting surfaces found. Aborting.", "❌")
-        return
+        print(f"[deep-dive] ERROR: nothing was analysed: {len(p1_result['all_surfaces'])} surface(s) ranked, "
+              f"{len(already_tested)} already tested, --max-surfaces {args.max_surfaces}", file=sys.stderr)
+        _finish(False)
+        return EXIT_FAILED
 
     # ── Pass 2 ──
     p2_start = time.time()
-    findings = _pass2_deep_strike(top_surfaces, extracted_root, findings_path, program, logger, mem=mem)
+    findings, failed = _pass2_deep_strike(top_surfaces, extracted_root, program, logger, mem=mem, version=version)
     p2_time = time.time() - p2_start
 
+    # Written before the ledger and pass 3, which can still fail. A run where
+    # nothing answered leaves an earlier run's findings alone.
+    if len(failed) < len(top_surfaces):
+        (output_dir / "pass2_deep_strike.json").write_text(json.dumps(findings, indent=2), encoding="utf-8")
+        with (findings_path / "findings.jsonl").open("w", encoding="utf-8") as f:
+            for finding in findings:
+                f.write(json.dumps(finding, ensure_ascii=False) + "\n")
+
     # Feed findings through the shared ledger (deduplicates with apk_team findings)
+    unsaved: list[str] = []
     deduplicated_count = _persist_pass2_findings(
         findings,
         ledger=ledger,
         registry=registry,
         program=program,
         logger=logger,
+        unsaved=unsaved,
     )
-
-    if findings:
-        with (findings_path / "findings.jsonl").open("w", encoding="utf-8") as f:
-            for finding in findings:
-                f.write(json.dumps(finding, ensure_ascii=False) + "\n")
-        (output_dir / "pass2_deep_strike.json").write_text(json.dumps(findings, indent=2), encoding="utf-8")
 
     # ── Pass 3 ──
     p3_start = time.time()
-    chains = _pass3_chain_forge(findings, extracted_root, program, output_dir, logger)
+    chains, chain_problem = _pass3_chain_forge(findings, extracted_root, program, output_dir, logger)
     p3_time = time.time() - p3_start
 
     # ── Summary ──
+    analysed = len(top_surfaces) - len(failed)
+    incomplete = list(p1_result["registry_incomplete"])
+    incomplete += [f"surface not analysed: {name} ({reason})" for name, reason in failed.items()]
+    if unsaved:
+        incomplete.append(f"{len(unsaved)} finding(s) not saved to the ledger; they are in {findings_path / 'findings.jsonl'}")
+    if chain_problem:
+        incomplete.append(f"the chain pass failed: {chain_problem}")
+    not_ranked = ", ".join(f"{count} {name}" for name, count in p1_result["not_ranked"].items() if count)
+
     _log("", "=")
-    _log(f"DEEP DIVE COMPLETE — {program}", "🏁")
-    _log(f"  Pass 1 (Surface Scout): {p1_time:.1f}s — {len(top_surfaces)} surfaces", "📊")
-    _log(f"  Pass 2 (Deep Strike):   {p2_time:.1f}s — {len(findings)} raw, {deduplicated_count} new to ledger", "💣")
+    _log(f"DEEP DIVE {'INCOMPLETE' if incomplete else 'COMPLETE'} — {program}", "🏁")
+    _log(f"  Pass 1 (Surface Scout): {p1_time:.1f}s — {len(p1_result['all_surfaces'])} surfaces ranked, "
+         f"{len(already_tested)} already tested, {len(surfaces) - len(top_surfaces)} left out by --max-surfaces", "📊")
+    if not_ranked:
+        _log(f"  Not ranked or read by this script: {not_ranked}", "📊")
+    _log(f"  Pass 2 (Deep Strike):   {p2_time:.1f}s — {analysed} of {len(top_surfaces)} surfaces analysed, "
+         f"{len(findings)} raw findings, {deduplicated_count} new to ledger", "💣")
     _log(f"  Pass 3 (Chain Forge):   {p3_time:.1f}s — {len(chains)} chains", "⛓️")
     _log(f"  Output: {output_dir}", "📤")
     _log("", "=")
+    for reason in incomplete:
+        print(f"[deep-dive] INCOMPLETE: {reason}", file=sys.stderr)
 
-    (output_dir / "COMPLETE").write_text(
-        f"Completed at {_now_iso()}\n"
-        f"Raw findings: {len(findings)}\n"
-        f"New to ledger: {deduplicated_count}\n"
-        f"Chains: {len(chains)}\n",
-        encoding="utf-8"
-    )
+    if not incomplete:
+        (output_dir / "COMPLETE").write_text(
+            f"Completed at {_now_iso()}\n"
+            f"Surfaces analysed: {analysed} of {len(p1_result['all_surfaces'])} ranked\n"
+            f"Raw findings: {len(findings)}\n"
+            f"New to ledger: {deduplicated_count}\n"
+            f"Chains: {len(chains)}\n",
+            encoding="utf-8"
+        )
 
-    if logger is not None:
-        try:
-            logger.finish(success=True)
-        except Exception:
-            pass
-
-    _safe_log_span(logger, "tool", "COMPLETE", f"deep_dive {program}",
+    _safe_log_span(logger, "tool", "RESULT" if incomplete else "COMPLETE", f"deep_dive {program}",
                    tool_name="apk_deep_dive", tool_category="apk", target=program,
                    params={"max_surfaces": args.max_surfaces},
                    result={"raw_findings": len(findings), "new_to_ledger": deduplicated_count,
-                           "chains": len(chains), "output": str(output_dir)},
-                   success=True)
+                           "chains": len(chains), "output": str(output_dir), "incomplete": incomplete},
+                   success=not incomplete)
+    _finish(not incomplete)
+    if not analysed:
+        return EXIT_FAILED
+    return EXIT_PARTIAL if incomplete else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

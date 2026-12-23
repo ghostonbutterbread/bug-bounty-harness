@@ -31,7 +31,8 @@ from agents.base_team import (
     read_findings_jsonl as shared_read_findings_jsonl,
     safe_int as shared_safe_int,
 )
-from agents.base_team_core import _load_program_scope_prompt
+from agents import chainer
+from agents.base_team_core import EXIT_FAILED, EXIT_PARTIAL, _load_program_scope_prompt
 from agents.chain_matrix import build_chain_graph, get_chainable_findings  # type: ignore[attr-defined]
 from agents.hybrid_preflight import run_preflight  # type: ignore[attr-defined]
 from agents.dynamic_agent_builder import DynamicAgentBuilder  # type: ignore[attr-defined]
@@ -45,8 +46,20 @@ from agents.shared_brain import (  # type: ignore[attr-defined]
     update_index,
 )
 from agents.coverage_store import CoverageStore
+from agents.base_team.compat import escape_format, hunter_memory_unavailable
+from agents.base_team.findings import log_has_empty_result, unusable_finding_lines
 from agents.base_team.promotion import promote_reviewed_findings
 from agents.base_team.review import stage2_ghost_review as shared_stage2_ghost_review
+from agents.base_team.runtime import (
+    AGENT_TIMEOUT_SECONDS,
+    EXIT_NO_ANSWER,
+    EXIT_NOT_SAVED,
+    EXIT_NOT_STARTED,
+    EXIT_TIMED_OUT,
+    WAIT_FOR_CHILD,
+    exit_reason,
+    wait_for_process,
+)
 from agents.base_team.storage import resolve_team_storage
 from scripts.memory_limit import lift as lift_memory_limit
 from agents.brainstorm_adapters import (
@@ -88,7 +101,6 @@ except ImportError:  # pragma: no cover
         )
 
 FINDINGS_FILENAME = "findings.jsonl"
-AGENT_TIMEOUT_SECONDS = 1800
 CLAUDE_REVIEW_TIMEOUT_SECONDS = 600
 CLAUDE_REVIEW_MAX_WORKERS = 4
 MAX_PARALLEL_AGENTS = 10  # hard cap on concurrent sub-agents
@@ -454,6 +466,8 @@ CLASS_PROFILES: Dict[str, VulnerabilityClassProfile] = {
 class ZeroDayTeam(BaseTeam):
     """Class-based zero-day team built on the shared BaseTeam framework."""
 
+    asks_for_empty_result = True
+
     def get_static_profiles(self) -> list[TeamAgentSpec]:
         snapshot_id = self._snapshot_id() or "unspecified"
         created_at = _timestamp_iso()
@@ -566,8 +580,9 @@ class ZeroDayTeam(BaseTeam):
         patterns: Sequence[str],
         upstream_prompt: str,
     ) -> str:
-        pattern_lines = "\n".join(f"- {item}" for item in patterns) or "- None"
-        upstream_section = upstream_prompt.strip()
+        key, surface_type, vuln_class, description = map(escape_format, (key, surface_type, vuln_class, description))
+        pattern_lines = "\n".join(f"- {escape_format(item)}" for item in patterns) or "- None"
+        upstream_section = escape_format(upstream_prompt.strip())
         if upstream_section:
             upstream_section = f"\n\nExisting brainstorm context:\n{upstream_section}\n"
         return (
@@ -950,11 +965,11 @@ def _launcher_script() -> str:
     return r'''
 set +e
 log_path="${ZERO_DAY_AGENTS_DIR}/agent_${ZERO_DAY_AGENT_NAME}_$$.log"
-prompt="${ZERO_DAY_AGENT_PROMPT_BASE}
 
-Agent working directory: ${ZERO_DAY_AGENT_WORKDIR}
-Agent log file: ${log_path}
-"
+agent_prompt() {
+  cat "$ZERO_DAY_AGENT_PROMPT_FILE"
+  printf '\n\nAgent working directory: %s\nAgent log file: %s\n' "$ZERO_DAY_AGENT_WORKDIR" "$log_path"
+}
 
 {
   printf 'agent=%s\n' "$ZERO_DAY_AGENT_NAME"
@@ -965,11 +980,11 @@ Agent log file: ${log_path}
 } >> "$log_path"
 
 if [ "$ZERO_DAY_AGENT_CLI" = "claude" ]; then
-  claude --permission-mode bypassPermissions --print "$prompt" >> "$log_path" 2>&1
-  status=$?
+  agent_prompt | claude --permission-mode bypassPermissions --print >> "$log_path" 2>&1 &
+@WAIT_FOR_CHILD@
 elif [ "$ZERO_DAY_AGENT_CLI" = "codex" ]; then
-  codex exec -s danger-full-access --skip-git-repo-check "$prompt" >> "$log_path" 2>&1
-  status=$?
+  agent_prompt | codex exec -s danger-full-access --skip-git-repo-check - >> "$log_path" 2>&1 &
+@WAIT_FOR_CHILD@
 else
   printf 'unsupported_cli=%s\n' "$ZERO_DAY_AGENT_CLI" >> "$log_path"
   status=127
@@ -977,7 +992,7 @@ fi
 
 printf 'exit_code=%s\n' "$status" >> "$log_path"
 exit "$status"
-'''.strip()
+'''.strip().replace("@WAIT_FOR_CHILD@", WAIT_FOR_CHILD)
 
 
 def _spawn_agent(
@@ -1018,7 +1033,7 @@ def _spawn_agent(
     env = os.environ.copy()
     env["ZERO_DAY_AGENT_NAME"] = profile.key
     env["ZERO_DAY_AGENT_CLI"] = "codex"
-    env["ZERO_DAY_AGENT_PROMPT_BASE"] = _build_prompt_base(
+    prompt_base = _build_prompt_base(
         profile=profile,
         program=program,
         target_path=target_path,
@@ -1030,11 +1045,14 @@ def _spawn_agent(
         program_scope_snippet=program_scope_snippet,
         hunter_memory_prompt=hunter_memory_prompt,
     )
+    # A file, because one argument or environment value cannot hold more than 128 KB.
+    prompt_file = workspace / "prompt.md"
+    prompt_file.write_text(prompt_base, encoding="utf-8")
+    env["ZERO_DAY_AGENT_PROMPT_FILE"] = str(prompt_file)
     env["ZERO_DAY_TARGET_PATH"] = str(target_path)
     env["ZERO_DAY_AGENT_WORKDIR"] = str(workspace)
     env["ZERO_DAY_AGENTS_DIR"] = str(agents_root)
     spawn_start = time.time()
-    prompt_base = env.get("ZERO_DAY_AGENT_PROMPT_BASE", "")
     input_bytes = len(prompt_base.encode("utf-8", errors="replace"))
 
     try:
@@ -1145,10 +1163,13 @@ def _load_findings(findings_path: Path) -> List[Dict[str, Any]]:
     return findings
 
 
-def _write_findings_jsonl(findings_path: Path, findings: Sequence[Dict[str, Any]]) -> None:
+def _write_findings_jsonl(
+    findings_path: Path, findings: Sequence[Dict[str, Any]], unusable_lines: Sequence[str] = ()
+) -> None:
     findings_path.parent.mkdir(parents=True, exist_ok=True)
     payload = "".join(json.dumps(dict(finding), sort_keys=True) + "\n" for finding in findings)
-    findings_path.write_text(payload, encoding="utf-8")
+    payload += "".join(f"{line}\n" for line in unusable_lines)
+    findings_path.write_text(payload, encoding="utf-8", errors="surrogateescape")
 
 
 def _extract_findings_from_log(log_path: Path, default_agent: str) -> List[Dict[str, Any]]:
@@ -1480,6 +1501,7 @@ def _inconclusive_review(
     reviewed["remediation"] = ""
     reviewed["review_notes"] = note
     reviewed["review_reason"] = note
+    reviewed["review_error"] = note
     reviewed["severity"] = reviewed["severity_label"]
     return reviewed
 
@@ -1703,16 +1725,15 @@ def _review_single_finding(
         return stdout_text, stderr_text, "", process.returncode
 
     def _call_codex(prompt: str, target_path: Path) -> tuple[str, str, str, int]:
-        """Fail over to codex CLI with full source access (prompt as CLI arg)."""
-        import shlex
-        cmd = ["codex", "exec", "-s", "danger-full-access", "--skip-git-repo-check", prompt]
+        """Fail over to codex CLI with full source access."""
+        cmd = ["codex", "exec", "-s", "danger-full-access", "--skip-git-repo-check", "-"]
         _context_tokens_before = _estimate_tokens_from_text(prompt)
         _start = time.time()
         try:
             process = subprocess.Popen(
                 cmd,
                 cwd=str(target_path),
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -1722,6 +1743,7 @@ def _review_single_finding(
 
         try:
             stdout_text, stderr_text = process.communicate(
+                input=prompt,
                 timeout=CLAUDE_REVIEW_TIMEOUT_SECONDS,
             )
         except subprocess.TimeoutExpired:
@@ -1759,18 +1781,17 @@ def _review_single_finding(
         )
         return stdout_text, stderr_text, "", process.returncode
 
-    # Try Claude first, then Codex on failure or rate-limit error
+    # Claude first. Codex when Claude gave no verdict: an error, a login or a limit message has no JSON in it.
     stdout_text, stderr_text, error, code = _call_claude(prompt, target_path)
-
-    # Detect rate-limit or unavailable error → failover to Codex
-    rate_limit = any(err in (stderr_text + stdout_text).lower()
-                     for err in ("rate limit", "quota", "429", "usage limit",
-                                 "daily limit", "TooManyRequests", "claude unavailable"))
-    if (code != 0 and not stdout_text) or rate_limit or error:
+    if code != 0 or "{" not in stdout_text:
+        claude_error = error or (stderr_text.strip() or stdout_text.strip())[:80] or f"exit code {code}"
         stdout_text, stderr_text, error, code = _call_codex(prompt, target_path)
+        if code != 0 or not stdout_text:
+            codex_error = error or (stderr_text.strip() or stdout_text.strip())[:80] or f"exit code {code}"
+            error = f"claude: {claude_error}; codex: {codex_error}"
 
     if not stdout_text or code != 0:
-        reviewed = _inconclusive_review(finding, source_path, excerpt, f"review failed: {error or stderr_text.strip()[:80]}")
+        reviewed = _inconclusive_review(finding, source_path, excerpt, f"review failed: {error}")
         return "DORMANT", reviewed, "review inconclusive"
 
     try:
@@ -2300,14 +2321,6 @@ def _append_brainstorm_hypothesis_loaded(
         print(f"[brainstorm] coverage warning for {hypothesis.id}: {exc}", flush=True)
 
 
-def _agent_log_has_empty_result(log_path: Path) -> bool:
-    try:
-        text = log_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return False
-    return bool(re.search(r"(?m)^\s*\{\s*\}\s*$", text))
-
-
 def _findings_by_assignment_key(
     findings: Sequence[Dict[str, Any]],
 ) -> dict[tuple[str, str, str], list[Dict[str, Any]]]:
@@ -2342,7 +2355,7 @@ def _append_clustered_brainstorm_completion(
         _finding_assignment_key(item) not in assignment_keys
         for item in [*initial_salvaged, *final_salvaged]
     )
-    log_empty = _agent_log_has_empty_result(session.log_path)
+    log_empty = log_has_empty_result(session.log_path)
     for metadata in assignments:
         key = _brainstorm_metadata_key(metadata, default_agent_key=session.profile.key)
         final_matches = final_by_key.get(key, []) if key is not None else []
@@ -2384,7 +2397,7 @@ def _append_brainstorm_completion(
     coverage_path = getattr(session, "coverage_path", None)
     if coverage_path is None or not getattr(session.profile, "brainstorm_metadata", None):
         return
-    if exit_code == -9:
+    if exit_code == EXIT_TIMED_OUT:
         _append_brainstorm_coverage(coverage_path, session.profile, "agent_timeout")
         return
     if exit_code != 0:
@@ -2412,7 +2425,7 @@ def _append_brainstorm_completion(
             raw_finding_signatures=[_finding_signature(item) for item in final_salvaged],
         )
         return
-    if _agent_log_has_empty_result(session.log_path):
+    if log_has_empty_result(session.log_path):
         _append_brainstorm_coverage(coverage_path, session.profile, "agent_completed_no_finding")
         return
     _append_brainstorm_coverage(coverage_path, session.profile, "agent_invalid_output")
@@ -2621,7 +2634,8 @@ def _reserve_missing_fids_for_review(
             continue
 
         queued = dict(finding)
-        if isinstance(reserved, dict):
+        # Not for a known finding: its stored row holds the old verdict and fields the ledger refuses to update.
+        if isinstance(reserved, dict) and not is_duplicate:
             queued.update({key: value for key, value in reserved.items() if value not in (None, "")})
         if fid:
             queued["fid"] = fid
@@ -2642,34 +2656,9 @@ def _run_agent_session(
     ledger: Any,
 ) -> int:
     if session.process is None:
-        return -1
+        return EXIT_NOT_STARTED
 
-    try:
-        exit_code = session.process.wait(timeout=AGENT_TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired:
-        try:
-            session.process.kill()
-            session.process.wait(timeout=5)
-        except Exception:
-            pass
-        exit_code = -9
-        try:
-            with session.log_path.open("a", encoding="utf-8") as handle:
-                handle.write(f"Timed out after {AGENT_TIMEOUT_SECONDS} seconds\n")
-        except OSError:
-            pass
-    except Exception as exc:
-        try:
-            session.process.kill()
-        except Exception:
-            pass
-        exit_code = -1
-        try:
-            with session.log_path.open("a", encoding="utf-8") as handle:
-                handle.write(f"Unhandled agent wait failure: {exc}\n")
-        except OSError:
-            pass
-
+    exit_code = wait_for_process(session.process, session.log_path, AGENT_TIMEOUT_SECONDS)
     try:
         hunter_memory_result = harvest_hunter_memory_from_log(
             session.log_path,
@@ -2708,6 +2697,10 @@ def _run_agent_session(
                     )
             salvaged = deduped
         _append_unique_findings(findings_path, salvaged)
+        if not initial_salvaged:  # it may have written its findings to the file without printing them
+            initial_salvaged = salvaged = [
+                item for item in _load_findings(findings_path) if item.get("agent") == session.profile.key
+            ]
         _append_brainstorm_completion(
             session,
             exit_code=exit_code,
@@ -2726,13 +2719,13 @@ def _run_agent_session(
                 finding_reward=0,
                 allocated_pte_lite=0,
             )
-    except OSError:
-        _append_brainstorm_completion(
-            session,
-            exit_code=exit_code,
-            initial_salvaged=[],
-            final_salvaged=[],
-        )
+        if exit_code == 0 and not initial_salvaged and not log_has_empty_result(session.log_path):
+            exit_code = EXIT_NO_ANSWER
+    except OSError as exc:
+        print(f"[orchestrator] {session.profile.key}: its findings could not be written to {findings_path} ({exc}); "
+              f"they are only in {session.log_path}", file=sys.stderr, flush=True)
+        exit_code = EXIT_NOT_SAVED
+        _append_brainstorm_completion(session, exit_code=exit_code, initial_salvaged=[], final_salvaged=[])
 
     return exit_code
 
@@ -3537,14 +3530,20 @@ def orchestrate_zero_day_team(
 
     _ensure_directory(team_root)
     _ensure_directory(agents_root)
-    if SubagentLogger is not None:
+    if SubagentLogger is None:
+        print("[orchestrator] step logging is off: the optional subagent_logger package is not installed")
+    else:
         try:
             _ZERO_DAY_TEAM_LOGGER = SubagentLogger("zero_day_team", program_slug, f"zdt_{int(time.time())}")
             _ZERO_DAY_TEAM_LOGGER.start(target=str(target_path))
         except Exception:
             _ZERO_DAY_TEAM_LOGGER = None
-    _reset_findings_store(findings_path)
     target = _resolve_analysis_target(target_path, team_root=team_root, target_type=target_type)
+    _reset_findings_store(findings_path)
+    incomplete: list[str] = []
+    if hunter_memory and (reason := hunter_memory_unavailable()):
+        incomplete.append(f"--hunter-memory was asked for but is off: {reason}")
+        hunter_memory = False
     policy_selection = resolve_policy_selection(
         hunting_policy,
         triage_policy=triage_policy,
@@ -3648,6 +3647,7 @@ def orchestrate_zero_day_team(
         )
     except Exception as exc:
         print(f"[dynamic_agents] warning: {exc}; continuing without custom agents")
+        incomplete.append(f"the agents for this target could not be built, so only the built-in ones ran: {exc}")
         failure_payload = json.dumps(
             {
                 "target": str(target),
@@ -3957,6 +3957,17 @@ def orchestrate_zero_day_team(
                 run_id=getattr(ledger, "run_id", None),
             )
 
+    failed_agents: dict[str, str] = {}
+
+    def _record_outcome(profile: VulnerabilityClassProfile, exit_code: int) -> None:
+        if exit_code != 0:
+            failed_agents[profile.key] = exit_reason(exit_code)
+
+    def _record_crash(profile: VulnerabilityClassProfile, exc: Exception) -> None:
+        failed_agents[profile.key] = f"{type(exc).__name__}: {exc}"
+        _append_brainstorm_coverage(brainstorm_coverage_path, profile, "agent_crashed", error=str(exc))
+        print(f"[orchestrator] {profile.key} raised: {exc}")
+
     if parallel:
         print(f"[orchestrator] Running {len(active_profiles)} class agents in PARALLEL mode (cap: {MAX_PARALLEL_AGENTS})")
         if active_profiles:
@@ -3988,40 +3999,52 @@ def orchestrate_zero_day_team(
                     profile = futures[future]
                     try:
                         completed_profile, exit_code = future.result()
-                        print(f"[orchestrator] {completed_profile.key} finished (exit={exit_code})")
                     except Exception as exc:
-                        print(f"[orchestrator] {profile.key} raised: {exc}")
+                        _record_crash(profile, exc)
+                        continue
+                    print(f"[orchestrator] {completed_profile.key} finished (exit={exit_code})")
+                    _record_outcome(completed_profile, exit_code)
     else:
         print(f"[orchestrator] Running {len(active_profiles)} class agents in SEQUENTIAL mode")
         for index, profile in enumerate(active_profiles, start=1):
             print(f"[orchestrator] Starting {index}/{len(active_profiles)}: {profile.key}")
-            _run_single_agent(
-                profile,
-                program_slug,
-                target,
-                findings_path,
-                agents_root,
-                ledger,
-                class_context=ledger.get_class_context(profile.key),
-                repo_context=(
-                    get_shared_brain_class_context(shared_brain_index, profile.key)
-                    if shared_brain_index is not None
-                    else ""
-                ),
-                starting_entry=starting_entries_by_profile.get(profile.key),
-                fresh=fresh,
-                coverage_path=brainstorm_coverage_path,
-                policy_snippet=agent_policy_snippet,
-                program_scope_snippet=program_scope_snippet,
-                hunter_memory_enabled=hunter_memory,
-                hunter_memory_root=hunter_memory_root,
-            )
-            print(f"[orchestrator] Finished {index}/{len(active_profiles)}: {profile.key}")
+            try:
+                _, exit_code = _run_single_agent(
+                    profile,
+                    program_slug,
+                    target,
+                    findings_path,
+                    agents_root,
+                    ledger,
+                    class_context=ledger.get_class_context(profile.key),
+                    repo_context=(
+                        get_shared_brain_class_context(shared_brain_index, profile.key)
+                        if shared_brain_index is not None
+                        else ""
+                    ),
+                    starting_entry=starting_entries_by_profile.get(profile.key),
+                    fresh=fresh,
+                    coverage_path=brainstorm_coverage_path,
+                    policy_snippet=agent_policy_snippet,
+                    program_scope_snippet=program_scope_snippet,
+                    hunter_memory_enabled=hunter_memory,
+                    hunter_memory_root=hunter_memory_root,
+                )
+            except Exception as exc:
+                _record_crash(profile, exc)
+                continue
+            _record_outcome(profile, exit_code)
+            print(f"[orchestrator] Finished {index}/{len(active_profiles)}: {profile.key} (exit={exit_code})")
 
     raw_findings = _load_findings(findings_path)
+    unusable_lines = unusable_finding_lines(findings_path)
+    if unusable_lines:
+        incomplete.append(
+            f"{len(unusable_lines)} line(s) in {findings_path} are not usable findings and were not reviewed"
+        )
     if raw_findings:
         raw_findings = _reserve_missing_fids_for_review(raw_findings, ledger)
-        _write_findings_jsonl(findings_path, raw_findings)
+        _write_findings_jsonl(findings_path, raw_findings, unusable_lines)
     confirmed_findings, dormant_findings, novel_findings = stage2_ghost_review(
         raw_findings,
         target,
@@ -4041,6 +4064,7 @@ def orchestrate_zero_day_team(
             f"{len(ownership_demoted_findings)} off-category duplicate finding(s) via canonical ownership",
             flush=True,
         )
+    reviewed_before_save = [*confirmed_findings, *dormant_findings, *novel_findings]
     promotion = promote_reviewed_findings(
         program=program_slug,
         storage=storage,
@@ -4063,14 +4087,27 @@ def orchestrate_zero_day_team(
     novel_findings = promotion["novel"]
     reviewed_findings = promotion["reviewed"]
     ledger_updates = promotion["ledger_updates"]
+    unsaved_keys = {_review_match_key(item) for item in reviewed_before_save} - {
+        _review_match_key(item) for item in reviewed_findings
+    }
+    demoted_keys = {_review_match_key(item) for item in ownership_demoted_findings}
     _append_brainstorm_review_coverage(
         brainstorm_coverage_path,
-        raw_findings=raw_findings,
+        # No review event for one that was reviewed but not saved: it was not rejected.
+        raw_findings=[item for item in raw_findings if _review_match_key(item) not in unsaved_keys],
         reviewed_findings=reviewed_findings,
         profiles=active_profiles,
     )
     print(f"[ledger] Updated {ledger_updates} findings in ledger", flush=True)
-    rejected_count = max(0, len(raw_findings) - len(reviewed_findings))
+    distinct_keys = {_review_match_key(item) for item in raw_findings}
+    duplicate_count = len(raw_findings) - len(distinct_keys) + len(demoted_keys)
+    rejected_count = max(
+        0, len(distinct_keys) - len(reviewed_findings) - len(unsaved_keys) - len(demoted_keys)
+    )
+    if unsaved_keys:
+        incomplete.append(f"{len(unsaved_keys)} reviewed finding(s) could not be saved to the ledger, see the [ledger] lines")
+    if not_reviewed := sum(bool(item.get("review_error")) for item in reviewed_before_save):
+        incomplete.append(f"{not_reviewed} finding(s) were not reviewed because the reviewer failed")
 
     confirmed_report_path, dormant_report_path, novel_report_path = promotion.get("report_paths") or (None, None, None)
     planned_confirmed_report_path, planned_dormant_report_path, planned_novel_report_path = _report_index_paths_from_storage(storage)
@@ -4086,7 +4123,7 @@ def orchestrate_zero_day_team(
         f"confirmed={len(confirmed_findings)} "
         f"dormant={len(dormant_findings)} "
         f"novel={len(novel_findings)} "
-        f"rejected={rejected_count}"
+        f"rejected={rejected_count} duplicate={duplicate_count} not_saved={len(unsaved_keys)}"
     )
     print(f"[orchestrator] Storage lane root: {storage.lane_root}")
     print(f"[orchestrator] Reports root: {storage.reports_root}")
@@ -4097,13 +4134,17 @@ def orchestrate_zero_day_team(
 
     summary = _summarize_findings(reviewed_findings)
     summary["raw_findings"] = len(raw_findings)
-    summary["classes_run"] = [profile.key for profile in active_profiles]
+    summary["classes_run"] = [profile.key for profile in active_profiles if profile.key not in failed_agents]
+    summary["classes_failed"] = failed_agents
+    summary["agent_logs"] = str(agents_root)
     summary["classes_skipped"] = skipped_profile_keys
     summary["scheduler"] = scheduler_plan_summary
     summary["by_tier"] = {
         "confirmed": len(confirmed_findings),
         "dormant": len(dormant_findings),
         "rejected": rejected_count,
+        "duplicate": duplicate_count,
+        "not_saved": len(unsaved_keys),
     }
     summary["novel"] = {
         "total": len(novel_findings),
@@ -4185,13 +4226,7 @@ def orchestrate_zero_day_team(
                 chainable,
             )
             try:
-                import importlib.util
-                spec = importlib.util.spec_from_file_location(
-                    "chainer", Path(__file__).parent / "chainer.py"
-                )
-                chainer_mod = importlib.util.module_from_spec(spec)  # type: ignore[assignment]
-                spec.loader.exec_module(chainer_mod)  # type: ignore[union-attr]
-                chainer_result = chainer_mod.main([
+                chains = chainer.run_chainer([
                     program_slug,
                     "--source", str(target),
                     "--findings-json", str(chain_input_path),
@@ -4200,12 +4235,24 @@ def orchestrate_zero_day_team(
                     "--lane", str(storage.lane),
                     "--target-kind", str(target_kind or storage.lane),
                 ])
-                print(f"[orchestrator] Chainer complete: {chainer_result} chain(s) developed.")
+                print(
+                    f"[orchestrator] Chainer complete: {chains['developed']} chain(s) developed "
+                    f"from {chains['findings']} finding(s)."
+                )
+                incomplete.extend(f"{fid} was not chained: {why}" for fid, why in chains["failed"].items())
             except Exception as exc:
                 print(f"[orchestrator] Chainer failed: {exc}")
+                incomplete.append(f"the chainer failed: {type(exc).__name__}: {exc}")
     elif chain:
         print("[orchestrator] --chain set but there are no reviewed findings to chain.")
 
+    if not active_profiles:
+        incomplete.append(
+            "no agent was started, so nothing was analysed"
+            + (f"; skipped: {', '.join(skipped_profile_keys)}" if skipped_profile_keys else "")
+        )
+    incomplete[:0] = [f"{key}: {reason}" for key, reason in failed_agents.items()]
+    summary["incomplete"] = incomplete
     return summary
 
 
@@ -4387,8 +4434,9 @@ def _parse_cli_args(argv: Sequence[str]) -> argparse.Namespace:
     return parser.parse_args(list(argv))
 
 
-if __name__ == "__main__":
-    args = _parse_cli_args(sys.argv[1:])
+def main(argv: Sequence[str] | None = None) -> int:
+    """0 when every agent answered, EXIT_PARTIAL when part of the run failed, EXIT_FAILED when it measured nothing."""
+    args = _parse_cli_args(sys.argv[1:] if argv is None else argv)
     legacy_num_agents = None
     if args.legacy_num_agents:
         try:
@@ -4436,3 +4484,13 @@ if __name__ == "__main__":
         hunter_memory_root=args.hunter_memory_root,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
+    for item in result["incomplete"]:
+        print(f"[orchestrator] INCOMPLETE: {item}", file=sys.stderr, flush=True)
+    if not result["classes_run"] and not result["raw_findings"]:
+        print(f"[orchestrator] agent logs: {result['agent_logs']}", file=sys.stderr, flush=True)
+        return EXIT_FAILED
+    return EXIT_PARTIAL if result["incomplete"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

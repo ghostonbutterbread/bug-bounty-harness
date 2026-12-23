@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from .compat import AgentSession
-from .findings import normalize_finding
+from .findings import findings_file_exists, normalize_finding
 from .reporting_compat import is_placeholder_finding
+from .runtime import AGENT_TIMEOUT_SECONDS, EXIT_NOT_SAVED, EXIT_NOT_STARTED, wait_for_process
 
 
 NormalizeFindingFn = Callable[[Any, str], dict[str, Any] | None]
@@ -17,7 +19,7 @@ NormalizeFindingFn = Callable[[Any, str], dict[str, Any] | None]
 
 def load_findings(findings_path: Path) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
-    if not findings_path.exists():
+    if not findings_file_exists(findings_path):
         return findings
 
     with findings_path.open("r", encoding="utf-8", errors="replace") as handle:
@@ -47,9 +49,9 @@ def run_agent_session(
     maybe_log_span: Callable[..., None] | None = None,
 ) -> int:
     if session.process is None:
-        return 1
+        return EXIT_NOT_STARTED
 
-    exit_code = session.process.wait()
+    exit_code = wait_for_process(session.process, session.log_path, AGENT_TIMEOUT_SECONDS)
     session_findings = extract_findings_from_log(
         session.log_path,
         default_agent=session.profile.key,
@@ -82,8 +84,10 @@ def run_agent_session(
                     continue
                 handle.write(json.dumps(finding, sort_keys=True))
                 handle.write("\n")
-    except OSError:
-        pass
+    except OSError as exc:
+        print(f"[{session.profile.key}] its findings could not be written to {findings_path} ({exc}); "
+              f"they are only in {session.log_path}", file=sys.stderr, flush=True)
+        exit_code = EXIT_NOT_SAVED
 
     if maybe_log_span is not None:
         try:

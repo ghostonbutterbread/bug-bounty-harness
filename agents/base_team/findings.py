@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -55,9 +56,16 @@ def normalize_relpath(value: Any) -> str:
     return relpath
 
 
+def findings_file_exists(findings_path: Path) -> bool:
+    """False when there is no file. A device or pipe is refused: reading one can block, or never end."""
+    if findings_path.exists() and not findings_path.is_file():
+        raise ValueError(f"{findings_path} is not a regular file, so no findings can be read from it")
+    return findings_path.exists()
+
+
 def read_findings_jsonl(findings_path: Path) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
-    if not findings_path.exists():
+    if not findings_file_exists(findings_path):
         return findings
     try:
         with findings_path.open("r", encoding="utf-8", errors="replace") as handle:
@@ -122,6 +130,36 @@ def normalize_finding(
     if is_placeholder_finding(raw) or is_placeholder_finding(normalized):
         return None
     return normalized
+
+
+def unusable_finding_lines(findings_path: Path) -> list[str]:
+    """Lines an agent wrote that `read_findings_jsonl` and `normalize_finding` drop, apart from templates and `{}`."""
+    unusable: list[str] = []
+    if not findings_file_exists(findings_path):
+        return unusable
+    for raw_line in findings_path.read_text(encoding="utf-8", errors="surrogateescape").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            unusable.append(raw_line)
+            continue
+        if payload == {} or (isinstance(payload, dict) and is_placeholder_finding(payload)):
+            continue
+        if normalize_finding(payload) is None:
+            unusable.append(raw_line)
+    return unusable
+
+
+def log_has_empty_result(log_path: Path) -> bool:
+    """True when the agent printed `{}` on its own line, which is how it says it found nothing."""
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(re.search(r"(?m)^\s*\{\s*\}\s*$", text))
 
 
 def extract_findings_from_log(log_path: Path, *, default_agent: str) -> list[dict[str, Any]]:

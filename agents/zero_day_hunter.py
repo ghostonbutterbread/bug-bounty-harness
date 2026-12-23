@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Read-only static analysis for remote code execution primitives."""
+"""Older pattern-only scan for risky calls; `agents/zero_day_team.py` is the maintained zero-day review.
+
+It reads Python, JavaScript and C/C++ files, matches fixed rules, and can ask
+Claude or Codex to weed out false positives. It writes nothing to the ledger.
+"""
 
 from __future__ import annotations
 
@@ -39,7 +43,11 @@ except ImportError:  # pragma: no cover
 _ZERO_DAY_HUNTER_LOGGER = None
 
 
+EXIT_ERROR = 2
+EXIT_PARTIAL = 3
+
 SEVERITY_ORDER = {
+    "LOW": 0,
     "MEDIUM": 1,
     "HIGH": 2,
     "CRITICAL": 3,
@@ -441,6 +449,7 @@ class ZeroDayHunter:
     def __init__(self, *, severity: str = "MEDIUM", lang: str = "all"):
         self.minimum_severity = severity
         self.lang_filter = lang
+        self.not_scanned: list[dict[str, str]] = []
 
     def scan_file(self, path: Path) -> tuple[int, list[Finding]]:
         language = self._detect_language(path)
@@ -464,7 +473,11 @@ class ZeroDayHunter:
         for path in sorted(directory.rglob("*")):
             if not path.is_file():
                 continue
-            scanned, file_findings = self.scan_file(path)
+            try:
+                scanned, file_findings = self.scan_file(path)
+            except Exception as exc:  # one odd file must not lose the rest; it is reported
+                self.not_scanned.append({"file": str(path), "error": f"{type(exc).__name__}: {exc}"})
+                continue
             files_scanned += scanned
             findings.extend(file_findings)
         return files_scanned, findings
@@ -482,13 +495,14 @@ class ZeroDayHunter:
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "target": str(target),
             "files_scanned": files_scanned,
+            "not_scanned": self.not_scanned,
             "filters": {
                 "severity": self.minimum_severity,
                 "lang": self.lang_filter,
             },
             "summary": {
                 "finding_count": len(findings),
-                "severity_counts": {key: severity_counts.get(key, 0) for key in ("CRITICAL", "HIGH", "MEDIUM")},
+                "severity_counts": {key: severity_counts.get(key, 0) for key in ("CRITICAL", "HIGH", "MEDIUM", "LOW")},
             },
             "findings": [finding.to_dict() for finding in findings],
         }
@@ -853,8 +867,10 @@ def _mask_c_like_source(source: str) -> str:
                     result.append(" " if nxt != "\n" else "\n")
                 i += 2
                 continue
-            if ch == quote:
-                result.append(" ")
+            # Only a template string runs past its line. An apostrophe in text
+            # (JSX "Don't") would otherwise hide the code below it.
+            if ch == quote or (ch == "\n" and quote != "`"):
+                result.append("\n" if ch == "\n" else " ")
                 i += 1
                 state = "code"
                 quote = ""
@@ -972,16 +988,34 @@ def _safe_log_span(**fields) -> None:
         pass
 
 
-def _claude_gate(prompt: str, timeout: int = 120) -> str | None:
-    """Run a prompt through Claude (OpenClaw default model) for gating."""
+MODEL_COMMANDS = {
+    "claude": ["claude", "--print"],
+    "codex": ["codex", "exec", "-s", "read-only", "--skip-git-repo-check", "-"],
+}
+
+
+def _ask_model(prompt: str, choice: str, timeout: int = 120) -> tuple[str | None, str]:
+    """Ask Claude, Codex, or with "auto" Claude and then Codex; returns (answer, model or why there is none)."""
+    problems = []
+    for name in ("claude", "codex") if choice == "auto" else (choice,):
+        answer, problem = _model_gate(name, prompt, timeout)
+        if answer:
+            return answer, name
+        problems.append(f"{name}: {problem}")
+    return None, "; ".join(problems)
+
+
+def _model_gate(name: str, prompt: str, timeout: int) -> tuple[str | None, str]:
+    """Run one prompt through a model CLI; returns (answer, what went wrong)."""
     import subprocess
 
     _context_tokens_before = _estimate_tokens_from_text(prompt)
     _start = time.time()
     try:
         result = subprocess.run(
-            ["claude", "--print", prompt],
-            preexec_fn=lift_memory_limit,
+            MODEL_COMMANDS[name],
+            input=prompt,  # not an argument: Linux refuses one over 128 KB
+            preexec_fn=lift_memory_limit if name == "claude" else None,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -996,8 +1030,8 @@ def _claude_gate(prompt: str, timeout: int = 120) -> str | None:
         _safe_log_span(
             span_type="model",
             level="STEP",
-            message="Model call: claude",
-            model_name="claude",
+            message=f"Model call: {name}",
+            model_name=name,
             prompt_tokens=_prompt_tokens,
             completion_tokens=_completion_tokens,
             context_tokens_before=_context_tokens_before,
@@ -1014,148 +1048,80 @@ def _claude_gate(prompt: str, timeout: int = 120) -> str | None:
             success=result.returncode == 0,
         )
         if result.returncode == 0 and result.stdout.strip():
-            return result.stdout.strip()
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        pass
-    return None
-
-
-def _codex_gate(prompt: str, timeout: int = 120) -> str | None:
-    """Run a prompt through Codex CLI for validation (fallback/gatekeeper)."""
-    import subprocess
-
-    _context_tokens_before = _estimate_tokens_from_text(prompt)
-    _start = time.time()
-    try:
-        result = subprocess.run(
-            ["codex", "-q", prompt],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-        response_text = result.stdout or result.stderr or ""
-        _duration = int((time.time() - _start) * 1000)
-        _prompt_tokens = _context_tokens_before
-        _completion_tokens = _estimate_tokens_from_text(response_text)
-        _context_tokens_after = _context_tokens_before + _completion_tokens
-        _output_bytes = len(response_text.encode("utf-8", errors="replace"))
-        _tool_output_tokens = max(0, math.ceil(_output_bytes / 4))
-        _safe_log_span(
-            span_type="model",
-            level="STEP",
-            message="Model call: codex",
-            model_name="codex",
-            prompt_tokens=_prompt_tokens,
-            completion_tokens=_completion_tokens,
-            context_tokens_before=_context_tokens_before,
-            context_tokens_after=_context_tokens_after,
-            tool_output_tokens=_tool_output_tokens,
-            pte_lite=compute_pte_lite(
-                prompt_tokens=_prompt_tokens,
-                completion_tokens=_completion_tokens,
-                tool_output_tokens=_tool_output_tokens,
-                context_tokens_after=_context_tokens_after,
-            ),
-            latency_ms=_duration,
-            output_bytes=_output_bytes,
-            success=result.returncode == 0,
-        )
-        if result.returncode == 0 and result.stdout.strip():
-            return result.stdout.strip()
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        pass
-    return None
+            return result.stdout.strip(), ""
+        return None, f"exit code {result.returncode}" if result.returncode else "empty answer"
+    except subprocess.TimeoutExpired:
+        return None, f"no answer after {timeout}s"
+    except OSError as exc:
+        return None, str(exc)
 
 
 def _run_ai_gate(
     findings: list[Finding],
     gate_model: str,
     task: str,
-) -> tuple[list[Finding], list[str], str]:
-    """
-    Use an AI model as a gate to filter false positives and rank findings.
-    Returns (filtered_findings, ai_comments, model_used).
-    """
-    if not findings:
-        return [], [], "none"
+) -> tuple[list[Finding], dict[str, object]]:
+    """Ask a model which findings are false positives; returns the rest and what the gate did.
 
-    findings_json = json.dumps([f.to_dict() for f in findings], indent=2)
+    Only a finding the model rejects by its own id is dropped. One it does not
+    mention stays in, counted as unreviewed.
+    """
+    findings_json = json.dumps([{"id": index, **f.to_dict()} for index, f in enumerate(findings, 1)], indent=2)
 
     prompt = (
         f"You are a security research gatekeeper. Review the following static analysis findings.\n"
         f"Task: {task}\n\n"
         f"Findings (JSON):\n{findings_json}\n\n"
-        "For each finding, respond with:\n"
-        "  [VALID] Rule={rule_id} File={file} Line={line} — brief validation comment\n"
-        "  [REJECT] Rule={rule_id} — brief reason for rejection as false positive\n\n"
-        "After reviewing all findings, output a prioritized summary:\n"
-        "  TOP FINDINGS:\n"
-        "  1. [file]:[line] — {rule_id}: {why exploitable}\n"
-        "  2. ...\n\n"
-        "End with: MODEL=claude OR MODEL=codex depending on which model you are.\n"
-        "Also include a VERDICT line: VERDICT={HIGH_PRIORITY_COUNT} HIGH, {MEDIUM_PRIORITY_COUNT} MEDIUM"
+        "Answer with one line for each finding, using its id:\n"
+        "  [VALID] Id=1 — brief validation comment\n"
+        "  [REJECT] Id=2 — brief reason for rejection as false positive\n"
     )
 
-    model_used = "none"
-    response = None
+    response, model = _ask_model(prompt, gate_model)
+    if response is None:
+        return findings, {"model": "none", "filter_applied": False, "error": model}
 
-    if gate_model in ("claude", "auto"):
-        response = _claude_gate(prompt)
-        if response:
-            model_used = "claude"
-
-    if not response and gate_model in ("codex", "auto"):
-        response = _codex_gate(prompt)
-        if response:
-            model_used = "codex"
-
-    if not response:
-        return findings, [f"AI gate unavailable ({gate_model}), returning all findings as-is."], "none"
-
+    verdicts: dict[int, str] = {}
     comments: list[str] = []
-    valid_rule_ids: set[str] = set()
-    lines = response.splitlines()
-
-    for line in lines:
+    for line in response.splitlines():
         line = line.strip()
-        if line.startswith("[VALID]"):
-            match = re.search(r"Rule=(\S+)", line)
-            if match:
-                valid_rule_ids.add(match.group(1))
-        elif line.startswith("[REJECT]"):
-            pass
-        elif line.startswith("MODEL="):
-            model_candidate = line.split("=", 1)[1].strip().lower()
-            if model_candidate in ("claude", "codex"):
-                model_used = model_candidate
+        match = re.match(r"\W*(VALID|REJECT)\W+Id\s*=\s*(\d+)\b", line, re.IGNORECASE)
+        if match and 1 <= int(match.group(2)) <= len(findings):
+            verdicts[int(match.group(2))] = match.group(1).upper()
+            comments.append(line)
+    if not verdicts:
+        return findings, {"model": model, "filter_applied": False, "error": "the answer held no verdicts"}
+    kept = [f for index, f in enumerate(findings, 1) if verdicts.get(index) != "REJECT"]
+    return kept, {
+        "model": model,
+        "filter_applied": True,
+        "original_count": len(findings),
+        "filtered_count": len(kept),
+        "unreviewed_count": len(findings) - len(verdicts),
+        "rejected": [f"{findings[index - 1].rule_id} {findings[index - 1].file}:{findings[index - 1].line}"
+                     for index, verdict in sorted(verdicts.items()) if verdict == "REJECT"],
+        "comments": comments,
+    }
 
-    if valid_rule_ids:
-        filtered = [f for f in findings if f.rule_id in valid_rule_ids]
-    else:
-        filtered = findings
 
-    for line in lines:
-        if line.startswith("[VALID]") or line.startswith("[REJECT]"):
-            if line.strip():
-                comments.append(line.strip())
-
-    return filtered, comments, model_used
+def _finding_key(finding: Finding) -> tuple[str, str, int]:
+    return finding.rule_id, finding.file, finding.line
 
 
 def _generate_poc(
     findings: list[Finding],
     poc_model: str,
     program: str,
-) -> dict[str, dict]:
+) -> dict[tuple[str, str, int], dict]:
     """
     For each validated finding, have the AI model assess real impact and generate a PoC.
-    Returns dict mapping rule_id -> poc_result.
+    Returns dict mapping _finding_key(finding) -> poc_result.
     """
-    poc_results: dict[str, dict] = {}
+    poc_results: dict[tuple[str, str, int], dict] = {}
 
     for finding in findings:
         prompt = (
-            f"You are analyzing a confirmed vulnerability in {program}.\n\n"
+            f"You are analyzing a possible vulnerability in {program}, reported by a pattern scan.\n\n"
             f"Finding:\n"
             f"  Rule: {finding.rule_id}\n"
             f"  Type: {finding.vuln_type}\n"
@@ -1174,29 +1140,18 @@ def _generate_poc(
             "  CONFIRMED: yes/no\n"
             "  IMPACT: [one line description of real attacker impact]\n"
             "  POC: [code snippet or attack scenario]\n"
-            "  SEVERITY_OVERRIDE: CRITICAL|HIGH|MEDIUM|LOW|none\n\n"
-            "End with MODEL=claude or MODEL=codex depending on which model you are."
+            "  SEVERITY_OVERRIDE: CRITICAL|HIGH|MEDIUM|LOW|none\n"
         )
 
-        response = None
-        model_used = "none"
-
-        if poc_model in ("claude", "auto"):
-            response = _claude_gate(prompt, timeout=180)
-            if response:
-                model_used = "claude"
-
-        if not response and poc_model in ("codex", "auto"):
-            response = _codex_gate(prompt, timeout=180)
-            if response:
-                model_used = "codex"
+        response, model_used = _ask_model(prompt, poc_model, timeout=180)
 
         result = {
             "confirmed": False,
             "impact_statement": "Unable to confirm real-world exploitability.",
             "poc_snippet": "",
             "severity_override": None,
-            "model_used": model_used,
+            "model_used": model_used if response else "none",
+            **({} if response else {"error": model_used}),
         }
 
         if response:
@@ -1204,9 +1159,14 @@ def _generate_poc(
             impact = ""
             poc = ""
             override = None
+            in_poc = False
 
-            for line in response.splitlines():
-                line = line.strip()
+            for raw_line in response.splitlines():
+                line = raw_line.strip()
+                if in_poc and not line.startswith(("CONFIRMED:", "IMPACT:", "SEVERITY_OVERRIDE:")):
+                    poc += f"\n{raw_line}"
+                    continue
+                in_poc = line.startswith("POC:")
                 if line.startswith("CONFIRMED:"):
                     confirmed = "yes" in line.lower()
                 elif line.startswith("IMPACT:"):
@@ -1223,12 +1183,12 @@ def _generate_poc(
             result = {
                 "confirmed": confirmed,
                 "impact_statement": impact or result["impact_statement"],
-                "poc_snippet": poc,
+                "poc_snippet": poc.strip(),
                 "severity_override": override,
                 "model_used": model_used,
             }
 
-        poc_results[finding.rule_id] = result
+        poc_results[_finding_key(finding)] = result
 
     return poc_results
 
@@ -1238,7 +1198,8 @@ def _write_report(
     output_path: Path,
     program: str,
     gate_model: str,
-    poc_results: dict[str, dict] | None = None,
+    poc_results: dict[tuple[str, str, int], dict] | None = None,
+    not_scanned: list[dict[str, str]] = (),
 ) -> None:
     """Write a human-readable markdown report, optionally including PoC details."""
     lines = [
@@ -1249,14 +1210,16 @@ def _write_report(
         f"**Findings:** {len(findings)}",
         "",
     ]
+    if not_scanned:
+        lines += ["**Incomplete, these files were not scanned:**",
+                  *(f"- `{item['file']}`: {item['error']}" for item in not_scanned), ""]
 
-    by_severity = {"CRITICAL": [], "HIGH": [], "MEDIUM": []}
+    by_severity = {"CRITICAL": [], "HIGH": [], "MEDIUM": [], "LOW": []}
     for f in findings:
-        if f.severity in by_severity:
-            by_severity[f.severity].append(f)
+        by_severity[f.severity].append(f)
 
     finding_counter = 0
-    for severity in ("CRITICAL", "HIGH", "MEDIUM"):
+    for severity in by_severity:
         if not by_severity[severity]:
             continue
         lines.append(f"## {severity} — {len(by_severity[severity])} findings")
@@ -1264,8 +1227,8 @@ def _write_report(
         for finding in by_severity[severity]:
             finding_counter += 1
             fid = f"F{finding_counter:02d}"
-            poc = poc_results.get(finding.rule_id) if poc_results else None
-            confirmed_tag = " **[CONFIRMED]**" if (poc and poc.get("confirmed")) else ""
+            poc = poc_results.get(_finding_key(finding)) if poc_results else None
+            confirmed_tag = f" **[judged real by {poc['model_used']}, not reproduced]**" if (poc and poc.get("confirmed")) else ""
             lines.append(f"### {fid} — {finding.file}:{finding.line}{confirmed_tag}")
             lines.append(f"**Rule:** `{finding.rule_id}`")
             lines.append(f"**Type:** {finding.vuln_type}")
@@ -1282,7 +1245,7 @@ def _write_report(
                     lines.append("**PoC:**")
                     lines.append(f"```\n{poc['poc_snippet']}\n```")
                 if poc.get("severity_override"):
-                    lines.append(f"**Severity adjusted:** {poc['severity_override']} (from {finding.severity})")
+                    lines.append(f"**Severity set by the model:** {poc['severity_override']} (the rule said {poc.get('rule_severity', '?')})")
             lines.append("")
 
     output_path.write_text("\n".join(lines), encoding="utf-8")
@@ -1292,7 +1255,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=textwrap.dedent(
             """\
-            Zero-day RCE hunter for read-only source analysis.
+            Older pattern-only scan for code-execution bugs in source code.
+            For a full review use agents/zero_day_team.py.
 
             Detects:
               - Command and code injection primitives
@@ -1304,6 +1268,9 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
               through Claude (primary) or Codex (fallback), generates PoCs for confirmed
               vulnerabilities, and adjusts severity based on real-world exploitability.
               Use --no-validate to disable the gate entirely.
+
+            Exit codes: 0 nothing found, 1 findings, 2 nothing was scanned,
+            3 some files could not be scanned (the rest are in the output).
             """
         ),
         epilog=textwrap.dedent(
@@ -1348,7 +1315,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--poc-model",
         choices=("claude", "codex", "auto"),
-        default="auto",
+        default=None,
         help="AI model for PoC generation and impact confirmation. Default: same as gate-model",
     )
     parser.add_argument(
@@ -1397,11 +1364,17 @@ def main(argv: list[str] | None = None) -> int:
                 raise NotADirectoryError(f"Directory not found: {target}")
             files_scanned, findings = hunter.scan_directory(target)
     except Exception as exc:
-        print(json.dumps({"error": str(exc), "exit_code": 2}, indent=2), file=sys.stderr)
-        return 2
+        print(json.dumps({"error": str(exc), "exit_code": EXIT_ERROR}, indent=2), file=sys.stderr)
+        return EXIT_ERROR
+    if not files_scanned:
+        reason = f"nothing was scanned: {target} has no readable source file for --lang {args.lang}"
+        print(json.dumps({"error": reason, "not_scanned": hunter.not_scanned, "exit_code": EXIT_ERROR}, indent=2),
+              file=sys.stderr)
+        return EXIT_ERROR
 
-    report = hunter.build_report(target=target, files_scanned=files_scanned, findings=findings)
-    poc_results: dict[str, dict] = {}
+    ai_gate: dict[str, object] = {"model": "none", "filter_applied": False}
+    poc_generation: dict[str, object] | None = None
+    poc_results: dict[tuple[str, str, int], dict] = {}
 
     # AI gate: auto-enabled unless --no-validate is set
     if not args.no_validate and findings:
@@ -1410,19 +1383,13 @@ def main(argv: list[str] | None = None) -> int:
             "Mark each as [VALID] if exploitable in a real attack scenario, [REJECT] if likely false positive. "
             "Focus on whether user-controlled input can reach the sink in a running application."
         )
-        filtered, comments, model_used = _run_ai_gate(findings, args.gate_model, gate_task)
-        report["ai_gate"] = {
-            "model": model_used,
-            "filter_applied": True,
-            "original_count": len(findings),
-            "filtered_count": len(filtered),
-            "comments": comments,
-        }
-        findings = filtered
+        findings, ai_gate = _run_ai_gate(findings, args.gate_model, gate_task)
+        if ai_gate.get("error"):
+            print(f"WARNING: the AI gate did not run, so these findings are unreviewed: {ai_gate['error']}", file=sys.stderr)
 
         # PoC generation for HIGH+ findings that passed the gate
-        if findings and args.gate_model != "none":
-            poc_threshold = SEVERITY_ORDER.get(args.min_poc_severity, SEVERITY_ORDER["HIGH"])
+        if findings and not ai_gate.get("error"):
+            poc_threshold = SEVERITY_ORDER[args.min_poc_severity]
             poc_eligible = [
                 f for f in findings if SEVERITY_ORDER.get(f.severity, 0) >= poc_threshold
             ]
@@ -1432,22 +1399,33 @@ def main(argv: list[str] | None = None) -> int:
 
                 # Apply severity overrides
                 for finding in findings:
-                    poc = poc_results.get(finding.rule_id)
+                    poc = poc_results.get(_finding_key(finding))
                     if poc and poc.get("severity_override"):
+                        poc["rule_severity"] = finding.severity
                         finding.severity = poc["severity_override"]
 
-                report["poc_generation"] = {
+                poc_generation = {
                     "model": poc_model,
-                    "findings_generated": len(poc_results),
+                    "findings_generated": sum(1 for r in poc_results.values() if "error" not in r),
+                    "unanswered_count": sum(1 for r in poc_results.values() if "error" in r),
                     "confirmed_count": sum(1 for r in poc_results.values() if r.get("confirmed")),
                 }
-    else:
-        report["ai_gate"] = {"model": "none", "filter_applied": False}
+
+    # Built after the gate, so the findings and counts are the ones that passed it.
+    report = hunter.build_report(target=target, files_scanned=files_scanned, findings=findings)
+    for finding, entry in zip(findings, report["findings"]):
+        if poc := poc_results.get(_finding_key(finding)):
+            entry["poc"] = poc
+    report["ai_gate"] = ai_gate
+    if poc_generation:
+        report["poc_generation"] = poc_generation
 
     # Write human-readable report
-    if args.report and findings:
+    if args.report:
         report_path = Path(args.report).expanduser().resolve()
-        _write_report(findings, report_path, args.program or "unknown", args.gate_model, poc_results or None)
+        _write_report(findings, report_path, args.program or "unknown",
+                      str(ai_gate["model"]) if ai_gate["filter_applied"] else "not run",
+                      poc_results or None, hunter.not_scanned)
         report["report_path"] = str(report_path)
 
     # Write JSON output
@@ -1468,6 +1446,10 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     print(json.dumps(report, indent=2))
+    for item in hunter.not_scanned:
+        print(f"NOT SCANNED: {item['file']}: {item['error']}", file=sys.stderr)
+    if hunter.not_scanned:
+        return EXIT_PARTIAL
     return 1 if findings else 0
 
 

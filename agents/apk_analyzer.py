@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""
-APK Surface Analyzer — targeted static analysis for Android APKs.
-Runs without shared_brain overhead. Targets smali, manifest, and assets.
+"""Search a decoded Android APK (an apktool folder) for risky smali calls, manifest settings and secrets in its assets, without AI.
+
+Decode the APK first: `bbh agents/apk_prefingerprint.py <program> <apk>` prints
+the folder as `extracted_root`. Hits are places to look, not confirmed bugs.
 """
 
 import argparse
@@ -10,6 +11,8 @@ import os
 import re
 import sys
 import time
+import xml.etree.ElementTree as ET
+from collections import Counter
 from pathlib import Path
 
 from dataclasses import dataclass, asdict
@@ -79,6 +82,9 @@ FINDING_COUNTER = 0
 # single generated class can cost minutes of regex. This bounds one input, not
 # how many files the scan covers.
 MAX_SMALI_FILE_BYTES = 4 * 1024 * 1024
+ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+EXIT_FAILED = 1
+EXIT_PARTIAL = 3
 
 
 def add(severity: str, surface: str, title: str, description: str,
@@ -91,13 +97,30 @@ def add(severity: str, surface: str, title: str, description: str,
 
 
 # ── scanners ─────────────────────────────────────────────────────────────────
-def scan_manifest(apk_dir: Path, logger=None) -> None:
+def scan_manifest(apk_dir: Path, logger=None) -> list[str]:
+    """Check manifest settings; returns what could not be read."""
     manifest_path = apk_dir / "AndroidManifest.xml"
-    if not manifest_path.exists():
-        return
-
-    content = manifest_path.read_text(encoding="utf-8", errors="replace")
+    try:
+        content = manifest_path.read_text(encoding="utf-8", errors="replace")
+        application = ET.fromstring(content).find("application")
+    except FileNotFoundError:
+        return ["the manifest: there is no AndroidManifest.xml"]
+    except OSError as exc:
+        return [f"the manifest: {exc}"]
+    except ET.ParseError:
+        return ["the manifest: AndroidManifest.xml is not readable XML, so this folder was not decoded with apktool"]
     start = time.time()
+    findings_at_start = len(FINDINGS)
+
+    def _open_to_other_apps(*tags: str) -> list[str]:
+        """Names of exported components with no permission guarding them."""
+        if application is None:
+            return []
+        return [
+            node.get(f"{ANDROID_NS}name", "") for node in application
+            if node.tag in tags and node.get(f"{ANDROID_NS}exported") == "true"
+            and not (node.get(f"{ANDROID_NS}permission") or application.get(f"{ANDROID_NS}permission"))
+        ]
 
     # Exported components
     exported = re.findall(r'android:exported="true"', content)
@@ -113,7 +136,7 @@ def scan_manifest(apk_dir: Path, logger=None) -> None:
 
     # Custom URL schemes
     schemes = re.findall(r'android:scheme="([^"]+)"', content)
-    schemes = [s for s in schemes if s not in ("content", "file", "http", "https")]
+    schemes = [s for s in dict.fromkeys(schemes) if s not in ("content", "file", "http", "https")]
     if schemes:
         add("HIGH", "android-manifest",
             f"Custom URL schemes: {', '.join(schemes)}",
@@ -132,43 +155,53 @@ def scan_manifest(apk_dir: Path, logger=None) -> None:
             str(manifest_path), 0, "android:allowBackup=\"true\"",
             "Set android:allowBackup=\"false\" or use encryptedSharedPreferences.")
 
-    # cleartext traffic
-    if "cleartextTrafficPermitted=" in content:
-        match = re.search(r'cleartextTrafficPermitted="([^"]+)"', content)
-        if match and match.group(1) == "true":
-            add("MEDIUM", "android-manifest",
-                "Cleartext HTTP traffic permitted",
-                "App allows cleartext (unencrypted) network traffic. "
-                "Attacker on same network can intercept/modify data.",
-                str(manifest_path), 0, "cleartextTrafficPermitted=\"true\"",
-                "Use HTTPS only. Set networkSecurityConfig to block HTTP.")
+    # cleartext traffic: a manifest flag, or rules in the network security config
+    cleartext = [("AndroidManifest.xml", 'android:usesCleartextTraffic="true"')] \
+        if 'android:usesCleartextTraffic="true"' in content else []
+    unread: list[str] = []
+    config = application.get(f"{ANDROID_NS}networkSecurityConfig", "") if application is not None else ""
+    if config:
+        config_file = apk_dir / "res" / f"{config.lstrip('@')}.xml"
+        rel_config = config_file.relative_to(apk_dir).as_posix()
+        try:
+            if 'cleartextTrafficPermitted="true"' in config_file.read_text(encoding="utf-8", errors="replace"):
+                cleartext.append((rel_config, 'cleartextTrafficPermitted="true"'))
+        except OSError:
+            unread.append(f"the network security config: {rel_config} could not be read")
+    for file, setting in cleartext:
+        add("MEDIUM", "android-manifest",
+            "Cleartext HTTP traffic permitted",
+            "App allows cleartext (unencrypted) network traffic, for every host or for the ones "
+            "the config lists. Attacker on same network can intercept/modify data.",
+            file, 0, setting,
+            "Use HTTPS only. Set networkSecurityConfig to block HTTP.")
 
     # Exported activities
-    activities = re.findall(r'<activity[^>]*android:exported="true"[^>]*android:name="([^"]+)"', content)
+    activities = _open_to_other_apps("activity", "activity-alias")
     sensitive = [a for a in activities if any(x in a.lower() for x in
                 ["auth", "login", "payment", "admin", "debug", "settings", "upload", "widget"])]
     if sensitive:
         add("MEDIUM", "android-manifest",
             f"Sensitive exported activities: {', '.join(sensitive)}",
-            "Activities handling auth, payments, or settings are exported. "
+            "Activities whose names suggest auth, payments, or settings are exported with no permission. "
             "Other apps can launch these activities directly.",
             str(manifest_path), 0,
             ", ".join(sensitive),
             "Protect with permissions or set android:exported=\"false\".")
 
     # Exported receivers
-    receivers = re.findall(r'<receiver[^>]*android:exported="true"[^>]*android:name="([^"]+)"', content)
+    receivers = _open_to_other_apps("receiver")
     if receivers:
         add("LOW", "android-manifest",
-            f"Exported BroadcastReceivers: {', '.join(receivers[:5])}",
+            f"{len(receivers)} exported BroadcastReceiver(s) with no permission",
             "Exported receivers can be triggered by any other app. "
             "If they perform privileged actions, this is a vulnerability.",
             str(manifest_path), 0,
-            f"{len(receivers)} exported receivers",
+            ", ".join(receivers),
             "Use LocalBroadcastManager or set android:exported=\"false\".")
 
     _safe_span(logger, span_type="tool", phase="scan", level="RESULT",
-               message=f"Manifest scan: {len(FINDINGS)} findings",
+               message=f"Manifest scan: {len(FINDINGS) - findings_at_start} findings",
                tool_name="apk_surface_analyzer", tool_category="android",
                target=str(apk_dir),
                params={"scanned": "AndroidManifest.xml"},
@@ -183,129 +216,110 @@ def scan_manifest(apk_dir: Path, logger=None) -> None:
                latency_ms=int((time.time() - start) * 1000),
                input_bytes=len(content.encode()),
                output_bytes=0, success=True)
+    return unread
 
 
-# WebView/intent/crypto rules applied to every smali file. Module level so a
-# test can assert their shape -- in particular that the paired WebView rule
-# keeps a bounded gap instead of a quadratic `.*`.
+# WebView/intent/crypto rules applied to every smali file. They must be written
+# as smali (`Ljava/lang/Runtime;->exec(`), not Java. Module level so a test can
+# assert their shape -- in particular that a gap between two calls is bounded,
+# because an unbounded `.*` with re.DOTALL is quadratic in file size.
 SMALI_PATTERNS = [
-    # (regex, severity, surface, title, evidence_template, remediation)
-    # The gap is bounded: an unbounded `.*` with re.DOTALL is quadratic in
-    # file size. The window approximates "in the same method" -- far more
+    # (regex, severity, surface, title, remediation)
+    # The 4000-char window approximates "in the same method" -- far more
     # than one method of smali -- rather than verifying it.
     (r"setJavaScriptEnabled\(Z\)V.{0,4000}?addJavascriptInterface",
      "CRITICAL", "webview-rce",
      "WebView with JavaScript enabled + addJavascriptInterface",
-     "setJavaScriptEnabled + addJavascriptInterface within 4000 chars",
      "Remove addJavascriptInterface or ensure injected objects are safe."),
 
     (r"addJavascriptInterface",
      "HIGH", "webview-rce",
      "addJavascriptInterface detected — check injected objects",
-     "addJavascriptInterface called — verify injected object methods are safe",
      "Audit injected Java objects. Remove if not required."),
 
-    (r"Runtime\.getRuntime\(\)\.exec",
+    (r"Ljava/lang/Runtime;->exec\(",
      "HIGH", "command-injection",
      "Runtime.exec() call — possible command injection",
-     "Runtime.getRuntime().exec() found",
      "Validate and sanitize all inputs to exec(). Use ProcessBuilder instead."),
 
     (r"ProcessBuilder",
      "MEDIUM", "command-injection",
      "ProcessBuilder usage — verify input sanitization",
-     "ProcessBuilder detected",
      "Ensure all process arguments come from trusted sources."),
 
-    (r"loadClass\(.*\.class\)",
+    (r"ClassLoader;->loadClass\(Ljava/lang/String;",
      "HIGH", "code-execution",
      "Dynamic class loading — potential code execution",
-     "loadClass() call detected",
      "Verify class names come from trusted sources only."),
 
     (r"DexClassLoader|PathClassLoader|InMemoryDexClassLoader",
      "HIGH", "code-execution",
      "Dynamic dex/code loading — potential RCE",
-     "DexClassLoader or equivalent found",
      "Ensure loaded DEX comes from app's own assets, not external source."),
 
-    (r'android\.intent\.action\.VIEW.*setData',
+    (r"android\.intent\.action\.VIEW(?:(?!\.end method).)*?Landroid/content/Intent;->setData",
      "MEDIUM", "intent-redirect",
      "Intent with VIEW action and setData — possible open redirect",
-     "Intent.setData() with VIEW action",
      "Validate URI scheme and host before dispatching."),
 
-    (r"openFile\(.*ParcelFileDescriptor",
+    (r"\.method [^\n]*openFile\(Landroid/net/Uri;[^\n]*Landroid/os/ParcelFileDescriptor;",
      "HIGH", "file-provider",
      "ContentProvider openFile() — verify URI validation",
-     "openFile() method in ContentProvider",
      "Validate URI parameters. Don't trust user-controlled path components."),
 
-    (r"startActivity\(.*Intent",
+    (r";->startActivity\(Landroid/content/Intent;",
      "MEDIUM", "intent-hijacking",
      "Programmatic startActivity — verify intent destination",
-     "startActivity() call found",
      "Use explicit intents with component names where possible."),
 
-    (r"PendingIntent\.getBroadcast|PendingIntent\.getActivity",
-     "HIGH", "pendingintent-hijacking",
-     "PendingIntent without setComponent — hijackable",
-     "PendingIntent.getBroadcast/Activity without setComponent",
+    (r"Landroid/app/PendingIntent;->get(?:Activity|Activities|Broadcast|Service|ForegroundService)\(",
+     "MEDIUM", "pendingintent-hijacking",
+     "PendingIntent created — verify its intent is explicit and it is immutable",
      "Always use setComponent() or setPackage() on PendingIntents."),
 
-    (r"MODE_WORLD_READABLE|MODE_WORLD_WRITEABLE",
+    # The compiler replaces MODE_WORLD_READABLE/WRITEABLE with 1 and 2, so look
+    # for that number in the register passed as the mode.
+    (r"const/4 ([vp]\d+), 0x[123]\n(?:(?!\.end method|const/4 \1,).){0,400}?"
+     r"invoke-\w+(?:/range)? \{[^}\n]*, \1\}, [^\n]*;->(?:getSharedPreferences|openFileOutput)\(Ljava/lang/String;I\)",
      "HIGH", "file-permission",
-     "World-readable/writable file modes — data leakage",
-     "MODE_WORLD_READABLE or MODE_WORLD_WRITEABLE detected",
+     "World-readable/writable file or preferences mode — data leakage",
      "Use MODE_PRIVATE. For cross-app sharing, use ContentProvider with permissions."),
 
-    (r"SharedPreferences.*MODE_WORLD",
-     "HIGH", "file-permission",
-     "SharedPreferences with world access — sensitive data at risk",
-     "SharedPreferences with MODE_WORLD_*",
-     "Use encryptedSharedPreferences or ContentProvider with permissions."),
-
-    (r"WebView.*evaluateJavascript",
+    (r"Landroid/webkit/WebView;->evaluateJavascript\(",
      "MEDIUM", "webview-rce",
      "WebView evaluateJavascript — verify JS source",
-     "evaluateJavascript() call",
      "Only evaluate JS from trusted, app-controlled sources."),
 
-    (r"sqliteDatabase.*rawQuery",
+    (r"Landroid/database/sqlite/SQLiteDatabase;->rawQuery\(",
      "MEDIUM", "sql-injection",
-     "rawQuery with dynamic SQL — potential SQL injection",
-     "SQLiteDatabase.rawQuery() with concatenated input",
+     "rawQuery call — check that the SQL isn't built from input",
      "Use parameterized queries instead of string concatenation."),
 
-    (r"Jackson.*ObjectMapper.*readValue",
+    (r"Lcom/fasterxml/jackson/databind/ObjectMapper;->readValue\(",
      "MEDIUM", "deserialization",
      "Jackson deserialization — verify input source",
-     "Jackson ObjectMapper.readValue() detected",
      "Don't deserialize untrusted JSON from network or Intent extras."),
 
-    (r"kotlin\.反射|kotlin\.runtime\.reflect",
+    (r"Ljava/lang/reflect/Method;->invoke\(|Lkotlin/reflect/full/",
      "LOW", "reflection",
-     "Kotlin reflection — increased attack surface",
-     "Kotlin reflection APIs detected",
+     "Reflection — increased attack surface",
      "Minimize use of reflection. If needed, validate class names."),
 
-    (r"content://.*\.\./",
+    (r"content://[^\"\n]*\.\./",
      "HIGH", "path-traversal",
      "URI path traversal attempt — content provider may be exploitable",
-     "Content URI with ../ path traversal",
      "Canonicalize and validate all URI paths before use."),
 
     (r"file:///data/data/|file:///data/user/",
      "MEDIUM", "file-access",
      "Direct access to app data directory — verify necessity",
-     "Hardcoded path to /data/data/",
      "Use Context methods for data directory access instead of hardcoded paths."),
 ]
 
 
 def scan_smali(apk_dir: Path, logger=None, max_files: int = 0,
-               max_file_bytes: int = MAX_SMALI_FILE_BYTES) -> None:
-    """Scan smali files for vulnerability patterns.
+               max_file_bytes: int = MAX_SMALI_FILE_BYTES) -> list[str]:
+    """Scan smali files for vulnerability patterns; returns what was not scanned.
 
     `max_files` is an optional budget for a quick look; 0 (default) scans every
     smali file in the extracted APK. When a budget stops the scan, the result
@@ -315,23 +329,19 @@ def scan_smali(apk_dir: Path, logger=None, max_files: int = 0,
     the whole scan on it; refused files are named in the result as `oversized`.
     Both are reported, never silently applied.
     """
-    smali_dirs = list(apk_dir.glob("smali*/"))
-    if not smali_dirs:
-        return
+    smali_files = [path for smali_dir in apk_dir.glob("smali*/") for path in smali_dir.rglob("*.smali")]
+    if not smali_files:
+        return ["the code: there are no smali files"]
 
     start = time.time()
     total_bytes = 0
     findings_at_start = len(FINDINGS)
 
-    # Critical patterns: module-level, so a test can pin their shape.
-    PATTERNS = SMALI_PATTERNS
-
-
-    smali_files = [path for smali_dir in smali_dirs for path in smali_dir.rglob("*.smali")]
     total_files = len(smali_files)
     file_count = 0
     truncated = False
     oversized: list[str] = []
+    unreadable: list[str] = []
     seen_hits: set[tuple] = set()
     for smali_file in smali_files:
         if max_files and file_count >= max_files:
@@ -349,19 +359,18 @@ def scan_smali(apk_dir: Path, logger=None, max_files: int = 0,
             content = smali_file.read_text(encoding="utf-8", errors="replace")
             total_bytes += len(content.encode())
 
-            for pattern, severity, surface, title, evidence, remediation in PATTERNS:
-                matches = list(re.finditer(pattern, content, re.IGNORECASE | re.DOTALL))
-                if matches:
-                    for m in matches:
-                        line_num = content[:m.start()].count("\n") + 1
-                        hit = (rel_path, line_num, title)
-                        if hit in seen_hits:
-                            continue  # same line, same rule: one finding
-                        seen_hits.add(hit)
-                        snippet = content[max(0, m.start()-40):m.end()+40].strip().replace("\n", " ")
-                        add(severity, surface, title, f"{title} in {rel_path}",
-                            rel_path, line_num, snippet[:200], remediation)
+            for pattern, severity, surface, title, remediation in SMALI_PATTERNS:
+                for m in re.finditer(pattern, content, re.IGNORECASE | re.DOTALL):
+                    line_num = content[:m.start()].count("\n") + 1
+                    hit = (rel_path, line_num, title)
+                    if hit in seen_hits:
+                        continue  # same line, same rule: one finding
+                    seen_hits.add(hit)
+                    snippet = content[max(0, m.start()-40):m.end()+40].strip().replace("\n", " ")
+                    add(severity, surface, title, f"{title} in {rel_path}",
+                        rel_path, line_num, snippet[:200], remediation)
         except OSError:
+            unreadable.append(smali_file.relative_to(apk_dir).as_posix())
             continue
         file_count += 1
 
@@ -383,6 +392,7 @@ def scan_smali(apk_dir: Path, logger=None, max_files: int = 0,
                    "truncated": truncated,
                    "max_files": max_files,
                    "oversized_skipped": oversized,
+                   "unreadable": unreadable,
                    "max_file_bytes": max_file_bytes,
                },
                prompt_tokens=total_bytes // 4,
@@ -397,13 +407,24 @@ def scan_smali(apk_dir: Path, logger=None, max_files: int = 0,
                latency_ms=elapsed,
                input_bytes=total_bytes,
                output_bytes=0, success=True)
+    print(f"  Code: {file_count} of {total_files} smali files scanned")
+    gaps = []
+    if truncated:
+        gaps.append(f"{total_files - file_count - len(oversized) - len(unreadable)} smali file(s): "
+                    f"stopped at --max-smali {max_files}")
+    if oversized:
+        gaps.append(f"{len(oversized)} smali file(s) over --max-file-bytes {max_file_bytes}: {', '.join(oversized)}")
+    if unreadable:
+        gaps.append(f"{len(unreadable)} smali file(s) that could not be read: {', '.join(unreadable)}")
+    return gaps
 
 
-def scan_assets(apk_dir: Path, logger=None) -> None:
-    """Scan assets for hardcoded secrets and interesting files."""
+def scan_assets(apk_dir: Path, logger=None) -> list[str]:
+    """Scan text assets for hardcoded secrets and risky JavaScript; returns what could not be read."""
     assets_dir = apk_dir / "assets"
     if not assets_dir.exists():
-        return
+        print("  Assets: this app has no assets folder")
+        return []
 
     start = time.time()
     total_bytes = 0
@@ -443,6 +464,9 @@ def scan_assets(apk_dir: Path, logger=None) -> None:
          "Avoid document.write(). Use textContent or innerHTML with sanitization."),
     ]
 
+    searched = 0
+    binary = 0
+    unreadable: list[str] = []
     for asset_file in assets_dir.rglob("*"):
         if not asset_file.is_file():
             continue
@@ -452,30 +476,35 @@ def scan_assets(apk_dir: Path, logger=None) -> None:
             rel_path = asset_file.relative_to(apk_dir).as_posix()
 
             # Text files only for pattern matching
-            if b"\x00" in content[:1024]:  # binary
+            if b"\x00" in content[:1024]:
+                binary += 1
                 continue
-            try:
-                text = content.decode("utf-8", errors="replace")
-            except Exception:
-                continue
+            text = content.decode("utf-8", errors="replace")
+            searched += 1
 
             for pattern, severity, surface, title, _, remediation in SECRET_PATTERNS + INJECTION_PATTERNS:
-                if re.search(pattern, text, re.IGNORECASE):
-                    snippet = text[max(0, re.search(pattern, text, re.IGNORECASE).start()-50):
-                                     re.search(pattern, text, re.IGNORECASE).end()+50]
+                # One finding per distinct value, so a second key in the same file
+                # shows up and 500 eval() calls in one bundle stay one line.
+                matches = list(re.finditer(pattern, text, re.IGNORECASE))
+                first = {m.group(): m for m in reversed(matches)}
+                counts = Counter(m.group() for m in matches)
+                for value, m in sorted(first.items(), key=lambda item: item[1].start()):
+                    times = f" ({counts[value]} times)" if counts[value] > 1 else ""
                     add(severity, surface, title,
-                        f"{title} in {rel_path}",
-                        rel_path, 0, snippet[:200], remediation)
+                        f"{title} in {rel_path}{times}",
+                        rel_path, text.count("\n", 0, m.start()) + 1,
+                        text[max(0, m.start()-50):m.end()+50][:200], remediation)
 
         except OSError:
-            continue
+            unreadable.append(asset_file.relative_to(apk_dir).as_posix())
 
+    print(f"  Assets: {searched} text file(s) searched, {binary} binary file(s) not searched")
     new_findings = len(FINDINGS) - findings_at_start
     _safe_span(logger, span_type="tool", phase="scan", level="RESULT",
                message=f"Asset scan: {new_findings} findings",
                tool_name="apk_surface_analyzer", tool_category="android",
                target=str(apk_dir),
-               params={"scanned": "assets/"},
+               params={"scanned": "assets/", "searched": searched, "binary_skipped": binary, "unreadable": unreadable},
                prompt_tokens=total_bytes // 4,
                completion_tokens=0,
                context_tokens_before=total_bytes // 4,
@@ -487,9 +516,10 @@ def scan_assets(apk_dir: Path, logger=None) -> None:
                latency_ms=int((time.time() - start) * 1000),
                input_bytes=total_bytes,
                output_bytes=0, success=True)
+    return [f"{len(unreadable)} asset(s) that could not be read: {', '.join(unreadable)}"] if unreadable else []
 
 
-def write_report(program: str, apk_dir: Path, output_dir: Path, logger=None) -> list[dict]:
+def write_report(program: str, apk_dir: Path, output_dir: Path, logger=None, not_scanned: list[str] = ()) -> list[dict]:
     """Write findings report to output directory."""
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -498,15 +528,20 @@ def write_report(program: str, apk_dir: Path, output_dir: Path, logger=None) -> 
     sorted_findings = sorted(FINDINGS, key=lambda f: (
         severity_order.get(f.severity, 4), f.fid))
 
-    today = datetime.now().strftime("%d-%m-%Y")
+    now = datetime.now()
+    today = now.strftime("%d-%m-%Y")
+    # With the time, so a second app on the same day doesn't replace this report.
+    stem = f"apk_surface_{now.strftime('%d-%m-%Y_%H%M%S')}"
 
     # Markdown report
-    report_path = output_dir / f"apk_surface_{today}.md"
+    report_path = output_dir / f"{stem}.md"
     with open(report_path, "w", encoding="utf-8") as f:
         f.write(f"# APK Surface Analysis — {program}\n\n")
         f.write(f"**APK:** `{apk_dir}`\n")
         f.write(f"**Date:** {today}\n")
         f.write(f"**Findings:** {len(sorted_findings)}\n\n")
+        if not_scanned:
+            f.write("**Incomplete, these were not scanned:**\n" + "".join(f"- {gap}\n" for gap in not_scanned) + "\n")
 
         for finding in sorted_findings:
             f.write(f"---\n\n")
@@ -522,14 +557,15 @@ def write_report(program: str, apk_dir: Path, output_dir: Path, logger=None) -> 
             f.write(f"**Remediation:** {finding.remediation}\n\n")
 
     # JSON output
-    json_path = output_dir / f"apk_surface_{today}.json"
+    json_path = output_dir / f"{stem}.json"
     with open(json_path, "w", encoding="utf-8") as f:
-        json.dump([asdict(f) for f in sorted_findings], f, indent=2)
+        json.dump({"source": str(apk_dir), "not_scanned": list(not_scanned),
+                   "findings": [asdict(finding) for finding in sorted_findings]}, f, indent=2)
 
     # Severity summary
     summary = {sev: sum(1 for f in FINDINGS if f.severity == sev)
                for sev in ("CRITICAL", "HIGH", "MEDIUM", "LOW")}
-    print(f"\n[apk_surface_analyzer] Scan complete: {len(FINDINGS)} findings")
+    print(f"\n[apk_surface_analyzer] Scan {'INCOMPLETE' if not_scanned else 'complete'}: {len(FINDINGS)} findings")
     print(f"  CRITICAL: {summary.get('CRITICAL', 0)} | HIGH: {summary.get('HIGH', 0)} "
           f"| MEDIUM: {summary.get('MEDIUM', 0)} | LOW: {summary.get('LOW', 0)}")
     print(f"  Report: {report_path}")
@@ -547,28 +583,32 @@ def write_report(program: str, apk_dir: Path, output_dir: Path, logger=None) -> 
 
 
 # ── main ─────────────────────────────────────────────────────────────────────
-def main():
-    parser = argparse.ArgumentParser(description="APK Surface Analyzer")
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Search a decoded Android APK for risky smali calls, manifest settings and secrets in assets.",
+        epilog="Exit codes: 0 everything was scanned, 3 part of it was not, 1 nothing was scanned.",
+    )
     parser.add_argument("program", help="Bug bounty program name")
-    parser.add_argument("apk_dir", help="Path to extracted APK directory")
+    parser.add_argument("apk_dir", help="Folder the APK was decoded to with apktool")
     parser.add_argument("--output-dir", help="Override output directory")
     parser.add_argument("--max-smali", type=int, default=0,
                         help="Optional smali file budget for a quick look (default: 0 = scan every file)")
     parser.add_argument("--max-file-bytes", type=int, default=MAX_SMALI_FILE_BYTES,
                         help=f"Skip (and report) one smali file larger than this (default: {MAX_SMALI_FILE_BYTES}; 0 = no limit)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     program = args.program
     apk_dir = Path(args.apk_dir).expanduser().resolve()
 
-    if not apk_dir.exists():
-        print(f"[ERROR] APK directory not found: {apk_dir}")
-        sys.exit(1)
+    if not apk_dir.is_dir():
+        problem = "is an APK file, not a decoded folder; decode it with apk_prefingerprint.py first" \
+            if apk_dir.exists() else "does not exist"
+        print(f"[ERROR] nothing was scanned: {apk_dir} {problem}", file=sys.stderr)
+        return EXIT_FAILED
 
     # Determine output dir
     base = Path.home() / "Shared" / "bounty_recon" / program / "ghost"
     output_dir = Path(args.output_dir) if args.output_dir else (base / "reports_source")
-    output_dir.mkdir(parents=True, exist_ok=True)
 
     # Logger
     log = None
@@ -582,20 +622,26 @@ def main():
     print(f"[apk_surface_analyzer] Starting scan of {apk_dir}")
     print(f"[apk_surface_analyzer] Output: {output_dir}")
 
-    scan_manifest(apk_dir, log)
-    scan_smali(apk_dir, log, max_files=args.max_smali, max_file_bytes=args.max_file_bytes)
-    scan_assets(apk_dir, log)
+    manifest_gaps = scan_manifest(apk_dir, log)
+    code_gaps = scan_smali(apk_dir, log, max_files=args.max_smali, max_file_bytes=args.max_file_bytes)
+    not_scanned = manifest_gaps + code_gaps + scan_assets(apk_dir, log)
+    if not (apk_dir / "AndroidManifest.xml").exists() and not any(apk_dir.glob("smali*/")):
+        print(f"[ERROR] nothing was scanned: {apk_dir} has no manifest and no smali, so it is not a decoded APK",
+              file=sys.stderr)
+        return EXIT_FAILED
 
-    results = write_report(program, apk_dir, output_dir, log)
+    write_report(program, apk_dir, output_dir, log, not_scanned)
+    for gap in not_scanned:
+        print(f"[apk_surface_analyzer] NOT SCANNED: {gap}", file=sys.stderr)
 
     if log:
         try:
-            log.finish(success=True)
+            log.finish(success=not not_scanned)
         except Exception:
             pass
 
-    return results
+    return EXIT_PARTIAL if not_scanned else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

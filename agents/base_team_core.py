@@ -25,6 +25,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from agents.base_team.compat import hunter_memory_unavailable
 from agents.base_team.findings import (
     extract_findings_from_log,
     normalize_finding,
@@ -46,6 +47,7 @@ from agents.base_team.review import (
     stage2_review as shared_stage2_review,
 )
 from agents.base_team.runtime import (
+    AGENT_TIMEOUT_SECONDS,
     install_signal_handlers as shared_install_signal_handlers,
     orchestrate as shared_orchestrate,
     spawn_agent as shared_spawn_agent,
@@ -67,7 +69,9 @@ from agents.storage_resolver import TargetIdentity, resolve_family_lane
 LOGGER = logging.getLogger(__name__)
 
 LEDGER_VERSION = 2
-DEFAULT_AGENT_TIMEOUT_SECONDS = 1800
+DEFAULT_AGENT_TIMEOUT_SECONDS = AGENT_TIMEOUT_SECONDS
+EXIT_FAILED = 1  # no agent answered or left a finding
+EXIT_PARTIAL = 3  # some of the run failed; the output names what
 DEFAULT_REVIEW_TIMEOUT_SECONDS = 600
 FINDINGS_FILENAME = "findings.jsonl"
 TEAM_TYPES = ("0day_team", "apk", "web")
@@ -98,20 +102,31 @@ def _normalize_text_list(value: Any) -> list[str]:
     return [str(item).strip() for item in value if str(item).strip()]
 
 
-def _read_jsonl_records(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
+def _read_jsonl_records(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    """Return the records, and the lines that are not one, so a rewrite can keep them."""
     rows: list[dict[str, Any]] = []
-    try:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
+    unreadable: list[str] = []
+    if not path.exists():
+        return rows, unreadable
+    for line in path.read_text(encoding="utf-8", errors="surrogateescape").splitlines():
+        if not line.strip():
+            continue
+        try:
             payload = json.loads(line)
-            if isinstance(payload, dict):
-                rows.append(payload)
-    except (OSError, json.JSONDecodeError):
-        return []
-    return rows
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, dict):
+            rows.append(payload)
+        else:
+            unreadable.append(line)
+    return rows, unreadable
+
+
+def _write_jsonl_records(path: Path, rows: Sequence[dict[str, Any]], unreadable: Sequence[str]) -> None:
+    lines = [*unreadable, *(json.dumps(row, sort_keys=True) for row in rows)]
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    tmp_path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8", errors="surrogateescape")
+    tmp_path.replace(path)
 
 
 def _amplifier_finding_key(finding: dict[str, Any]) -> str:
@@ -301,6 +316,8 @@ class AgentSpec:
 class BaseTeam(abc.ABC):
     """Common orchestration framework for team-based hunting pipelines."""
 
+    asks_for_empty_result = False  # set it when every prompt says to print `{}` for no finding
+
     @staticmethod
     def _storage_family_lane(team_type: str) -> tuple[str, str]:
         return resolve_family_lane(hunt_type=team_type)
@@ -410,6 +427,7 @@ class BaseTeam(abc.ABC):
         self._partial_findings: list[dict[str, Any]] = []
         self._last_loaded_ledger: dict[str, Any] | None = None
         self._last_review_error: str | None = None
+        self.agent_results: dict[str, str] = {}  # agent key -> why it failed, "" when it answered
         self._signal_handlers_installed = False
 
         for path in (
@@ -626,6 +644,7 @@ class BaseTeam(abc.ABC):
         agents_mode: str = "all",
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
         """Run the full team lifecycle."""
+        self.agent_results = {}
         return shared_orchestrate(
             parallel=parallel,
             agents_mode=agents_mode,
@@ -664,6 +683,8 @@ class BaseTeam(abc.ABC):
             persist_partial_results=self._persist_partial_results,
             render_prompt=self._render_prompt,
             route_amplifier_findings=self._route_amplifier_findings,
+            record_agent_result=self.agent_results.__setitem__,
+            asks_for_empty_result=self.asks_for_empty_result,
         )
 
     def _route_amplifier_findings(self, findings: list[dict[str, Any]]) -> None:
@@ -674,7 +695,8 @@ class BaseTeam(abc.ABC):
         reports_dir.mkdir(parents=True, exist_ok=True)
         jsonl_path = reports_dir / "amplifier_findings.jsonl"
         markdown_path = reports_dir / "amplifier.md"
-        rows_by_key = {_amplifier_finding_key(row): row for row in _read_jsonl_records(jsonl_path)}
+        existing_rows, unreadable = _read_jsonl_records(jsonl_path)
+        rows_by_key = {_amplifier_finding_key(row): row for row in existing_rows}
         for finding in findings:
             row = dict(finding)
             row["finding_role"] = str(row.get("finding_role") or "amplifier").strip().lower() or "amplifier"
@@ -682,8 +704,11 @@ class BaseTeam(abc.ABC):
             row["reportability"] = str(row.get("reportability") or "hold_for_chain").strip().lower() or "hold_for_chain"
             rows_by_key[_amplifier_finding_key(row)] = row
         rows = list(rows_by_key.values())
-        jsonl_path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows), encoding="utf-8")
-        markdown_path.write_text(_render_amplifier_findings(rows), encoding="utf-8")
+        _write_jsonl_records(jsonl_path, rows, unreadable)
+        report = _render_amplifier_findings(rows)
+        if unreadable:
+            report += f"\n{len(unreadable)} unreadable lines were kept in `{jsonl_path.name}` and are not shown here.\n"
+        markdown_path.write_text(report, encoding="utf-8")
 
     def _select_specs(
         self,
@@ -1233,11 +1258,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         "dormant": len(dormant),
         "novel": len(novel),
         "ledger_path": str(team.ledger_path),
+        "agents_failed": {key: reason for key, reason in team.agent_results.items() if reason},
     }
+    answered = len(team.agent_results) - len(output["agents_failed"])
+    incomplete = [f"{key}: {reason}" for key, reason in output["agents_failed"].items()]
+    if not team.agent_results:
+        incomplete.append("no agent was selected, so nothing was analysed")
+    if not_reviewed := sum(bool(finding.get("review_error")) for finding in [*confirmed, *dormant, *novel]):
+        incomplete.append(f"{not_reviewed} finding(s) were not reviewed because the reviewer failed")
+    if args.hunter_memory and (reason := hunter_memory_unavailable()):
+        incomplete.append(f"--hunter-memory was asked for but is off: {reason}")
+    output["incomplete"] = incomplete
     if team.hunting_policy.enabled:
         output["hunting_policy"] = team.hunting_policy.to_dict()
     print(json.dumps(output, indent=2, sort_keys=True))
-    return 0
+    for item in incomplete:
+        print(f"[base_team] INCOMPLETE: {item}", file=sys.stderr, flush=True)
+    if not answered and not (confirmed or dormant or novel):
+        print(f"[base_team] agent logs: {team.agents_dir}", file=sys.stderr, flush=True)
+        return EXIT_FAILED
+    return EXIT_PARTIAL if incomplete else 0
 
 
 if __name__ == "__main__":

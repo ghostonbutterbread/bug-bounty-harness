@@ -21,8 +21,8 @@ access to a physical device or alter program scope, rate, or test policy.
 - `adb devices` is empty on Hoster and the agent needs to restore the existing
   emulator tunnel before declaring the device unavailable.
 
-Do not use this skill for static APK analysis alone. Do not treat an unknown
-physical device in `adb devices` as disposable.
+Static APK analysis needs no emulator: `bbh agents/apk_prefingerprint.py <program> <apk>` decodes and maps it, then use `agents/apk_team.py` (agent team), `agents/apk_deep_dive.py` (one agent) or `agents/apk_analyzer.py` (rules, no AI).
+Do not treat an unknown physical device in `adb devices` as disposable.
 
 ## Topology
 

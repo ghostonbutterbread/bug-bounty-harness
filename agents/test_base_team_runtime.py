@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import json
+import time
 from pathlib import Path
 from unittest.mock import patch
 
-from agents.base_team import AgentSpec, BaseTeam
-from agents.base_team.findings import normalize_finding
+import pytest
+
+from agents.base_team import AgentSpec, BaseTeam, load_findings
+from agents.base_team.findings import normalize_finding, read_findings_jsonl, unusable_finding_lines
 from agents.base_team.review import run_review_cli
 from agents.base_team.runtime import spawn_agent
+from agents import base_team_core, single_agent_runner, zero_day_team  # after agents.base_team, which base_team_core imports from
 
 
 class DummyTeam(BaseTeam):
@@ -268,3 +273,96 @@ def test_base_team_review_prompt_uses_shared_normalize_relpath(tmp_path: Path) -
     assert f"Resolved source path: {source_file}" in prompt
     assert "Source excerpt:" in prompt
     assert "1: console.log('demo');" in prompt
+
+
+def test_a_bad_line_in_held_findings_does_not_wipe_the_others(tmp_path: Path) -> None:
+    (tmp_path / "app").mkdir()
+    team = DummyTeam("demo", "0day_team", tmp_path / "app", output_root=tmp_path / "out")
+    jsonl = team.storage.reports_root / "findings/amplifier_findings.jsonl"
+    team._route_amplifier_findings([{"hypothesis_id": "HP-1", "type": "first"}])
+    with jsonl.open("a", encoding="utf-8") as handle:
+        handle.write('{"hypothesis_id": "HP-2", "type": "cut o\n')
+    team._route_amplifier_findings([{"hypothesis_id": "HP-3", "type": "third"}])
+    text = jsonl.read_text(encoding="utf-8")
+    assert '"type": "first"' in text and '"type": "third"' in text and '"type": "cut o' in text
+    assert "1 unreadable lines were kept" in jsonl.with_name("amplifier.md").read_text(encoding="utf-8")
+
+
+# --- whole runs of base_team_core.main, with a stand-in for codex
+
+FAKE_CODEX = """#!/bin/bash
+case "$(cat)" in
+  *answers*) echo '{}' ;;
+  *crashes*) echo "not logged in" >&2; exit 7 ;;
+  *hangs*) for _ in $(seq 40); do echo tick >> "$FAKE_DIR/ticks"; sleep 0.1; done ;;
+esac
+"""
+
+
+@pytest.fixture
+def main_run(tmp_path, monkeypatch, capsys):
+    """Run agents that do what their name says; returns (exit code, output, stderr, covered surfaces)."""
+    (tmp_path / "app").mkdir()
+    (tmp_path / "home").mkdir()
+    (tmp_path / "codex").write_text(FAKE_CODEX, encoding="utf-8")
+    (tmp_path / "codex").chmod(0o755)
+    # The agents start in a login shell, which sets PATH again from the profile.
+    (tmp_path / "home/.profile").write_text(f'export PATH="{tmp_path}:$PATH"\n', encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("FAKE_DIR", str(tmp_path))
+    monkeypatch.delenv("HUNTER_MEMORY_LOOP_ROOT", raising=False)
+    covered: list[str] = []
+    monkeypatch.setattr(BaseTeam, "update_coverage", lambda self, agent_name, surface, finding_count: covered.append(surface))
+
+    def run(*names, flags=()):
+        specs = [AgentSpec(name, "xss", name, f"this agent {name}", [], [], "demo", "", "s1") for name in names]
+        monkeypatch.setattr(zero_day_team.ZeroDayTeam, "get_static_profiles", lambda self: specs)
+        code = base_team_core.main(["--program", "demo", "--target-path", str(tmp_path / "app"), "--team-type", "0day_team",
+                                    "--output-root", str(tmp_path / "out"), "--agents", "static", *flags])
+        output = capsys.readouterr()
+        return code, json.loads(output.out), output.err, covered
+
+    run.covered = covered
+    return run
+
+
+@pytest.mark.parametrize("flags", [("--parallel",), ("--no-parallel",)])
+def test_only_agents_that_answered_count_as_covered(main_run, flags) -> None:
+    code, output, error, covered = main_run("answers", "crashes", "stays silent", flags=flags)
+    assert code == 3 and covered == ["answers"]
+    assert output["agents_failed"] == {
+        "crashes": "exit code 7", "stays silent": "ended without a finding or an empty result"}
+    assert "INCOMPLETE: crashes: exit code 7" in error
+
+
+@pytest.mark.parametrize("goal, covered", [("stays silent", ["parser"]), ("crashes", [])])
+def test_an_agent_told_to_leave_notes_only_is_covered_without_json(main_run, tmp_path, goal, covered) -> None:
+    single_agent_runner.main(["demo", "--target", str(tmp_path / "app"), "--goal", goal, "--surface", "parser",
+                              "--output-dir", str(tmp_path / "out")])
+    assert main_run.covered == covered
+
+
+@pytest.mark.parametrize("flags", [("--parallel",), ("--no-parallel",)])
+def test_an_agent_past_the_time_limit_is_stopped_and_not_covered(main_run, monkeypatch, tmp_path, flags) -> None:
+    monkeypatch.setattr(base_team_core, "DEFAULT_AGENT_TIMEOUT_SECONDS", 1)
+    code, output, _, covered = main_run("hangs", flags=flags)
+    assert code == 1 and covered == [] and output["agents_failed"] == {"hangs": "stopped at the time limit"}
+    ticks = (tmp_path / "ticks").stat().st_size
+    time.sleep(0.5)
+    assert (tmp_path / "ticks").stat().st_size == ticks, "codex must stop, not only its launcher"
+
+
+def test_base_team_main_exit_codes(main_run) -> None:
+    code, output, _, _ = main_run("answers")
+    assert code == 0 and output["incomplete"] == []
+    code, _, error, _ = main_run("answers", flags=("--hunter-memory",))
+    assert code == 3 and "--hunter-memory was asked for but is off" in error
+    code, _, error, _ = main_run()
+    assert code == 1 and "no agent was selected" in error
+
+
+@pytest.mark.parametrize("read", [load_findings, read_findings_jsonl, unusable_finding_lines])
+def test_findings_are_only_read_from_a_regular_file(tmp_path, read) -> None:
+    assert read(tmp_path / "missing.jsonl") == []
+    with pytest.raises(ValueError, match="is not a regular file"):
+        read(tmp_path)

@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+
+import pytest
 
 from agents import apk_team
 from agents.base_team.apk_compat import load_findings, run_agent_session
@@ -17,7 +21,7 @@ from agents.base_team.findings import extract_findings_from_log
 class FakeProcess:
     returncode = 0
 
-    def wait(self) -> int:
+    def wait(self, timeout=None) -> int:
         return 0
 
 
@@ -207,8 +211,7 @@ class ApkTeamOutputRootTests(unittest.TestCase):
             "file": "src/Main.java",
             "description": "Requires prior XSS to reach a command sink.",
         }
-        chainer_module = SimpleNamespace(main=Mock(return_value=1))
-        spec = SimpleNamespace(loader=SimpleNamespace(exec_module=Mock()))
+        run_chainer = Mock(return_value={"findings": 1, "developed": 1, "failed": {}})
 
         with (
             patch.object(apk_team, "SubagentLogger", None),
@@ -233,15 +236,14 @@ class ApkTeamOutputRootTests(unittest.TestCase):
             patch.object(apk_team, "update_team_finding", return_value=finding),
             patch.object(apk_team, "build_chain_graph", return_value={"nodes": [], "edges": []}),
             patch.object(apk_team, "get_chainable_findings", return_value=[finding]),
-            patch.object(apk_team.importlib.util, "spec_from_file_location", return_value=spec),
-            patch.object(apk_team.importlib.util, "module_from_spec", return_value=chainer_module),
+            patch.object(apk_team.chainer, "run_chainer", run_chainer),
             patch.object(apk_team, "pretty_print_findings"),
         ):
             builder_cls.return_value.run.return_value = []
 
             apk_team.orchestrate_apk_team("Example Program", str(self.tmp / "example.apk"), chain=True)
 
-        chainer_args = chainer_module.main.call_args.args[0]
+        chainer_args = run_chainer.call_args.args[0]
         self.assertEqual(
             chainer_args[chainer_args.index("--output-dir") + 1],
             str(storage.reports_root / "chained"),
@@ -687,6 +689,211 @@ Example APK has exported components, WebViews, and content providers.
         self.assertTrue(args.brainstorm_only)
         self.assertEqual(args.brainstorm_hypothesis, "H001")
 
+
+
+# --- whole runs, with stand-ins for the codex and claude commands
+
+FAKE_CODEX = """#!/bin/bash
+prompt=$(cat)
+printf '%s' "$prompt" > "$FAKE_DIR/prompt.txt"
+case "$(cat "$FAKE_DIR/mode")" in
+  fail) echo "not logged in" >&2; exit 7 ;;
+  silent) exit 0 ;;
+  empty) echo '{}' ;;
+  slow) for _ in $(seq 40); do echo tick >> "$FAKE_DIR/ticks"; sleep 0.1; done ;;
+  finding|appended)
+    [ -f "$FAKE_DIR/append_to" ] && cat "$FAKE_DIR/finding.json" >> "$(cat "$FAKE_DIR/append_to")"
+    cat "$FAKE_DIR/finding.json" ;;
+esac
+"""
+FAKE_REVIEW = """#!/bin/bash
+cat > /dev/null
+echo '{"tier":"CONFIRMED","safety_assumption":"only the app calls it","assumption_break":"it is exported",\
+"intended_behavior_analysis":"unintended","exploit_path":"send an intent","impact":"code runs","review_notes":"ok"}'
+"""
+FINDING = {
+    "agent": "deep-link-hunter", "category": "class", "class_name": "deep-link-hunter",
+    "type": "deep link reaches exec", "file": "smali/com/ex/Main.smali", "line": 3,
+    "description": "A deep link parameter reaches Runtime.exec.", "severity": "HIGH",
+    "source": "deep link parameter", "sink": "Runtime.exec",
+}
+
+
+@pytest.fixture
+def team_run(tmp_path, monkeypatch, capsys):
+    """Run the real command line over a small decoded app; returns (exit code, summary, stderr)."""
+    app = tmp_path / "app"
+    (app / "smali/com/ex").mkdir(parents=True)
+    (app / "AndroidManifest.xml").write_text(
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.ex"><application>'
+        '<activity android:exported="true" android:name="com.ex.Main"/></application></manifest>', encoding="utf-8")
+    (app / "smali/com/ex/Main.smali").write_text(".class Lcom/ex/Main;\n", encoding="utf-8")
+    fakes = tmp_path / "fakes"
+    fakes.mkdir()
+    for name, text in (("codex", FAKE_CODEX), ("claude", FAKE_REVIEW.replace("\\\n", ""))):
+        (fakes / name).write_text(text, encoding="utf-8")
+        (fakes / name).chmod(0o755)
+    (fakes / "finding.json").write_text(json.dumps(FINDING) + "\n", encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    # The agents start in a login shell, which sets PATH again from the profile.
+    (home / ".profile").write_text(f'export PATH="{fakes}:$PATH"\n', encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", f"{fakes}:{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_DIR", str(fakes))
+    monkeypatch.delenv("HUNTER_MEMORY_LOOP_ROOT", raising=False)
+    monkeypatch.setattr(apk_team, "SubagentLogger", None)
+    monkeypatch.setattr(apk_team, "BountyMemory", None)
+    monkeypatch.setattr(apk_team, "DynamicAgentBuilder", Mock(return_value=Mock(run=Mock(return_value=[]))))
+
+    def run(mode, *flags, target=app):
+        (fakes / "mode").write_text(mode, encoding="utf-8")
+        code = apk_team.main(["demo", str(target), "--output-root", str(tmp_path / "out"),
+                              "--profile", "deep-link-hunter", *flags])
+        output = capsys.readouterr()
+        start = output.out.rfind("\n{\n")
+        return code, json.loads(output.out[start:]) if start >= 0 else {}, output.err
+
+    run.fakes = fakes
+    run.root = tmp_path
+    return run
+
+
+@pytest.mark.parametrize("flags", [(), ("--parallel",)])
+@pytest.mark.parametrize("mode, reason", [("fail", "exit code 7"), ("silent", "without a finding or an empty result")])
+def test_an_agent_that_gave_nothing_is_not_a_clean_run(team_run, monkeypatch, mode, reason, flags):
+    memory = Mock()
+    monkeypatch.setattr(apk_team, "BountyMemory", Mock(return_value=memory))
+    code, summary, error = team_run(mode, *flags)
+    assert code == 1 and summary["profiles_run"] == []
+    assert reason in summary["profiles_failed"]["deep-link-hunter"] and reason in error
+    memory.claim_tested.assert_not_called()
+
+
+@pytest.mark.parametrize("flags", [(), ("--parallel",)])
+def test_an_agent_that_answered_empty_is_a_clean_run(team_run, monkeypatch, flags):
+    memory = Mock()
+    memory.claim_tested.side_effect = OSError("store is down")
+    monkeypatch.setattr(apk_team, "BountyMemory", Mock(return_value=memory))
+    code, summary, error = team_run("empty", *flags)
+    assert (code, summary["profiles_run"], summary["incomplete"]) == (0, ["deep-link-hunter"], [])
+    assert "ran but was not recorded as tested" in error, "a memory failure is not an agent failure"
+
+
+def test_an_agent_past_the_time_limit_is_stopped_and_named(team_run, monkeypatch):
+    monkeypatch.setattr("agents.base_team.apk_compat.AGENT_TIMEOUT_SECONDS", 1)
+    code, summary, _ = team_run("slow")
+    assert code == 1 and summary["profiles_failed"] == {"deep-link-hunter": "stopped at the time limit"}
+    ticks = (team_run.fakes / "ticks").stat().st_size
+    time.sleep(0.5)
+    assert (team_run.fakes / "ticks").stat().st_size == ticks, "codex must stop, not only its launcher"
+
+
+def test_findings_that_could_not_be_written_are_named(team_run, monkeypatch):
+    team_run("empty")
+    [findings] = (team_run.root / "out").rglob("findings.jsonl")
+    findings.chmod(0o444)
+    monkeypatch.setattr(apk_team, "reset_findings_store", lambda _path: None)
+    code, summary, error = team_run("finding")
+    assert code == 1 and summary["profiles_failed"] == {"deep-link-hunter": "its findings could not be saved"}
+    assert "Permission denied" in error and "they are only in" in error
+
+
+def test_a_cut_off_line_in_the_findings_file_is_named(team_run):
+    team_run("empty")
+    [findings] = (team_run.root / "out").rglob("findings.jsonl")
+    (team_run.fakes / "append_to").write_text(str(findings), encoding="utf-8")
+    (team_run.fakes / "finding.json").write_text('{"type": "cut o\n' + json.dumps(FINDING) + "\n", encoding="utf-8")
+    code, _, error = team_run("appended")
+    assert code == 3 and "1 line(s) in" in error
+
+
+def test_chain_runs_the_real_chainer(team_run, capsys, monkeypatch):
+    monkeypatch.setattr(apk_team, "get_chainable_findings", lambda findings: findings)
+    monkeypatch.setattr(apk_team.chainer, "_codex_develop_chain", lambda *_: apk_team.chainer._empty_chain("no login"))
+    code, _, error = team_run("finding", "--chain")
+    assert code == 3 and "D01 was not chained: no login" in error
+
+
+def test_one_crashed_profile_does_not_lose_the_others(team_run, monkeypatch):
+    real = apk_team._run_single_profile
+
+    def crash_one(profile, **kwargs):
+        if profile.key == "webview-rce-hunter":
+            raise OSError("disk full")
+        return real(profile, **kwargs)
+
+    monkeypatch.setattr(apk_team, "_run_single_profile", crash_one)
+    monkeypatch.setattr(apk_team, "_select_profiles", lambda *_: [
+        apk_team.PROFILE_BY_KEY["webview-rce-hunter"], apk_team.PROFILE_BY_KEY["deep-link-hunter"]])
+    code, summary, _ = team_run("finding")
+    assert code == 3 and summary["total_findings"] == 1
+    assert summary["profiles_failed"] == {"webview-rce-hunter": "OSError: disk full"}
+
+
+def test_fresh_keeps_what_the_agents_find(team_run):
+    for flags in ((), ("--fresh",)):
+        code, summary, _ = team_run("finding", *flags)
+        assert (code, summary["total_findings"], summary["by_tier"]["confirmed"]) == (0, 1, 1), flags
+
+
+def test_a_finding_both_appended_and_printed_is_reviewed_once(team_run):
+    storage = apk_team.resolve_team_storage("demo", team_type="apk", output_root=team_run.root / "out")
+    (team_run.fakes / "append_to").write_text(str(storage.ledgers_root / "findings.jsonl"), encoding="utf-8")
+    code, summary, _ = team_run("appended")
+    assert (code, summary["raw_findings"], summary["total_findings"]) == (0, 2, 1)
+    assert (summary["by_tier"]["duplicate"], summary["by_tier"]["rejected"]) == (1, 0)
+    code, summary, _ = team_run("appended")
+    assert (summary["total_findings"], summary["by_tier"]["duplicate"], summary["by_tier"]["rejected"]) == (0, 1, 0)
+
+
+def test_a_finding_that_was_not_saved_is_not_called_rejected(team_run, monkeypatch):
+    monkeypatch.setattr(apk_team, "update_team_finding", Mock(side_effect=OSError("ledger locked")))
+    code, summary, error = team_run("finding")
+    assert code == 3 and "1 reviewed finding(s) not saved" in error
+    assert (summary["by_tier"]["rejected"], summary["by_tier"]["not_saved"]) == (0, 1)
+
+
+def test_a_prompt_over_the_kernel_argument_limit_still_reaches_the_agent(team_run, monkeypatch):
+    real = apk_team._prepare_profile_bundle
+
+    def large(registry, profile):
+        context, files, java = real(registry, profile)
+        context["recent_expansions"] = ["smali/com/ex/Main.smali"] * 8000
+        return context, files, java
+
+    monkeypatch.setattr(apk_team, "_prepare_profile_bundle", large)
+    code, _, _ = team_run("empty")
+    prompt = (team_run.fakes / "prompt.txt").read_text(encoding="utf-8")
+    assert code == 0 and len(prompt) > 200_000
+    assert 'focused on "deep-link-hunter"' in prompt and "Agent log file: " in prompt
+
+
+def test_an_apk_that_cannot_be_decoded_keeps_the_last_runs_findings(team_run, monkeypatch):
+    team_run("finding")
+    raw = next((team_run.root / "out").rglob("findings.jsonl"))
+    before = raw.read_text(encoding="utf-8")
+    assert before
+    code, _, error = team_run("finding", target=team_run.root / "missing.apk")
+    assert code == 1 and "APK not found" in error
+    assert raw.read_text(encoding="utf-8") == before
+
+
+def test_hunter_memory_that_is_not_installed_is_reported(team_run):
+    code, summary, error = team_run("empty", "--hunter-memory")
+    assert code == 3 and "HUNTER_MEMORY_LOOP_ROOT" in error and summary["hunter_memory"]["enabled"] is False
+
+
+def test_app_code_with_braces_does_not_break_a_dynamic_prompt():
+    team = apk_team.APKTeam.__new__(apk_team.APKTeam)
+    team.program = "demo"
+    spec = team.generate_dynamic_from_surfaces([{
+        "surface_type": "webview", "patterns": ["a.js:3 function go(){ location = u }"],
+        "description": "uses {url}", "agent_prompt_template": "start at { here }"}], snapshot_id="s")[0]
+    text = spec.prompt_template.format(program="demo", target_path="t", shared_brain_index="i", findings_path="f",
+                                       ledger_path="l", snapshot_id="s", focus_globs="*")
+    assert "function go(){ location = u }" in text and "uses {url}" in text and "start at { here }" in text
+    assert "print exactly {}." in text
 
 
 if __name__ == "__main__":

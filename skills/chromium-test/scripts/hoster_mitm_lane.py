@@ -671,7 +671,9 @@ def sync_lane_ca(args: argparse.Namespace, state: dict[str, Any]) -> dict[str, A
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Manage Hoster mitmproxy lanes through SSH.")
+    sys.path.append(str(Path(__file__).resolve().parents[3]))
+    from agents.cli_parser import AgentParser, options_anywhere
+    parser = AgentParser(description="Manage Hoster mitmproxy lanes through SSH.")
     parser.add_argument("--ssh-host", default=DEFAULT_HOST)
     parser.add_argument("--ssh-user", default=DEFAULT_USER)
     parser.add_argument("--ssh-key", default=str(DEFAULT_KEY))
@@ -735,6 +737,7 @@ def parse_args() -> argparse.Namespace:
     default.set_defaults(func=ensure_default)
 
     parser.add_argument("--json", action="store_true")
+    options_anywhere(parser)
     return parser.parse_args()
 
 

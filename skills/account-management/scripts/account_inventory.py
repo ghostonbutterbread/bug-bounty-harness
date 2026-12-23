@@ -565,7 +565,8 @@ def cmd_link_pwnfox(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    from agents.cli_parser import AgentParser
+    parser = AgentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
     init = sub.add_parser("init", help="Create or normalize an inventory file.")
@@ -577,7 +578,7 @@ def build_parser() -> argparse.ArgumentParser:
     migrate_lifecycle.add_argument("--dry-run", action="store_true", help="Report recognized lifecycle rewrites without changing the inventory.")
     migrate_lifecycle.set_defaults(func=cmd_migrate_lifecycle)
 
-    show = sub.add_parser("show", help="Show non-secret inventory summary.")
+    show = sub.add_parser("show", aliases=["list"], help="Show non-secret inventory summary.")
     show.add_argument("program")
     show.add_argument("--json", action="store_true")
     show.set_defaults(func=cmd_show)

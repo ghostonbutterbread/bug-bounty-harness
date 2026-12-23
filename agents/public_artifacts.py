@@ -15,11 +15,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from agents.cli_parser import AgentParser, accept_json, options_anywhere  # noqa: E402
 from bounty_core import PublicArtifactStore  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = AgentParser(description=__doc__)
     parser.add_argument("--root", help="Shared storage base override (test/local use)")
     parser.add_argument("--family", default="web_bounty")
     parser.add_argument("--lane", default="web")
@@ -49,6 +50,8 @@ def build_parser() -> argparse.ArgumentParser:
     current.add_argument("--program", required=True)
     current.add_argument("--include-cleaned", action="store_true")
     current.add_argument("--limit", type=int, default=100)
+    options_anywhere(parser)
+    accept_json(parser)
     return parser
 
 

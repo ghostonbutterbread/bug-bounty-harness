@@ -173,14 +173,15 @@ def test_observations_and_leads_link_back_to_the_card(controls: ControlStore, st
     assert [entry["title"] for entry in links["leads"]] == ["Break the widgets callback validator"]
 
 
-def test_lead_control_link_refuses_a_plain_behavior(controls: ControlStore, store: MapStore, root: Path):
+def test_lead_control_link_refuses_a_plain_behavior(controls: ControlStore, store: MapStore, root: Path, capsys):
     store.write_behavior(name="Plain renderer", kinds=["renderer"], observation_paths=[_observation(store)],
                          body="renders text\n")
-    with pytest.raises(ValueError, match="not a control"):
-        leads_cli.main([
-            "create", "--program", "testprog", "--root", str(root), "--class", "xss", "--surface", "xss",
-            "--title", "x", "--observed-basis", "x", "--candidate-chain", "x", "--exact-unknown", "x",
-            "--next-discriminator", "x", "--evidence-ref", "x", "--control", "plain-renderer"])
+    assert leads_cli.main([
+        "create", "--program", "testprog", "--root", str(root), "--class", "xss", "--surface", "xss",
+        "--title", "x", "--observed-basis", "x", "--candidate-chain", "x", "--exact-unknown", "x",
+        "--next-discriminator", "x", "--evidence-ref", "x", "--control", "plain-renderer"]) == 2
+    assert "not a control" in capsys.readouterr().err
+    assert not store.query(tags=["lead"])
 
 
 def test_queue_ranks_payoff_then_visibility_then_customness(controls: ControlStore, store: MapStore):

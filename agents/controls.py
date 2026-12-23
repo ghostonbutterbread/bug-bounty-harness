@@ -58,6 +58,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from agents.attempts import iter_lane_attempts, redact_attempt_value  # noqa: E402
+from agents.cli_parser import AgentParser, run_cli  # noqa: E402
 from agents.gadget_chain import (  # noqa: E402
     PAYOUT_RANK, PAYOUT_WORDS, PRECONDITIONS, hosts_compatible, parse_gives, satisfies, term_host, term_word,
 )
@@ -968,7 +969,7 @@ class ControlStore:
         """Attempts that carry a ``control_id``, rolled up per control (count, input locations, verdicts, runs)."""
         return sighting_summary(iter_lane_attempts(self.store.layout.lane_root, having="control_id"))
 
-    def queue(self, *, include_closed: bool = False) -> list[dict]:
+    def queue(self, *, include_closed: bool = False, vuln_class: str | None = None) -> list[dict]:
         """Controls worth a bypass campaign, best first.
 
         CAPTCHA and bot-challenge cards are left out. Order: open before
@@ -977,9 +978,11 @@ class ControlStore:
         vendor), then the most open families. Bypassed and retired controls leave the
         queue unless asked for.
         """
+        wanted = class_label(vuln_class) if vuln_class else ""
         rows = [{**record, "open_families": open_families, "walked_count": len(walked)}
                 for _entry, record, open_families, walked in self._cards(include_closed=include_closed)
-                if not is_challenge(record) and not record.get("unsure")]  # challenge: not a target; unsure: unranked
+                if not is_challenge(record) and not record.get("unsure")  # challenge: not a target; unsure: unranked
+                and (not wanted or _class_matches([record.get("vuln_class", "")], wanted))]
         rows.sort(key=lambda row: (STATUS_RANK.get(row.get("status", "open"), 2),
                                    SEVERITY_RANK.get(row.get("severity", ""), 3),
                                    VISIBILITY_RANK.get(row.get("visibility", ""), 2),
@@ -1264,13 +1267,13 @@ class ControlStore:
         matches.sort(key=lambda item: (-item["score"], item["status"] in CLOSED_STATUSES, item["id"]))
         return matches
 
-    def weak_points(self) -> dict:
+    def weak_points(self, *, vuln_class: str | None = None) -> dict:
         """Cards grouped by layer, host and stack.
 
         Counts gem / candidate / knowledge / bypassed / retired, how many open
         cards were walked out, and gives a read (soft, open, untested, hardened).
         """
-        board = self.board(include_closed=True)
+        board = self.board(include_closed=True, vuln_class=vuln_class)
         groups: dict[str, dict[str, Counter]] = {"layer": {}, "host": {}, "stack": {}}
         for row in board["rows"]:
             if row["kind"] != "control" or row["not_target"]:
@@ -2762,6 +2765,19 @@ def _raw_control_from_args(args: argparse.Namespace) -> str | None:
     return _raw_control(text)
 
 
+def _existing_card(controls: ControlStore, wanted: str) -> str:
+    """Return a card ID, or name the closest cards when the wanted one is not filed."""
+    if not wanted.strip():
+        raise ValueError("show needs a control ID or name; find one with `controls.py match --text <words>`")
+    try:
+        return controls.require(wanted)["id"]
+    except ValueError:
+        near = [row["id"] for row in controls.match(text=wanted.replace("-", " "))[:3]]
+        if near:
+            raise ValueError(f"unknown control: {wanted}; closest cards: {', '.join(near)}") from None
+        raise
+
+
 def _store(args: argparse.Namespace, *, write: bool) -> ControlStore:
     store = MapStore(args.program, family=args.family, lane=args.lane, root=args.root, create=write)
     if write:
@@ -2773,7 +2789,7 @@ def _store(args: argparse.Namespace, *, write: bool) -> ControlStore:
 
 
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = AgentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     subs = p.add_subparsers(dest="command", required=True)
 
     def common(s: argparse.ArgumentParser) -> None:
@@ -2797,7 +2813,7 @@ def parser() -> argparse.ArgumentParser:
         s.add_argument("--next-control", default=None,
                        help="For a chain hop: the card ID of the next hop, linking the cards into one chain")
 
-    record = subs.add_parser("record", help="Create a control or update its classification")
+    record = subs.add_parser("record", aliases=["update", "write", "create"], help="Create a control or update its classification")
     common(record); author(record)
     record.add_argument("--name", required=True, help="Stable control name; its slug is the control ID")
     record.add_argument("--observation", action="append", default=[],
@@ -2912,18 +2928,20 @@ def parser() -> argparse.ArgumentParser:
                         help="For a parser-mismatch family: the two parsers that disagree, e.g. 'validator: WHATWG"
                              " URL; fetcher: another URL parser'")
 
-    show = subs.add_parser("show", help="Print one control card with its linked observations and leads")
+    show = subs.add_parser("show", aliases=["get", "card", "read"], help="Print one control card with its linked observations and leads")
     common(show)
-    show.add_argument("--id", required=True)
+    show.add_argument("card", nargs="?", default="", help="Control ID or name, as printed by board or match")
+    show.add_argument("--id", "--name", dest="id", default="", help="Same as the positional control")
     show.add_argument("--json", action="store_true")
 
     queue = subs.add_parser("queue", help="Rank controls worth a dedicated bypass campaign")
     common(queue)
-    queue.add_argument("--limit", type=int, default=20)
+    queue.add_argument("--class", dest="vuln_class", default=None, help="Only controls guarding this class or alias")
+    queue.add_argument("--limit", type=int, default=20, help="Rows to print; the total is always shown (default 20)")
     queue.add_argument("--include-closed", action="store_true")
     queue.add_argument("--json", action="store_true")
 
-    board = subs.add_parser("board", help="What can we bypass? One ranked table of controls, with a suggested pick")
+    board = subs.add_parser("board", aliases=["list"], help="What can we bypass? One ranked table of controls, with a suggested pick")
     common(board)
     board.add_argument("--run-id", action="append", default=None,
                        help="Only controls this run wrote to, logged on, evidenced, or linked a lead to; repeat for"
@@ -2934,18 +2952,20 @@ def parser() -> argparse.ArgumentParser:
     board.add_argument("--include-closed", action="store_true", help="Also list bypassed and retired controls")
     board.add_argument("--json", action="store_true")
 
-    match = subs.add_parser("match", help="Find the existing card for a control before filing a new one")
+    match = subs.add_parser("match", aliases=["search", "find"], help="Find the existing card for a control before filing a new one")
     common(match)
     match.add_argument("--url", default=None, help="URL where the control acted")
     match.add_argument("--host", default=None, help="Host where the control acted")
     match.add_argument("--layer", choices=LAYERS, default=None)
     match.add_argument("--anchor", action="append", default=None, help="Feature, component, or parameter; repeat")
-    match.add_argument("--text", default=None, help="Words from what it is or what it stops, e.g. 'callback charset'")
+    match.add_argument("words", nargs="*", help="Same as --text")
+    match.add_argument("--text", "--query", "--stops", "--name", dest="text", default=None, help="Words from what it is or what it stops, e.g. 'callback charset'")
     match.add_argument("--library", default=None, help="Vendor or library name, e.g. DOMPurify")
     match.add_argument("--json", action="store_true")
 
     weak = subs.add_parser("weak-points", help="Where the app is soft and where it holds: cards by layer, host, stack")
     common(weak)
+    weak.add_argument("--class", dest="vuln_class", default=None, help="Only controls guarding this class or alias")
     weak.add_argument("--json", action="store_true")
 
     reconcile = subs.add_parser("reconcile", help="Audit post-bypass evidence against card status, shape axes and"
@@ -3029,7 +3049,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(add_text(controls, result))
         elif args.command == "show":
-            detail = controls.detail(args.id)
+            detail = controls.detail(_existing_card(controls, args.id or args.card))
             if args.json:
                 print(json.dumps(detail, indent=2, ensure_ascii=False))
             else:
@@ -3064,13 +3084,14 @@ def main(argv: list[str] | None = None) -> int:
                       end="")
         elif args.command == "match":
             matches = controls.match(url=args.url, host=args.host, layer=args.layer, anchors=args.anchor,
-                                     text=args.text, library=args.library)
+                                     text=" ".join(filter(None, [args.text, *args.words])) or None,
+                                     library=args.library)
             if args.json:
                 print(json.dumps(matches, indent=2, ensure_ascii=False))
             else:
                 print(match_text(matches), end="")
         elif args.command == "weak-points":
-            result = controls.weak_points()
+            result = controls.weak_points(vuln_class=args.vuln_class)
             if args.json:
                 print(json.dumps({"program": args.program, **result}, indent=2, ensure_ascii=False))
             else:
@@ -3084,7 +3105,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             if args.limit < 1:
                 raise ValueError("--limit must be positive")
-            rows = controls.queue(include_closed=args.include_closed)[:args.limit]
+            rows = controls.queue(include_closed=args.include_closed, vuln_class=args.vuln_class)
+            total, rows = len(rows), rows[:args.limit]
+            if len(rows) < total:
+                print(f"showing {len(rows)} of {total} controls; raise --limit for the rest", file=sys.stderr)
             if args.json:
                 print(json.dumps(rows, indent=2, ensure_ascii=False))
             elif not rows:
@@ -3105,4 +3129,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    run_cli(main)

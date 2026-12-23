@@ -82,7 +82,7 @@ def test_untracked_hold_blocks_terminal_takeover_and_rejects_expiry(monkeypatch,
     assert m.lifecycle_state(c, row) == "active"
     assert m.cleanup_unused(c) == []
     request = args()
-    request.lease_id, request.agent_id = row["lease_id"], row["agent_id"]
+    request.lease_id, request.agent_id, request.run_id = row["lease_id"], row["agent_id"], row["run_id"]
     request.work_state, request.awaiting_seconds = "awaiting-input", 3600
     monkeypatch.setattr(m, "lease", lambda *_: {"status": "renewed"})
     with pytest.raises(SystemExit):
@@ -113,7 +113,7 @@ def test_live_manual_owner_resumes_inside_bounded_grace(monkeypatch, tmp_path, c
     monkeypatch.setattr(m, "lease", lambda *_: {"status": "renewed"})
     m.maintain(argparse.Namespace(browser_id=row["browser_id"]))
     request = args()
-    request.lease_id, request.agent_id = row["lease_id"], row["agent_id"]
+    request.lease_id, request.agent_id, request.run_id = row["lease_id"], row["agent_id"], row["run_id"]
     request.work_state = "active"
     with pytest.raises(SystemExit):
         m.touch(request)

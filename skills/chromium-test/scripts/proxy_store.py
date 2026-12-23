@@ -1096,7 +1096,9 @@ def export_request_packet(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Index, query, and export local mitmproxy lane data.")
+    sys.path.append(str(Path(__file__).resolve().parents[3]))
+    from agents.cli_parser import AgentParser, options_anywhere
+    parser = AgentParser(description="Index, query, and export local mitmproxy lane data.")
     parser.add_argument("--db", default=str(DEFAULT_STORE), help="SQLite proxy store path.")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1194,6 +1196,7 @@ def parse_args() -> argparse.Namespace:
     export.set_defaults(func=export_request_packet)
 
     parser.add_argument("--json", action="store_true", help="Print JSON output.")
+    options_anywhere(parser)
     args = parser.parse_args()
     if args.func is index_lane and not hasattr(args, 'transport'):
         args.transport = None if args.lane == 'hoster-default-8080' or args.receipt_metadata else 'browser'

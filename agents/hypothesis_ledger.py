@@ -14,27 +14,20 @@ if str(ROOT) not in sys.path:
 
 
 from bounty_core.hypothesis_ledger import DEFAULT_TTL_SECONDS, UNRESOLVED_STATUSES, HypothesisLedger  # noqa: E402
+from agents.cli_parser import AgentParser, accept_json, options_anywhere  # noqa: E402
 from agents.map_store import MapStore  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = AgentParser(description=__doc__)
     parser.add_argument("--root", help="Shared storage base override (test/local use)")
     parser.add_argument("--family", default="web_bounty")
     parser.add_argument("--lane", default="web")
     parser.add_argument("--ttl-seconds", type=int, default=DEFAULT_TTL_SECONDS)
-    # The same store options are also accepted after the subcommand, as coverage.py and
-    # map_store.py take them. SUPPRESS keeps a subcommand from resetting a value given
-    # before it.
-    store_options = argparse.ArgumentParser(add_help=False)
-    store_options.add_argument("--root", default=argparse.SUPPRESS, help="Shared storage base override (test/local use)")
-    store_options.add_argument("--family", default=argparse.SUPPRESS)
-    store_options.add_argument("--lane", default=argparse.SUPPRESS)
-    store_options.add_argument("--ttl-seconds", type=int, default=argparse.SUPPRESS)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     def program_command(name: str) -> argparse.ArgumentParser:
-        command = subparsers.add_parser(name, parents=[store_options])
+        command = subparsers.add_parser(name)
         command.add_argument("program")
         command.add_argument("--agent-id", required=True)
         command.add_argument("--run-id", required=True)
@@ -105,6 +98,8 @@ def build_parser() -> argparse.ArgumentParser:
     complete = program_command("complete")
     complete.add_argument("hypothesis_id")
     complete.add_argument("--status", default="completed", choices=["completed", "disproved", "retired", "combined"])
+    options_anywhere(parser)
+    accept_json(parser)
     return parser
 
 

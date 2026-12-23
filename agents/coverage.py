@@ -14,11 +14,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from agents.cli_parser import AgentParser, accept_json, run_cli
 from agents.coverage_evidence import verify_references
 from agents.surface_coverage import SurfaceCoverageStore
 
 
-class _JsonErrorParser(argparse.ArgumentParser):
+class _JsonErrorParser(AgentParser):
     """Usage errors also reach stdout-parsing callers, as the same error JSON."""
 
     def error(self, message: str) -> None:  # type: ignore[override]
@@ -226,6 +227,7 @@ def register_commands(subparsers: argparse._SubParsersAction, *, legacy: bool = 
 def build_parser() -> argparse.ArgumentParser:
     parser = _JsonErrorParser(description="Mapped live-surface coverage coordination")
     register_commands(parser.add_subparsers(dest="command"))
+    accept_json(parser)
     return parser
 
 
@@ -246,4 +248,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    run_cli(main)

@@ -104,7 +104,7 @@ def test_check_does_not_require_or_create_a_blocker(tmp_path):
     )
 
     assert checked == {
-        "known_blocker": False, "blockers": [],
+        "known_blocker": False, "blockers": [], "related_blockers": [], "open_blockers_total": 0,
         "remediation_first": "First determine whether this agent can now clear the prerequisite through normal authorized work, including permitted signup/free-trial enrollment, owned-account or fixture creation, feature setup, or bounded login recovery. If it can, perform that work and freshly verify the flow; a known blocker is not permission to stop.",
         "next_action": "No known external blocker matches this scope. Continue normal work; record one only after feasible authorized remediation is exhausted and the remaining action is outside the agent's authority.",
     }

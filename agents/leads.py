@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -10,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from agents.cli_parser import AgentParser, run_cli
 from agents.map_store import MapStore
 
 VALID_LEAD_STATUSES = {"active", "candidate", "needs_recheck", "stale", "archived", "failed"}
@@ -89,12 +91,12 @@ def build_lead_body(*, observed_basis: str, candidate_chain: str, exact_unknown:
 
 
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = AgentParser(description=__doc__)
     subs = p.add_subparsers(dest="command", required=True)
     def common(s: argparse.ArgumentParser) -> None:
         s.add_argument("--program", required=True); s.add_argument("--family", default="web_bounty")
         s.add_argument("--lane", default="web"); s.add_argument("--root", default=None)
-    create = subs.add_parser("create", help="Create an evidence-backed public lead")
+    create = subs.add_parser("create", aliases=["add"], help="Create an evidence-backed public lead")
     common(create); create.add_argument("--class", dest="vuln_class", required=True); create.add_argument("--surface", required=True)
     create.add_argument("--title", required=True); create.add_argument("--url", default=""); create.add_argument("--scope", default="url")
     create.add_argument("--observed-basis", required=True); create.add_argument("--candidate-chain", required=True)
@@ -107,19 +109,43 @@ def parser() -> argparse.ArgumentParser:
     create.add_argument("--relative-id", action="store_true", help="Print the portable MapStore-relative Lead ID instead of the legacy absolute path")
     create.add_argument("--control", action="append", default=[],
                         help="Control ID (controls.py) this lead asks how to get past; repeat; the lead appears on that control's card")
-    search = subs.add_parser("search", help="Search public leads")
+    search = subs.add_parser("search", aliases=["list", "query"], help="List or search public leads")
     common(search); search.add_argument("--class", dest="vuln_class", default=""); search.add_argument("--status", default="active,candidate,needs_recheck")
     search.add_argument("--rank", action="store_true",
                        help="List leads in goal-opening order (active before candidate before needs_recheck; impact high, medium, untagged, low) with an impact column; --status still filters")
+    search.add_argument("--text", "--query", dest="text", default="",
+                        help="Only leads whose title, URL, tags or card contain every one of these words")
+    search.add_argument("--limit", type=int, default=None, help="Show at most this many; the total is always reported")
+    search.add_argument("--json", action="store_true", help="Output index entries as JSON")
+    show = subs.add_parser("show", aliases=["get", "read"], help="Print one lead's card")
+    common(show); show.add_argument("path", nargs="?", default="", help="Lead path from search (relative or absolute)")
+    show.add_argument("--path", "--id", "--lead-id", dest="path_option", default="", help="Same as the positional path")
+    show.add_argument("--json", action="store_true")
     summary = subs.add_parser("summary", help="Count open leads by status and class for /status")
     common(summary); summary.add_argument("--class", dest="vuln_class", default="")
-    status = subs.add_parser("update-status", help="Update a lead lifecycle status")
+    status = subs.add_parser("update-status", aliases=["update"], help="Update a lead lifecycle status")
     common(status); status.add_argument("--path", required=True); status.add_argument("--status", required=True); status.add_argument("--reason", required=True); status.add_argument("--agent", default="ghost")
     return p
 
 
+def find_lead(store: MapStore, path: str) -> dict:
+    """Return the lead at a MapStore-relative or absolute path, archived ones included."""
+    entry = store.entry_at(path)
+    if "lead" not in entry.get("tags", []):
+        raise ValueError(f"{path!r} is a MapStore observation, not a lead; read it with map_store.py show")
+    return entry
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    try:
+        return run(args)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
+def run(args: argparse.Namespace) -> int:
     store = MapStore(args.program, family=args.family, lane=args.lane, root=args.root, create=True)
     store.init()
     if args.command == "create":
@@ -137,12 +163,26 @@ def main(argv: list[str] | None = None) -> int:
             behaviors=args.control)
         print(path.relative_to(store.maps_root).as_posix() if args.relative_id else path); return 0
     if args.command == "search":
-        leads = open_leads(store, args.vuln_class, args.status.split(",")) if args.rank else \
-            store.query(tags=["lead"] + ([args.vuln_class] if args.vuln_class else []),
-                        statuses=args.status.split(","))
-        for lead in leads:
+        leads = store.query(tags=["lead"] + ([args.vuln_class] if args.vuln_class else []),
+                            statuses=args.status.split(","), text=args.text)
+        if args.rank:
+            leads.sort(key=rank_key)
+        shown = leads if args.limit is None else leads[:max(args.limit, 0)]
+        if args.json:
+            print(json.dumps(shown, indent=2, ensure_ascii=False))
+        for lead in () if args.json else shown:
             impact = f"\t{impact_of(lead) or '-'}" if args.rank else ""
             print(f"{lead['status']}\t{lead.get('surface','')}\t{lead.get('title','')}\t{lead.get('path','')}{impact}")
+        if len(shown) < len(leads) or not leads:
+            print(f"showing {len(shown)} of {len(leads)} leads", file=sys.stderr)
+        return 0
+    if args.command == "show":
+        path = args.path_option or args.path
+        if not path:
+            raise ValueError("show needs a lead path from `leads.py search`")
+        entry = find_lead(store, path)
+        body = (store.maps_root / entry["path"]).read_text(encoding="utf-8")
+        print(json.dumps({**entry, "body": body}, indent=2, ensure_ascii=False) if args.json else body.rstrip())
         return 0
     if args.command == "summary":
         for line in summary_lines(open_leads(store, args.vuln_class), args.vuln_class):
@@ -150,23 +190,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.status not in VALID_LEAD_STATUSES:
         raise ValueError(f"invalid lead status: {args.status}; use one of {sorted(VALID_LEAD_STATUSES)}")
-    entry = next(
-        (
-            item
-            for item in store.query(include_archived=True)
-            if "lead" in item.get("tags", [])
-            and (
-                item.get("path") == args.path
-                or str(store.maps_root / item.get("path", "")) == args.path
-            )
-        ),
-        None,
-    )
-    if entry is None:
-        raise ValueError("update-status requires a MapStore lead path")
+    entry = find_lead(store, args.path)
     updated = store.update_status(path=entry["path"], status=args.status, reason=args.reason, agent=args.agent)
     print(updated["path"]); return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    run_cli(main)

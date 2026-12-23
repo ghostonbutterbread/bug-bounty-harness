@@ -37,13 +37,13 @@ public projection.
 Use the BBH wrapper rather than hand-writing MapStore bodies:
 
 ```bash
-bbh agents/leads.py create --program <program> --class <vuln-class> --surface <surface> \\
-  --title "<concise lead>" --observed-basis "<fact>" --candidate-chain "<chain>" \\
-  --exact-unknown "<one question>" --next-discriminator "<safe check>" \\
+bbh agents/leads.py create --program <program> --class <vuln-class> --surface <surface> \
+  --title "<concise lead>" --observed-basis "<fact>" --candidate-chain "<chain>" \
+  --exact-unknown "<one question>" --next-discriminator "<safe check>" \
   --evidence-ref "<sanitized pointer>" [--impact <high|medium|low>] --relative-id
 bbh agents/leads.py search --program <program> --rank [--class <vuln-class>]
 bbh agents/leads.py summary --program <program> [--class <vuln-class>]
-bbh agents/leads.py update-status --program <program> --path <MapStore-relative-or-legacy-absolute-path> \\
+bbh agents/leads.py update-status --program <program> --path <MapStore-relative-or-legacy-absolute-path> \
   --status needs_recheck --reason "<evidence-backed blocker>"
 ```
 

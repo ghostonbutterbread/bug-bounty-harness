@@ -15,8 +15,13 @@ and maintenance.
 
 Before a coordinator assigns tooling or a worker creates it, load `script-manager`
 and name the job's input, output, program boundary, and whether it is a command
-or a component of an existing runner. Start with [`scripts/README.md`](scripts/README.md),
-then inspect the nearest skill-owned `scripts/README.md`, established `agents/`
+or a component of an existing runner. Search every BBH script by job first:
+`bbh --find <words>` (for example `bbh --find diff json snapshots`) prints the
+path, what it does, its subcommands and the skill that owns it; `bbh --list`
+prints them all. It is generated from the checkout, so it includes the
+`agents/` command-line tools that have no index of their own. Then read the
+owner's record in [`scripts/README.md`](scripts/README.md) or
+inspect the nearest skill-owned `scripts/README.md`, established `agents/`
 modules, and the resolved program lane's `scripts/README.md` when present.
 Select an existing owner before proposing a new path. If an indexed script does
 the job, run it with program-specific inputs; do not copy it into the program.

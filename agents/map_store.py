@@ -93,6 +93,7 @@ except ImportError:
         return urlunsplit((parsed.scheme.lower() or "https", host, path, query, ""))
 
 from agents.chain_suppliers import finding_suppliers, findings_without_host  # noqa: E402
+from agents.cli_parser import AgentParser, run_cli  # noqa: E402
 from agents.gadget_chain import (  # noqa: E402
     ANY_SUPPLIER, CHAIN_RESULTS, PRECONDITIONS, WORDS as CHAIN_WORDS, ChainResults, chain_states, class_filter_value,
     entry_classes, entry_live, feeding, fold_guesses, format_gives, format_needs, parse_gives, parse_needs, parse_term, satisfies,
@@ -1610,6 +1611,7 @@ class MapStore:
         needs: str | None = None,
         gives: str | None = None,
         vuln_class: str | None = None,
+        text: str | None = None,
     ) -> list[dict]:
         """Query observations from the index.
 
@@ -1637,6 +1639,7 @@ class MapStore:
                 that need a victim session). A ``@host`` term filters land on
                 compatible hosts.
             gives: A chain word: gadgets that give it (host-aware with ``@host``).
+            text: Words that must all appear in the entry's index fields or body.
 
         Returns:
             List of matching index entries, newest first.
@@ -1761,10 +1764,34 @@ class MapStore:
                 seen.add(identity)
                 deduped.append(entry)
 
+        if text:
+            deduped = [entry for entry in deduped if self._has_words(entry, text)]
         deduped.sort(key=lambda e: e.get("timestamp", ""), reverse=True)
         if limit is not None and limit >= 0:
             deduped = deduped[:limit]
         return deduped
+
+    def _has_words(self, entry: dict, text: str) -> bool:
+        """Whether every word is in the entry's index fields or, failing that, its body."""
+        fields = [str(entry.get(key) or "") for key in ("title", "headline", "url", "path", "surface")]
+        known = " ".join([*fields, *map(str, entry.get("tags") or [])]).casefold()
+        missing = [word for word in text.casefold().split() if word not in known]
+        if not missing:
+            return True
+        if entry.get("_crossfamily_source"):
+            return False  # its path is relative to another program's maps root
+        try:
+            body = (self._maps_root / str(entry.get("path") or "")).read_text(encoding="utf-8").casefold()
+        except (OSError, UnicodeDecodeError):
+            return False
+        return all(word in body for word in missing)
+
+    def entry_at(self, path: str) -> dict:
+        """Return the index entry for a MapStore-relative or absolute path, archived ones included."""
+        for entry in self._read_index():
+            if path in {entry.get("path"), str(self._maps_root / str(entry.get("path") or ""))}:
+                return entry
+        raise ValueError(f"no observation at {path!r}: pass a path printed by `map_store.py query`")
 
     # -- unlocked chain views -------------------------------------------------
 
@@ -2029,7 +2056,7 @@ class MapStore:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = AgentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
     def _add_common(p: argparse.ArgumentParser) -> None:
@@ -2041,7 +2068,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # application behavior map layer
     behavior_p = sub.add_parser("behavior", help="Create or query named application behaviors")
     behavior_sub = behavior_p.add_subparsers(dest="behavior_command", required=True)
-    behavior_write_p = behavior_sub.add_parser("write", help="Create or update a named application behavior")
+    behavior_write_p = behavior_sub.add_parser("write", aliases=["add", "record"], help="Create or update a named application behavior")
     _add_common(behavior_write_p)
     behavior_write_p.add_argument("--name", required=True)
     behavior_write_p.add_argument("--kind", action="append", required=True, help="Behavior kind; repeat for multiple kinds")
@@ -2056,7 +2083,7 @@ def _build_parser() -> argparse.ArgumentParser:
     behavior_write_p.add_argument("--agent", default="ghost")
     behavior_write_p.add_argument("--model-id", help="Optional model identifier for AI-review attribution")
     behavior_write_p.add_argument("--run-id", default=None)
-    behavior_query_p = behavior_sub.add_parser("query", help="Query named application behaviors")
+    behavior_query_p = behavior_sub.add_parser("query", aliases=["search", "list"], help="Query named application behaviors")
     _add_common(behavior_query_p)
     behavior_query_p.add_argument("--kind", default=None)
     behavior_query_p.add_argument("--url", default=None)
@@ -2074,7 +2101,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_common(init_p)
 
     # write
-    write_p = sub.add_parser("write", help="Write a surface observation")
+    write_p = sub.add_parser("write", aliases=["add", "record"], help="Write a surface observation")
     _add_common(write_p)
     write_p.add_argument("--url", default="", help="Normalised URL (empty for app/surface-wide)")
     write_p.add_argument("--surface", required=True, help="Surface type: js, xss, auth, etc.")
@@ -2101,10 +2128,11 @@ def _build_parser() -> argparse.ArgumentParser:
     write_p.add_argument("--class", dest="vuln_class", default=None, help="Only show unlocks touching this vulnerability class or alias in the chain summary")
 
     # query
-    query_p = sub.add_parser("query", help="Query observations by URL and/or surface")
+    query_p = sub.add_parser("query", aliases=["search", "list"], help="Find observations by URL, surface, tags or words")
     _add_common(query_p)
     query_p.add_argument("--url", default=None, help="URL to query")
     query_p.add_argument("--surface", default=None, help="Surface filter")
+    query_p.add_argument("--text", "--query", dest="text", default=None, help="Only entries whose title, URL, tags or body contain every one of these words")
     query_p.add_argument("--scope", default=None, choices=sorted(VALID_SCOPES))
     query_p.add_argument("--tags", default="", help="Comma-separated required tags")
     query_p.add_argument("--status", default="", help="Comma-separated lifecycle statuses to include")
@@ -2121,6 +2149,13 @@ def _build_parser() -> argparse.ArgumentParser:
     query_p.add_argument("--gives", default=None, help="Gadgets that give this chain word; @host is host-aware")
     query_p.add_argument("--class", dest="vuln_class", default=None, help="Only entries touching this vulnerability class or alias")
     query_p.add_argument("--json", action="store_true", help="Output as JSON")
+
+    # show
+    show_p = sub.add_parser("show", aliases=["get", "read"], help="Print one observation's body")
+    _add_common(show_p)
+    show_p.add_argument("path", nargs="?", default="", help="Observation path from query output (relative or absolute)")
+    show_p.add_argument("--path", dest="path_option", default="", help="Same as the positional path")
+    show_p.add_argument("--json", action="store_true", help="Output the index entry and body as JSON")
 
     # unlocked
     unlocked_p = sub.add_parser("unlocked", help="List complete gadget chains whose needed capabilities are supplied")
@@ -2336,6 +2371,16 @@ def _run_behavior(store: MapStore, args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_show(store: MapStore, args: argparse.Namespace) -> int:
+    path = args.path_option or args.path
+    if not path:
+        raise ValueError("show needs an observation path from `map_store.py query`")
+    entry = store.entry_at(path)
+    body = (store.maps_root / entry["path"]).read_text(encoding="utf-8")
+    print(json.dumps({**entry, "body": body}, indent=2) if args.json else body.rstrip())
+    return 0
+
+
 def _run_query(store: MapStore, args: argparse.Namespace) -> int:
     cross_entries: list[dict] | None = None
     if args.cross_family:
@@ -2403,6 +2448,7 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
         needs=needs_term,
         gives=gives_term,
         vuln_class=getattr(args, "vuln_class", None),
+        text=args.text,
     )
     has_more = intent == GADGET_INTENT and args.limit is not None and len(results) > args.limit
     if has_more:
@@ -2979,6 +3025,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
+    try:
+        return _run(args, parser)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
+def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     # Commands that don't need an upfront MapStore
     if args.command == "migrate-workspace":
         return _run_migrate_workspace(args)
@@ -3000,6 +3054,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_write(store, args)
     elif args.command == "query":
         return _run_query(store, args)
+    elif args.command == "show":
+        return _run_show(store, args)
     elif args.command == "unlocked":
         return _run_unlocked(store, args)
     elif args.command == "update-status":
@@ -3022,4 +3078,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    run_cli(main)

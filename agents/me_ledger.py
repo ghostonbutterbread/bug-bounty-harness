@@ -17,6 +17,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from agents.agent_session import current_agent_session
+from agents.cli_parser import AgentParser, accept_json, run_cli
 from agents.coverage_store import CoverageStore, is_reviewed_coverage_entry
 from agents.coverage import register_commands
 from agents.finding_visibility import is_confirmed_finding, normalize_submission, visible_for_default_work
@@ -688,7 +689,7 @@ def _add_common_arguments(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Ghost ledger coordination")
+    parser = AgentParser(description="Ghost ledger coordination")
     subparsers = parser.add_subparsers(dest="command")
 
     check_parser = subparsers.add_parser("check", help="Check if a finding already exists")
@@ -755,6 +756,7 @@ def build_parser() -> argparse.ArgumentParser:
     unexplored_parser.add_argument("--version", dest="version_label")
     unexplored_parser.set_defaults(func=cmd_unexplored)
 
+    accept_json(parser)
     return parser
 
 
@@ -772,4 +774,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    run_cli(main)

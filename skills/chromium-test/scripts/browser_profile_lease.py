@@ -1404,7 +1404,9 @@ def cmd_release(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    sys.path.append(str(Path(__file__).resolve().parents[3]))
+    from agents.cli_parser import AgentParser, options_anywhere
+    parser = AgentParser(description=__doc__)
     parser.add_argument("--state-dir", default=str(DEFAULT_STATE_DIR), help="Local state directory on the profile-host machine.")
     parser.add_argument("--json", action="store_true", help="Emit structured JSON (default).")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1480,6 +1482,7 @@ def build_parser() -> argparse.ArgumentParser:
     report.set_defaults(func=cmd_report_logout)
     for command in (acquire, renew, register, release):
         command.add_argument("--manager-id", help=argparse.SUPPRESS)
+    options_anywhere(parser)
     return parser
 
 

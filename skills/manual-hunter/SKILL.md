@@ -89,14 +89,14 @@ from a report draft.
 When an operator says a finding was submitted or closed, update it immediately instead of opening a separate workflow:
 
 ```bash
-bbh agents/manual_hunter.py <program> --lane <lane> \\
+bbh agents/manual_hunter.py <program> --lane <lane> \
   --set-submission D02 --submission-state submitted --submission-report "HackerOne #123"
 # later, record the platform outcome (and the payout when it paid):
-bbh agents/manual_hunter.py <program> --lane <lane> \\
+bbh agents/manual_hunter.py <program> --lane <lane> \
   --set-submission D02 --submission-result valid --submission-bounty "750 USD"
 # or: --submission-result duplicate|informative|not_applicable|out_of_scope
 # if the report was abandoned instead:
-bbh agents/manual_hunter.py <program> --lane <lane> \\
+bbh agents/manual_hunter.py <program> --lane <lane> \
   --set-submission D02 --submission-state dropped
 ```
 

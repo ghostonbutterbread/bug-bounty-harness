@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -15,15 +16,17 @@ if str(ROOT) not in sys.path:
 
 from bounty_core import BlockerStore  # noqa: E402
 
+from agents.cli_parser import AgentParser, accept_json, run_cli  # noqa: E402
+
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = AgentParser(description=__doc__)
     parser.add_argument("--root", help="Shared storage base override (test/local use)")
     parser.add_argument("--family", default="web_bounty")
     parser.add_argument("--lane", default="web")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    record = subparsers.add_parser("record", help="Record an external blocker the agent cannot solve")
+    record = subparsers.add_parser("record", aliases=["add"], help="Record an external blocker the agent cannot solve")
     record.add_argument("--program", required=True)
     record.add_argument("--producer", required=True)
     record.add_argument("--model-id", help="Optional model identifier for AI-review attribution")
@@ -61,6 +64,18 @@ def build_parser() -> argparse.ArgumentParser:
     query.add_argument("--test-scope")
     query.add_argument("--blocker-key")
     query.add_argument("--limit", type=int, default=100)
+
+    listing = subparsers.add_parser("list", aliases=["show", "get"], help="Every open blocker for the program")
+    listing.add_argument("--program", required=True)
+    listing.add_argument("--text", "--query", dest="text", default="", help="Only blockers mentioning every one of these words")
+    listing.add_argument("--blocker-id", "--id", dest="blocker_id", help="Only this blocker")
+
+    for command in (record, check, brief, query, listing):
+        # Agents put these on either side of the subcommand; SUPPRESS keeps a value given before it.
+        command.add_argument("--family", default=argparse.SUPPRESS)
+        command.add_argument("--lane", default=argparse.SUPPRESS)
+        command.add_argument("--root", default=argparse.SUPPRESS)
+        accept_json(command)
     return parser
 
 
@@ -72,6 +87,33 @@ def _details(value: str) -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise ValueError("--details-json must be a JSON object")
     return parsed
+
+
+GENERIC_WORDS = frozenset("and any api app are com for from has have https http into its login net not off org page the "
+                          "this via web with www you".split())
+
+
+def _words(*values: Any) -> set[str]:
+    """Distinctive words: hosts and route parts split up, short and generic ones dropped."""
+    found = re.findall(r"[a-z0-9]+", " ".join(str(value or "") for value in values).casefold())
+    return {word for word in found if len(word) > 2 and word not in GENERIC_WORDS and not word.isdigit()}
+
+
+def related_blockers(rows: list[dict[str, Any]], *, program: str, subject: str, test_scope: str) -> list[dict[str, Any]]:
+    """Open blockers that share at least two distinctive words with what the agent is about to test.
+
+    Subject and scope are free text written by different agents, so equality
+    almost never holds; the caller reads these and decides whether one applies.
+    """
+    ignored = _words(program)
+    wanted = _words(subject, test_scope) - ignored
+    scored = []
+    for row in rows:
+        shared = wanted & (_words(row["subject"], row["test_scope"], row["blocker_key"]) - ignored)
+        if len(shared) >= min(2, len(wanted)) and shared:
+            scored.append((len(shared), row, sorted(shared)))
+    scored.sort(key=lambda item: (-item[0], item[1]["blocker_key"]))
+    return [{**_brief_item(row), "shared_words": shared} for _, row, shared in scored]
 
 
 def _store(args: argparse.Namespace) -> BlockerStore:
@@ -102,22 +144,44 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             details=details, model_id=args.model_id,
         )
     if args.command == "check":
-        blockers = store.active(subject=args.subject, test_scope=args.test_scope, limit=100)
+        open_rows = store.active(limit=sys.maxsize)
         if args.blocker_key:
-            blockers = [row for row in blockers if row["blocker_key"] == args.blocker_key]
+            open_rows = [row for row in open_rows if row["blocker_key"] == args.blocker_key]
+            blockers, related = open_rows, []
+        else:
+            blockers = [row for row in open_rows
+                        if row["subject"] == args.subject and row["test_scope"] == args.test_scope]
+            related = related_blockers([row for row in open_rows if row not in blockers],
+                                       program=args.program, subject=args.subject, test_scope=args.test_scope)
+        if blockers:
+            next_action = ("If the prerequisite remains outside this agent's authority after that assessment, do not repeat "
+                           "the already-failed dead end; preserve the stated unblock condition and continue other runnable work.")
+        elif related:
+            next_action = (f"No blocker has this exact subject and scope, but {len(related)} open one(s) share words with it. "
+                           "Read related_blockers: if one names the same prerequisite, treat it as known; otherwise continue normal work.")
+        else:
+            next_action = ("No known external blocker matches this scope. Continue normal work; record one only after feasible "
+                           "authorized remediation is exhausted and the remaining action is outside the agent's authority.")
         return {
             "known_blocker": bool(blockers),
             "blockers": [_brief_item(row) for row in blockers],
+            "related_blockers": related,
+            "open_blockers_total": len(store.active(limit=sys.maxsize)),
             "remediation_first": (
                 "First determine whether this agent can now clear the prerequisite through normal authorized work, "
                 "including permitted signup/free-trial enrollment, owned-account or fixture creation, feature setup, "
                 "or bounded login recovery. If it can, perform that work and freshly verify the flow; a known blocker is not permission to stop."
             ),
-            "next_action": (
-                "If the prerequisite remains outside this agent's authority after that assessment, do not repeat the already-failed dead end; preserve the stated unblock condition and continue other runnable work."
-                if blockers else "No known external blocker matches this scope. Continue normal work; record one only after feasible authorized remediation is exhausted and the remaining action is outside the agent's authority."
-            ),
+            "next_action": next_action,
         }
+    if args.command == "list":
+        rows = store.active(limit=sys.maxsize)
+        wanted = args.text.casefold().split()
+        rows = [row for row in rows
+                if (not args.blocker_id or row["blocker_id"] == args.blocker_id)
+                and all(word in json.dumps(row, ensure_ascii=False).casefold() for word in wanted)]
+        return {"open_blocker_count": len(rows), "open_blockers": [{**_brief_item(row), "run_id": row.get("run_id"),
+                                                                    "timestamp": row["timestamp"]} for row in rows]}
     if args.command == "brief":
         result = store.brief(run_id=args.run_id, limit=args.limit)
         blockers = [_brief_item(row) for row in result.pop("open_blockers")]
@@ -146,4 +210,4 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_cli(main)

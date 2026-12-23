@@ -1306,7 +1306,9 @@ def index_store(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Start, stop, and replay a mitmproxy lane.")
+    sys.path.append(str(Path(__file__).resolve().parents[3]))
+    from agents.cli_parser import AgentParser, options_anywhere
+    parser = AgentParser(description="Start, stop, and replay a mitmproxy lane.")
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="Lane state root.")
     parser.add_argument("--lane", default="default", help="Lane name.")
     parser.add_argument("--mitmdump", help="mitmdump executable.")
@@ -1376,6 +1378,7 @@ def parse_args() -> argparse.Namespace:
     index.set_defaults(func=index_store, store_full_requests=True)
 
     parser.add_argument("--json", action="store_true", help="Print JSON output.")
+    options_anywhere(parser)
     args = parser.parse_args()
     if args.mitmdump is None:
         args.mitmdump = DEFAULT_MITMDUMP

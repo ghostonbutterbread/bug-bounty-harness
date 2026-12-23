@@ -321,6 +321,23 @@ checkout-local interpreter.
   code for secrets or validate a promotion's review claim.
 - **Last verified:** 2026-10-23 (focused offline tests; independent review pending).
 
+## `script_catalog.py`
+
+- **Purpose:** Find a BBH script by the job it does. Builds a catalog of every
+  runnable script under `scripts/`, `agents/` and `skills/*/scripts/` from the
+  checkout itself, so nothing has to be registered by hand.
+- **Inputs:** `bbh --list`, or `bbh --find <words>`; add `--all` for every match
+  and `--json` for structured output.
+- **Outputs:** Path, purpose, subcommands and owning skills on stdout, best match
+  first. Scripts that no skill or index names come last under their own heading.
+  Matching is by words in the description and path, so no match does not prove
+  that no script does the job.
+- **Mutates:** Nothing; reads repository files only.
+- **Example:** `bbh --find diff json snapshots`
+- **Verification:** `.venv/bin/python -m pytest tests/test_script_catalog.py tests/test_bbh_launcher.py -q`
+- **Owner/scope:** Bug Bounty Harness / script discovery for every skill.
+- **Last verified:** 2026-12-22.
+
 ## `surface_packet.py`
 
 - **Purpose:** Build one bounded, read-only decision packet for a selected

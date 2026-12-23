@@ -22,7 +22,9 @@ is selected, the normal published scope and AI Policies gates below still apply.
    methods. Load only the minimum ordered live-testing overlay(s) required for
    the next decision. Before running a bug-bounty script to investigate a
    target, load `/bb-script-rules` alongside the relevant BBH skill; find
-   runnable scripts in that skill and its index. Before assigning or writing
+   runnable scripts in that skill and its index, or search all of them by job
+   with `bbh --find <words>` (it prints each path, purpose, subcommands and
+   owning skill). Before assigning or writing
    a helper, load `/script-manager` and use `SCRIPT_POLICY.md`'s short
    reuse/extend/new decision when assigning a specific script job. For
    exploratory packets without known tooling, have the worker make that

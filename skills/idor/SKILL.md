@@ -30,6 +30,29 @@ responses still teach. State why each variation should behave differently
 before sending it (`idor-live-policy`). The surface is gated once, not per
 reference; do not leave a warm vector to record a blocker.
 
+**When the plain ID swap is taken or refused.** Try the swap first: it's cheap and
+it may still be open. But everyone tries it, so where IDOR is crowded, or the swap
+is refused, spend your time where the check and the load come apart
+(`impact-fit-policy`, *Duplicates set the depth*). Pick whichever fits what you've
+seen; this isn't an order, and "someone else's" means your second account's:
+
+- **Another way to the same object.** The main page checks. Does the export, bulk
+  action, download, search, older API version, mobile API or GraphQL one?
+- **Parent checked, child trusted.** Send your own team, project or order ID with
+  someone else's file or item ID.
+- **A field the app never shows you.** Owner, source or import fields the server
+  still accepts on create, update or share. Compare what responses, JS and docs
+  name with what the app sends.
+- **Two steps.** Point your own record at someone else's object, then use a feature
+  that reads, copies, exports or downloads it for you.
+- **A check that went stale.** Remove access, move the file, revoke the invite or
+  drop the role, then try the old link, job or session.
+- **The record is guarded, the file isn't.** The API refuses, but the CDN,
+  thumbnail, preview or signed link still serves it.
+
+Then ask how an attacker gets the ID. If it can't be guessed and nothing leaks it,
+keep the bug as a gadget: anything that leaks the ID makes it work.
+
 1. **Scope Gate** — Check `~/Shared/scopes/{program}/` first, then
    `~/Shared/bounty_recon/{program}/scope/`. If no scope exists, try
    `/pullscope`. If the program has no published scope, write `no scope` stub.

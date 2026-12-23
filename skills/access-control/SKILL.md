@@ -71,7 +71,7 @@ Read `general-security-testing-policy` first and follow its Cold-Start guidance 
    - JWT/Bearer/cookie claims influence role, tenant, object, issuer, audience, or token lifecycle -> load `/jwt-auth`
    - method/header/path/parser discrepancy -> load `/headers` for header mechanisms or `/bypass` with type `403`/`idor`
    - one live browser/proxy request must be captured and safely modified -> `/single-request-grabber`
-9. For IDOR/BOLA object mutations, load `skills/access-control/references/mutations/idor.md`.
+9. For IDOR/BOLA object mutations, load `skills/access-control/references/mutations/idor.md`. If the plain ID swap is refused or likely taken, `/idor` lists where the check and the load usually come apart.
 10. For header mechanisms, load `/headers`; for encoding, parser, path, WAF, or filter mutations, load `/bypass` instead of duplicating bypass content here.
 11. Load `prompts/access-control-playbook.md` only for deep review, stuck analysis, or report writing — resolve with `bbh --print-command`.
 

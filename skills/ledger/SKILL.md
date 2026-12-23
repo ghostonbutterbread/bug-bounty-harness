@@ -127,6 +127,17 @@ the finding note or command:
 - If a higher consequence is plausible but unproven, keep the rating supported
   by current evidence and record the missing proof in the rationale.
 
+**Say how likely it is to be a duplicate** (`impact-fit-policy`, *Write the risk
+down*). Bounty Board shows it beside the severity, and that's how Ryushe picks what
+to spend time on. Put `Duplicate risk: LOW - <why>` in the finding note (LOW,
+MEDIUM, HIGH, or UNKNOWN for no data), or use the flags below. If it changes later,
+or you logged the finding without one:
+
+```bash
+bbh agents/manual_hunter.py {program} --lane <web|api|apk|exe|mac> \
+  --set-duplicate-risk <FID> <LOW|MEDIUM|HIGH|UNKNOWN> "<why, in one line>"
+```
+
 Severity is normalized at write time: pass the platform's own label (`P0`,
 `P1`, `P2`, `critical`, `high`, ...) and it is stored as the canonical
 `EXCEPTIONAL`/`CRITICAL`/`HIGH`/`MEDIUM`/`LOW`/`INFO` value (`P0` is the
@@ -154,6 +165,7 @@ bbh agents/me_ledger.py add \
   --class-name <vuln-class> --type "<type>" --severity <SEVERITY> \
   --verification "<verifier verdict pointer>" \
   --scoring-authority "<authority>" --severity-rationale "<demonstrated impact>" \
+  --duplicate-risk <LOW|MEDIUM|HIGH|UNKNOWN> --duplicate-risk-reason "<why>" \
   [--program-constraint "<cap or rule>"]
 
 bbh agents/me_ledger.py cover \

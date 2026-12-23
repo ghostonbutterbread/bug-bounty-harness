@@ -57,6 +57,7 @@ from agents.shared_brain import load_index
 from agents.snapshot_identity import _normalize_version_label, default_manifest_cache_dir, get_snapshot_identity
 from agents.source_roots import resolve_source_root
 from agents.storage_resolver import StorageLayout, resolve_family_lane, resolve_storage, write_context_files
+from agents import duplicate_risk
 from agents.verbosity import clamp_verbosity
 from agents.web_finding_identity import finding_web_route
 
@@ -72,7 +73,7 @@ EDITABLE_FINDING_FIELDS = {
     "trust_boundary", "flow_path", "exploitability", "blocked_reason",
     "chain_requirements", "review_notes", "review_reason", "scoring_authority",
     "severity_rationale", "program_constraint", "context", "url", "endpoint", "asset",
-    "review_tier", "status",
+    "review_tier", "status", *duplicate_risk.FIELDS,
 }
 REVIEW_TIERS = {"CONFIRMED", "DORMANT_ACTIVE", "DORMANT_HYPOTHETICAL"}
 # Core's lifecycle values plus the two that core and ingest use before review.
@@ -128,6 +129,10 @@ FIELD_ALIASES = {
     "scoring_authority": "scoring_authority",
     "severity rationale": "severity_rationale",
     "severity_rationale": "severity_rationale",
+    "duplicate risk": "duplicate_risk",
+    "duplicate_risk": "duplicate_risk",
+    "duplicate risk reason": "duplicate_risk_reason",
+    "duplicate_risk_reason": "duplicate_risk_reason",
     "program constraint": "program_constraint",
     "program_constraint": "program_constraint",
     "tier": "review_tier",
@@ -1345,6 +1350,11 @@ def parse_finding_text(
         "manual_source_label": source_label,
         "submission": normalize_submission(None),
     }
+    try:
+        finding.update(duplicate_risk.fields(parsed.get("duplicate_risk"), parsed.get("duplicate_risk_reason")))
+    except ValueError as exc:
+        # Say so instead of guessing: the finding still gets logged, just without a risk.
+        print(f"warning: {exc}; the duplicate risk was not saved.", file=sys.stderr)
     return ParsedFinding(finding=finding, raw_text=text, source_label=source_label, source_path=source_path)
 
 
@@ -1523,6 +1533,10 @@ class ManualHunter:
             print(f"Evidence packet: {evidence_path}")
         self._print_chain_suggestions(finding)
         print(f"Added finding {finding['fid']}")
+        missing = duplicate_risk.reminder(finding, program=self.program, lane=self.lane)
+        if missing:
+            print(missing)
+        # Last, because agents often read only the end of this output.
         opens = finding_headline(self.program, finding, family=self.family, lane=self.lane, root=self.storage_root)
         if opens:
             print(opens)
@@ -1585,8 +1599,10 @@ class ManualHunter:
         return 0
 
     def edit_finding(self, fid: str, patch_path: Path) -> int:
-        """Apply explicit content corrections to an existing FID only."""
-        patch = json.loads(patch_path.read_text(encoding="utf-8"))
+        """Apply explicit content corrections from a JSON file to an existing FID only."""
+        return self.apply_finding_patch(fid, json.loads(patch_path.read_text(encoding="utf-8")))
+
+    def apply_finding_patch(self, fid: str, patch: Any) -> int:
         if not isinstance(patch, dict) or not patch:
             raise ValueError("finding patch must be a non-empty JSON object")
         unknown = set(patch) - EDITABLE_FINDING_FIELDS
@@ -1598,6 +1614,7 @@ class ManualHunter:
                     raise ValueError("line must be a non-negative integer")
             elif not isinstance(value, str):
                 raise ValueError(f"{key} must be a string")
+        duplicate_risk.validate_patch(patch)
         if "review_tier" in patch:
             patch["tier"] = patch["review_tier"]
 
@@ -1862,6 +1879,11 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--set-submission", metavar="FID", help="Record whether one finding was submitted or dropped by FID.")
     mode.add_argument("--edit-finding", metavar="FID", help="Correct an existing finding by FID using --patch-file JSON.")
     mode.add_argument(
+        "--set-duplicate-risk", nargs=3, metavar=("FID", "LEVEL", "REASON"),
+        help="Say how likely one finding is to be a duplicate: LOW, MEDIUM, HIGH or UNKNOWN, plus one line on why. "
+        "Stored as duplicate_risk and duplicate_risk_reason; Bounty Board shows both beside the severity.",
+    )
+    mode.add_argument(
         "--delete-finding", metavar="FID",
         help="Permanently delete one finding whose status is 'archive' (archive is the recoverable state; "
         "delete is final). Records a minimal tombstone (FID, identity, time, actor) in "
@@ -2038,7 +2060,7 @@ def main(argv: list[str] | None = None) -> int:
     if (args.dry_run or args.apply) and not (args.repair_report_dirs or args.compact_review_errors):
         parser.error("--dry-run/--apply are only valid with --repair-report-dirs or --compact-review-errors")
     if not (args.hunt or args.watch or args.add is not None or args.from_file or args.interactive
-            or args.set_submission or args.edit_finding or args.delete_finding or args.repair_report_dirs
+            or args.set_submission or args.edit_finding or args.set_duplicate_risk or args.delete_finding or args.repair_report_dirs
             or args.compact_review_errors):
         parser.error("choose what to do, for example --from-file NOTE to add a finding, or --hunt to start a Codex hunt")
     if args.delete_finding:
@@ -2094,6 +2116,12 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.edit_finding:
         return hunter.edit_finding(args.edit_finding, Path(args.patch_file).expanduser())
+    if args.set_duplicate_risk:
+        fid, level, reason = args.set_duplicate_risk
+        level = level.strip().upper()
+        if level not in duplicate_risk.LEVELS or not reason.strip():
+            raise ValueError(f"--set-duplicate-risk needs one of {', '.join(duplicate_risk.LEVELS)} and one line on why")
+        return hunter.apply_finding_patch(fid, {"duplicate_risk": level, "duplicate_risk_reason": " ".join(reason.split())})
     if args.hunt:
         if verbosity.verbose:
             print(f"[/ledger] verbosity={verbosity.level}")

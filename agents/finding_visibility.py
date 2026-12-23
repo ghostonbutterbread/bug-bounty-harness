@@ -45,8 +45,25 @@ def normalize_submission(
     return normalized
 
 
+def stored_submission(finding: dict[str, Any]) -> dict[str, str]:
+    """A saved finding's submission record, for readers.
+
+    Older findings carry states no writer accepts any more (``raw``, ``unsubmitted``).
+    One of them must not fail the whole lane's read, so an unknown state reads as
+    not submitted, and an unknown result or outcome is left out.
+    """
+    value = finding.get("submission")
+    saved = dict(value) if isinstance(value, dict) else {}
+    if str(saved.get("state") or "").strip().lower() == "submitted-closed":
+        saved["state"] = "submitted"  # an old spelling of a real submission, never open work
+    for key, known in (("state", SUBMISSION_STATES), ("result", SUBMISSION_RESULTS), ("outcome", SUBMISSION_OUTCOMES)):
+        if str(saved.get(key) or "").strip().lower() not in known:
+            saved.pop(key, None)
+    return normalize_submission(saved)
+
+
 def submission_state(finding: dict[str, Any]) -> str:
-    return normalize_submission(finding.get("submission")).get("state", "not_submitted")
+    return stored_submission(finding)["state"]
 
 
 def is_confirmed_finding(finding: dict[str, Any]) -> bool:
@@ -62,7 +79,7 @@ def is_confirmed_finding(finding: dict[str, Any]) -> bool:
 
 def is_closed_finding(finding: dict[str, Any]) -> bool:
     """True when a finding is visible for lookup/dedupe, not default new work."""
-    submission = normalize_submission(finding.get("submission"))
+    submission = stored_submission(finding)
     return (
         is_confirmed_finding(finding)
         or submission["state"] != "not_submitted"

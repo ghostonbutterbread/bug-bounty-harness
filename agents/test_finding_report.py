@@ -1,6 +1,7 @@
 """Integration contract for registering a Bunny report without writing its body."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -116,6 +117,24 @@ class BunnyReportRegistrationTests(unittest.TestCase):
         self.assertFalse((self.packet / "SUBMISSION.md").exists())
         self.assertEqual(ledger_get(self.program, self.fid, family="web_bounty",
                                     lane="web", root_override=self.root)["report_path"], str(report))
+
+    def test_cli_accepts_a_report_path_relative_to_the_current_directory(self):
+        report = self.packet / f"app-example-xss-{self.fid}.md"
+        report.write_text("# fixture\n", encoding="utf-8")
+        command = [sys.executable, str(Path(__file__).with_name("finding_report.py")),
+                   self.program, self.fid, "--lane", "web", "--storage-root", str(self.root), "--report"]
+        for cwd, given in ((self.packet, report.name), (self.root, os.path.relpath(report, self.root))):
+            result = subprocess.run([*command, given], cwd=cwd, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["report_path"], str(report))
+        # The packet boundary still holds for relative paths and for symlinks.
+        outside = self.root / f"outside-{self.fid}.md"
+        outside.write_text("# elsewhere\n", encoding="utf-8")
+        link = self.packet / f"link-{self.fid}.md"
+        link.symlink_to(outside)
+        for given in (link.name, os.path.relpath(outside, self.packet)):
+            result = subprocess.run([*command, given], cwd=self.packet, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 2, result.stdout)
 
     def test_registration_rejects_wrong_fid_and_outside_packet(self):
         report = self.packet / f"app-example-xss-{self.fid}.md"

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 from bounty_core.ledger import record_final_finding_report
@@ -19,6 +20,8 @@ def register(
     program: str, fid: str, report: Path, *, lane: str,
     family: str | None = None, storage_root: Path | None = None,
 ) -> dict:
+    # abspath, not resolve(): the packet check has to see a symlink to refuse it.
+    report = Path(os.path.abspath(report.expanduser()))
     finding = record_final_finding_report(
         program, fid, report, family=family, lane=lane,
         root_override=storage_root,

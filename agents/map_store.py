@@ -2229,6 +2229,20 @@ def _nudge_reopen(status: str | None, text: str) -> None:
               file=sys.stderr)
 
 
+def _not_a_gadget_hint(tags: list[str], surface: str) -> str:
+    """One line for a proven vulnerability saved as a plain note, which no chain or supplier query can see.
+
+    Under 1% of writes (24 of about 3,500 from Dec 15 to 22, 2026) meet this.
+    """
+    named = {slugify(tag) for tag in tags}
+    if "confirmed" not in named or named & {"gadget", "negative", "defended", "investigated"}:
+        return ""
+    if not entry_classes({"tags": [*tags, surface]}):
+        return ""
+    return ("NOT A GADGET: tagged `confirmed`, but no chain or `--gives` search will find it. If an attacker can use"
+            " this, write it again with the `gadget` tag, --needs and --gives to see what it opens")
+
+
 def _run_write(store: MapStore, args: argparse.Namespace) -> int:
     body = args.body
     if args.body_file:
@@ -2248,9 +2262,13 @@ def _run_write(store: MapStore, args: argparse.Namespace) -> int:
               "to mark an entry that already exists.", file=sys.stderr)
         return 2
     try:
-        _parse_chain(args.needs, args.gives)
+        chain = _parse_chain(args.needs, args.gives)
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    if chain and "gadget" not in {slugify(t) for t in tags}:
+        print("ERROR: --needs and --gives describe a gadget, so nothing was saved: add `gadget` to --tags, or drop them.",
+              file=sys.stderr)
         return 2
     path = store.write(
         url=args.url,
@@ -2268,11 +2286,14 @@ def _run_write(store: MapStore, args: argparse.Namespace) -> int:
         needs=args.needs,
         gives=args.gives,
     )
-    print(str(path))
-    _nudge_reopen(args.status, body or "")
+    headline = _not_a_gadget_hint(tags, args.surface)
     if "gadget" in {slugify(t) for t in tags}:
         rel_path = path.relative_to(store.maps_root).as_posix()
-        _show_chain_summary(store, rel_path, program=args.program, cls=args.vuln_class)
+        headline = _show_chain_summary(store, rel_path, program=args.program, cls=args.vuln_class)
+    print(str(path), flush=True)  # flushed, so a merged pipe keeps this order
+    _nudge_reopen(args.status, body or "")
+    if headline:
+        print(headline, file=sys.stderr)
     return 0
 
 
@@ -2552,13 +2573,59 @@ def _print_folded(card: dict, titles: dict[str, str], *, file=None) -> None:
         print(f"      ... {len(card['chains']) - 3} more (map_store.py unlocked --json lists them)", file=file)
 
 
-def _show_chain_summary(store: MapStore, path: str, *, program: str, cls: str | None, action: str = "write") -> None:
-    """Print the summary for a saved entry. The save already happened, so a failure here is only a warning."""
+def _show_chain_summary(store: MapStore, path: str, *, program: str, cls: str | None, action: str = "write") -> str:
+    """Print the summary for a saved entry and return its headline, for the caller to print last.
+
+    The save already happened, so a failure here is only a warning.
+    """
     try:
-        _print_chain_summary(store.chain_summary(path, vuln_class=cls), program=program, cls=cls, action=action)
+        summary = store.chain_summary(path, vuln_class=cls)
+        _print_chain_summary(summary, program=program, cls=cls, action=action)
+        return _chain_headline(summary, path)
     except Exception as exc:  # noqa: BLE001 - an exit 1 here would make the agent write the same card again
         print(f"WARNING: the entry is saved; only its chain summary failed ({type(exc).__name__}: {exc})",
               file=sys.stderr)
+        return ""
+
+
+def _short(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _chain_headline(summary: dict, path: str) -> str:
+    """The write's one-line answer to "what did I just open?".
+
+    Agents mostly pipe a write through ``tail -1`` to ``tail -4``, often with a
+    ``cut``, so this goes last and says the useful part first.
+    """
+    opens = summary.get("opens") or []
+    written = summary.get("written") or {}
+    listed, folded = fold_guesses(opens)
+    doors = f"{len(opens)} door{'' if len(opens) == 1 else 's'}"
+    if opens and not listed:
+        text = (f"OPENS {doors}, but only as guesses: a host is missing. Put the real host on"
+                f" {_short(folded[0]['title'], 80)} first")
+    elif opens:
+        best = listed[0]
+        top = f"best: {_short(best['title'], 80)} -> {format_gives(best['gain'])}, {_confidence_text(best)}"
+        if summary.get("ready"):
+            new = len(summary.get("newly_unlocked") or [])
+            text = f"OPENS {doors} ({new} NEW); {top}. Prove it next"
+        else:
+            text = f"NOT FED YET, would open {doors}; {top}. Find what feeds it first"
+    elif written and {term_word(term) for term in written.get("gives") or []} == {"other"}:
+        text = "OPENS nothing: `gives other` can't be matched or searched. If a listed word fits, set it with `chain --gives`"
+    else:
+        text = "OPENS nothing we have on file yet"
+    return f"{text} | saved {path}"
+
+
+def door_line(number: int, row: dict) -> str:
+    """One chain on one line: what it opens, what that gives, and what we have that starts it."""
+    start = (row.get("steps") or row.get("suppliers") or [{}])[0].get("title", "")
+    proven = ", already proven" if row.get("proven") else ""
+    return (f"{number}. {_short(row.get('title') or '', 80)} -> {format_gives(row.get('gives') or []) or '(no gives)'}"
+            f" ({'confirmed' if row.get('host_confirmed') else 'possible'}{proven}); from {_short(start, 60)}")
 
 
 def _print_chain_summary(summary: dict, *, program: str = "", cls: str | None = None,
@@ -2620,6 +2687,18 @@ def _print_chain_summary(summary: dict, *, program: str = "", cls: str | None = 
             print("  This gadget's needs: none recorded", file=file)
 
 
+def _print_uncounted(without_host: list[dict], unclear: list[dict]) -> None:
+    """Cards to correct. They print after the chains, which are what the caller came for."""
+    if without_host:
+        print("Not counted, the ledger names no host: "
+              + "; ".join(f"{item['title'][:70]} [{item['path']}]" for item in without_host[:5])
+              + (f"; {len(without_host) - 5} more" if len(without_host) > 5 else ""))
+    if unclear:
+        print("Counted only once fed, their needs say a capability or almost nothing (+ meant?): "
+              + "; ".join(f"{format_needs(item['needs'])} [{item['path']}]" for item in unclear[:5])
+              + (f"; {len(unclear) - 5} more in --json" if len(unclear) > 5 else ""))
+
+
 def _run_unlocked(store: MapStore, args: argparse.Namespace) -> int:
     if args.limit is not None and args.limit < 1:
         print("ERROR: unlocked limit must be positive", file=sys.stderr)
@@ -2637,6 +2716,7 @@ def _run_unlocked(store: MapStore, args: argparse.Namespace) -> int:
             "total": len(rows),
             "host_confirmed": confirmed,
             "has_more": len(listed) > len(shown),
+            "at_a_glance": [door_line(number, row) for number, row in enumerate(shown, 1)],
             "shown": shown,
             "folded": folded,
             "findings_without_host": without_host,
@@ -2646,18 +2726,14 @@ def _run_unlocked(store: MapStore, args: argparse.Namespace) -> int:
     scope = f"class={args.vuln_class}" if args.vuln_class else "all classes"
     host = args.host or "all hosts"
     print(f"Unlocked ({scope}, {host}): {len(rows)}")
-    if without_host:
-        print("Not counted, the ledger names no host: "
-              + "; ".join(f"{item['title'][:70]} [{item['path']}]" for item in without_host[:5])
-              + (f"; {len(without_host) - 5} more" if len(without_host) > 5 else ""))
-    if unclear:
-        print("Counted only once fed, their needs say a capability or almost nothing (+ meant?): "
-              + "; ".join(f"{format_needs(item['needs'])} [{item['path']}]" for item in unclear[:5])
-              + (f"; {len(unclear) - 5} more in --json" if len(unclear) > 5 else ""))
     if not rows:
         print("(no complete chains found)")
+        _print_uncounted(without_host, unclear)
         return 0
     print(f"{confirmed} host-confirmed, {len(rows) - confirmed} possible (a host is missing). Best payoff first.")
+    for number, row in enumerate(shown, 1):
+        print(door_line(number, row))
+    print("\nDetails:")
     for row in shown:
         gives = format_gives(row.get("gives") or []) or "(no gives)"
         proven = ", already proven" if row.get("proven") else ""
@@ -2676,6 +2752,7 @@ def _run_unlocked(store: MapStore, args: argparse.Namespace) -> int:
         _print_folded(card, titles)
     if len(listed) > len(shown):
         print(f"(more: {len(listed) - len(shown)}; raise --limit)")
+    _print_uncounted(without_host, unclear)
     return 0
 
 
@@ -2763,8 +2840,10 @@ def _run_chain(store: MapStore, args: argparse.Namespace) -> int:
     else:
         print(f"{entry.get('path')}: {_chain_text(entry)}")
     if entry.get("needs") and entry.get("gives"):
-        _show_chain_summary(store, args.path, program=getattr(store, "_program", ""), cls=args.vuln_class,
-                            action="change")
+        headline = _show_chain_summary(store, args.path, program=getattr(store, "_program", ""), cls=args.vuln_class,
+                                       action="change")
+        if headline:
+            print(headline, file=sys.stderr)
     return 0
 
 

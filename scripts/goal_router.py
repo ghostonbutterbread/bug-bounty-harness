@@ -311,7 +311,7 @@ def collect_unlocked_gadgets(*, program: str, vulnerability_class: str | None = 
     from urllib.parse import urlsplit
 
     from agents.gadget_chain import class_filter_value, fold_guesses
-    from agents.map_store import MapStore
+    from agents.map_store import MapStore, door_line
     vuln_class = normalized(vulnerability_class) or ""
     host = (urlsplit(url if "://" in url else "//" + url).hostname or "").lower() if url else ""
     try:
@@ -347,12 +347,30 @@ def collect_unlocked_gadgets(*, program: str, vulnerability_class: str | None = 
         "limit": limit,
         "scope": {"class": class_filter_value(vuln_class) or "", "host": host or "all",
                   "family": family, "lane": lane},
+        "at_a_glance": [door_line(number, row) for number, row in enumerate(listed[:limit], 1)],
         "shown": compact,
         "folded": [{**{key: card[key] for key in ("path", "title", "terms", "why")}, "chains": len(card["chains"])}
                    for card in folded[:3]],
         "order": "host-confirmed first, then best payoff, shortest chain, newest supplier",
         "how_to_work": UNLOCKED_GADGET_STEP,
     }
+
+
+def work_first_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    """The plan as printed: what to work first on top, then every field in name order.
+
+    A plan runs to 45 KB and agents read it through ``head``, which used to end
+    before the unlocked chains.
+    """
+    unlocked, close, leads = (plan.get(key) or {} for key in ("unlocked_gadgets", "close_gadgets", "leads_backlog"))
+    first: dict[str, Any] = {}
+    if unlocked.get("applicable"):
+        first["work_first"] = {
+            "1_unlocked_gadgets": unlocked.get("at_a_glance") or [unlocked.get("unavailable") or "none"],
+            "2_close_gadgets": [row.get("title", "") for row in close.get("shown") or []] or ["none"],
+            "3_leads_backlog": f"{len(leads.get('shown') or [])} ranked leads below",
+        }
+    return {**first, **json.loads(json.dumps(plan, sort_keys=True))}
 
 
 def build_plan(*, program: str, objective: str, url: str | None = None, vulnerability_class: str | None = None,
@@ -696,7 +714,7 @@ def run(args: argparse.Namespace) -> int:
                               family=args.family, lane=args.lane)
         print(path)
     else:
-        print(json.dumps(plan, indent=2, sort_keys=True))
+        print(json.dumps(work_first_plan(plan), indent=2))
     return 0
 
 

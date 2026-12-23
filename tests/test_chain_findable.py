@@ -1,0 +1,115 @@
+"""Agents cut tool output with `tail`, `head` and `cut`. These check the doors survive the cuts they really use."""
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = "app.example.test"
+
+
+def _sh(root: Path, args: list[str], pipe: str = "", tool: str = "agents/map_store.py") -> str:
+    where = ["--root", str(root)]
+    line = shlex.join([sys.executable, tool, args[0], "--program", "example", *where, *args[1:]])
+    return subprocess.run(["bash", "-c", f"{line} {pipe}"], cwd=ROOT, env=os.environ.copy(), text=True,
+                          capture_output=True, timeout=60).stdout
+
+
+def _gadget(title: str, needs: str, gives: str, slug: str) -> list[str]:
+    return ["write", "--url", f"https://{APP}/{slug}", "--surface", "xss", "--title", title, "--tags", "gadget",
+            "--body", "Capability:\n", "--needs", needs, "--gives", gives]
+
+
+@pytest.fixture
+def waiting(tmp_path: Path) -> Path:
+    for number in range(6):
+        _sh(tmp_path, _gadget(f"Waiter {number}", f"xss@{APP}", f"data-leak@{APP}", f"w{number}"))
+    _sh(tmp_path, _gadget("Email change skips OTP", f"xss@{APP}", "ato", "email"))
+    return tmp_path
+
+
+@pytest.mark.parametrize("pipe", [
+    "2>&1 | tail -1", "2>&1 | tail -2 | cut -c1-260", "2>&1 | tail -3 | cut -c1-380", "2>&1 | tail -6 | cut -c1-400",
+    "2>&1 | tail -c 700", "2>&1 | tail -8", "2>&1 | head -c 1800",
+])
+def test_write_says_what_it_opened_through_the_cuts_agents_use(waiting: Path, pipe: str) -> None:
+    seen = _sh(waiting, _gadget("Stored XSS in profile", "one-click", f"xss@{APP}", "profile"), pipe)
+    assert "7" in seen and "Email change skips OTP" in seen and "ato" in seen, seen
+
+
+def test_write_keeps_stdout_to_the_path_and_names_it_in_the_last_line(waiting: Path) -> None:
+    args = _gadget("Stored XSS in profile", "one-click", f"xss@{APP}", "profile")
+    saved = _sh(waiting, args, "2>/dev/null").strip()
+    assert saved.endswith("index.md") and "\n" not in saved
+    last = _sh(waiting, _gadget("Second XSS", "one-click", f"xss@{APP}", "two"), "2>&1 | tail -1")
+    assert last.startswith("OPENS 7 doors (0 NEW); best: Email change skips OTP -> ato") and "index.md" in last
+
+
+def test_an_unfed_gadget_says_so_instead_of_claiming_doors(waiting: Path) -> None:
+    last = _sh(waiting, _gadget("Markup to XSS", f"html-injection@{APP}", f"xss@{APP}", "convert"), "2>&1 | tail -1")
+    assert last.startswith("NOT FED YET, would open 7 doors")
+
+
+def test_the_best_door_is_not_the_one_that_leads_back_to_what_we_have(tmp_path: Path) -> None:
+    _sh(tmp_path, _gadget("Email change skips OTP", f"xss@{APP}", "ato", "email"))
+    _sh(tmp_path, _gadget("Feed renders raw markup", f"html-injection@{APP}", f"xss@{APP} + ato", "feed"))
+    last = _sh(tmp_path, _gadget("Stored XSS in profile", "one-click", f"xss@{APP}", "profile"), "2>&1 | tail -1")
+    assert last.startswith("OPENS 2 doors (2 NEW); best: Email change skips OTP -> ato"), last
+
+
+def test_doors_that_all_hang_on_a_missing_host_point_at_the_host_not_at_proving_one(tmp_path: Path) -> None:
+    for number in range(4):
+        _sh(tmp_path, _gadget(f"Waiter {number}", f"xss@{APP}", "ato", f"w{number}"))
+    last = _sh(tmp_path, _gadget("XSS somewhere", "one-click", "xss", "x"), "2>&1 | tail -1")
+    assert last.startswith("OPENS 4 doors, but only as guesses") and "XSS somewhere first" in last
+    assert "Prove it next" not in last
+
+
+def test_gives_other_says_nobody_can_find_it(tmp_path: Path) -> None:
+    last = _sh(tmp_path, _gadget("Reads a layer name", "one-click", "other", "layer"), "2>&1 | tail -1")
+    assert "`gives other` can't be matched or searched" in last
+
+
+@pytest.mark.parametrize("tags,surface,hinted", [
+    ("confirmed,stored-xss", "xss", True), ("confirmed,bearer-token,ato", "auth", True),
+    ("confirmed,xss,negative", "xss", False), ("xss,mapping", "xss", False), ("confirmed,layout", "app-metadata", False),
+])
+def test_a_proven_bug_saved_as_a_plain_note_is_told_nobody_will_find_it(
+        tmp_path: Path, tags: str, surface: str, hinted: bool) -> None:
+    last = _sh(tmp_path, ["write", "--url", f"https://{APP}/p", "--surface", surface, "--title", "A note", "--tags", tags,
+                          "--body", "Seen."], "2>&1 | tail -1")
+    assert last.startswith("NOT A GADGET") is hinted, last
+
+
+def test_needs_without_the_gadget_tag_is_a_plain_error_and_saves_nothing(tmp_path: Path) -> None:
+    args = _gadget("No tag", "one-click", f"xss@{APP}", "notag")
+    args[args.index("gadget")] = "xss"
+    seen = _sh(tmp_path, args, "2>&1")
+    assert seen.startswith("ERROR:") and "add `gadget` to --tags" in seen and "Traceback" not in seen
+    assert not list(tmp_path.rglob("index.md"))
+
+
+@pytest.mark.parametrize("args,pipe", [
+    (["--json"], "2>&1 | head -120"), (["--json"], "2>&1 | head -c 3000"), ([], "| head -60"), ([], "2>&1 | head -c 1800"),
+])
+def test_lookup_shows_every_chain_through_the_cuts_agents_use(waiting: Path, args: list[str], pipe: str) -> None:
+    _sh(waiting, _gadget("Stored XSS in profile", "one-click", f"xss@{APP}", "profile"))
+    seen = _sh(waiting, ["unlocked", "--class", "xss", *args], pipe)
+    assert all(f"{number}. " in seen for number in range(1, 8)), seen
+    assert "Email change skips OTP" in seen
+
+
+@pytest.mark.parametrize("pipe", ["2>&1 | head -80", "2>&1 | head -c 4000"])
+def test_goal_plan_opens_with_what_to_work_first(waiting: Path, pipe: str) -> None:
+    _sh(waiting, _gadget("Stored XSS in profile", "one-click", f"xss@{APP}", "profile"))
+    args = ["plan", "--objective", "Find a new XSS vulnerability", "--class", "xss"]
+    seen = _sh(waiting, args, pipe, tool="scripts/goal_router.py")
+    assert "1. Email change skips OTP -> ato" in seen and "7. Waiter" in seen, seen
+    plan = json.loads(_sh(waiting, args, tool="scripts/goal_router.py"))
+    assert list(plan)[0] == "work_first" and plan["unlocked_gadgets"]["total"] == 7

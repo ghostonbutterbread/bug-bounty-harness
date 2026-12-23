@@ -44,15 +44,15 @@ then takes the `live-map` handoff for each worked lead's class, then maps fresh
 surface. A lead is worked, never only read; each one taken from the backlog gets
 a `/leads` disposition before the run ends.
 
-Ahead of the leads the plan carries `unlocked_gadgets` and `close_gadgets`.
-`unlocked_gadgets` lists complete stored chains for the goal class and host: a
-waiting gadget and the thing we already have that feeds it (a gadget, a
-`finding:<FID>`, or a bypassed `control:<id>`), host-confirmed first, then best
-payoff, ten at most. A chain is shown in both classes it touches (XSS that unlocks
-an ATO gadget, in an XSS or ATO hunt); an unrelated LFI chain stays out. Work
-these first: re-observe each step, confirm its `grants`/`requires` and the real
-actor, origin, and consumer, and prove the joined chain end to end; a word match
-is a candidate, not proof. Record how it ended with `map_store.py chain-result`.
+Ahead of the leads the plan carries `unlocked_gadgets` and `close_gadgets`; it
+opens with `work_first`, one line for each. `unlocked_gadgets` lists complete
+stored chains for the goal class and host: a waiting gadget and the thing we
+already have that feeds it (a gadget, a `finding:<FID>`, or a bypassed
+`control:<id>`), host-confirmed first, then best payoff, ten at most. A chain is
+shown in both classes it touches (XSS that unlocks an ATO gadget, in an XSS or ATO
+hunt); an unrelated LFI chain stays out. Work these first: re-observe each step,
+confirm its `grants`/`requires` and the real actor, origin, and consumer, and
+prove the joined chain end to end; a word match is a candidate, not proof. Record how it ended with `map_store.py chain-result`.
 
 `close_gadgets` lists gadgets tagged
 `close-to-bug` (one testable link from a finding), oldest tag first, filtered by

@@ -10,6 +10,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agents.surface_index import build, cli, query, schema, sources
 
@@ -554,6 +555,112 @@ class SchemaHelperTests(unittest.TestCase):
             gap = next(g for g in builder.gaps.values() if g["kind"] == "rows_out_of_scope")
             self.assertGreaterEqual(gap["details_json"]["rows"], 1)
             self.assertIn("app.example.test", gap["details_json"]["top_hosts"])
+
+    def _routes(self, root: Path, allow: str, deny: str, urls: list[str]) -> tuple[build.SurfaceBuilder, set[str]]:
+        (root / "context/out-of-scope.txt").parent.mkdir(parents=True, exist_ok=True)
+        (root / "context/in-scope.txt").write_text(allow, encoding="utf-8")
+        (root / "context/out-of-scope.txt").write_text(deny, encoding="utf-8")
+        db = root / "recon/url_index/url_index.sqlite"
+        if not db.exists():
+            _create_source_url_index(root)
+        with contextlib.closing(sqlite3.connect(db)) as con, con:
+            con.execute("delete from urls")
+            con.executemany(
+                "insert into urls(canonical_url,url_hash,route_hash,param_hash,host,path,param_keys,source,first_seen,last_seen)"
+                " values(?,?,'r','p',?,?,'[]','test','2026-12-01','2026-12-01')",
+                [(url, url, url.split("/")[2], "/" + url.split("/", 3)[3]) for url in urls])
+        builder = build.SurfaceBuilder(root, program="fixture")
+        builder.load()
+        return builder, {i for i, loc in builder.locations.items() if loc["source_ids"] == {"url_index"}}
+
+    def test_a_port_is_part_of_the_host_and_checked_against_scope(self):
+        with tempfile.TemporaryDirectory() as td:
+            _, routes = self._routes(
+                Path(td), "*.shop.test\nhttps://web.example.test\nhttps://alt.example.test:8443\n", "admin.shop.test\n",
+                ["https://a.shop.test:8443/login", "http://a.shop.test:80/home", "https://a.shop.test/home",
+                 "https://web.example.test:443/ok", "https://web.example.test:8443/no", "https://alt.example.test:8443/ok",
+                 "https://alt.example.test/no", "https://admin.shop.test:8443/no", "https://evilshop.test:8443/no",
+                 "https://a.shop.test:99999/no", "https://user@a.shop.test:8443/no"])
+            self.assertEqual(routes, {
+                "route:a.shop.test:8443:/login", "route:a.shop.test:/home",
+                "route:web.example.test:/ok", "route:alt.example.test:8443:/ok"})
+
+    def test_excluded_hosts_and_paths_are_not_surfaces(self):
+        with tempfile.TemporaryDirectory() as td:
+            builder, routes = self._routes(
+                Path(td), "*.shop.test\n", "docs.shop.test\n*.dev.shop.test\nhttps://www.shop.test/blog\n",
+                ["https://docs.shop.test/a", "https://x.dev.shop.test/a", "https://www.shop.test/blog/post",
+                 "https://www.shop.test/BLOG", "https://www.shop.test/cart", "https://www.shop.test/items/:id"])
+            self.assertEqual(routes, {"route:www.shop.test:/cart", "route:www.shop.test:/items/*"})
+            for host, path in (("docs.shop.test", None), ("www.shop.test", "/blog/x"), ("docs.shop.test:8443", "/")):
+                self.assertFalse(builder.in_scope_host(host, path), host)
+            gap = next(g for g in builder.gaps.values() if g["kind"] == "rows_out_of_scope")
+            self.assertEqual(gap["details_json"]["rows"], 4)
+
+    def test_the_programs_exclusions_hold_under_a_lane_scope_file(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict("os.environ", {"HARNESS_SHARED_BASE": f"{td}/web_bounty"}):
+            saved = Path(td) / "scopes/shop"
+            saved.mkdir(parents=True)
+            (saved / "in-scope.txt").write_text("*.shop.test\n", encoding="utf-8")
+            (saved / "excluded.txt").write_text("docs.shop.test\n", encoding="utf-8")
+            root = Path(td) / "web_bounty/shop/web"
+            (root / "context").mkdir(parents=True)
+            (root / "context/in-scope.txt").write_text("docs.shop.test\napp.shop.test\n", encoding="utf-8")
+            builder = build.SurfaceBuilder(root)  # no --program: read from the lane path
+            self.assertEqual(builder.program, "shop")
+            self.assertTrue(builder.in_scope_host("app.shop.test"))
+            self.assertFalse(builder.in_scope_host("docs.shop.test"))
+            self.assertFalse(builder.in_scope_host("other.shop.test"))
+
+    def test_an_unusable_exclusion_is_named(self):
+        with tempfile.TemporaryDirectory() as td:
+            builder, routes = self._routes(Path(td), "*.shop.test\n", "a.shop.test\\@b.shop.test\n", ["https://c.shop.test/x"])
+            self.assertEqual(routes, set())
+            self.assertIn("scope_exclusion_unusable", {g["kind"] for g in builder.gaps.values()})
+
+    def test_editing_or_adding_a_scope_file_makes_the_index_stale(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._routes(root, "*.shop.test\n", "docs.shop.test\n", ["https://a.shop.test/x"])
+            index = Path(build.build_index(root, program="fixture")["sqlite"])
+            self.assertEqual([r for r in query._stale_reasons(index, root) if "scope" in r], [])
+            (root / "context/out-of-scope.txt").write_text("docs.shop.test\na.shop.test\n", encoding="utf-8")
+            self.assertIn("scope.context.out-of-scope:changed_since_build", query._stale_reasons(index, root))
+            (root / "context/out-of-scope.txt").write_text("docs.shop.test\n", encoding="utf-8")
+            index = Path(build.build_index(root, program="fixture")["sqlite"])
+            (root / "context/excluded.txt").write_text("a.shop.test\n", encoding="utf-8")
+            self.assertIn("scope.context.excluded:changed_since_build", query._stale_reasons(index, root))
+
+    def test_no_saved_scope_is_said(self):
+        with tempfile.TemporaryDirectory() as td:
+            builder = build.SurfaceBuilder(Path(td), program="fixture")
+            self.assertTrue(builder.in_scope_host("anything.example"))
+            self.assertIn("no_saved_scope", {g["kind"] for g in builder.gaps.values()})
+
+    def test_host_filter_covers_every_port_unless_it_names_one(self):
+        self.assertTrue(query._matches_host("shop.test", "a.shop.test:8443"))
+        self.assertTrue(query._matches_host("a.shop.test:8443", "a.shop.test:8443"))
+        self.assertFalse(query._matches_host("a.shop.test:8443", "a.shop.test"))
+        self.assertFalse(query._matches_host("a.shop.test:8443", "a.shop.test:9443"))
+        self.assertEqual(schema.url_parts("https://a.shop.test:8443/x")["host"], "a.shop.test:8443")
+        self.assertEqual(schema.url_parts("https://a.shop.test:443/x")["host"], "a.shop.test")
+        self.assertIsNone(schema.url_parts("https://a.shop.test:bad/x")["host"])
+
+    def test_a_table_that_cannot_be_read_is_not_an_empty_one(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _create_source_url_index(root)
+            db = root / "recon/url_index/url_index.sqlite"
+            with contextlib.closing(sqlite3.connect(db)) as con, con:
+                con.execute("drop table observations")
+                con.execute("create view observations as select * from gone")
+            status = next(s for s in sources.load_all(root)[1] if s["source_id"] == "url_index")
+            self.assertEqual(status["loaded"], 0)
+            self.assertIn("gone", status["error"])
+            with contextlib.closing(sqlite3.connect(db)) as con, con:
+                con.execute("drop view observations")
+            status = next(s for s in sources.load_all(root)[1] if s["source_id"] == "url_index")
+            self.assertEqual((status["loaded"], status["error"]), (1, None))
 
     def test_scope_file_with_no_rule_says_nothing_was_filtered(self):
         with tempfile.TemporaryDirectory() as td:

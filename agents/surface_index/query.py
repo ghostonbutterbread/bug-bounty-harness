@@ -249,10 +249,12 @@ def _matches_host(host_filter: str, host: str | None) -> bool:
         return True
     if not host:
         return False
-    h = host_filter.lower().rstrip(".")
+    h = clean_host(host_filter) or ""
     if h.startswith("*."):
         h = h[2:]
-    x = str(host).lower().rstrip(".")
+    x = clean_host(host) or ""
+    if ":" not in h:  # no port in the filter: match the host on every port
+        x = x.split(":", 1)[0]
     return x == h or x.endswith("." + h)
 
 

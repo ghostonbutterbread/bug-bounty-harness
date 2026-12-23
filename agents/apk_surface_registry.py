@@ -59,6 +59,7 @@ class ApkSurfaceRegistry:
             "target_sdk": "",
             "application_flags": {},
             "stats": {},
+            "incomplete": [],
             "entries": [],
             "expansions": [],
             "progressive_findings": [],
@@ -229,7 +230,9 @@ class ApkSurfaceRegistry:
         class_token = str(class_name or "").strip()
         if not class_token:
             return []
-        relative_path = Path(*class_token.replace("$", ".").split(".")).with_suffix(".smali")
+        # An inner class keeps its "$" in the file name: Outer$Inner.smali.
+        *package_parts, simple_name = class_token.split(".")
+        relative_path = Path(*package_parts, f"{simple_name}.smali")
         matches: list[str] = []
         for smali_root in sorted(self.extracted_root.glob("smali*")):
             candidate = smali_root / relative_path

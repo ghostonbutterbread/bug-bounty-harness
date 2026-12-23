@@ -1086,6 +1086,9 @@ Do not use this command to bypass a refusal with a different account/slot.
   Old rows and pathname-only indexing are `unavailable-legacy`, not attested.
   Indexed raw-history search checks recorded identity before reading; ambiguous
   old/new identities are not searched. Explicit `--capture` is unassociated.
+  New captures also record the filesystem's own ID, so they are still found when
+  the disk gets another device number at a reboot. Older records hold only the
+  device number and are refused then (`source-replaced`, `capture-unavailable`).
   Device/inode checks do not detect in-place writes, inode reuse, or create an
   atomic transaction spanning the filesystem and SQLite. Direct path replay via
   `mitm_lane.py replay-flows --flow-file` is a separate standalone consumer:

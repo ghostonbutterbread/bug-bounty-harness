@@ -13,6 +13,11 @@ import sqlite3
 import stat
 import sys
 
+SCRIPTS = str(Path(__file__).resolve().parent)
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+from browser_lifecycle import current_device  # noqa: E402
+
 
 def stamp(path):
     s = path.stat()
@@ -32,6 +37,7 @@ def index_sources(db, program, lane):
         def records(table, path):
             columns = {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}
             identity = 'capture_dev, capture_ino' if {'capture_dev', 'capture_ino'} <= columns else 'NULL, NULL'
+            identity += ', capture_fs' if 'capture_fs' in columns else ', NULL'
             return conn.execute(f'SELECT DISTINCT lane, program, {path}, {identity} FROM {table}').fetchall()
         lanes = records('lanes', 'flow_file')
         rows = records('requests', 'raw_flow_file')
@@ -44,7 +50,7 @@ def index_sources(db, program, lane):
         conn.close()
     sources = {}
     ambiguous = False
-    for row_lane, row_program, path, dev, ino in lanes + rows:
+    for row_lane, row_program, path, dev, ino, filesystem in lanes + rows:
         if path is None:
             continue
         if not isinstance(path, str) or '\x00' in path:
@@ -62,7 +68,8 @@ def index_sources(db, program, lane):
         except OSError:
             identity = None
         key = ('inode', *identity) if identity is not None else ('path', canonical)
-        recorded = (dev, ino) if dev is not None or ino is not None else None
+        recorded = ((current_device(expanded, dev, filesystem), ino)
+                    if dev is not None or ino is not None else None)
         source = sources.setdefault(key, {'owners': set(), 'paths': set(), 'identity': identity, 'recorded': set()})
         source['owners'].add((row_lane, row_program))
         source['paths'].add(str(expanded))

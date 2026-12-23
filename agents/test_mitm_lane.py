@@ -147,6 +147,20 @@ def test_stop_with_an_agent_id_leaves_another_agents_lane_running(listening_lane
     assert stopped['status'] == 'stopped'
 
 
+def test_lane_capture_is_readable_under_a_new_device_number(listening_lane):
+    module, args, started = listening_lane
+    module.stop_lane(args)
+    flow = Path(started['flow_file'])
+    moved = {**started, 'capture_identity': [flow.stat().st_dev + 7, flow.stat().st_ino]}
+    assert started['capture_filesystem'] == str(os.statvfs(flow).f_fsid)
+    fd, failure = module.open_readback(moved, flow, True)
+    assert failure is None
+    os.close(fd)
+    for filesystem in ('another', None):  # another disk, or a record from before this was kept
+        refused = module.open_readback({**moved, 'capture_filesystem': filesystem}, flow, True)
+        assert refused == (None, {'status': 'capture-unavailable', 'flow_file': str(flow)})
+
+
 def test_stop_waits_for_a_killed_process_to_disappear(monkeypatch, tmp_path):
     module = load_mitm_lane()
     module.write_state(tmp_path, 'fixture-task', {'status': 'running', 'pid': 90001})

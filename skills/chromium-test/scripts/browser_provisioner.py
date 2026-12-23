@@ -15,8 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from browser_lifecycle import (StartupDiagnostics, agent_supervisor_identity, node_lock, owner_state,
-                               private_json, process_identity)
+from browser_lifecycle import (StartupDiagnostics, agent_supervisor_identity, current_device, filesystem_id,
+                               node_lock, owner_state, private_json, process_identity)
 from chromium_test import (BROWSER_ENGINES, DEFAULT_BROWSER_ENGINE, find_cloak_binary,
                            resolve_mitm_ca_cert, validate_extension_dirs)
 from mitm_chromium_profile import DEFAULT_CA_CERT, remove_matching_ca
@@ -1881,6 +1881,9 @@ def _capture_identity(flow, mount=None):
                     or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
                 raise PermissionError('capture file is not private')
             result = {'directory': [directory.st_dev, directory.st_ino], 'file': [info.st_dev, info.st_ino]}
+            filesystem = filesystem_id(f)
+            if filesystem:
+                result['filesystem'] = filesystem
         finally:
             os.close(f)
     finally:
@@ -1935,15 +1938,27 @@ def select_task_capture(program, lane, root, allocation_state=None):
     return flow, _capture_identity(flow)
 
 
+def recorded_capture(row):
+    """The capture identity in the row, with the device number its filesystem has today."""
+    expected = json.loads(row['capture_identity'])
+    device = expected['file'][0]
+    today = current_device(row['flow_path'], device, expected.get('filesystem'))
+    return {name: [today, value[1]] if isinstance(value, list) and value[0] == device else value
+            for name, value in expected.items()}
+
+
 def verify_task_capture(row):
     if not row['flow_path']:
         if row['capture_identity']:
             raise OSError('capture allocation was not committed')
         return  # pre-migration legacy rows use run_dir/flows.mitm
     import browser_profile_lease as profiles
-    expected = json.loads(row['capture_identity'])
+    expected = recorded_capture(row)
     mount = profiles.DEFAULT_BOUNTY_ROOT if 'mount' in expected else None
-    if _capture_identity(Path(row['flow_path']), mount) != expected:
+    current = _capture_identity(Path(row['flow_path']), mount)
+    if 'filesystem' not in expected:  # recorded before the filesystem was kept
+        current.pop('filesystem', None)
+    if current != expected:
         raise OSError('capture generation changed')
 
 
@@ -5646,7 +5661,7 @@ def finish_capture_index(row, *, raise_index_failure=False):
             if row['flow_path']:
                 directory = _capture_open_dir(flow.parent)
                 try:
-                    expected = json.loads(row['capture_identity'])
+                    expected = recorded_capture(row)
                     d = os.fstat(directory)
                     if [d.st_dev, d.st_ino] != expected['directory']:
                         raise OSError('capture directory changed')

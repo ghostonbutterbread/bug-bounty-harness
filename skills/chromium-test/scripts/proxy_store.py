@@ -19,6 +19,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
 
+SCRIPTS = str(Path(__file__).resolve().parent)
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+from browser_lifecycle import current_device, filesystem_id  # noqa: E402
+
 
 DEFAULT_LANE_ROOT = Path("~/.local/state/ghost/mitm-lanes").expanduser()
 # Keep one authoritative local database; never follow an artifact-mount alias.
@@ -299,6 +304,7 @@ def init_db(conn: sqlite3.Connection) -> None:
             "session_source": "TEXT",
             "capture_dev": "INTEGER",
             "capture_ino": "INTEGER",
+            "capture_fs": "TEXT",
         },
     )
     ensure_columns(
@@ -316,6 +322,7 @@ def init_db(conn: sqlite3.Connection) -> None:
             "session_source": "TEXT",
             "capture_dev": "INTEGER",
             "capture_ino": "INTEGER",
+            "capture_fs": "TEXT",
         },
     )
     conn.commit()
@@ -708,15 +715,16 @@ def index_lane(args: argparse.Namespace) -> dict[str, Any]:
         with (os.fdopen(os.dup(flow_fd), 'rb') if flow_fd is not None else flow_file.open("rb")) as handle:
             capture = os.fstat(handle.fileno())
             # Only descriptor-based indexing has an established capture identity.
-            identity = (capture.st_dev, capture.st_ino) if flow_fd is not None else (None, None)
-            conn.execute('UPDATE lanes SET capture_dev=?, capture_ino=? WHERE lane=?', (*identity, args.lane))
+            identity = ((capture.st_dev, capture.st_ino, filesystem_id(handle.fileno())) if flow_fd is not None
+                        else (None, None, None))
+            conn.execute('UPDATE lanes SET capture_dev=?, capture_ino=?, capture_fs=? WHERE lane=?', (*identity, args.lane))
             reader = FlowReader(handle)
             for flow in reader.stream():
                 record = flow_record(flow, args.lane, program, task, flow_file, metadata)
                 if not record:
                     skipped += 1
                     continue
-                record['capture_dev'], record['capture_ino'] = identity
+                record['capture_dev'], record['capture_ino'], record['capture_fs'] = identity
                 request_id = upsert_request(conn, record)
                 if args.store_full_requests:
                     packet = request_packet_record(flow, record["flow_uid"])
@@ -1085,6 +1093,7 @@ def export_request_packet(args: argparse.Namespace) -> dict[str, Any]:
         columns = {r['name'] for r in conn.execute('PRAGMA table_info(requests)')}
         identity_sql = ('r.capture_dev, r.capture_ino, r.raw_flow_file' if {'capture_dev', 'capture_ino'} <= columns
                         else 'NULL AS capture_dev, NULL AS capture_ino, r.raw_flow_file')
+        identity_sql += ', r.capture_fs' if 'capture_fs' in columns else ', NULL AS capture_fs'
         row = conn.execute(
             f"""
             SELECT p.*, r.lane, r.program, r.task, {identity_sql}
@@ -1098,9 +1107,11 @@ def export_request_packet(args: argparse.Namespace) -> dict[str, Any]:
     if not row:
         return {"status": "not-found", "db": str(db_path)}
     packet = dict(row)
-    identity = (packet.pop('capture_dev'), packet.pop('capture_ino'))
+    device, inode, filesystem = (packet.pop(name) for name in ('capture_dev', 'capture_ino', 'capture_fs'))
     path = packet.pop('raw_flow_file')
+    identity = (device, inode)
     if identity != (None, None):
+        identity = (current_device(path, device, filesystem), inode)
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
             try:

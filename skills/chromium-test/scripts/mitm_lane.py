@@ -196,17 +196,27 @@ def _mount_id(fd: int) -> int:
     raise OSError('mount ID unavailable')
 
 
+def recorded_identity(state: dict[str, Any], name: str) -> list[int | None] | None:
+    """A recorded [device, inode], with the device number its filesystem has today."""
+    pair = state.get(name)
+    if not pair:
+        return pair
+    _import_siblings()
+    from browser_lifecycle import current_device
+    return [current_device(state['flow_file'], pair[0], state.get('capture_filesystem')), pair[1]]
+
+
 def verify_recorded_capture(state: dict[str, Any]) -> dict[str, Any] | None:
     mount = state.get('capture_mount')
     try:
         if mount:
             info = Path(mount).stat()
-            if (not os.path.ismount(mount) or [info.st_dev, info.st_ino] != state.get('mount_identity')
+            if (not os.path.ismount(mount) or [info.st_dev, info.st_ino] != recorded_identity(state, 'mount_identity')
                     or not _local_filesystem(Path(state['flow_file']))):
                 raise OSError('recorded mount unavailable')
         if state.get('capture_identity'):
             info = Path(state['flow_file']).lstat()
-            if (not stat.S_ISREG(info.st_mode) or [info.st_dev, info.st_ino] != state['capture_identity']):
+            if (not stat.S_ISREG(info.st_mode) or [info.st_dev, info.st_ino] != recorded_identity(state, 'capture_identity')):
                 raise OSError('recorded capture replaced')
     except (OSError, KeyError):
         return {'status': 'capture-unavailable', 'flow_file': state.get('flow_file')}
@@ -221,10 +231,10 @@ def open_readback(state: dict[str, Any], flow_file: Path, verify: bool) -> tuple
             return None, failure
     fd = None
     try:
-        recorded_identity = state.get('capture_identity') if verify else None
+        expected = recorded_identity(state, 'capture_identity') if verify else None
         flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
         # Historical/explicit paths may be symlinks; recorded generations may not.
-        if recorded_identity:
+        if expected:
             flags |= os.O_NOFOLLOW
         fd = os.open(flow_file, flags)
         opened = os.fstat(fd)
@@ -232,7 +242,7 @@ def open_readback(state: dict[str, Any], flow_file: Path, verify: bool) -> tuple
         identity = [opened.st_dev, opened.st_ino]
         if (not stat.S_ISREG(opened.st_mode) or not stat.S_ISREG(named.st_mode)
                 or identity != [named.st_dev, named.st_ino]
-                or (recorded_identity and identity != recorded_identity)):
+                or (expected and identity != expected)):
             raise OSError('capture identity changed')
         return fd, None
     except OSError:
@@ -1557,6 +1567,9 @@ def _start_lane_with_resources(args: argparse.Namespace, root: Path, resources: 
         if capture_mount and (mount_fd is None or _mount_id(mount_fd) != _mount_id(capture_fd)):
             raise OSError('capture destination does not belong to pinned mount')
         capture_info = os.fstat(capture_fd)
+        _import_siblings()
+        from browser_lifecycle import filesystem_id
+        capture_filesystem = filesystem_id(capture_fd)
         mount_info = os.fstat(mount_fd) if mount_fd is not None and capture_mount else None
     except (OSError, ValueError) as exc:
         return {'status': 'capture-unavailable', 'lane': args.lane, 'detail': str(exc)}
@@ -1596,6 +1609,7 @@ def _start_lane_with_resources(args: argparse.Namespace, root: Path, resources: 
         "index_lane": index_lane,
         "capture_mount": capture_mount,
         "capture_identity": [capture_info.st_dev, capture_info.st_ino],
+        "capture_filesystem": capture_filesystem,
         "mount_identity": ([mount_info.st_dev, mount_info.st_ino] if mount_info else None),
         "port": args.port,
         "listen_host": args.listen_host,

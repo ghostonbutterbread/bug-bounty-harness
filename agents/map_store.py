@@ -2229,6 +2229,20 @@ def _nudge_reopen(status: str | None, text: str) -> None:
               file=sys.stderr)
 
 
+def _not_a_gadget_hint(tags: list[str], surface: str) -> str:
+    """One line for a proven vulnerability saved as a plain note, which no chain or supplier query can see.
+
+    Under 1% of writes (24 of about 3,500 from Dec 15 to 22, 2026) meet this.
+    """
+    named = {slugify(tag) for tag in tags}
+    if "confirmed" not in named or named & {"gadget", "negative", "defended", "investigated"}:
+        return ""
+    if not entry_classes({"tags": [*tags, surface]}):
+        return ""
+    return ("NOT A GADGET: tagged `confirmed`, but no chain or `--gives` search will find it. If an attacker can use"
+            " this, write it again with the `gadget` tag, --needs and --gives to see what it opens")
+
+
 def _run_write(store: MapStore, args: argparse.Namespace) -> int:
     body = args.body
     if args.body_file:
@@ -2272,7 +2286,7 @@ def _run_write(store: MapStore, args: argparse.Namespace) -> int:
         needs=args.needs,
         gives=args.gives,
     )
-    headline = ""
+    headline = _not_a_gadget_hint(tags, args.surface)
     if "gadget" in {slugify(t) for t in tags}:
         rel_path = path.relative_to(store.maps_root).as_posix()
         headline = _show_chain_summary(store, rel_path, program=args.program, cls=args.vuln_class)

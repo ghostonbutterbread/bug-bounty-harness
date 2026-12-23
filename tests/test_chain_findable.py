@@ -56,6 +56,13 @@ def test_an_unfed_gadget_says_so_instead_of_claiming_doors(waiting: Path) -> Non
     assert last.startswith("NOT FED YET, would open 7 doors")
 
 
+def test_the_best_door_is_not_the_one_that_leads_back_to_what_we_have(tmp_path: Path) -> None:
+    _sh(tmp_path, _gadget("Email change skips OTP", f"xss@{APP}", "ato", "email"))
+    _sh(tmp_path, _gadget("Feed renders raw markup", f"html-injection@{APP}", f"xss@{APP} + ato", "feed"))
+    last = _sh(tmp_path, _gadget("Stored XSS in profile", "one-click", f"xss@{APP}", "profile"), "2>&1 | tail -1")
+    assert last.startswith("OPENS 2 doors (2 NEW); best: Email change skips OTP -> ato"), last
+
+
 def test_doors_that_all_hang_on_a_missing_host_point_at_the_host_not_at_proving_one(tmp_path: Path) -> None:
     for number in range(4):
         _sh(tmp_path, _gadget(f"Waiter {number}", f"xss@{APP}", "ato", f"w{number}"))
@@ -67,6 +74,17 @@ def test_doors_that_all_hang_on_a_missing_host_point_at_the_host_not_at_proving_
 def test_gives_other_says_nobody_can_find_it(tmp_path: Path) -> None:
     last = _sh(tmp_path, _gadget("Reads a layer name", "one-click", "other", "layer"), "2>&1 | tail -1")
     assert "`gives other` can't be matched or searched" in last
+
+
+@pytest.mark.parametrize("tags,surface,hinted", [
+    ("confirmed,stored-xss", "xss", True), ("confirmed,bearer-token,ato", "auth", True),
+    ("confirmed,xss,negative", "xss", False), ("xss,mapping", "xss", False), ("confirmed,layout", "app-metadata", False),
+])
+def test_a_proven_bug_saved_as_a_plain_note_is_told_nobody_will_find_it(
+        tmp_path: Path, tags: str, surface: str, hinted: bool) -> None:
+    last = _sh(tmp_path, ["write", "--url", f"https://{APP}/p", "--surface", surface, "--title", "A note", "--tags", tags,
+                          "--body", "Seen."], "2>&1 | tail -1")
+    assert last.startswith("NOT A GADGET") is hinted, last
 
 
 def test_needs_without_the_gadget_tag_is_a_plain_error_and_saves_nothing(tmp_path: Path) -> None:

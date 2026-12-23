@@ -2,6 +2,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import socket
 import subprocess
 import sys
 
@@ -64,6 +65,27 @@ def test_auto_hold_fills_slot_one_then_two_then_refuses(tmp_path):
         for process in (first, second, third):
             if process is not None:
                 stop(process)
+
+
+def test_auto_hold_skips_a_slot_whose_browser_port_is_still_in_use(tmp_path):
+    env = fixture_env(tmp_path)
+    newcomer = refused = pinned = None
+    with socket.socket() as leftover:
+        leftover.bind(('127.0.0.1', int(env['FIXTURE_PORT'])))
+        leftover.listen()
+        try:
+            newcomer = hold(env, tmp_path / 'new.json')
+            assert line_with_timeout(newcomer).startswith('nebula lane lock held (slot 2')
+            refused = hold(env, tmp_path / 'refused.json')
+            _, err = refused.communicate(timeout=10)
+            assert refused.returncode != 0 and 'earlier browser still uses remote CDP port 9333' in err, err
+            # Its owner can still take the slot by name to clean it up.
+            pinned = hold(env, tmp_path / 'pinned.json', '--slot', '1')
+            assert line_with_timeout(pinned).startswith('nebula lane lock held (slot 1')
+        finally:
+            for process in (newcomer, refused, pinned):
+                if process is not None:
+                    stop(process)
 
 
 def test_explicit_slot_does_not_fall_through(tmp_path):

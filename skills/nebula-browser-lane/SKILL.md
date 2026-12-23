@@ -64,8 +64,8 @@ configure or alter the remote device blindly or infer an unattended capability.
 
 ## Hard requirements (owner-designated)
 
-1. **Single-owner lock per slot.** Two slots: a holder takes slot 1, else slot 2
-   (`--slot N` pins one). One agent or one team per slot: subagents inherit
+1. **Single-owner lock per slot.** Two slots: a holder takes the first that is
+   unlocked and has no browser left on its port (`--slot N` pins one). One agent or one team per slot: subagents inherit
    their holder's slot, never acquire another. Never steal, block-wait, or
    force-kill a live holder. If both slots fail, report "locked" and defer.
 2. **Never drop Mullvad** for target work (no `disconnect`, disable,
@@ -210,8 +210,8 @@ if the holder died, clears the matching reservation and requires a fresh
 acquisition. Never clear it based on elapsed time. If the receipt is lost or
 ownership/handoff is ambiguous, stop and coordinate with the owner rather than
 seizing the lane. Close the exact lease when finished with `release --receipt
-"$receipt"` (or stop the recorded unit after completing handoff). The release
-reply starts shutdown; inspect the recorded unit for exit before considering
+"$receipt"` (or stop the recorded unit after completing handoff). Release is
+refused until this receipt's browser is stopped. The release reply starts shutdown; inspect the recorded unit for exit before considering
 local cleanup complete. Expiry and release close only this holder's SSH stdin
 and reap its exact child; they do not
 kill Chrome, remove the profile or lock inode, or touch another session. SSH
@@ -279,9 +279,9 @@ late SSH commands could still arrive. Interrupted control/browser commands
 return failure; their remote outcome may still be unknown. The helper never
 deletes profiles or the lock inode.
 Keep receipts private and record retained profile leftovers. If the holder times
-out, its lock can expire while Chrome remains: a successor can acquire the lock
-but must not start or attach while the port is occupied; exact cleanup or owner
-reconciliation is then required.
+out, its lock can expire while Chrome remains: the next holder then gets the
+other slot. One that pins this slot must not start or attach while the port is
+occupied; exact cleanup or owner reconciliation is then required.
 This is a fail-closed partial recovery, not seamless automatic browser cleanup.
 Legacy receipts without `browser_id` cannot be used for browser cleanup.
 

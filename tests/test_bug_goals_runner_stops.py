@@ -27,7 +27,9 @@ def test_a_likely_duplicate_or_impractical_find_does_not_end_the_goal():
                    "log it, write the report quickly, and get back to hunting for something more novel",
                    "the goal is still open", "If it's practical and not a likely duplicate, it meets the goal",
                    "unknown, not likely, so it still counts",
-                   "what the victim has to do", 'like "find XSS", doesn\'t say so'):
+                   "what has to be true before it works", "whether the attacker can get the ID",
+                   "For any other class, ask the same thing",
+                   "Access anyone can sign up or pay for is realistic", 'like "find XSS", doesn\'t say so'):
         assert norm(phrase) in section, phrase
     # the plan says it too, for a run that only reads the plan
     assert any("does not complete the goal" in line and "more novel" in line

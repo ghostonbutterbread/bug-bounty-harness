@@ -185,6 +185,8 @@ def watch_runs(args: argparse.Namespace, *, promote_func: PromoteFunc | None = N
     root = Path(args.root).expanduser()
     shared_base = Path(args.shared_base).expanduser() if args.shared_base else None
     promote = promote_func or default_promote_run
+    if not root.exists():
+        raise SystemExit(f"--root does not exist: {root}; nothing was scanned")
     summary: dict[str, Any] = {
         "program": args.program,
         "root": str(root),
@@ -248,6 +250,8 @@ def watch_runs(args: argparse.Namespace, *, promote_func: PromoteFunc | None = N
             }
         )
 
+    if summary["failed"]:
+        summary["exit_code"] = 1  # recon_bus.py exits with this
     return summary
 
 

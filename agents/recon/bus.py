@@ -111,6 +111,12 @@ def recon_root(program: str) -> Path:
     return SHARED_BASE / program / "web" / "recon"
 
 
+def scopes_root() -> Path:
+    """Where the scope puller saves scope for this shared root; same rule as ``scope_seed_files.scopes_base``."""
+    base = SHARED_BASE.parent if SHARED_BASE.name in ("web_bounty", "binaries") else SHARED_BASE
+    return base / "scopes"
+
+
 def normalize_artifact(value: str) -> str:
     """Normalize a human artifact name to Recon Bus's canonical vocabulary."""
     normalized = str(value or "").strip().lower()
@@ -305,7 +311,17 @@ def run_uro(input_path: Path, output_path: Path, *, uro_bin: str | None = None) 
     return "sort-unique"
 
 
-def run_httpx(input_path: Path, output_path: Path, *, httpx_bin: str | None = None) -> dict[str, object]:
+def probe_rps(program: str) -> float:
+    """The default pace, or the program's own limit in ``web/rate_limit.conf`` when that is lower."""
+    from program_config import ProgramConfig, _parse_rate_limit_conf
+
+    conf = SHARED_BASE / program / "web" / "rate_limit.conf"
+    published = _parse_rate_limit_conf(conf, ProgramConfig(program)).rate_limit_rps if conf.is_file() else DEFAULT_TARGET_RPS
+    return min(DEFAULT_TARGET_RPS, published)
+
+
+def run_httpx(input_path: Path, output_path: Path, *, httpx_bin: str | None = None,
+              rps: float = DEFAULT_TARGET_RPS) -> dict[str, object]:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if not read_file_lines(input_path):
         write_lines(output_path, [])
@@ -315,9 +331,9 @@ def run_httpx(input_path: Path, output_path: Path, *, httpx_bin: str | None = No
         return {"ran": False, "success": False, "error": "httpx not found; install it or pass --httpx-bin", "output": str(output_path), "count": 0}
     # A delta is often one host, so the whole batch keeps the per-host pace
     # (httpx's own default is 150 a second on 50 threads).
-    pace = str(int(DEFAULT_TARGET_RPS))
+    pace = ["-rl", str(int(rps)), "-t", str(int(rps))] if rps >= 1 else ["-rlm", str(max(1, int(rps * 60))), "-t", "1"]
     result = subprocess.run(
-        [resolved, "-silent", "-no-color", "-rl", pace, "-t", pace, "-l", str(input_path)],
+        [resolved, "-silent", "-no-color", *pace, "-l", str(input_path)],
         text=True,
         capture_output=True,
         check=False,
@@ -364,14 +380,14 @@ class AllOutOfScope(SystemExit):
 
 def scope_violations(program: str, kind: str, values: Iterable[str]) -> list[str]:
     """Return values unsafe to promote into the program's routable corpus."""
-    target_kinds = {"url", "alive", "param", "js", "host", "wild"}
+    target_kinds = {"url", "alive", "param", "js", "host", "wild", "port"}
     if kind == "dir":
         values = [value for value in values if value.startswith(("http://", "https://"))]
     elif kind not in target_kinds:
         return []
     if not values:
         return []
-    validator = ScopeValidator(program=program, strict=True, scopes_base=SHARED_BASE.parent / "scopes")
+    validator = ScopeValidator(program=program, strict=True, scopes_base=scopes_root())
     if validator.is_empty():
         raise SystemExit(f"no in-scope entries loaded for program {program!r}; refusing corpus append")
     invalid: list[str] = []
@@ -387,6 +403,10 @@ def scope_violations(program: str, kind: str, values: Iterable[str]) -> list[str
             # hosts.txt is an inventory. A host granted by URL, or with one path
             # excluded, belongs in it; is_in_scope needs the full URL to say so.
             permitted = validator.is_in_scope(value) or validator.classify_target(value)[0] != "out"
+        elif kind == "port":
+            # A "host:port" row. A URL rule grants only its own port.
+            host, _, port = value.rpartition(":")
+            permitted = port.isdigit() and validator.allows_port(host.strip("[]"), int(port))
         else:
             permitted = validator.is_in_scope(value)
         if not permitted:
@@ -502,11 +522,17 @@ def _append(args: argparse.Namespace) -> dict[str, object]:
             httpx_output = run_dir / "normalized" / "httpx_alive.txt"
             pending_path = root / "pending_probe.txt"
             pending_batch = run_dir / "incoming" / "httpx_pending.txt"
-            pending = dedupe_preserve_order([*read_file_lines(pending_path), *read_file_lines(delta)])
+            # Lines left from an earlier run were in scope then; an exclusion may be newer.
+            waiting = read_file_lines(pending_path)
+            stale = set(scope_violations(args.program, "url", waiting))
+            if stale:
+                path = quarantine_scope_violations(args.program, "url", sorted(stale))
+                stats["pending_quarantined"] = {"count": len(stale), "path": str(path)}
+            pending = dedupe_preserve_order([*(url for url in waiting if url not in stale), *read_file_lines(delta)])
             write_lines(pending_path, pending)
             write_lines(pending_batch, pending)
             stats["pending_probe"] = {"path": str(pending_path), "count": len(pending)}
-            stats["httpx"] = run_httpx(pending_batch, httpx_output, httpx_bin=args.httpx_bin)
+            stats["httpx"] = run_httpx(pending_batch, httpx_output, httpx_bin=args.httpx_bin, rps=probe_rps(args.program))
             if stats["httpx"].get("success", stats["httpx"].get("ran", False)):
                 write_lines(pending_path, [])
                 alive_delta = delta_dir / "alive.txt"

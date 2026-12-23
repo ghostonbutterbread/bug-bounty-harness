@@ -235,6 +235,58 @@ class PromoteRunTests(unittest.TestCase):
         self.assertEqual(result["status"], "partial_promotion_failed")
         self.assertEqual(result["failed_appends"], {"url": "all_out_of_scope"})
 
+    def test_ports_are_checked_against_scope_before_any_store(self):
+        scope = bus.SHARED_BASE.parent / "scopes" / "demo"
+        (scope / "in-scope.txt").write_text(
+            "*.example.com\nhttps://web.example.net\nhttps://api.example.net/v1/*\n", encoding="utf-8")
+        (scope / "out-of-scope.txt").write_text("admin.example.com\nhttps://app.example.com/private\n", encoding="utf-8")
+        kept = ["api.example.net:443", "app.example.com:22", "app.example.com:8443", "web.example.net:443"]
+        refused = ["104.18.32.174:443", "admin.example.com:443", "api.example.net:8080", "evilexample.com:80",
+                   "web.example.net:8443"]
+        self.write("ports.txt", [*refused, *kept])
+
+        result = M.promote_run(args(self.run_root))
+
+        services = self.aggregate("..", "services").resolve()
+        for path in (self.aggregate("ports.txt"), services / "ports.txt"):
+            self.assertEqual(path.read_text(encoding="utf-8").splitlines(), kept)
+        for path in (self.aggregate("ports.jsonl"), services / "ports.jsonl"):
+            rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual([f"{row['host']}:{row['port']}" for row in rows], kept)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["quarantined"]["port"]["count"], len(refused))
+        self.assertEqual(Path(result["quarantined"]["port"]["path"]).read_text(encoding="utf-8").splitlines(), refused)
+
+    def test_a_port_scan_that_is_all_out_of_scope_is_not_promoted(self):
+        self.write("naabu.jsonl", ['{"host":"other.test","port":443}'])
+        result = M.promote_run(args(self.run_root))
+        self.assertEqual((result["status"], result["failed_appends"]),
+                         ("partial_promotion_failed", {"port": "all_out_of_scope"}))
+        self.assertFalse(self.aggregate("ports.txt").exists())
+
+    def test_ports_need_a_saved_scope(self):
+        (bus.SHARED_BASE.parent / "scopes" / "demo" / "in-scope.txt").write_text("", encoding="utf-8")
+        self.write("ports.txt", ["app.example.com:443"])
+        with self.assertRaisesRegex(SystemExit, "no in-scope entries"):
+            M.promote_run(args(self.run_root))
+        self.assertFalse(self.aggregate("ports.txt").exists())
+
+    def test_every_port_in_a_json_row_is_kept_and_unread_lines_are_counted(self):
+        self.write("naabu.jsonl", ['{"host":"a.example.com","ports":[80,443]}',
+                                   '{"host":"b.example.com","port":{"Port":8080,"Protocol":0}}',
+                                   "[INF] Running CONNECT scan", "{broken", "https://[bad:443"])
+        result = M.promote_run(args(self.run_root))
+        self.assertEqual(self.aggregate("ports.txt").read_text(encoding="utf-8").splitlines(),
+                         ["a.example.com:80", "a.example.com:443", "b.example.com:8080"])
+        self.assertEqual(result["services"]["unread_lines"], 3)
+
+    def test_a_broken_manifest_is_named(self):
+        self.write("urls.txt", ["https://example.com/a"])
+        self.write("manifest.json", ['{"outputs": '])
+        with patch("sys.stderr") as stderr:
+            M.promote_run(args(self.run_root))
+        self.assertIn("manifest.json is not valid JSON", "".join(call.args[0] for call in stderr.write.call_args_list))
+
     def test_prefers_params_raw_over_derived_params_view(self):
         raw = self.write("normalized/params_raw.txt", ["https://example.com/raw?q=1"])
         view = self.write("normalized/params.txt", ["https://example.com/view?q=1"])
@@ -255,7 +307,7 @@ class PromoteRunTests(unittest.TestCase):
         self.write("normalized/urls.txt", ["https://example.com/root"])
         self.write("normalized/params_raw.txt", ["https://example.com/search?q=1"])
         self.write("normalized/jsfiles.txt", ["https://example.com/app.js"])
-        def fake_httpx(input_path: Path, output_path: Path, *, httpx_bin: str | None = None) -> dict[str, object]:
+        def fake_httpx(input_path: Path, output_path: Path, *, httpx_bin: str | None = None, rps: float = 15.0) -> dict[str, object]:
             lines = M.bus.read_file_lines(input_path)
             M.bus.write_lines(output_path, lines)
             return {"ran": True, "output": str(output_path), "count": len(lines)}

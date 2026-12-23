@@ -108,3 +108,78 @@ def test_check_does_not_require_or_create_a_blocker(tmp_path):
         "remediation_first": "First determine whether this agent can now clear the prerequisite through normal authorized work, including permitted signup/free-trial enrollment, owned-account or fixture creation, feature setup, or bounded login recovery. If it can, perform that work and freshly verify the flow; a known blocker is not permission to stop.",
         "next_action": "No known external blocker matches this scope. Continue normal work; record one only after feasible authorized remediation is exhausted and the remaining action is outside the agent's authority.",
     }
+
+
+def record_open(tmp_path: Path, *, run_id: str, subject: str, scope: str = "bola:orders", key: str = "second-tenant") -> dict:
+    return run_cli(
+        tmp_path, "record", "--program", "ad-signal", "--producer", "a", "--run-id", run_id, "--subject", subject,
+        "--test-scope", scope, "--blocker-key", key, "--blocker-type", "account-capability", "--reason", "one tenant only",
+        "--unblock-condition", "a second tenant", "--remediation-evidence", "tried",
+    )
+
+
+def close(tmp_path: Path, *, state: str, subject: str, scope: str = "bola:orders", key: str = "second-tenant") -> dict:
+    return run_cli(
+        tmp_path, "record", "--program", "ad-signal", "--producer", "b", "--run-id", "run-close", "--subject", subject,
+        "--test-scope", scope, "--blocker-key", key, "--blocker-type", "account-capability", "--reason", "done",
+        "--state", state,
+    )
+
+
+def open_subjects(tmp_path: Path) -> dict[str, list[str]]:
+    """The open subjects each read reports for the one key these tests use."""
+    base = ("--program", "ad-signal")
+    checked = run_cli(tmp_path, "check", *base, "--subject", "x", "--test-scope", "y", "--blocker-key", "second-tenant")
+    return {name: sorted(row["subject"] for row in rows) for name, rows in {
+        "check": checked["blockers"],
+        "list": run_cli(tmp_path, "list", *base)["open_blockers"],
+        "active": run_cli(tmp_path, "query", *base, "--intent", "active")["events"],
+    }.items()}
+
+
+def test_every_read_agrees_on_what_a_shared_blocker_key_still_blocks(tmp_path):
+    record_open(tmp_path, run_id="run-1", subject="GET /orders")
+    record_open(tmp_path, run_id="run-2", subject="GET /invoices")
+    assert set(map(tuple, open_subjects(tmp_path).values())) == {("GET /invoices", "GET /orders")}
+    # A later run hitting the same blocker does not take it out of the first run's brief.
+    record_open(tmp_path, run_id="run-2", subject="GET /orders")
+    brief = run_cli(tmp_path, "brief", "--program", "ad-signal", "--run-id", "run-1")
+    assert [row["subject"] for row in brief["open_blockers"]] == ["GET /orders"]
+
+    close(tmp_path, state="superseded", subject="GET /orders")
+    assert set(map(tuple, open_subjects(tmp_path).values())) == {("GET /invoices",)}
+    close(tmp_path, state="resolved", subject="GET /somewhere-else")
+    assert set(map(tuple, open_subjects(tmp_path).values())) == {()}
+    assert run_cli(tmp_path, "brief", "--program", "ad-signal", "--run-id", "run-2")["open_blocker_count"] == 0
+    record_open(tmp_path, run_id="run-3", subject="GET /refunds")
+    assert set(map(tuple, open_subjects(tmp_path).values())) == {("GET /refunds",)}
+
+
+def test_active_query_honors_the_blocker_key(tmp_path):
+    record_open(tmp_path, run_id="run-1", subject="GET /orders")
+    record_open(tmp_path, run_id="run-1", subject="GET /orders", key="egress")
+    active = run_cli(tmp_path, "query", "--program", "ad-signal", "--intent", "active", "--blocker-key", "egress")
+    assert [row["blocker_key"] for row in active["events"]] == ["egress"]
+
+
+def test_a_redacted_subject_is_still_found_by_the_words_that_recorded_it(tmp_path):
+    place = ("--program", "ad-signal", "--subject", "GET /orders?token=abc123", "--test-scope", "authorization:orders")
+    stored = record_open(tmp_path, run_id="run-1", subject="GET /orders?token=abc123", scope="authorization:orders",
+                         key="session:second-tenant")
+    assert "REDACTED" in stored["subject"] and "REDACTED" in stored["test_scope"] and "REDACTED" in stored["blocker_key"]
+    assert run_cli(tmp_path, "check", *place)["known_blocker"] is True
+    assert run_cli(tmp_path, "check", *place, "--blocker-key", "session:second-tenant")["known_blocker"] is True
+    for intent in ("active", "events"):
+        assert len(run_cli(tmp_path, "query", *place, "--intent", intent)["events"]) == 1
+    # Two redacted scopes have nothing in common just because both say REDACTED.
+    other = run_cli(tmp_path, "check", "--program", "ad-signal", "--subject", "avatar upload", "--test-scope", "password:reset")
+    assert other["related_blockers"] == []
+
+
+def test_same_subject_or_scope_leads_the_related_blockers(tmp_path):
+    record_open(tmp_path, run_id="run-1", subject="export worker invoice pdf download", scope="ssrf:worker", key="a-words")
+    record_open(tmp_path, run_id="run-1", subject="PATCH /members", scope="race:export", key="b-scope")
+    record_open(tmp_path, run_id="run-1", subject="invoice export worker", scope="lfi", key="c-subject")
+    checked = run_cli(tmp_path, "check", "--program", "ad-signal", "--subject", "invoice export worker",
+                      "--test-scope", "race:export")
+    assert [row["blocker_key"] for row in checked["related_blockers"]] == ["c-subject", "b-scope", "a-words"]

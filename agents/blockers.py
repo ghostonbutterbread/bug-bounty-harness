@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from bounty_core import BlockerStore  # noqa: E402
+from bounty_core.evidence import redact_event_value  # noqa: E402
 
 from agents.cli_parser import AgentParser, accept_json, run_cli  # noqa: E402
 
@@ -90,7 +91,7 @@ def _details(value: str) -> dict[str, Any]:
 
 
 GENERIC_WORDS = frozenset("and any api app are com for from has have https http into its login net not off org page the "
-                          "this via web with www you".split())
+                          "this via web with www you redacted".split())
 
 
 def _words(*values: Any) -> set[str]:
@@ -100,24 +101,59 @@ def _words(*values: Any) -> set[str]:
 
 
 def related_blockers(rows: list[dict[str, Any]], *, program: str, subject: str, test_scope: str) -> list[dict[str, Any]]:
-    """Open blockers that share at least two distinctive words with what the agent is about to test.
+    """Open blockers for the same subject or the same scope, then those sharing at least two distinctive words.
 
-    Subject and scope are free text written by different agents, so equality
-    almost never holds; the caller reads these and decides whether one applies.
+    Subject and scope are free text written by different agents, so equality of
+    both almost never holds; the caller reads these and decides whether one applies.
     """
     ignored = _words(program)
     wanted = _words(subject, test_scope) - ignored
     scored = []
     for row in rows:
         shared = wanted & (_words(row["subject"], row["test_scope"], row["blocker_key"]) - ignored)
-        if len(shared) >= min(2, len(wanted)) and shared:
-            scored.append((len(shared), row, sorted(shared)))
-    scored.sort(key=lambda item: (-item[0], item[1]["blocker_key"]))
-    return [{**_brief_item(row), "shared_words": shared} for _, row, shared in scored]
+        same = row["subject"] == subject or row["test_scope"] == test_scope
+        if same or (shared and len(shared) >= min(2, len(wanted))):
+            scored.append((not same, -len(shared), row["blocker_key"], row, sorted(shared)))
+    scored.sort(key=lambda item: item[:3])
+    return [{**_brief_item(row), "shared_words": shared} for *_, row, shared in scored]
 
 
 def _store(args: argparse.Namespace) -> BlockerStore:
     return BlockerStore(args.program, family=args.family, lane=args.lane, root_override=args.root)
+
+
+def _as_stored(**values: str | None) -> dict[str, str]:
+    """The given values as `record` stores them, so a subject that gets redacted still matches itself."""
+    return redact_event_value({field: value.strip() for field, value in values.items() if value is not None})
+
+
+def _open_rows(store: BlockerStore, *, run_id: str | None = None) -> list[dict[str, Any]]:
+    """Every subject and scope still waiting on a blocker key; every read of open blockers goes through here.
+
+    The key names the prerequisite, so resolving it frees everything that waited
+    on it. A superseded event retires only the subject and scope it names. With
+    ``run_id``, the rows are that run's own, even if a later run recorded the same blocker again.
+    """
+    waiting: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
+    for row in store.query(limit=sys.maxsize):
+        places, place = waiting.setdefault(row["blocker_key"], {}), (row["subject"], row["test_scope"])
+        if row["lifecycle"] == "resolved":
+            places.clear()
+        elif row["lifecycle"] == "superseded":
+            places.pop(place, None)
+        elif run_id is None or row.get("run_id") == run_id:
+            places[place] = row
+    return [row for places in waiting.values() for row in places.values()]
+
+
+def _matching(rows: list[dict[str, Any]], where: dict[str, str]) -> list[dict[str, Any]]:
+    return [row for row in rows if all(row[field] == value for field, value in where.items())]
+
+
+def _limit(args: argparse.Namespace) -> int:
+    if args.limit < 0:
+        raise ValueError("limit must be non-negative")
+    return args.limit
 
 
 def _brief_item(row: dict[str, Any]) -> dict[str, Any]:
@@ -144,20 +180,19 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             details=details, model_id=args.model_id,
         )
     if args.command == "check":
-        open_rows = store.active(limit=sys.maxsize)
+        open_rows = _open_rows(store)
+        place = _as_stored(subject=args.subject, test_scope=args.test_scope)
         if args.blocker_key:
-            open_rows = [row for row in open_rows if row["blocker_key"] == args.blocker_key]
-            blockers, related = open_rows, []
+            blockers, related = _matching(open_rows, _as_stored(blocker_key=args.blocker_key)), []
         else:
-            blockers = [row for row in open_rows
-                        if row["subject"] == args.subject and row["test_scope"] == args.test_scope]
-            related = related_blockers([row for row in open_rows if row not in blockers],
-                                       program=args.program, subject=args.subject, test_scope=args.test_scope)
+            blockers = _matching(open_rows, place)
+            related = related_blockers([row for row in open_rows if row not in blockers], program=args.program, **place)
         if blockers:
             next_action = ("If the prerequisite remains outside this agent's authority after that assessment, do not repeat "
                            "the already-failed dead end; preserve the stated unblock condition and continue other runnable work.")
         elif related:
-            next_action = (f"No blocker has this exact subject and scope, but {len(related)} open one(s) share words with it. "
+            next_action = (f"No blocker has this exact subject and scope, but {len(related)} open one(s) share its subject, "
+                           "its scope or words with it. "
                            "Read related_blockers: if one names the same prerequisite, treat it as known; otherwise continue normal work.")
         else:
             next_action = ("No known external blocker matches this scope. Continue normal work; record one only after feasible "
@@ -166,7 +201,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "known_blocker": bool(blockers),
             "blockers": [_brief_item(row) for row in blockers],
             "related_blockers": related,
-            "open_blockers_total": len(store.active(limit=sys.maxsize)),
+            "open_blockers_total": len(open_rows),
             "remediation_first": (
                 "First determine whether this agent can now clear the prerequisite through normal authorized work, "
                 "including permitted signup/free-trial enrollment, owned-account or fixture creation, feature setup, "
@@ -175,7 +210,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "next_action": next_action,
         }
     if args.command == "list":
-        rows = store.active(limit=sys.maxsize)
+        rows = _open_rows(store)
         wanted = args.text.casefold().split()
         rows = [row for row in rows
                 if (not args.blocker_id or row["blocker_id"] == args.blocker_id)
@@ -183,20 +218,20 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         return {"open_blocker_count": len(rows), "open_blockers": [{**_brief_item(row), "run_id": row.get("run_id"),
                                                                     "timestamp": row["timestamp"]} for row in rows]}
     if args.command == "brief":
-        result = store.brief(run_id=args.run_id, limit=args.limit)
-        blockers = [_brief_item(row) for row in result.pop("open_blockers")]
-        result["open_blockers"] = blockers
+        run_id = _as_stored(run_id=args.run_id)["run_id"]
+        if not run_id:
+            raise ValueError("run_id is required")
+        blockers = [_brief_item(row) for row in _open_rows(store, run_id=run_id)[:_limit(args)]]
+        result = {"run_id": run_id, "open_blocker_count": len(blockers), "open_blockers": blockers}
         result["what_happened"] = (
             "The run completed with no externally blocked work."
             if not blockers else f"The run completed with {len(blockers)} external blocker(s) left open."
         )
         result["next_to_push"] = [row["unblock_condition"] for row in blockers]
         return result
+    where = _as_stored(subject=args.subject, test_scope=args.test_scope, blocker_key=args.blocker_key)
     if args.intent == "active":
-        return {"events": store.active(subject=args.subject, test_scope=args.test_scope, limit=args.limit)}
-    where = {key: value for key, value in {
-        "subject": args.subject, "test_scope": args.test_scope, "blocker_key": args.blocker_key,
-    }.items() if value is not None}
+        return {"events": _matching(_open_rows(store), where)[:_limit(args)]}
     return {"events": store.query(where=where, limit=args.limit)}
 
 

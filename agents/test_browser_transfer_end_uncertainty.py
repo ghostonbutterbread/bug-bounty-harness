@@ -94,5 +94,9 @@ def test_applied_destination_reply_loss_requires_exact_disposal(tmp_path, monkey
     assert state['source']['cookie'] and state['source']['storage']
     assert state['destination']['cookie'] and state['destination']['storage']
     assert not state['destination']['open']  # failed stop cannot reopen old public URL
-    assert result == {'status': 'auth-clone-unavailable', 'reason':
-                      'destination-disposed-after-end-uncertainty' if stop_succeeds else 'destination-cleanup-incomplete'}
+    expected = {'status': 'auth-clone-unavailable', 'reason':
+                'destination-disposed-after-end-uncertainty' if stop_succeeds else 'destination-cleanup-incomplete'}
+    if lost_at == 'end' and not stop_succeeds:
+        # Neither the end nor the stop is proved: name each side's disposition.
+        expected.update(source='owner-preserved', destination='cleanup-incomplete')
+    assert result == expected

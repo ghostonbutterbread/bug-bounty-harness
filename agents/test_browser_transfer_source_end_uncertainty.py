@@ -33,11 +33,16 @@ def test_imported_recipient_disposed_when_source_unproved(tmp_path, monkeypatch,
                     'open': True, 'quarantined': False, 'ends': 0}
              for side in ('source', 'destination')}
     stopped_units = []
-    checks = {'unit': 0, 'root': 0, 'cdp': 0}
+    checks = {'unit': 0, 'terminal': 0, 'root': 0, 'cdp': 0}
     import browser_profile_lease as profiles
     def unit_active(unit):
         checks['unit'] += 1
         return unit not in stopped_units or stop_outcome == 'unit-active'
+    def unit_inactive(unit):
+        # Disposal needs systemd's affirmative terminal state. Unmodelled, the
+        # host's systemd answers "inactive" for this unit, which never existed.
+        checks['terminal'] += 1
+        return unit in stopped_units and stop_outcome != 'unit-active'
     def owner_state(identity):
         checks['root'] += 1
         return 'active' if stop_outcome == 'root-active' else 'terminal'
@@ -45,6 +50,7 @@ def test_imported_recipient_disposed_when_source_unproved(tmp_path, monkeypatch,
         checks['cdp'] += 1
         return {'status': 'ready' if stop_outcome == 'cdp-ready' else 'unavailable'}
     monkeypatch.setattr(manager, 'unit_active', unit_active)
+    monkeypatch.setattr(manager, 'unit_inactive', unit_inactive)
     monkeypatch.setattr(manager, 'unit_identity', lambda unit: 'inv-' + unit.removeprefix('unit-'))
     monkeypatch.setattr(manager, 'stop_unit', lambda unit: stopped_units.append(unit))
     monkeypatch.setattr(manager, 'owner_state', owner_state)
@@ -139,7 +145,7 @@ def test_imported_recipient_disposed_when_source_unproved(tmp_path, monkeypatch,
                           'source': 'release-unverified' if source_failure == 'lost-end' else 'owner-preserved',
                           'destination': 'disposed' if stop_succeeds else 'cleanup-incomplete'}
     assert stopped_units == ['unit-destination']
-    assert checks['unit'] >= 1
+    assert checks['unit'] >= 1 and checks['terminal'] >= 1
     if stop_outcome != 'unit-active':
         assert checks['root'] >= 1
     if stop_outcome in ('success', 'cdp-ready'):

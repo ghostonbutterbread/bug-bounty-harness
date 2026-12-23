@@ -17,10 +17,12 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 try:
-    from scope_seed_files import recon_seed_lines
+    from scope_seed_files import is_scope_rule_token, recon_seed_lines
+    from scope_validator import _ScopeEntry
     import scope_inventory
 except ModuleNotFoundError:
-    from agents.scope_seed_files import recon_seed_lines
+    from agents.scope_seed_files import is_scope_rule_token, recon_seed_lines
+    from agents.scope_validator import _ScopeEntry
     from agents import scope_inventory
 
 PLATFORMS = {
@@ -32,6 +34,8 @@ PLATFORMS = {
 RULE_SCHEMA_VERSION = 1
 # Real program policies are a few tens of KB; far larger means captured page chrome.
 POLICY_SIZE_WARN_BYTES = 100_000
+# The scope was saved, but an exclusion in it is not enforced by the scope check.
+UNPARSED_EXCLUSIONS_EXIT = 3
 
 
 class TextExtractor(HTMLParser):
@@ -241,6 +245,12 @@ H1_NON_NETWORK_ASSET_TYPES = {
     "AI_MODEL", "SMART_CONTRACT", "CIDR",
 }
 
+# Categories whose identifier is never a host, so a missing host line is expected.
+NON_HOST_CATEGORIES = {
+    "android", "ios", "mobile", "source_code", "executable", "hardware", "iot",
+    "ai_model", "smart_contract",
+}
+
 # These are code-hosting services, not an executable web target just because a
 # program lists one repository under HackerOne's broad SOURCE_CODE category.
 H1_HOSTED_SOURCE_CODE_HOSTS = {
@@ -320,14 +330,10 @@ def add_hackerone_target_to_scope(
         # repositories. A hosted repository is metadata, never a web seed.
         if asset_type == "SOURCE_CODE" and host.lower() in H1_HOSTED_SOURCE_CODE_HOSTS:
             return
-        if "*" in host:
-            domains.add(host)
-        else:
-            urls.add(value)
+        # Keep a wildcard URL whole: its bare host would also grant other paths, schemes and ports.
+        urls.add(value)
         return
-    normalized = routable_scope_entry(value)
-    if normalized and not normalized.startswith(("http://", "https://")):
-        domains.add(normalized.lower())
+    domains.update(entry.lower() for entry in grant_scope_entries(value))
 
 
 def parse_hackerone_scope(team: dict) -> dict:
@@ -397,7 +403,7 @@ def add_bugcrowd_target_to_scope(domains: set[str], urls: set[str], *, name: str
 
     if value.startswith("http"):
         # Validate the original authority before deriving any permission from it.
-        if not routable_scope_entry(value):
+        if not grant_scope_entries(value):
             return
         parsed = urlparse(value)
         urls.add(value)
@@ -827,46 +833,124 @@ def routable_scope_entry(value: str, *, url_to_host: bool = False) -> str | None
     return candidate.lower() if SCOPE_DOMAIN_PATTERN.fullmatch(candidate) else None
 
 
+def grant_scope_entries(value: str) -> list[str]:
+    """Return the in-scope lines one platform value grants, never wider than it is written.
+
+    Besides strict entries this keeps a host glob the scope check grants as
+    written (``api-*.example.com``) and splits a comma list made only of those.
+    """
+    def one(text: str) -> str | None:
+        text = text.strip()
+        if entry := routable_scope_entry(text):
+            return entry
+        if "*" in text and is_scope_rule_token(text) and not _ScopeEntry(text).has_invalid_authority():
+            return text if "://" in text else text.lower()
+        return None
+
+    parts = value.split(",")
+    if len(parts) > 1 and not value.strip().lower().startswith(("http://", "https://")):
+        entries = [one(part) for part in parts]
+        if all(entries):
+            return entries
+    entry = one(value)
+    return [entry] if entry else []
+
+
 def exclusion_scope_entry(value: str) -> str | None:
+    """Return the exclusion line for one value, or None when the scope check could not use it."""
+    entry = _exclusion_line(value)
+    if not entry or _ScopeEntry(entry, exclusion=True).has_invalid_authority():
+        return None
+    # "192.0.2.1-192.0.2.9" and "2.0" pass as dotted names but no host ends in a number.
+    if re.search(r"\.\d+$", entry) and "/" not in entry:
+        try:
+            ipaddress.ip_address(entry)
+        except ValueError:
+            return None
+    return entry
+
+
+def _exclusion_line(value: str) -> str | None:
     """Return a saved exclusion: path-scoped URLs stay URLs, bare origins become hosts.
 
     Flattening ``http://www.example.com/blog`` to ``www.example.com`` would deny
     the whole host when the program excluded one path; ScopeValidator enforces
-    URL path exclusions directly.
+    URL path exclusions directly. Host globs (``dev-*.example.com``) are kept as
+    written, and ``example.com/blog`` is saved as the URL the scope check needs.
     """
-    entry = routable_scope_entry(value)
-    if not entry or not entry.lower().startswith(("http://", "https://")):
-        return entry
-    parsed = urlparse(entry)
-    if parsed.path.strip("/*"):
-        return parsed._replace(scheme=parsed.scheme.lower(), netloc=parsed.netloc.lower()).geturl()
+    text = value.strip()
+    if any(char.isspace() for char in text):
+        return routable_scope_entry(text) if "://" not in text else None
+    if not text.lower().startswith(("http://", "https://")):
+        head, slash, _ = text.partition("/")
+        try:
+            ipaddress.ip_address(head)
+        except ValueError:
+            pass
+        else:
+            # 192.0.2.0/* or a bad prefix may name a range; never save it as one address.
+            if slash:
+                try:
+                    return str(ipaddress.ip_network(text, strict=False))
+                except ValueError:
+                    return None
+        if entry := routable_scope_entry(text):
+            return entry
+        if not slash and is_scope_rule_token(text):
+            return text.lower().rstrip(".")
+        text = "https://" + text.split("://", 1)[-1]
+    # A host glob is valid when a letter in place of each star makes a valid host.
+    scheme, _, rest = text.partition("://")
+    authority = re.match(r"[^/?#]*", rest).group()
+    if not routable_scope_entry(f"{scheme}://{authority.replace('*', 'a')}{rest[len(authority):]}"):
+        return None
+    parsed = urlparse(text)
+    path = parsed.path
+    if "*" in path.rstrip("*"):
+        # The scope check compares a literal prefix, so stop at the first star (wider, not narrower).
+        path = path.split("*", 1)[0]
+    if path.strip("/*"):
+        return parsed._replace(scheme=parsed.scheme.lower(), netloc=parsed.netloc.lower(), path=path).geturl()
     # No path: deny the whole host (wider than any port or query qualifier).
-    return routable_scope_entry(entry, url_to_host=True)
+    return parsed.hostname
+
+
+def exclusion_scope_entries(value: str) -> tuple[set[str], bool]:
+    """Return ``(lines, complete)`` for one platform exclusion value.
+
+    ``complete`` is False when part of the value is prose no line stands for;
+    the hosts it names are still returned.
+    """
+    entries = [exclusion_scope_entry(token) or exclusion_scope_entry(token.strip("():"))
+               for token in re.split(r"[\s,;]+", value) if token]
+    if entries and all(entries):
+        return set(entries), True
+    if whole := exclusion_scope_entry(value):
+        return {whole}, True
+    return {entry for entry in entries if entry}, False
 
 
 def bugcrowd_exclusion_entries(target: dict) -> set[str]:
     """Resolve both fields conservatively; never publish an ambiguous exclusion."""
     uri = str(target.get("uri") or "")
     name = str(target.get("name") or "")
+    unresolved = (f"unresolved Bugcrowd exclusion {name or uri!r}; review scope before saving "
+                  "(scope-review.json records how to read it)")
     if has_scope_control(uri) or has_scope_control(name):
-        raise RuntimeError("unresolved Bugcrowd exclusion; review scope before saving")
+        raise RuntimeError(unresolved)
     uri = uri.strip()
     name = name.strip()
     entries: set[str] = set()
     for field, value in (("uri", uri), ("name", name)):
         if not value:
             continue
-        entry = bugcrowd_descriptive_host(value) if field == "name" else None
-        if not entry and not any(char.isspace() for char in value):
-            entry = routable_scope_entry(value, url_to_host=True)
-            if entry and not routable_scope_entry(entry, url_to_host=True):
-                entry = None
-        if entry:
-            entries.add(entry)
-        else:
-            raise RuntimeError("unresolved Bugcrowd exclusion; review scope before saving")
+        host = bugcrowd_descriptive_host(value) if field == "name" else None
+        found, complete = ({host}, True) if host else exclusion_scope_entries(value)
+        if not complete:
+            raise RuntimeError(unresolved)
+        entries |= found
     if not entries:
-        raise RuntimeError("unresolved Bugcrowd exclusion; review scope before saving")
+        raise RuntimeError(unresolved)
     return entries
 
 
@@ -899,10 +983,19 @@ def apply_scope_review(slug: str, scope_data: dict) -> dict:
         return scope_data
     applied = {"source": str(review.get("source") or ""), "grants": [], "exclusions": [], "skipped": []}
 
+    listed = {str(value).strip().lower() for value in [*scope_data.get("domains", []), *scope_data.get("urls", [])]}
+    for group in scope_data.get("assets") or []:
+        for target in group.get("targets") or []:
+            if target.get("in_scope", True):
+                listed |= {str(target.get(field) or "").strip().lower() for field in ("name", "uri")}
+    listed |= {host.lower() for value in listed if (host := routable_scope_entry(value, url_to_host=True))}
     for grant in review.get("grants") or []:
         entry = str(grant.get("entry") or "")
         if not str(grant.get("platform_name") or "") or not routable_scope_entry(entry):
             raise ValueError(f"invalid reviewed grant in scope-review.json: {grant!r}")
+        if str(grant["platform_name"]).strip().lower() not in listed:
+            print(f"[!] Reviewed grant '{entry}' not applied: the program no longer lists '{grant['platform_name']}'")
+            continue
         if entry not in scope_data.get("domains", set()) and entry not in scope_data.get("urls", set()):
             scope_data.setdefault("domains", set()).add(entry)
         applied["grants"].append({"platform_name": grant["platform_name"], "entry": entry,
@@ -927,7 +1020,7 @@ def apply_scope_review(slug: str, scope_data: dict) -> dict:
                                        "reason": str(reviewed.get("reason") or "")})
             continue
         entry = str(reviewed.get("entry") or "")
-        if not routable_scope_entry(entry):
+        if not exclusion_scope_entry(entry):
             raise ValueError(f"invalid reviewed exclusion entry for {reviewed['platform_name']!r}: {entry!r}")
         resolved = dict(target)
         resolved["name"] = entry
@@ -1017,6 +1110,24 @@ def scopes_root() -> Path:
     return Path.home() / "Shared" / "scopes"
 
 
+def unsaved_in_scope_assets(scope_data: dict, saved: set[str]) -> list[str]:
+    """Name the in-scope targets that put no line in in-scope.txt; apps and source trees never do."""
+    targets = [target for group in scope_data.get("assets") or [] for target in group.get("targets") or []]
+    parents = {target.get("parent") for target in targets}
+    lines = {entry.lower() for entry in saved}
+    names = []
+    for target in targets:
+        values = [str(target.get(field) or "").strip() for field in ("uri", "name")]
+        if (not target.get("in_scope", True) or target.get("category") in NON_HOST_CATEGORIES
+                or target.get("name") in parents):
+            continue
+        forms = {form.lower() for value in values if value
+                 for form in (*grant_scope_entries(value), bugcrowd_descriptive_host(value) or "")}
+        if not forms & lines:
+            names.append(values[1] or values[0])
+    return names
+
+
 def save_scope(program: str, scope_data: dict, *, legacy: bool = True, release_check: bool = False):
     """Save scope data to the canonical Shared scopes folder.
 
@@ -1040,25 +1151,38 @@ def save_scope(program: str, scope_data: dict, *, legacy: bool = True, release_c
     raw_base = base / "raw"
 
     in_scope = "# In-scope domains and URLs\n"
-    strict_in_scope = {
-        entry
-        for value in [*scope_data.get("domains", []), *scope_data.get("urls", [])]
-        if (entry := routable_scope_entry(str(value)))
-    }
+    strict_in_scope: set[str] = set()
+    dropped_in_scope: list[str] = []
+    for value in [*scope_data.get("domains", []), *scope_data.get("urls", [])]:
+        entries = grant_scope_entries(str(value))
+        strict_in_scope.update(entries)
+        if not entries:
+            dropped_in_scope.append(str(value))
+    if not strict_in_scope:
+        raise RuntimeError(
+            f"None of the in-scope entries for '{slug}' is a host or URL the scope check can use; "
+            f"refusing to overwrite scope files: {'; '.join(sorted(dropped_in_scope))}"
+        )
+    dropped_in_scope += unsaved_in_scope_assets(scope_data, strict_in_scope)
     for entry in sorted(strict_in_scope):
         in_scope += f"{entry}\n"
 
     out_of_scope = ""
+    unparsed_exclusions: list[str] = []
     if scope_data.get("platform") == "bugcrowd":
         strict_out_of_scope = set().union(*(
             bugcrowd_exclusion_entries(target) for target in scope_data.get("out_of_scope", [])
         ))
     else:
-        strict_out_of_scope = {
-            entry
-            for target in scope_data.get("out_of_scope", [])
-            if (entry := exclusion_scope_entry(str(target.get("uri") or target.get("name") or "")))
-        }
+        strict_out_of_scope = set()
+        for target in scope_data.get("out_of_scope", []):
+            value = str(target.get("uri") or target.get("name") or "")
+            entries, complete = exclusion_scope_entries(value)
+            strict_out_of_scope |= entries
+            if not complete and (entries or target.get("category") not in NON_HOST_CATEGORIES):
+                unparsed_exclusions.append(
+                    (value or "(exclusion with no name)") + (f" (saved only: {', '.join(sorted(entries))})" if entries else ""))
+    scope_data["unparsed_exclusions"] = unparsed_exclusions
     for entry in sorted(strict_out_of_scope):
         out_of_scope += f"{entry}\n"
 
@@ -1111,8 +1235,18 @@ def save_scope(program: str, scope_data: dict, *, legacy: bool = True, release_c
     print(f"    Changed: {'yes' if any(changed) else 'no'}")
     if intelligence_created:
         print("    Initialized manual duplicate-intelligence.md (risk unknown)")
-    print(f"    Domains: {len(scope_data.get('domains', []))}")
-    print(f"    URLs: {len(scope_data.get('urls', []))}")
+    url_count = sum(entry.lower().startswith(("http://", "https://")) for entry in strict_in_scope)
+    print(f"    Domains: {len(strict_in_scope) - url_count}")
+    print(f"    URLs: {url_count}")
+    print(f"    Exclusions: {len(strict_out_of_scope)}")
+    if dropped_in_scope:
+        print("    Listed in scope but not saved, so the scope check refuses them: "
+              + "; ".join(sorted(set(dropped_in_scope))))
+    if unparsed_exclusions:
+        print(f"[!] {len(unparsed_exclusions)} exclusion(s) have no line the scope check can enforce. Stay off them "
+              f"by hand, or give each an entry (or skip) in {base / 'scope-review.json'} and pull again:")
+        for value in unparsed_exclusions:
+            print(f"    - {value}")
     if legacy:
         print(f"    Recon seeds: {seed_counts['urls']} urls, {seed_counts['wildcards']} wildcards")
     try:
@@ -1388,7 +1522,8 @@ def run_pull(program: str, platform: str | None, *, use_api: bool, release_check
     except Exception as exc:  # noqa: BLE001 - any pull failure keeps the saved scope
         error = f"{type(exc).__name__}: {exc}"
     if error is None:
-        return 0
+        unparsed = result.get("unparsed_exclusions") if isinstance(result, dict) else None
+        return UNPARSED_EXCLUSIONS_EXIT if unparsed else 0
     _record(base, "failed", error=error, program=slug)
     if if_older_than is not None and saved:
         age = f"{int(_age_days(pulled))} days old" if pulled is not None else "of unknown age"
@@ -1411,6 +1546,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
             Output:
               ~/Shared/scopes/<program>/
+
+            Exit codes:
+              0 saved, 1 failed, 3 saved but an exclusion is not enforced (each is printed)
             """
         ),
     )
@@ -1485,7 +1623,7 @@ def main() -> int:
     code = run_pull(args.program, args.platform, use_api=args.api, html_file=args.html_file,
                     release_check=not args.no_release_check, if_older_than=args.if_older_than,
                     force_platform=args.force_platform)
-    if code == 0 and not args.no_duplicate_intel:
+    if code in (0, UNPARSED_EXCLUSIONS_EXIT) and not args.no_duplicate_intel:
         refresh_duplicate_intelligence(args.program, args.platform, if_older_than=args.if_older_than)
     return code
 

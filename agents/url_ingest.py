@@ -37,8 +37,10 @@ from pathlib import Path
 from contextlib import contextmanager
 
 try:
+    from scope_puller import UNPARSED_EXCLUSIONS_EXIT
     from scope_validator import ScopeValidator
 except ModuleNotFoundError:
+    from agents.scope_puller import UNPARSED_EXCLUSIONS_EXIT
     from agents.scope_validator import ScopeValidator
 
 SHARED_BASE = Path.home() / "Shared" / "web_bounty"
@@ -900,8 +902,11 @@ def _try_repull_scope(program: str) -> tuple[bool, str]:
             errors.append(f"{platform}: {type(exc).__name__}")
             continue
         validator = ScopeValidator(program, strict=False)
-        if result.returncode == 0 and not validator.is_empty():
-            return True, f"pulled scope via {platform}"
+        if result.returncode in (0, UNPARSED_EXCLUSIONS_EXIT) and not validator.is_empty():
+            note = f"pulled scope via {platform}"
+            if result.returncode:
+                note += "; some exclusions have no enforceable line, see out-of-scope.json"
+            return True, note
         detail = (result.stderr or result.stdout or "").strip().splitlines()
         errors.append(f"{platform}: {detail[-1] if detail else 'no scope entries'}")
     return False, "; ".join(errors)

@@ -8,7 +8,7 @@ import sys
 import sqlite3
 import json
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 # Mock SHARED_BASE to a temp directory for tests
 TEMP_SHARED = Path(tempfile.mkdtemp())
@@ -436,6 +436,16 @@ class TestIngestRoundtrip(unittest.TestCase):
                 self.assertIn("not found", imported["scope_note"])
         finally:
             os.unlink(tf_path)
+
+    def test_repull_keeps_a_scope_saved_with_unparsed_exclusions(self):
+        saved = MagicMock(is_empty=lambda: False)
+        for code, pulled in ((0, True), (3, True), (1, False)):
+            with patch.object(M, "ScopeValidator", return_value=saved), patch.object(
+                M.subprocess, "run", return_value=MagicMock(returncode=code, stdout="", stderr="")
+            ):
+                ok, note = M._try_repull_scope(self.program)
+            self.assertEqual(ok, pulled)
+            self.assertEqual("no enforceable line" in note, code == 3)
 
     def test_ingest_scope_filter_auto_repulls_by_default(self):
         class EmptyScope:

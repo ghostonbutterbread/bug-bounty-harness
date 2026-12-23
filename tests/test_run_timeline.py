@@ -180,7 +180,11 @@ def test_lane_and_situational_skills_count_as_the_class_technique(tmp_path: Path
     out = _run([str(_write(tmp_path / "s.jsonl", rows))], tmp_path).stdout
     classes = {row[0]: row for row in table_rows(out, "Recorded classes vs skills")}
     assert classes["xss"][4] == "✓ before" and "✓ `dom-xss` @2" in classes["xss"][3]
-    assert "+5 more" in classes["xss"][3]
+    # Every lane and situational skill counts; the row names three and tallies the rest.
+    spec = json.loads((ROOT / "agents" / "class-skills.json").read_text(encoding="utf-8"))["classes"]["xss"]
+    counted = {*spec["technique"], *spec["lanes"], *spec["situational"]}
+    assert {"dom-xss"} < set(spec["lanes"]) and spec["situational"]
+    assert f"+{len(counted) - 3} more" in classes["xss"][3]
     assert classes["rce (as deserialization)"][4] == "✓ before"
     assert "✓ `rce-deserialization` @3" in classes["rce (as deserialization)"][3]
 

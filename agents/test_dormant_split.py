@@ -15,6 +15,7 @@ Run: bbh agents/test_dormant_split.py
 
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -583,8 +584,15 @@ class TestSharedDormantSubtierPreservation(unittest.TestCase):
         report_text = dormant_report.read_text(encoding="utf-8")
         self.assertIn("DORMANT_ACTIVE", report_text)
         self.assertIn("DORMANT_HYPOTHETICAL", report_text)
-        self.assertIn("D01/EVIDENCE|D01]]", report_text)
-        self.assertFalse((storage.reports_root / "D01" / "REPORT.md").exists())
+        # Packet folders carry a title slug (D01-some-title), so follow each link to its file.
+        links = dict((fid, target) for target, fid in re.findall(r"\[\[([^|\]]+)\|(D\d+)\]\]", report_text))
+        self.assertEqual(set(links), {"D01", "D02"})
+        for fid, target in links.items():
+            evidence = (dormant_report.parent / f"{target}.md").resolve()
+            self.assertEqual(evidence.name, "EVIDENCE.md")
+            self.assertTrue(evidence.parent.name == fid or evidence.parent.name.startswith(f"{fid}-"), evidence)
+            self.assertTrue(evidence.is_file(), evidence)
+            self.assertFalse((evidence.parent / "REPORT.md").exists())
         self.assertFalse((storage.reports_root / "dormant").exists())
 
 

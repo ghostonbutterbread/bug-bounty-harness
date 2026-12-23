@@ -219,7 +219,7 @@ def ingest(args: argparse.Namespace) -> Path:
         except (Exception, SystemExit) as exc:
             promotion = {"status": "partial_promotion_failed", "error": str(exc)}
         manifest = {
-            "status": "ok" if promotion.get("status") == "ok" else "partial",
+            "status": "ok" if promotion.get("status") in {"ok", "nothing_to_promote"} else "partial",
             "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
             "exit_code": 0,
             "source": source_label,
@@ -245,8 +245,9 @@ def ingest(args: argparse.Namespace) -> Path:
 def ingest_command(args: argparse.Namespace) -> None:
     manifest_path = ingest(args)
     print(manifest_path)
-    promotion = json.loads(manifest_path.read_text(encoding="utf-8")).get("recon_bus_promotion") or {}
-    if promotion.get("status") != "ok":
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    promotion = manifest.get("recon_bus_promotion") or {}
+    if manifest["status"] != "ok":
         raise SystemExit(
             "Recon-Ry outputs were saved, but the Recon Bus did not take all of them: "
             f"{promotion.get('error') or promotion.get('failed_appends')}"

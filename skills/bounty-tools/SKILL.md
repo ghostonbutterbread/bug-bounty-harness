@@ -150,7 +150,8 @@ After preserving raw output:
 
 1. Prefer `tool-run <program> -- <command>` for spawned tools. The wrapper
    creates the canonical run root, captures stdout/stderr, writes a manifest,
-   and promotes known outputs when the command exits successfully.
+   and promotes known output files when the command exits successfully. Plain
+   stdout is kept but not promoted, and `promoted` in the manifest says so.
 2. Write URL-like artifacts into `normalized/` using known names such as
    `urls.txt`, `alive.txt`, `params_raw.txt`, `jsfiles.txt`, `hosts.txt`, and
    `dirs.txt`. Treat `params_raw.txt` as the only canonical parameter write

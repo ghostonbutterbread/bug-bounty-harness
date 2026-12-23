@@ -510,6 +510,6 @@ def promote_run(args: argparse.Namespace) -> dict[str, object]:
         },
         "services": services,
         "probe_urls": bool(getattr(args, "probe_urls", True)),
-        "status": "ok" if not failed_appends else "partial_promotion_failed",
+        "status": "partial_promotion_failed" if failed_appends else "ok" if appends or services else "nothing_to_promote",
         "failed_appends": failed_appends,
     }

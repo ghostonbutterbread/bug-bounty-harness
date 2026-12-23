@@ -161,6 +161,18 @@ class ReconToolRunTests(unittest.TestCase):
         self.assertIn("no in-scope entries", manifest["promotion"]["error"])
         self.assertIn("NOT promoted: no in-scope entries", stderr.getvalue())
 
+    def test_stdout_only_run_is_not_called_promoted(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            result = self.invoke(["flourish", "--shared-base", str(self.shared_base), "--run-id", "so", "--tool", "gau",
+                                  "--", sys.executable, "-c", "print('https://app.example.com/a?x=1')"])
+        self.assertEqual(result, 0)
+        run_dir = self.run_dir("flourish", "gau", "so")
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertIs(manifest["promoted"], False)
+        self.assertNotIn("promoted_at", manifest)
+        self.assertIn(f"append flourish --kind <kind> --input {run_dir / 'stdout.txt'}", stderr.getvalue())
+
     def test_help_does_not_require_command_separator(self):
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):

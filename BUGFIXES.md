@@ -446,7 +446,11 @@ for a wildcard-only target that ScopeValidator accepts (same on beta `3f72ed81`)
 **Impact:** fails closed (lost fuzz coverage, not a scope escape). Decide
 whether `*.` entries should grant subdomains before changing it.
 
-## Asset-intelligence URL-path exclusions are bypassed by path spellings
+## Asset-intelligence URL-path exclusions are bypassed by path spellings — resolved
+
+**Resolved 2026-12-22:** `classify_scope` uses ScopeValidator's exclusion
+matching, and every URL spelling below is labelled `out-of-scope`. Only the bare
+`user@admin.x.test` form still labels `unknown`, which grants nothing.
 
 **Location:** `agents/recon/asset_intelligence.py` `scope_matches` (URL-pattern
 branch), used by `classify_scope`.
@@ -692,7 +696,9 @@ vendor-script packet header (fix/js-vendor-scripts-on-scoped-origin, 2026-12-03)
 **Impact:** low but misleading scope wording in every non-Canva packet. Fix: say
 "in-scope endpoints" (or the program's scope hosts) instead of a program name.
 
-## skills/pullscope/SKILL.md exceeds its recorded size budget
+## skills/pullscope/SKILL.md exceeds its recorded size budget — resolved
+
+**Resolved:** the skill is back at its 60-line budget (checked 2026-12-22).
 
 `tests/test_skill_hygiene.py::test_skill_size_does_not_regress` fails on the beta
 tip (`pullscope: 74 lines, budget 60`), independent of any pending change.
@@ -1088,3 +1094,24 @@ hide a row.
 
 **Impact:** attempts filed in the wrong lane, and stray lane directories after a
 typo.
+
+## Port promotion writes `ports.txt` without a scope check
+
+**Location:** `agents/recon/promote_run.py` `promote_ports`.
+
+**Evidence (2026-12-22):** URLs, hosts, params and JS go through the Recon Bus,
+which quarantines out-of-scope values. Ports are appended straight to
+`services/ports.*` and `aggregated/ports.*`.
+
+**Impact:** a port scan that wandered out of scope puts those hosts in the
+stores later runs read. Live tools still check scope before sending.
+
+## Scope inventory doesn't show every enforced exclusion as enforced
+
+**Location:** `agents/scope_inventory.py` `_candidates`.
+
+**Evidence (2026-12-22):** `scope_puller.py` now splits comma lists and reads
+paths without a scheme when it saves exclusions. `_candidates` doesn't build
+those forms, so the inventory can call such an exclusion unenforced.
+
+**Impact:** a false warning in the inventory. The saved scope is right.

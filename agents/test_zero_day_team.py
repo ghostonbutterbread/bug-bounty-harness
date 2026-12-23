@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
+import time
 import unittest
 import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+
+import pytest
 
 from agents import zero_day_team
 
@@ -523,8 +527,7 @@ Electron desktop target.
             "file": "src/main.py",
             "description": "Requires prior XSS to reach a command sink.",
         }
-        chainer_module = SimpleNamespace(main=Mock(return_value=1))
-        spec = SimpleNamespace(loader=SimpleNamespace(exec_module=Mock()))
+        run_chainer = Mock(return_value={"findings": 1, "developed": 1, "failed": {}})
 
         with (
             patch.object(zero_day_team, "SubagentLogger", None),
@@ -542,8 +545,7 @@ Electron desktop target.
             patch.object(zero_day_team, "update_team_finding", return_value=finding) as update_mock,
             patch.object(zero_day_team, "build_chain_graph", return_value={"nodes": [], "edges": []}),
             patch.object(zero_day_team, "get_chainable_findings", return_value=[finding]),
-            patch("importlib.util.spec_from_file_location", return_value=spec),
-            patch("importlib.util.module_from_spec", return_value=chainer_module),
+            patch.object(zero_day_team.chainer, "run_chainer", run_chainer),
             patch.object(zero_day_team, "_pretty_print_findings"),
         ):
             builder_cls.return_value.run.return_value = []
@@ -556,7 +558,7 @@ Electron desktop target.
                 no_shared_brain=True,
             )
 
-        chainer_args = chainer_module.main.call_args.args[0]
+        chainer_args = run_chainer.call_args.args[0]
         self.assertEqual(
             chainer_args[chainer_args.index("--output-dir") + 1],
             str(storage.reports_root / "chained"),
@@ -2186,7 +2188,7 @@ Electron desktop target.
                 coverage_path=coverage_path,
             )
 
-        self.assertEqual(exit_code, -1)
+        self.assertEqual(exit_code, zero_day_team.EXIT_NOT_STARTED)
         events = [json.loads(line)["event"] for line in coverage_path.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(events, ["agent_crashed"])
 
@@ -2335,6 +2337,232 @@ Electron desktop target.
         self.assertIn("dangerousSink(userInput)", excerpt)
         self.assertLess(len(excerpt), 2_000)
         self.assertLess(len(prompt), 10_000)
+
+
+# --- whole runs, with stand-ins for the codex and claude commands
+
+CLASS = "exec-sink-reachability"
+FAKE_CODEX = """#!/bin/bash
+stdin=$(cat)
+if printf '%s' "$stdin$*" | grep -q '"tier"'; then
+  printf 'codex\\n' >> "$FAKE_DIR/reviewers"
+  [ -f "$FAKE_DIR/codex_review" ] || { echo "no credits" >&2; exit 1; }
+  cat "$FAKE_DIR/codex_review"; exit 0
+fi
+printf '%s' "$stdin" > "$FAKE_DIR/prompt.txt"
+case "$(cat "$FAKE_DIR/mode")" in
+  fail) echo "not logged in" >&2; exit 7 ;;
+  silent) exit 0 ;;
+  empty) echo '{}' ;;
+  finding) cat "$FAKE_DIR/finding.json" ;;
+  file-only) cat "$FAKE_DIR/finding.json" >> "$FAKE_FINDINGS" ;;
+  appended) cat "$FAKE_DIR/finding.json" | tee -a "$FAKE_FINDINGS" ;;
+  cut-line) cat "$FAKE_DIR/finding.json"; echo '{"agent": "x", "type": "cut o' >> "$FAKE_FINDINGS" ;;
+  slow) for _ in $(seq 40); do echo tick >> "$FAKE_DIR/ticks"; sleep 0.1; done ;;
+  chain) if [ "$3" = workspace-write ]; then cat "$FAKE_DIR/chain_report"; else cat "$FAKE_DIR/finding.json"; fi ;;
+esac
+"""
+FAKE_CLAUDE = """#!/bin/bash
+cat > /dev/null
+printf 'claude\\n' >> "$FAKE_DIR/reviewers"
+cat "$FAKE_DIR/claude_review"
+exit "$(cat "$FAKE_DIR/claude_exit")"
+"""
+FINDING = {
+    "agent": CLASS, "category": "class", "class_name": CLASS, "type": "exec reached from ipc", "file": "main.js",
+    "line": 1, "description": "An ipc message reaches child_process.exec.", "severity": "HIGH", "context": "ipc",
+    "source": "ipc message", "trust_boundary": "renderer to main", "flow_path": "ipc to exec",
+    "sink": "child_process.exec", "exploitability": "reachable",
+}
+REVIEW = {
+    "tier": "CONFIRMED", "severity_label": "HIGH", "vulnerability_name": "Exec from ipc", "impact": "code runs",
+    "review_notes": "no rate limit on the call", "blocked_reason": None, "chain_requirements": None,
+    "remediation": "validate", "poc": "ipcRenderer.send('run', 'id')", "cvss_vector": "", "cvss_score": "",
+}
+
+
+@pytest.fixture
+def team_run(tmp_path, monkeypatch, capsys):
+    """Run the real command line over a small app; returns (exit code, summary, stderr)."""
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "main.js").write_text("require('child_process').exec(message)\n", encoding="utf-8")
+    fakes = tmp_path / "fakes"
+    fakes.mkdir()
+    for name, text in (("codex", FAKE_CODEX), ("claude", FAKE_CLAUDE)):
+        (fakes / name).write_text(text, encoding="utf-8")
+        (fakes / name).chmod(0o755)
+    (fakes / "finding.json").write_text(json.dumps(FINDING) + "\n", encoding="utf-8")
+    (fakes / "claude_review").write_text(json.dumps(REVIEW), encoding="utf-8")
+    (fakes / "claude_exit").write_text("0", encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    # The agents start in a login shell, which sets PATH again from the profile.
+    (home / ".profile").write_text(f'export PATH="{fakes}:$PATH"\n', encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", f"{fakes}:{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_DIR", str(fakes))
+    findings = tmp_path / "out/web_bounty/demo/web/ledgers/findings.jsonl"
+    monkeypatch.setenv("FAKE_FINDINGS", str(findings))
+    monkeypatch.delenv("HUNTER_MEMORY_LOOP_ROOT", raising=False)
+    monkeypatch.setattr(zero_day_team, "SubagentLogger", None)
+    monkeypatch.setattr(zero_day_team, "DynamicAgentBuilder", Mock(return_value=Mock(run=Mock(return_value=[]))))
+
+    def run(mode, *flags, target=app):
+        (fakes / "mode").write_text(mode, encoding="utf-8")
+        code = zero_day_team.main(["demo", str(target), "--output-root", str(tmp_path / "out"),
+                                   "--class", CLASS, "--no-preflight", *flags])
+        output = capsys.readouterr()
+        start = output.out.rfind("\n{\n")
+        run.out = output.out
+        return code, json.loads(output.out[start:]) if start >= 0 else {}, output.err
+
+    run.fakes, run.home, run.root, run.findings = fakes, home, tmp_path, findings
+    return run
+
+
+def test_a_prompt_over_128_kb_still_reaches_the_agent(team_run):
+    scope = team_run.home / "Shared/scopes/demo"
+    scope.mkdir(parents=True)
+    (scope / "in-scope.txt").write_text("example.test\n", encoding="utf-8")
+    classes = [f"class-{index:06d}" for index in range(12000)]
+    (scope / "rules-of-engagement.json").write_text(
+        json.dumps({"blocked_or_sensitive_classes": classes}), encoding="utf-8")
+    code, summary, _ = team_run("empty")
+    prompt = (team_run.fakes / "prompt.txt").read_text(encoding="utf-8")
+    assert code == 0 and summary["classes_run"] == [CLASS]
+    assert len(prompt) > 131072 and "class-011999" in prompt and "Agent log file: " in prompt
+
+
+@pytest.mark.parametrize("flags", [(), ("--parallel",)])
+@pytest.mark.parametrize("mode, reason", [("fail", "exit code 7"), ("silent", "without a finding or an empty result")])
+def test_an_agent_that_gave_nothing_is_not_a_clean_run(team_run, mode, reason, flags):
+    code, summary, error = team_run(mode, *flags)
+    assert code == 1 and summary["classes_run"] == []
+    assert reason in summary["classes_failed"][CLASS] and f"{CLASS}: " in error and reason in error
+
+
+@pytest.mark.parametrize("mode, findings", [("empty", 0), ("finding", 1), ("file-only", 1), ("appended", 1)])
+def test_an_agent_that_answered_is_a_clean_run(team_run, mode, findings):
+    code, summary, _ = team_run(mode)
+    assert (code, summary["classes_run"], summary["incomplete"]) == (0, [CLASS], [])
+    assert summary["total_findings"] == findings
+
+
+@pytest.mark.parametrize("flags", [(), ("--parallel",)])
+def test_one_crashed_agent_does_not_lose_the_others(team_run, monkeypatch, flags):
+    real = zero_day_team._run_single_agent
+
+    def crash_one(profile, *args, **kwargs):
+        if profile.key == "ssrf":
+            raise OSError("disk full")
+        return real(profile, *args, **kwargs)
+
+    profiles = [zero_day_team.CLASS_PROFILES["ssrf"], zero_day_team.CLASS_PROFILES[CLASS]]
+    monkeypatch.setattr(zero_day_team, "_run_single_agent", crash_one)
+    monkeypatch.setattr(zero_day_team, "_select_profiles", lambda *_, **__: profiles)
+    coverage = Mock()
+    monkeypatch.setattr(zero_day_team, "_append_brainstorm_coverage", coverage)
+    code, summary, _ = team_run("finding", *flags)
+    assert code == 3 and summary["total_findings"] == 1
+    assert summary["classes_run"] == [CLASS] and summary["classes_failed"] == {"ssrf": "OSError: disk full"}
+    assert [call.args[1].key for call in coverage.call_args_list if call.args[2] == "agent_crashed"] == ["ssrf"]
+
+
+def test_an_agent_past_the_time_limit_is_stopped_and_named(team_run, monkeypatch):
+    monkeypatch.setattr(zero_day_team, "AGENT_TIMEOUT_SECONDS", 1)
+    code, summary, _ = team_run("slow")
+    assert code == 1 and summary["classes_failed"] == {CLASS: "stopped at the time limit"}
+    ticks = (team_run.fakes / "ticks").stat().st_size
+    time.sleep(0.5)
+    assert (team_run.fakes / "ticks").stat().st_size == ticks, "codex must stop, not only its launcher"
+
+
+def test_nothing_started_is_not_a_clean_run(team_run, monkeypatch):
+    monkeypatch.setattr(zero_day_team, "_select_profiles", lambda *_, **__: [])
+    code, _, error = team_run("empty")
+    assert code == 1 and "no agent was started" in error
+
+
+def test_missing_optional_parts_are_named(team_run, monkeypatch):
+    monkeypatch.setattr(zero_day_team, "DynamicAgentBuilder", Mock(side_effect=OSError("no space")))
+    code, summary, error = team_run("empty", "--hunter-memory")
+    assert code == 3 and summary["hunter_memory"]["enabled"] is False
+    assert "--hunter-memory was asked for but is off" in error and "only the built-in ones ran: no space" in error
+    assert "step logging is off" in team_run.out
+
+
+@pytest.mark.parametrize("flags", [(), ("--fresh",)])
+def test_a_known_finding_that_is_reviewed_again_is_saved(team_run, flags):
+    team_run("appended")
+    code, summary, _ = team_run("appended", *flags)
+    assert (code, summary["raw_findings"], summary["total_findings"]) == (0, 1, 1)
+    assert (summary["by_tier"]["confirmed"], summary["by_tier"]["rejected"]) == (1, 0)
+
+
+def test_a_finding_that_could_not_be_saved_is_not_called_rejected(team_run, monkeypatch):
+    monkeypatch.setattr(zero_day_team, "update_team_finding", Mock(side_effect=OSError("ledger is read-only")))
+    coverage = Mock()
+    monkeypatch.setattr(zero_day_team, "_append_brainstorm_review_coverage", coverage)
+    code, summary, error = team_run("finding")
+    assert code == 3 and "could not be saved to the ledger" in error
+    assert (summary["by_tier"]["not_saved"], summary["by_tier"]["rejected"]) == (1, 0)
+    assert coverage.call_args.kwargs["raw_findings"] == [], "it would be recorded as review_rejected"
+
+
+def test_a_mistyped_target_keeps_the_last_findings(team_run):
+    team_run("finding")
+    before = team_run.findings.read_bytes()
+    with pytest.raises(FileNotFoundError):
+        team_run("finding", target=team_run.root / "typo")
+    assert before and team_run.findings.read_bytes() == before
+
+
+def test_a_cut_off_line_is_kept_and_named(team_run):
+    code, summary, error = team_run("cut-line")
+    assert code == 3 and summary["total_findings"] == 1
+    assert "1 line(s) in" in error and '"type": "cut o' in team_run.findings.read_text(encoding="utf-8")
+
+
+def test_codex_reviews_when_claude_is_logged_out(team_run):
+    (team_run.fakes / "claude_review").write_text("Invalid API key. Please run /login\n", encoding="utf-8")
+    (team_run.fakes / "claude_exit").write_text("1", encoding="utf-8")
+    (team_run.fakes / "codex_review").write_text(json.dumps(REVIEW), encoding="utf-8")
+    code, summary, _ = team_run("finding")
+    assert code == 0 and summary["by_tier"]["confirmed"] == 1
+
+
+def test_a_failed_review_is_named_with_both_reasons(team_run):
+    (team_run.fakes / "claude_review").write_text("Invalid API key. Please run /login\n", encoding="utf-8")
+    (team_run.fakes / "claude_exit").write_text("1", encoding="utf-8")
+    code, _, error = team_run("finding")
+    assert code == 3 and "1 finding(s) were not reviewed because the reviewer failed" in error
+    assert "claude: Invalid API key. Please run /login; codex: no credits" in team_run.out
+
+
+def test_a_verdict_that_mentions_a_rate_limit_is_used(team_run):
+    code, summary, _ = team_run("finding")
+    assert code == 0 and summary["by_tier"]["confirmed"] == 1
+    assert (team_run.fakes / "reviewers").read_text(encoding="utf-8").split() == ["claude"]
+
+
+@pytest.mark.parametrize("poc, developed", [("const run = require('child_process')", 1), ("Requires prior XSS", 0)])
+def test_chain_reports_the_real_number_of_chains(team_run, poc, developed):
+    (team_run.fakes / "chain_report").write_text(
+        f"# D01\n\n**Severity:** HIGH\n\n## Verdict\nCONFIRMED\n\n## PoC Code\n```code\n{poc}\n```\n", encoding="utf-8")
+    code, _, _ = team_run("chain", "--chain")
+    assert code == 0 and f"Chainer complete: {developed} chain(s) developed from 1 finding(s)." in team_run.out
+
+
+def test_braces_in_the_target_code_do_not_break_dynamic_agents(tmp_path):
+    (tmp_path / "app").mkdir()
+    team = zero_day_team.ZeroDayTeam("demo", "0day_team", tmp_path / "app", output_root=tmp_path / "out")
+    [spec] = team.generate_dynamic_from_surfaces([{
+        "key": "k", "surface_type": "ipc", "vuln_class": "xss", "description": "calls send({id})",
+        "patterns": ["on({name})"], "agent_prompt_template": "look at `${user}`",
+    }], snapshot_id="s1")
+    prompt = team._render_prompt(spec)
+    assert "send({id})" in prompt and "on({name})" in prompt and "`${user}`" in prompt and "exactly {}." in prompt
 
 
 if __name__ == "__main__":

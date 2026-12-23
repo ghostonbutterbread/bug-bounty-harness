@@ -125,6 +125,27 @@ def normalize_finding(
     return normalized
 
 
+def unusable_finding_lines(findings_path: Path) -> list[str]:
+    """Lines an agent wrote that `read_findings_jsonl` and `normalize_finding` drop, apart from templates and `{}`."""
+    unusable: list[str] = []
+    if not findings_path.exists():
+        return unusable
+    for raw_line in findings_path.read_text(encoding="utf-8", errors="surrogateescape").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            unusable.append(raw_line)
+            continue
+        if payload == {} or (isinstance(payload, dict) and is_placeholder_finding(payload)):
+            continue
+        if normalize_finding(payload) is None:
+            unusable.append(raw_line)
+    return unusable
+
+
 def log_has_empty_result(log_path: Path) -> bool:
     """True when the agent printed `{}` on its own line, which is how it says it found nothing."""
     try:

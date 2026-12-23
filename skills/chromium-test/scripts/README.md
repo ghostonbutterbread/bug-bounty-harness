@@ -806,8 +806,9 @@ Do not use this command to bypass a refusal with a different account/slot.
   matching invocation, 7200 seconds of quiet flow and no replay clients. Finish retries
   stop/CA/index phases and is idempotent for completed runs (14-day receipt).
   Retain `task_proxy.lane` from the original provisioning receipt: the expected
-  lane fences active rows and latest receipts against stale retries. Legacy calls
-  without it remain accepted but are not generation-fenced. Status reports the
+  lane fences active rows and latest receipts against stale retries. Without
+  it, finish refuses (`proxy-conflict`, naming the lane to pass) once the run has
+  finished an earlier lane; recovery is not fenced. Status reports the
   current lane, not proof of ownership after a lost startup receipt; independently
   establish ownership before recovering an unreceipted startup.
   A recovered start that never reached admission returns `status: aborted` and

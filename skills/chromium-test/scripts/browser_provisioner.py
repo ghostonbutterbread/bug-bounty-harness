@@ -5756,6 +5756,14 @@ def finish_proxy(args, recovery=False, orphan_proven=False):
     if not recovery and row["state"] in ("starting", "cleanup-failed"):
         c.rollback()
         emit({"status": "proxy-conflict", "detail": "task proxy starting or requires recovery"}, 2)
+    earlier = c.execute("select lane from finished_proxies where agent_id=? and run_id=?",
+                        (args.agent_id, args.run_id)).fetchone()
+    if not recovery and expected_lane is None and earlier and earlier["lane"] != row["lane"]:
+        # Perhaps a late retry for the earlier lane; stopping this one would cut its replay.
+        c.rollback()
+        emit({"status": "proxy-conflict", "lane": row["lane"],
+              "detail": f"this run already finished lane {earlier['lane']} and has a newer one. "
+                        f"If you mean the newer one, repeat with --expected-lane {row['lane']}"}, 2)
     browsers = c.execute("select * from browsers where agent_id=? and run_id=?",
                          (args.agent_id, args.run_id)).fetchall()
     if any((browser_blocks_proxy(c, browser) if recovery else

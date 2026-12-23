@@ -190,6 +190,7 @@ def test_admitted_generation_keeps_receipt_until_finish(fixture, monkeypatch, ca
     row, created = module.start_proxy(conn, args)
     assert created and row["admitted"] == 1
     assert conn.execute("select lane from finished_proxies").fetchone()[0] == "old-lane"
+    args.expected_lane = row["lane"]
     code, output = result(module, args, capsys)
     assert (code, output["status"], output["lane"]) == (0, "finished", row["lane"])
     assert conn.execute("select lane from finished_proxies").fetchone()[0] == row["lane"]
@@ -204,6 +205,7 @@ def test_failed_finish_receipt_transaction_is_rolled_back(fixture, monkeypatch, 
     monkeypatch.setattr(module, "proxy_ready", lambda _: True)
     monkeypatch.setattr(module.subprocess, "run", systemd_only)
     row, _ = module.start_proxy(conn, args)
+    args.expected_lane = row["lane"]
     conn.execute("create trigger reject_receipt before insert on proxy_attempts "
                  "when new.outcome='finished' begin select raise(abort,'fixture finish failure'); end")
     conn.commit()
@@ -309,14 +311,24 @@ def test_expected_lane_exact_finish_and_retry(fixture, monkeypatch, capsys):
     assert result(module, args, capsys)[1]["status"] == "proxy-conflict"
 
 
-def test_legacy_retry_can_finish_new_generation(fixture, monkeypatch, capsys):
-    """Document the compatibility limitation with a real synthetic state transition."""
+@pytest.mark.parametrize("earlier_receipt", [True, False])
+def test_finish_without_a_lane_only_works_while_one_generation_is_known(fixture, monkeypatch, capsys, earlier_receipt):
     module, conn, args = fixture
     directory = Path(module.STATE.parent) / "synthetic-new"
     directory.mkdir(parents=True)
+    if not earlier_receipt:
+        conn.execute("delete from finished_proxies")
     conn.execute("insert into task_proxies(agent_id,run_id,program,account,purpose,lane,port,unit,run_dir,state) values(?,?,?,?,?,?,?,?,?,?)",
                  ("agent", "run", "demo", "fixture", "test", "new-lane", 8081, "synthetic", str(directory), "running"))
     conn.commit()
+    if earlier_receipt:
+        # A late retry of old-lane's finish must not stop the lane that replaced it.
+        before = dict(module.proxy_row(conn, args))
+        code, output = result(module, args, capsys)
+        assert (code, output["status"], output["lane"]) == (2, "proxy-conflict", "new-lane")
+        assert "old-lane" in output["detail"] and "--expected-lane new-lane" in output["detail"]
+        assert dict(module.proxy_row(conn, args)) == before
+        args.expected_lane = "new-lane"
     code, output = result(module, args, capsys)
     assert (code, output["status"], output["lane"]) == (0, "finished", "new-lane")
     assert module.proxy_row(conn, args) is None

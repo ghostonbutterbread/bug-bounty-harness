@@ -58,6 +58,13 @@ SOURCE_RULES: tuple[SiteRule, ...] = tuple([
     rule("URLSearchParams-receiver.get(NAME)", "url_param", "url",
          rf"(?<![A-Za-z0-9_$]){ _QS_RECV }\s*\.\s*(?:get|getAll|has)\(\s*{QUOTE}({_NAME}){QUOTE}\s*\)",
          ".get(", name_group=1),
+    # Minifiers rename the receiver to one letter, so follow the variable instead:
+    # see _variable_reads. The pattern is the assignment that introduces it.
+    rule("URLSearchParams-variable.get(NAME)", "url_param", "url",
+         r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*\(?\s*new\s+(?:"
+         r"URLSearchParams\s*\(\s*(?![){\[])"        # empty or literal arguments build a query
+         r"|URL\s*\([^;{}]{1,200}?\)\s*\)?\s*\.\s*searchParams\b)",
+         "new URL", name_group=0),
     rule("new URLSearchParams(...).get(NAME)", "url_param", "url",
          rf"new\s+URLSearchParams\s*\([^)]{{0,160}}\)\s*\.\s*(?:get|getAll|has)\(\s*{QUOTE}({_NAME}){QUOTE}\s*\)",
          "new URLSearchParams", name_group=1),
@@ -135,6 +142,41 @@ _QS_RULE = "URLSearchParams-receiver.get(NAME)"
 _QS_SUFFIX_RE = re.compile(r"\s*\.\s*(?:get|getAll|has)\s*\(")
 
 
+_VARIABLE_RULE = "URLSearchParams-variable.get(NAME)"
+_VARIABLE_WINDOW = 200_000  # characters followed per variable
+
+
+def _variable_reads(text: str, item: SiteRule) -> tuple[list[tuple[int, int, str]], bool]:
+    """Named reads on variables assigned from the URL's query, within their block.
+
+    Braces bound the block, so a one-letter name reused by another function does
+    not count; a second assignment to the name ends it too.
+    """
+    reads: dict[tuple[int, int], str] = {}
+    cut = False
+    for assigned in item.pattern.finditer(text):
+        name = re.escape(assigned.group(1))
+        token = re.compile(
+            rf"[{{}}]|(?<![\w$.]){name}(?:\s*\??\.\s*(?:get|getAll|has)\(\s*{QUOTE}({_NAME}){QUOTE}\s*\)"
+            rf"|(\s*=(?![=>])))")
+        depth = 0
+        end = min(len(text), assigned.end() + _VARIABLE_WINDOW)
+        for match in token.finditer(text, assigned.end(), end):
+            if match.group() == "{":
+                depth += 1
+            elif match.group() == "}":
+                depth -= 1
+                if depth < 0:
+                    break
+            elif match.group(2):
+                break
+            else:
+                reads[match.span()] = match.group(1)
+        else:
+            cut = cut or end < len(text)
+    return [(start, stop, name) for (start, stop), name in sorted(reads.items())], cut
+
+
 def scan_source_sites(text: str, *, max_hits: int = DEFAULT_SOURCE_MAX_HITS,
                       per_rule: int = DEFAULT_SOURCE_PER_RULE) -> dict:
     """Find bounded named-source offsets in one artifact. Offsets are Unicode
@@ -144,12 +186,22 @@ def scan_source_sites(text: str, *, max_hits: int = DEFAULT_SOURCE_MAX_HITS,
     hits: list[dict] = []
     truncated = False
     for item in SOURCE_RULES:
+        if item.signature == _VARIABLE_RULE:
+            if item.needles[0] in text:
+                reads, cut = _variable_reads(text, item)
+                truncated = truncated or cut or len(reads) > per_rule
+                hits.extend({"signature": item.signature, "family": item.family, "tier": item.tier,
+                             "name": name, "start": start, "end": end}
+                            for start, end, name in reads[:per_rule])
+            continue
         if item.signature == _QS_RULE:
             if not any(anchor in text for anchor in _QS_ANCHORS):
                 continue
             anchors: tuple[str, ...] = _QS_ANCHORS
         elif item.signature == "FormData.get(NAME)":
             anchors = ("FormData", "formData", "fd")
+        elif item.signature == "legacy-getQueryString(NAME)":
+            anchors = ("get", "Get")
         elif item.signature not in _NEEDLE_FREE and not all(needle in text for needle in item.needles):
             continue
         elif item.signature == "location.hash-read":

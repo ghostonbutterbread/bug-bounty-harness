@@ -94,8 +94,9 @@ Rules:
   isolated repository worktree.
 - **Owner/scope:** JS analyzer runtime; XSS named-read review seeds, not a
   standalone live entry point.
-- **Last verified:** 2026-10-21.
-- **Coverage:** Non-exhaustive, per-rule/asset capped static seeds. Some request
+- **Last verified:** 2026-12-22: the variable rule found 343 of 350 parser-confirmed
+  query reads in three minified corpora, with no false ones; before it, none.
+- **Coverage:** Non-exhaustive static seeds. Some request
   body fields, dynamic keys, and backend writers require `/parameter-mining`
   and manual trace rather than this scanner.
 

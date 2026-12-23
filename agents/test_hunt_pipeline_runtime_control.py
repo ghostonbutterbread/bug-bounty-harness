@@ -928,6 +928,20 @@ def test_amplifier_findings_report_merges_duplicate_entries(tmp_path: Path) -> N
     assert report.count("## hostrpc branch") == 1
 
 
+def test_bad_line_in_held_findings_does_not_wipe_the_others(tmp_path: Path) -> None:
+    jsonl = tmp_path / "findings" / "amplifier_findings.jsonl"
+    first = {"hypothesis_id": "HP-1", "type": "first", "finding_role": "amplifier"}
+    _append_run_amplifier_findings(tmp_path, [first])
+    with jsonl.open("a", encoding="utf-8") as handle:
+        handle.write('{"hypothesis_id": "HP-2", "type": "cut o\n')
+
+    report = _append_run_amplifier_findings(tmp_path, [{**first, "hypothesis_id": "HP-3", "type": "third"}])
+
+    text = jsonl.read_text(encoding="utf-8")
+    assert '"type": "first"' in text and '"type": "third"' in text and '"type": "cut o' in text
+    assert "1 unreadable lines were kept" in report.read_text(encoding="utf-8")
+
+
 def test_execute_next_wave_writes_efficiency_artifacts(tmp_path: Path) -> None:
     plan_path = _write_plan(tmp_path, selected_count=1, deferred_count=0)
 

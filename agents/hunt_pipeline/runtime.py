@@ -263,7 +263,7 @@ def _append_run_amplifier_findings(reports_root: Path, findings: Sequence[Mappin
     path = reports_root / "findings" / "amplifier.md"
     jsonl_path = reports_root / "findings" / "amplifier_findings.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    existing_rows = _read_jsonl_records(jsonl_path)
+    existing_rows, unreadable = _read_jsonl_records(jsonl_path)
     rows_by_key = {_amplifier_finding_key(row): dict(row) for row in existing_rows}
     for finding in findings:
         row = dict(finding)
@@ -271,8 +271,11 @@ def _append_run_amplifier_findings(reports_root: Path, findings: Sequence[Mappin
         row["entry_status"] = str(row.get("entry_status") or "missing").strip() or "missing"
         rows_by_key[_amplifier_finding_key(row)] = row
     rows = list(rows_by_key.values())
-    _write_jsonl_records(jsonl_path, rows)
-    path.write_text(_render_amplifier_findings_report(rows), encoding="utf-8")
+    _write_jsonl_records(jsonl_path, rows, unreadable)
+    report = _render_amplifier_findings_report(rows)
+    if unreadable:
+        report += f"\n{len(unreadable)} unreadable lines were kept in `{jsonl_path.name}` and are not shown here.\n"
+    path.write_text(report, encoding="utf-8")
     return path
 
 
@@ -314,27 +317,32 @@ def _amplifier_finding_key(finding: Mapping[str, Any]) -> str:
     ).hexdigest()
 
 
-def _read_jsonl_records(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
+def _read_jsonl_records(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    """Return the records, and the lines that are not one, so a rewrite can keep them."""
+
     rows: list[dict[str, Any]] = []
-    try:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
+    unreadable: list[str] = []
+    if not path.exists():
+        return rows, unreadable
+    for line in path.read_text(encoding="utf-8", errors="surrogateescape").splitlines():
+        if not line.strip():
+            continue
+        try:
             payload = json.loads(line)
-            if isinstance(payload, dict):
-                rows.append(payload)
-    except (OSError, json.JSONDecodeError):
-        return []
-    return rows
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, dict):
+            rows.append(payload)
+        else:
+            unreadable.append(line)
+    return rows, unreadable
 
 
-def _write_jsonl_records(path: Path, rows: Sequence[Mapping[str, Any]]) -> None:
-    path.write_text(
-        "".join(json.dumps(dict(row), sort_keys=True) + "\n" for row in rows),
-        encoding="utf-8",
-    )
+def _write_jsonl_records(path: Path, rows: Sequence[Mapping[str, Any]], unreadable: Sequence[str]) -> None:
+    lines = [*unreadable, *(json.dumps(dict(row), sort_keys=True) for row in rows)]
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    tmp_path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8", errors="surrogateescape")
+    tmp_path.replace(path)
 
 
 def _promising_entry_trigger_ids(findings: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:

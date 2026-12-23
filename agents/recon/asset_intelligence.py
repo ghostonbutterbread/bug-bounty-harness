@@ -22,7 +22,7 @@ if str(_AGENT_DIR) not in sys.path:
 
 
 from bounty_core.recon import start_run, write_manifest
-from scope_validator import _ScopeEntry, _extract_host
+from scope_validator import ScopeValidator, _ScopeEntry, _extract_host
 
 from .models import AssetGraphRecord, EvidenceSource, GraphEdge, make_graph_id, utc_now
 
@@ -255,6 +255,15 @@ def run_asset_intelligence(config: AssetIntelligenceConfig) -> Path:
     graph = AssetIntelligenceGraph(config.program, config.target)
     stats = IngestStats()
 
+    # Only the program's saved scope can grant. A file that is merely named
+    # in-scope.txt, or an in_scope list in a tool's JSON, is an observation.
+    base = shared_base(config)
+    scope = ScopeValidator(config.program, scopes_base=base / "scopes", legacy_recon_base=base / "bounty_recon")
+    for entry in scope._entries:
+        graph.add_scope_pattern(entry.raw, in_scope=True)
+    for entry in scope._out_of_scope:
+        graph.add_scope_pattern(entry.raw, in_scope=False)
+
     input_paths = config.input_paths or default_input_paths(config)
     for path in input_paths:
         ingest_local_path(path.expanduser(), graph, stats)
@@ -340,15 +349,6 @@ def ingest_local_file(path: Path, graph: AssetIntelligenceGraph, stats: IngestSt
         return
     stats.files_parsed += 1
     source = EvidenceSource(name=path.name, path=str(path), observed_at=utc_now())
-    if name in {"in-scope.txt", "scope.txt", "wild.txt"}:
-        for line in text.splitlines():
-            value = clean_line(line)
-            if value:
-                if name == "wild.txt" and not value.startswith("*."):
-                    value = f"*.{value}"
-                graph.add_scope_pattern(value, in_scope=True)
-                stats.local_records_seen += 1
-        return
     if name in {"out-of-scope.txt"}:
         for line in text.splitlines():
             value = clean_line(line)
@@ -394,8 +394,8 @@ def ingest_json_payload(payload: Any, graph: AssetIntelligenceGraph, source: Evi
 
     if isinstance(payload.get("in_scope"), list):
         for value in payload["in_scope"]:
-            graph.add_scope_pattern(str(value), in_scope=True)
-            count += 1
+            if graph.add_value(str(value), source=source):
+                count += 1
     if isinstance(payload.get("out_of_scope"), list):
         for value in payload["out_of_scope"]:
             graph.add_scope_pattern(str(value), in_scope=False)
@@ -478,9 +478,13 @@ def record_from_value(
     )
 
 
+def shared_base(config: AssetIntelligenceConfig) -> Path:
+    return Path(config.root).expanduser() if config.root else Path.home() / "Shared"
+
+
 def default_input_paths(config: AssetIntelligenceConfig) -> list[Path]:
     paths: list[Path] = []
-    base = Path(config.root).expanduser() if config.root else Path.home() / "Shared"
+    base = shared_base(config)
     if config.root:
         paths.extend(
             [

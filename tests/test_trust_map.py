@@ -423,6 +423,16 @@ def test_measure_refuses_without_scope(tmp_path, scope_dir, capsys):
     assert rc == 2 and "pullscope" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("extra", [[], ["--cors-self"]])
+def test_a_run_that_only_refused_hosts_measured_nothing(tmp_path, scope_dir, capsys, extra):
+    (scope_dir / "in-scope.txt").write_text("*.example.com\n")
+    rc = tm.main(["measure", "--program", "synthetic", "--origin", "http://127.0.0.1:9/", *extra,
+                  "--out", str(tmp_path / "o")])
+    assert rc == 1
+    doc = json.loads((tmp_path / "o/trust_map.json").read_text())
+    assert doc["status"].startswith("NOT MEASURED") and "out of scope" in doc["skipped"][0]["reason"]
+
+
 def test_cookie_file_needs_scope(tmp_path, scope_dir, capsys):
     (scope_dir / "in-scope.txt").write_text("127.0.0.1\n")
     cookie = tmp_path / "c.txt"

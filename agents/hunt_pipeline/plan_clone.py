@@ -19,6 +19,7 @@ from agents.hunt_pipeline.operator_approval_schema import build_runtime_operator
 from agents.hunt_pipeline.preflight_report import build_runtime_preflight_report
 from agents.hunt_pipeline.promotion_readiness import build_runtime_promotion_readiness_checklist, non_live_readiness_stub
 from agents.hunt_pipeline.promotion_request_packet import build_runtime_promotion_request_packet
+from agents.hunt_pipeline.promotion_decision import DECISION_FILENAME
 from agents.hunt_pipeline.run_state import CONTROL_FILENAME, RUN_STATE_FILENAME, load_pipeline_plan, validate_run_id
 from agents.hunt_pipeline.runtime_action_policy import build_runtime_action_policy
 from agents.hunt_pipeline.runtime_contract import build_runtime_handoff_contract, build_runtime_promotion_protocol
@@ -40,7 +41,8 @@ def clone_pipeline_plan(
     artifacts into the new output directory, selects only the requested sample
     size, and rebuilds plan-scoped runtime policy artifacts for the new
     pipeline_plan.json path. It intentionally does not copy run_state/control
-    files from the source run.
+    files from the source run. With ``force``, the state, control and promotion
+    decision files of the run it replaces are removed.
     """
 
     source_path = Path(source_plan_path).expanduser().resolve(strict=False)
@@ -48,11 +50,10 @@ def clone_pipeline_plan(
     output_root = Path(output_dir).expanduser().resolve(strict=False)
     if output_root.exists() and not force and any(output_root.iterdir()):
         raise FileExistsError(f"output directory is not empty; use --force to overwrite clone artifacts: {output_root}")
-    output_root.mkdir(parents=True, exist_ok=True)
-    _remove_stale_runtime_state(output_root)
-
     resolved_run_id = validate_run_id(run_id)
     selected, deferred, skipped = _sample_scheduler_records(source, sample_agents=sample_agents)
+    output_root.mkdir(parents=True, exist_ok=True)
+    _remove_stale_runtime_state(output_root)
     scheduler_plan = _scheduler_plan_for_clone(
         source,
         selected=selected,
@@ -340,7 +341,7 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def _remove_stale_runtime_state(output_root: Path) -> None:
-    for name in (RUN_STATE_FILENAME, CONTROL_FILENAME):
+    for name in (RUN_STATE_FILENAME, CONTROL_FILENAME, DECISION_FILENAME):
         try:
             (output_root / name).unlink()
         except FileNotFoundError:

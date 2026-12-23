@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 import uuid
 
-from agents.app_mapper import map_application, write_artifacts
+from agents.app_mapper import iter_source_files, map_application, write_artifacts
 from agents.hunt_pipeline.appmap_loader import load_appmap_run
 from agents.hunt_pipeline.hypothesis_builder import build_hypothesis_packets
 from agents.hunt_pipeline.live_testing import build_live_testing_playbook
@@ -31,7 +31,7 @@ from agents.hunt_pipeline.promotion_request_packet import build_runtime_promotio
 from agents.hunt_pipeline.runtime_action_policy import build_runtime_action_policy
 from agents.hunt_pipeline.runtime_contract import build_runtime_handoff_contract, build_runtime_promotion_protocol
 from agents.hunt_pipeline.runtime_environment_approval import build_runtime_environment_approval
-from agents.hunt_pipeline.run_state import validate_run_id
+from agents.hunt_pipeline.run_state import RUN_STATE_FILENAME, validate_run_id
 from agents.hunt_pipeline.rulesets import resolve_ruleset
 from agents.hunt_pipeline.scheduler import plan_hypothesis_packets, runtime_adapter_availability, runtime_handoff_boundary
 from agents.hunt_pipeline.target_classifier import classify_target_kind
@@ -60,6 +60,13 @@ def build_dry_run_plan(
     stale_after_days: int = DEFAULT_STALE_AFTER_DAYS,
 ) -> tuple[PipelineDryRunArtifact, Path]:
     output_root = Path(output_dir).expanduser().resolve(strict=False)
+    if (output_root / RUN_STATE_FILENAME).exists():
+        # Agent keys are numbered by position, so a new plan would inherit "completed"
+        # from whatever agent had the same number in the old one.
+        raise FileExistsError(
+            f"{output_root} already holds a run with saved agent state; "
+            "resume it, or plan with a new --run-id or --output-dir"
+        )
     output_root.mkdir(parents=True, exist_ok=True)
     target = Path(target_path).expanduser().resolve(strict=False)
     resolved_run_id = validate_run_id(str(run_id or _default_run_id()))
@@ -78,6 +85,10 @@ def build_dry_run_plan(
     )
 
     if appmap_resolution.source_mode == "generated-neutral":
+        if not target.is_dir():
+            raise FileNotFoundError(f"target is not a folder, so there is nothing to map: {target}")
+        if next(iter(iter_source_files(target)), None) is None:
+            raise FileNotFoundError(f"no source files to map under {target}; unpack the app first")
         map_result = map_application(program, target, target_kind=target_kind or "auto")
         paths = write_artifacts(
             map_result,
@@ -128,8 +139,9 @@ def build_dry_run_plan(
         normalized,
         ruleset,
         target_kind=resolved_target_kind,
-        max_packets=max_hypotheses,
     )
+    kept = len(packets) if max_hypotheses is None else max(0, int(max_hypotheses))
+    packets, dropped_packets = packets[:kept], packets[kept:]
     scheduler_plan = plan_hypothesis_packets(
         packets,
         ruleset=ruleset,
@@ -153,6 +165,10 @@ def build_dry_run_plan(
             "root": str(output_root),
             "parent": str(output_root.parent),
         }
+    if dropped_packets:
+        artifact_metadata["dropped_hypotheses"] = _write_jsonl_artifact(
+            output_root / "dropped_hypotheses.jsonl", [packet.to_dict() for packet in dropped_packets]
+        )
     if write_hypotheses:
         artifact_metadata["hypotheses"] = _write_jsonl_artifact(output_root / "hypotheses.jsonl", list(hypotheses_payload))
     amplifier_hypotheses = _amplifier_hypotheses(hypotheses_payload)

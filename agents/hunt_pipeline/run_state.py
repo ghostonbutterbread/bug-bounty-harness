@@ -340,12 +340,21 @@ def summarize_run(
         "runtime_execution": runtime_execution_mode(plan, plan_path=plan_path),
         "pipeline_plan": str(Path(plan_path).expanduser().resolve(strict=False)),
         "run_state": str(run_state_path_for_plan(plan_path)),
+        "hypotheses_dropped": dropped_hypotheses_count(plan),
         "map_reuse_decision": (
             plan.get("appmap_source", {}).get("map_reuse_decision")
             if isinstance(plan.get("appmap_source"), dict)
             else {}
         ),
     }
+
+
+def dropped_hypotheses_count(plan: Mapping[str, Any]) -> int:
+    """How many hypotheses --max-hypotheses left out of this plan."""
+
+    metadata = plan.get("artifact_metadata") if isinstance(plan.get("artifact_metadata"), Mapping) else {}
+    dropped = metadata.get("dropped_hypotheses") if isinstance(metadata.get("dropped_hypotheses"), Mapping) else {}
+    return int(dropped.get("count") or 0)
 
 
 def next_wave_records(

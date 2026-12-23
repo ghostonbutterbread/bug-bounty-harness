@@ -21,6 +21,7 @@ from agents.hunt_pipeline.promotion_request_packet import write_runtime_promotio
 from agents.hunt_pipeline.run_state import (
     clear_pause,
     discover_durable_runs,
+    dropped_hypotheses_count,
     load_pipeline_plan,
     load_run_state,
     request_pause,
@@ -38,6 +39,7 @@ COMMANDS = {"plan", "clone-plan", "status", "runs", "list-runs", "run", "resume"
 DEFAULT_RUN_HYPOTHESES = 10
 DEFAULT_OUTPUT_ROOT = Path("hunt_pipeline_out")
 DEFAULT_RECENT_RUN_LIMIT = 10
+MAX_HYPOTHESES_HELP = "keep only the first N hypotheses, by file name; the rest go to dropped_hypotheses.jsonl"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -187,7 +189,13 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     artifact, plan_path = _build_plan_from_args(args)
     print(
         json.dumps(
-            {"run_id": artifact.run_id, "pipeline_plan": str(Path(plan_path)), "hypotheses": len(artifact.hypotheses)},
+            {
+                "run_id": artifact.run_id,
+                "pipeline_plan": str(Path(plan_path)),
+                "hypotheses": len(artifact.hypotheses),
+                "hypotheses_dropped": dropped_hypotheses_count(artifact.to_dict()),
+                "map": artifact.appmap_source["map_reuse_decision"]["reason"],
+            },
             sort_keys=True,
         )
     )
@@ -371,23 +379,26 @@ def _execute_and_print_live(
 def _build_plan_from_args(args: argparse.Namespace):
     run_id = _plan_run_id(args)
     output_dir = _output_dir_for_plan(args, run_id=run_id)
-    return build_dry_run_plan(
-        program=args.program,
-        target_path=args.target_path,
-        target_kind=args.target_kind,
-        ruleset_id=args.ruleset,
-        appmap_run=args.appmap_run,
-        output_dir=output_dir,
-        run_id=run_id,
-        max_hypotheses=args.max_hypotheses,
-        max_agents=_run_hypotheses_cap(args),
-        concurrent_agents=args.concurrent_agents,
-        write_hypotheses=_write_hypotheses_enabled(args),
-        tmp_output=bool(getattr(args, "tmp", False)),
-        remap=bool(getattr(args, "remap", False)),
-        diff=bool(getattr(args, "diff", False)),
-        cache_search_root=_map_cache_search_root(args),
-    )
+    try:
+        return build_dry_run_plan(
+            program=args.program,
+            target_path=args.target_path,
+            target_kind=args.target_kind,
+            ruleset_id=args.ruleset,
+            appmap_run=args.appmap_run,
+            output_dir=output_dir,
+            run_id=run_id,
+            max_hypotheses=args.max_hypotheses,
+            max_agents=_run_hypotheses_cap(args),
+            concurrent_agents=args.concurrent_agents,
+            write_hypotheses=_write_hypotheses_enabled(args),
+            tmp_output=bool(getattr(args, "tmp", False)),
+            remap=bool(getattr(args, "remap", False)),
+            diff=bool(getattr(args, "diff", False)),
+            cache_search_root=_map_cache_search_root(args),
+        )
+    except (FileExistsError, FileNotFoundError) as exc:
+        raise SystemExit(f"error: {exc}") from exc
 
 
 def _plan_path_from_args(args: argparse.Namespace, *, allow_latest_durable: bool = False) -> Path:
@@ -429,7 +440,7 @@ def _add_plan_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--remap", action="store_true", help="force a fresh AppMap run even if a recent matching map exists")
     parser.add_argument("--diff", action="store_true", help="when used with --remap, emit a diff artifact against the previous map if one exists")
     parser.add_argument("--run-id", help="durable run id override; defaults to a generated timestamp-like id")
-    parser.add_argument("--max-hypotheses", type=int)
+    parser.add_argument("--max-hypotheses", type=_non_negative_int, help=MAX_HYPOTHESES_HELP)
     parser.add_argument("--concurrent-agents", type=_positive_int)
     _add_run_hypotheses_args(parser)
     _add_hypotheses_write_args(parser)
@@ -456,7 +467,7 @@ def _add_runtime_args(parser: argparse.ArgumentParser, *, allow_plan_inputs: boo
                 "without planning inputs, resolve an existing durable run under the base output root"
             ),
         )
-        parser.add_argument("--max-hypotheses", type=int)
+        parser.add_argument("--max-hypotheses", type=_non_negative_int, help=MAX_HYPOTHESES_HELP)
         parser.add_argument("--pipeline-plan")
         parser.add_argument(
             "--output-dir",

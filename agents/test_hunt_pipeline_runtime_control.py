@@ -1284,6 +1284,70 @@ def test_clone_plan_samples_agents_and_regenerates_scoped_runtime_artifacts(
     assert payload["runtime_environment_approval"]["scope"]["pipeline_plan"] == str(clone_plan.resolve(strict=False))
 
 
+def test_forced_clone_checks_the_request_before_removing_state(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agents.hunt_pipeline.plan_clone import clone_pipeline_plan
+
+    source = _write_plan(tmp_path, selected_count=1, deferred_count=0)
+    out = tmp_path / "clone"
+    out.mkdir()
+    saved = [out / name for name in ("run_state.json", "runtime_promotion_decision.json")]
+    for path in saved:
+        path.write_text("{}\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="run_id"):
+        clone_pipeline_plan(source, output_dir=out, run_id="../bad", sample_agents=1, force=True)
+    assert all(path.exists() for path in saved)
+
+    clone_pipeline_plan(source, output_dir=out, run_id="good", sample_agents=1, force=True)
+    assert not any(path.exists() for path in saved)
+
+
+def test_planning_over_a_run_with_saved_state_is_refused(tmp_path: Path) -> None:
+    from agents.hunt_pipeline.cli import main
+
+    appmap = _write_appmap_run(tmp_path, surface_count=1)
+    plan = ["demo", str(tmp_path / "target"), "--from-appmap-run", str(appmap), "--output-dir", str(tmp_path / "out")]
+    assert main(["run", *plan, "--dry-run"]) == 0
+    before = _load_state(tmp_path / "out" / "pipeline_plan.json")
+
+    for command in ("plan", "run"):
+        with pytest.raises(SystemExit, match="already holds a run with saved agent state"):
+            main([command, *plan])
+    assert _load_state(tmp_path / "out" / "pipeline_plan.json") == before
+
+
+@pytest.mark.parametrize("target", ["missing", "empty", "app.asar"])
+def test_plan_refuses_a_target_with_nothing_to_map(tmp_path: Path, target: str) -> None:
+    from agents.hunt_pipeline.cli import main
+
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "app.asar").write_bytes(b"packed")
+
+    with pytest.raises(SystemExit, match="nothing to map|no source files to map"):
+        main(["plan", "demo", str(tmp_path / target), "--output-dir", str(tmp_path / "out")])
+    assert not (tmp_path / "out" / "pipeline_plan.json").exists()
+
+
+def test_max_hypotheses_records_what_it_dropped(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from agents.hunt_pipeline.cli import main
+
+    appmap = _write_appmap_run(tmp_path, surface_count=3)
+    out = tmp_path / "out"
+
+    assert main(
+        ["plan", "demo", str(tmp_path / "target"), "--from-appmap-run", str(appmap), "--output-dir", str(out),
+         "--max-hypotheses", "1"]
+    ) == 0
+
+    printed = json.loads(capsys.readouterr().out)
+    assert (printed["hypotheses"], printed["hypotheses_dropped"]) == (1, 2)
+    dropped = (out / "dropped_hypotheses.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["focus_files"] for line in dropped] == [["src/ipc2.js"], ["src/ipc3.js"]]
+    assert summarize_run(out / "pipeline_plan.json")["hypotheses_dropped"] == 2
+
+
 def test_plan_tmp_uses_isolated_tmp_output_dir(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     from agents.hunt_pipeline.cli import main
 

@@ -32,6 +32,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from scripts.memory_limit import lift as lift_memory_limit
+
 # One Tavily page per query; the search API's page maximum, not a result budget.
 TAVILY_MAX_RESULTS = 20
 # How many examples the generated prompt quotes. The full set stays in the
@@ -263,7 +265,8 @@ def generate_with_claude(prompt: str, output_path: str) -> str:
 
     # On stdin, never in a shell command: the prompt quotes text from the web.
     try:
-        result = subprocess.run(["claude", "--print"], input=prompt, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(["claude", "--print"], input=prompt, capture_output=True, text=True, timeout=120,
+                                preexec_fn=lift_memory_limit)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"Claude CLI did not run ({type(exc).__name__}); the prompt is in {prompt_file}") from exc
     if result.returncode != 0 or not result.stdout.strip():

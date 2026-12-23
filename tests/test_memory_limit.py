@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import resource
 import shutil
 import subprocess
@@ -99,6 +100,18 @@ def test_the_setting_wins_and_a_stricter_caller_stays() -> None:
     assert soft_limit_after("resource.setrlimit(resource.RLIMIT_DATA, (-1, -1)); assert m.apply() == m.default_limit_mb()"
                             ) >= 2048
     assert soft_limit_after("m.apply()", limit="lots") > 0
+
+
+def test_every_script_that_starts_claude_lifts_the_limit_for_it() -> None:
+    starts_claude = re.compile(r"""\[\s*["']claude["'],\s*["']-|["'][^"'\n]*\bclaude (?:-p|--print)\b""")
+    files = subprocess.run(["git", "ls-files", "*.py"], cwd=ROOT, text=True, capture_output=True, check=True).stdout
+    launchers = {}
+    for name in files.splitlines():
+        text = (ROOT / name).read_text(encoding="utf-8", errors="replace")
+        if not Path(name).name.startswith("test_") and starts_claude.search(text):
+            launchers[name] = "lift_memory_limit" in text or "ulimit -Sd hard; claude" in text
+    assert "threat_map.py" in launchers and "agents/hybrid_runner.py" in launchers
+    assert [name for name, lifts in launchers.items() if not lifts] == []
 
 
 def test_a_claude_session_started_by_a_script_is_not_limited() -> None:

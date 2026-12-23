@@ -58,6 +58,8 @@ bbh agents/hunter_memory_tool.py harvest \
 
 ## BaseTeam Mode
 
+Set `HUNTER_MEMORY_LOOP_ROOT` to the `hunter-memory-loop` checkout first; without it the agents run with no memory.
+
 ```bash
 bbh agents/zero_day_team.py <program> <target> --hunter-memory
 bbh agents/apk_team.py <program> <apk-or-extracted-root> --hunter-memory

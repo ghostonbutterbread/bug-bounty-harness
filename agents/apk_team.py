@@ -1,8 +1,9 @@
-"""APK-specific progressive attack-surface hunting team."""
+"""Run a team of AI agents over an Android APK (or its apktool folder): deep links, WebViews, exported components, providers, native code and manifest, then review what they report."""
 
 from __future__ import annotations
 
 import argparse
+import importlib
 import importlib.util
 import json
 import math
@@ -33,7 +34,7 @@ except ImportError:
 from agents.base_team import AgentSession, AgentSpec as TeamAgentSpec
 from agents.base_team import BaseTeam
 from agents.base_team import display_file_reference, ensure_directory, extract_findings_from_log, is_placeholder_finding, load_findings, pretty_print_findings, reset_findings_store, run_agent_session, stage2_ghost_review, summarize_findings, write_chainable_findings_input
-from agents.apk_prefingerprint import build_surface_registry
+from agents.apk_prefingerprint import EXIT_FAILED, EXIT_PARTIAL, ApkExtractionError, build_surface_registry
 from agents.apk_profiles import ApkHuntProfile, BUILTIN_PROFILES, PROFILE_BY_KEY
 from agents.apk_surface_registry import ApkSurfaceRegistry
 from agents.brainstorm_adapters import brainstorm_intent_to_apk_profile
@@ -42,11 +43,13 @@ from agents.decompiler import decompile_smali_targets
 from agents.dynamic_agent_builder import DynamicAgentBuilder
 from agents.hunter_memory_adapter import (
     HunterMemoryRef,
+    _ensure_core_importable,
     build_hunter_memory_ref,
     harvest_hunter_memory_from_log,
 )
 from agents.ledger import create_team_ledger_from_storage, update_team_finding
 from agents.base_team.promotion import promote_reviewed_findings
+from agents.base_team.review import finding_dedupe_key
 from agents.base_team.storage import resolve_team_storage
 from agents.snapshot_identity import get_snapshot_identity
 from agents.verbosity import clamp_verbosity
@@ -75,6 +78,8 @@ except ImportError:  # pragma: no cover
 FINDINGS_FILENAME = "findings.jsonl"
 DEFAULT_MAX_AGENTS = 8
 MAX_PARALLEL_AGENTS = 10
+# Stands in for an exit code when the agent exited 0 but gave neither a finding nor `{}`.
+EXIT_NO_ANSWER = -2
 _APK_TEAM_LOGGER = None
 
 APK_STATIC_PROFILE_DEFS: list[dict[str, Any]] = [
@@ -230,8 +235,9 @@ class APKTeam(BaseTeam):
         patterns: Sequence[str],
         upstream_prompt: str,
     ) -> str:
-        pattern_lines = "\n".join(f"- {item}" for item in patterns) or "- None"
-        upstream_section = upstream_prompt.strip()
+        pattern_lines = "\n".join(f"- {_escape_format(item)}" for item in patterns) or "- None"
+        description = _escape_format(description)
+        upstream_section = _escape_format(upstream_prompt.strip())
         if upstream_section:
             upstream_section = f"\n\nExisting brainstorm context:\n{upstream_section}\n"
         return (
@@ -257,6 +263,11 @@ class APKTeam(BaseTeam):
             "- When you find an issue, append a single-line JSON object to {findings_path} and print the same JSON line to stdout.\n"
             "- Use keys: agent, category, class_name, type, file, line, description, severity, context, source, trust_boundary, flow_path, sink, exploitability.\n"
         )
+
+
+def _escape_format(value: Any) -> str:
+    """Keep braces from the app's own code from being read as template fields."""
+    return str(value).replace("{", "{{").replace("}", "}}")
 
 
 def _estimate_tokens(text: str | bytes | None) -> int:
@@ -363,11 +374,6 @@ def _launcher_script() -> str:
     return r'''
 set +e
 log_path="${APK_TEAM_AGENTS_DIR}/agent_${APK_TEAM_AGENT_NAME}_$$.log"
-prompt="${APK_TEAM_AGENT_PROMPT_BASE}
-
-Agent working directory: ${APK_TEAM_AGENT_WORKDIR}
-Agent log file: ${log_path}
-"
 
 {
   printf 'agent=%s\n' "$APK_TEAM_AGENT_NAME"
@@ -378,7 +384,10 @@ Agent log file: ${log_path}
 } >> "$log_path"
 
 if [ "$APK_TEAM_AGENT_CLI" = "codex" ]; then
-  codex exec -s danger-full-access --skip-git-repo-check "$prompt" >> "$log_path" 2>&1
+  {
+    cat "$APK_TEAM_PROMPT_FILE"
+    printf '\n\nAgent working directory: %s\nAgent log file: %s\n' "$APK_TEAM_AGENT_WORKDIR" "$log_path"
+  } | codex exec -s danger-full-access --skip-git-repo-check - >> "$log_path" 2>&1
   status=$?
 else
   printf 'unsupported_cli=%s\n' "$APK_TEAM_AGENT_CLI" >> "$log_path"
@@ -402,11 +411,17 @@ def _build_prompt_base(
     targeted_files: Sequence[str],
     pseudo_java: dict[str, str],
     hunter_memory_prompt: str = "",
+    surface_file_count: int = 0,
 ) -> str:
     entry_lines = "\n".join(f"- {item}" for item in profile.entry_questions)
     cross_lines = "\n".join(f"- {item}" for item in profile.cross_questions)
     sink_lines = "\n".join(f"- {item}" for item in profile.sink_categories)
     target_file_lines = "\n".join(f"- {item}" for item in targeted_files[:40]) or "- None"
+    if surface_file_count > len(targeted_files[:40]):
+        target_file_lines += (
+            f"\n(showing {len(targeted_files[:40])} of {surface_file_count} files with these surfaces; "
+            "the rest are in the surface registry JSON)"
+        )
     pseudo_sections = []
     for path, text in list(pseudo_java.items())[:4]:
         pseudo_sections.append(f"### {path}\n{text}")
@@ -529,7 +544,7 @@ def _spawn_apk_agent(
     env = os.environ.copy()
     env["APK_TEAM_AGENT_NAME"] = profile.key
     env["APK_TEAM_AGENT_CLI"] = "codex"
-    env["APK_TEAM_AGENT_PROMPT_BASE"] = _build_prompt_base(
+    prompt_base = _build_prompt_base(
         profile,
         program=program,
         extracted_root=extracted_root,
@@ -540,12 +555,17 @@ def _spawn_apk_agent(
         targeted_files=targeted_files,
         pseudo_java=pseudo_java,
         hunter_memory_prompt=hunter_memory_prompt,
+        surface_file_count=int(registry_context.get("surface_file_count") or 0),
     )
+    # Linux refuses any single argument or environment value over 128 KB, and a
+    # real app's surface map goes past that, so the prompt travels as a file.
+    prompt_file = workspace / "prompt.md"
+    prompt_file.write_text(prompt_base, encoding="utf-8")
+    env["APK_TEAM_PROMPT_FILE"] = str(prompt_file)
     env["APK_TEAM_TARGET_PATH"] = str(extracted_root)
     env["APK_TEAM_AGENT_WORKDIR"] = str(workspace)
     env["APK_TEAM_AGENTS_DIR"] = str(agents_root)
     spawn_start = time.time()
-    prompt_base = env["APK_TEAM_AGENT_PROMPT_BASE"]
 
     try:
         process = subprocess.Popen(
@@ -640,6 +660,7 @@ def _prepare_profile_bundle(
 ) -> tuple[dict[str, Any], list[str], dict[str, str]]:
     targeted_files = _targeted_files_for_profile(registry, profile)
     registry_context = registry.prompt_context(profile.surface_types, max_entries=20, max_files=40, max_expansions=5)
+    registry_context["surface_file_count"] = len(registry.file_paths_for_surfaces(profile.surface_types))
     pseudo_java = _decompile_context(registry.extracted_root, targeted_files)
     return registry_context, targeted_files, pseudo_java
 
@@ -903,6 +924,58 @@ def _load_new_profile_findings(
         return []
     return loaded
 
+def _reserve_missing_fids(
+    findings: Sequence[dict[str, Any]],
+    ledger: Any,
+    *,
+    fresh: bool,
+) -> tuple[list[dict[str, Any]], int]:
+    """Give every raw finding a ledger id before review; one without an id can't be saved after it.
+
+    Agents append a finding to the findings file and print it as well, so the
+    same one often arrives twice: with the id reserved from the log, and bare.
+    Returns the findings to review and how many copies or known duplicates were
+    left out. ``fresh`` reviews findings an earlier run already recorded.
+    """
+    kept: list[dict[str, Any]] = []
+    fid_by_key: dict[tuple[str, ...], str] = {}
+    seen: set[str] = set()
+    for finding in findings:
+        if fid := str(finding.get("fid") or "").strip():
+            fid_by_key.setdefault(finding_dedupe_key(finding), fid)
+    skipped = 0
+    # Copies that already hold an id go first, so the bare copy is the one dropped.
+    for finding in sorted(findings, key=lambda item: not str(item.get("fid") or "").strip()):
+        fid = str(finding.get("fid") or "").strip() or fid_by_key.get(finding_dedupe_key(finding), "")
+        queued = dict(finding)
+        known_before = False
+        if not fid:
+            try:
+                known_before, reserved_fid, reserved = ledger.check(finding)
+            except Exception as exc:
+                print(f"[ledger] no id for {finding.get('type')}, so it will be reviewed but not saved: {exc}",
+                      file=sys.stderr, flush=True)
+                kept.append(queued)
+                continue
+            fid = str(reserved_fid or "").strip()
+            if not known_before:
+                queued.update({key: value for key, value in reserved.items() if value not in (None, "")})
+            if fid:
+                fid_by_key[finding_dedupe_key(finding)] = fid
+        if fid and fid in seen:
+            skipped += 1
+            continue
+        if known_before and not fresh:
+            print(f"[ledger] SKIPPED duplicate {fid}: {finding.get('type')}", flush=True)
+            skipped += 1
+            continue
+        if fid:
+            queued["fid"] = fid
+            seen.add(fid)
+        kept.append(queued)
+    return kept, skipped
+
+
 def _run_single_profile(
     profile: ApkHuntProfile,
     *,
@@ -974,6 +1047,10 @@ def _run_single_profile(
         initial_salvaged=initial_salvaged,
         final_salvaged=final_salvaged,
     )
+    if initial_salvaged and not final_salvaged:
+        print(f"[apk_team] {profile.key}: everything it reported is already in the ledger, so nothing goes to review")
+    if exit_code == 0 and not (initial_salvaged or final_salvaged or _agent_log_has_empty_result(session.log_path)):
+        exit_code = EXIT_NO_ANSWER
     return profile, exit_code
 
 
@@ -1033,7 +1110,6 @@ def orchestrate_apk_team(
     findings_path = storage.ledgers_root / FINDINGS_FILENAME
     ensure_directory(team_root)
     ensure_directory(agents_root)
-    reset_findings_store(findings_path)
 
     if SubagentLogger is not None:
         try:
@@ -1050,6 +1126,9 @@ def orchestrate_apk_team(
     )
     registry = ApkSurfaceRegistry.load(prefingerprint["surface_registry_path"])
     extracted_root = registry.extracted_root
+    incomplete: list[str] = list(prefingerprint.get("incomplete") or [])
+    # After the APK is decoded: a run that can't start keeps the last run's raw findings.
+    reset_findings_store(findings_path)
     verbosity = clamp_verbosity(locals().get("verbose", 0))
     snapshot_identity = get_snapshot_identity(extracted_root, version_label=version_label or str(registry.payload.get("version_name") or ""))
     ledger = create_team_ledger_from_storage(
@@ -1071,6 +1150,14 @@ def orchestrate_apk_team(
         print(f"[apk_team] context root={storage.context_root}")
         print(f"[apk_team] working root={storage.working_root}")
         print(f"[apk_team] extracted root={extracted_root}")
+
+    if hunter_memory:
+        try:
+            _ensure_core_importable()
+            importlib.import_module("hunter_memory")
+        except Exception as exc:
+            incomplete.append(f"--hunter-memory was asked for but is off: {exc}")
+            hunter_memory = False
 
     # MGP — shared memory across agents; best-effort
     mem = None
@@ -1124,6 +1211,7 @@ def orchestrate_apk_team(
             success=True,
         )
     except Exception as exc:
+        incomplete.append(f"app-specific profiles were not built: {type(exc).__name__}: {exc}")
         _safe_log_span(
             span_type="tool",
             phase="preflight",
@@ -1202,6 +1290,27 @@ def orchestrate_apk_team(
         else:
             print("[apk_team] 🌐 MGP logging enabled, but tested-profile skip gate is disabled for incremental APK reruns", flush=True)
 
+    failed_profiles: dict[str, str] = {}
+
+    def _record_outcome(profile: ApkHuntProfile, exit_code: int) -> None:
+        if exit_code != 0:
+            failed_profiles[profile.key] = (
+                "ended without a finding or an empty result" if exit_code == EXIT_NO_ANSWER else f"exit code {exit_code}"
+            )
+            return
+        # MGP: only an agent that answered counts as tested
+        if mem is not None:
+            try:
+                mem.claim_tested(program_slug, f"profile:{dynamic_version}:{profile.key}", result="completed")
+            except Exception as exc:
+                print(f"[apk_team] {profile.key} ran but was not recorded as tested: {type(exc).__name__}: {exc}",
+                      file=sys.stderr)
+
+    def _record_crash(profile: ApkHuntProfile, exc: Exception) -> None:
+        failed_profiles[profile.key] = f"{type(exc).__name__}: {exc}"
+        _append_brainstorm_coverage(brainstorm_coverage_path, profile, "agent_crashed", error=str(exc))
+        print(f"[apk_team] {profile.key} raised: {exc}")
+
     worker_cap = min(MAX_PARALLEL_AGENTS, max(1, int(max_agents or DEFAULT_MAX_AGENTS)))
     if parallel:
         print(f"[apk_team] Running {len(profiles)} profiles in PARALLEL mode (cap: {worker_cap})")
@@ -1230,43 +1339,36 @@ def orchestrate_apk_team(
                 profile = futures[future]
                 try:
                     completed_profile, exit_code = future.result()
-                    print(f"[apk_team] {completed_profile.key} finished (exit={exit_code})")
-                    # MGP: record that this profile was tested (regardless of outcome)
-                    if mem is not None:
-                        profile_key = f"profile:{dynamic_version}:{completed_profile.key}"
-                        mem.claim_tested(program_slug, profile_key, result=f"exit={exit_code}")
                 except Exception as exc:
-                    _append_brainstorm_coverage(
-                        brainstorm_coverage_path,
-                        profile,
-                        "agent_crashed",
-                        error=str(exc),
-                    )
-                    print(f"[apk_team] {profile.key} raised: {exc}")
+                    _record_crash(profile, exc)
+                    continue
+                print(f"[apk_team] {completed_profile.key} finished (exit={exit_code})")
+                _record_outcome(completed_profile, exit_code)
     else:
         print(f"[apk_team] Running {len(profiles)} profiles in SEQUENTIAL mode")
         for index, profile in enumerate(profiles, start=1):
             print(f"[apk_team] Starting {index}/{len(profiles)}: {profile.key}")
             _append_brainstorm_coverage(brainstorm_coverage_path, profile, "agent_queued")
-            _run_single_profile(
-                profile,
-                program=program_slug,
-                extracted_root=extracted_root,
-                findings_path=findings_path,
-                agents_root=agents_root,
-                ledger=ledger,
-                fresh=fresh,
-                prepared_bundle=prepared_bundles[profile.key],
-                registry=registry,
-                coverage_path=brainstorm_coverage_path,
-                hunter_memory_enabled=hunter_memory,
-                hunter_memory_root=hunter_memory_root,
-            )
-            # MGP: record that this profile was tested
-            if mem is not None:
-                profile_key = f"profile:{dynamic_version}:{profile.key}"
-                mem.claim_tested(program_slug, profile_key, result="completed")
-            print(f"[apk_team] Finished {index}/{len(profiles)}: {profile.key}")
+            try:
+                _, exit_code = _run_single_profile(
+                    profile,
+                    program=program_slug,
+                    extracted_root=extracted_root,
+                    findings_path=findings_path,
+                    agents_root=agents_root,
+                    ledger=ledger,
+                    fresh=fresh,
+                    prepared_bundle=prepared_bundles[profile.key],
+                    registry=registry,
+                    coverage_path=brainstorm_coverage_path,
+                    hunter_memory_enabled=hunter_memory,
+                    hunter_memory_root=hunter_memory_root,
+                )
+            except Exception as exc:
+                _record_crash(profile, exc)
+                continue
+            _record_outcome(profile, exit_code)
+            print(f"[apk_team] Finished {index}/{len(profiles)}: {profile.key} (exit={exit_code})")
 
     raw_findings = load_findings(findings_path)
     prefiltered_findings: list[dict[str, Any]] = []
@@ -1281,6 +1383,7 @@ def orchestrate_apk_team(
         prefiltered_findings.append(finding)
     if verbosity.verbose and prefilter_rejected:
         print(f"[apk_team] prefilter rejected {prefilter_rejected} placeholder finding(s) before review")
+    prefiltered_findings, duplicate_count = _reserve_missing_fids(prefiltered_findings, ledger, fresh=fresh)
     confirmed_findings, dormant_findings, novel_findings = stage2_ghost_review(
         prefiltered_findings,
         extracted_root,
@@ -1300,13 +1403,14 @@ def orchestrate_apk_team(
                     fid=fid,
                     severity=severity,
                     description=title,
-                    evidence=[str(findings_path / "findings.jsonl")],
+                    evidence=[str(findings_path)],
                     confidence=0.85,
                 )
             except Exception as exc:
                 print(f"[apk-team] {fid} was promoted but not shared with other agents: {type(exc).__name__}: {exc}",
                       file=sys.stderr)
 
+    reviewed_before_save = [*confirmed_findings, *dormant_findings, *novel_findings]
     promotion = promote_reviewed_findings(
         program=program_slug,
         storage=storage,
@@ -1330,9 +1434,13 @@ def orchestrate_apk_team(
     novel_findings = promotion["novel"]
     reviewed_findings = promotion["reviewed"]
     ledger_updates = promotion["ledger_updates"]
+    saved_keys = {_review_match_key(item) for item in reviewed_findings}
+    unsaved_keys = {_review_match_key(item) for item in reviewed_before_save} - saved_keys
+    not_reviewed = sum(1 for item in reviewed_before_save if item.get("review_error"))
     _append_brainstorm_review_coverage(
         brainstorm_coverage_path,
-        raw_findings=prefiltered_findings,
+        # A finding that passed review but wasn't saved was not rejected.
+        raw_findings=[item for item in prefiltered_findings if _review_match_key(item) not in unsaved_keys],
         reviewed_findings=reviewed_findings,
         profiles=brainstorm_profiles,
     )
@@ -1342,14 +1450,26 @@ def orchestrate_apk_team(
     planned_dormant_report_path = planned_daily_paths["dormant"]
     planned_novel_report_path = planned_daily_paths["novel"]
     daily_root = confirmed_report_path.parent if confirmed_report_path else planned_daily_paths["root"]
-    rejected_count = max(0, len(raw_findings) - len(reviewed_findings))
+    rejected_count = max(0, len(raw_findings) - duplicate_count - len(reviewed_before_save))
+    if failed_profiles:
+        incomplete.append(f"{len(failed_profiles)} of {len(profiles)} agent(s) gave no result: " + ", ".join(
+            f"{key} ({reason})" for key, reason in sorted(failed_profiles.items())))
+    if unsaved_keys:
+        incomplete.append(f"{len(unsaved_keys)} reviewed finding(s) not saved to the ledger; raw copies are in {findings_path}")
+    if not_reviewed:
+        incomplete.append(f"{not_reviewed} finding(s) got no reviewer answer and are filed as dormant")
     summary = summarize_findings(reviewed_findings)
     summary["raw_findings"] = len(raw_findings)
-    summary["profiles_run"] = [profile.key for profile in profiles]
+    summary["profiles_run"] = [profile.key for profile in profiles if profile.key not in failed_profiles]
+    summary["profiles_failed"] = failed_profiles
+    summary["incomplete"] = incomplete
+    summary["agent_logs"] = str(agents_root)
     summary["by_tier"] = {
         "confirmed": len(confirmed_findings),
         "dormant": len(dormant_findings),
         "rejected": rejected_count,
+        "duplicate": duplicate_count,
+        "not_saved": len(unsaved_keys),
     }
     summary["storage"] = {
         "lane_root": str(storage.lane_root),
@@ -1379,6 +1499,7 @@ def orchestrate_apk_team(
         "stats": registry.payload.get("stats") or {},
         "package_name": registry.payload.get("package_name"),
         "version_name": registry.payload.get("version_name"),
+        "warnings": list(prefingerprint.get("warnings") or []),
     }
     summary["snapshot"] = snapshot_identity
     summary["hunter_memory"] = {
@@ -1420,7 +1541,7 @@ def orchestrate_apk_team(
                 chainer_mod = importlib.util.module_from_spec(spec)  # type: ignore[assignment]
                 assert spec.loader is not None
                 spec.loader.exec_module(chainer_mod)  # type: ignore[union-attr]
-                chainer_result = chainer_mod.main(
+                chainer_mod.main(
                     [
                         program_slug,
                         "--source",
@@ -1432,11 +1553,12 @@ def orchestrate_apk_team(
                     ]
                 )
                 print(
-                    f"[apk_team] Chainer complete: {chainer_result} chain(s); "
+                    f"[apk_team] Chainer finished, reports in {storage.reports_root / 'chained'}; "
                     f"graph nodes={len(graph.get('nodes', []))} edges={len(graph.get('edges', []))}"
                 )
             except Exception as exc:
                 print(f"[apk_team] Chainer failed: {exc}")
+                incomplete.append(f"the chainer failed: {type(exc).__name__}: {exc}")
         else:
             print("[apk_team] No chainable findings; skipping chainer.")
     elif chain:
@@ -1446,9 +1568,13 @@ def orchestrate_apk_team(
 
 
 def _parse_cli_args(argv: Sequence[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run APK-specific progressive surface hunting.")
+    parser = argparse.ArgumentParser(
+        description="Run a team of AI agents over an Android APK, then review what they report.",
+        epilog="Exit codes: 0 every agent answered, 3 part of the run failed (see 'incomplete' in the output), "
+               "1 no agent gave a result.",
+    )
     parser.add_argument("program", nargs="?", help="Bug bounty program name used for output directories.")
-    parser.add_argument("apk_path", help="APK file or already-extracted APK directory.")
+    parser.add_argument("apk_path", help="APK file, or a folder already decoded with apktool.")
     parser.add_argument("--program", dest="program_override", help="Optional override for the program slug.")
     parser.add_argument("--profile", dest="selected_profile", help="Run only a single APK profile.")
     parser.add_argument("--parallel", action="store_true", help="Run APK profiles concurrently.")
@@ -1501,30 +1627,39 @@ def _parse_cli_args(argv: Sequence[str]) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_cli_args(argv or sys.argv[1:])
     program = args.program_override or args.program
-    result = orchestrate_apk_team(
-        program,
-        args.apk_path,
-        selected_profile=args.selected_profile,
-        parallel=args.parallel,
-        chain=args.chain,
-        fresh=args.fresh,
-        max_agents=args.max_agents,
-        version_label=args.version_label,
-        force_refresh_dynamic_agents=args.force_refresh_dynamic_agents,
-        output_root=args.output_root,
-        family=args.family,
-        lane=args.lane,
-        target_kind=args.target_kind,
-        intent_text=args.intent_text,
-        brainstorm_spec=args.brainstorm_spec,
-        brainstorm_only=args.brainstorm_only,
-        brainstorm_hypothesis=args.brainstorm_hypothesis,
-        verbose=args.verbose,
-        hunter_memory=args.hunter_memory,
-        hunter_memory_root=args.hunter_memory_root,
-    )
+    try:
+        result = orchestrate_apk_team(
+            program,
+            args.apk_path,
+            selected_profile=args.selected_profile,
+            parallel=args.parallel,
+            chain=args.chain,
+            fresh=args.fresh,
+            max_agents=args.max_agents,
+            version_label=args.version_label,
+            force_refresh_dynamic_agents=args.force_refresh_dynamic_agents,
+            output_root=args.output_root,
+            family=args.family,
+            lane=args.lane,
+            target_kind=args.target_kind,
+            intent_text=args.intent_text,
+            brainstorm_spec=args.brainstorm_spec,
+            brainstorm_only=args.brainstorm_only,
+            brainstorm_hypothesis=args.brainstorm_hypothesis,
+            verbose=args.verbose,
+            hunter_memory=args.hunter_memory,
+            hunter_memory_root=args.hunter_memory_root,
+        )
+    except ApkExtractionError as exc:
+        print(f"[apk_team] ERROR: nothing was run: {exc}", file=sys.stderr)
+        return EXIT_FAILED
     print(json.dumps(result, indent=2, sort_keys=True))
-    return 0
+    for reason in result["incomplete"]:
+        print(f"[apk_team] INCOMPLETE: {reason}", file=sys.stderr)
+    if not result["profiles_run"]:
+        print("[apk_team] ERROR: no agent gave a result, so this says nothing about the app", file=sys.stderr)
+        return EXIT_FAILED
+    return EXIT_PARTIAL if result["incomplete"] else 0
 
 
 if __name__ == "__main__":

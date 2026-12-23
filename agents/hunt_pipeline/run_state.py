@@ -55,7 +55,14 @@ def validate_run_id(run_id: str) -> str:
     return safe
 
 
-def discover_durable_runs(base_output_root: str | Path, *, limit: int | None = None) -> list[dict[str, Any]]:
+def discover_durable_runs(
+    base_output_root: str | Path,
+    *,
+    limit: int | None = None,
+    unreadable: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """List runs, newest first. Paths of runs that can't be read go to ``unreadable``."""
+
     root = Path(base_output_root).expanduser().resolve(strict=False)
     if not root.exists() or not root.is_dir():
         return []
@@ -65,11 +72,13 @@ def discover_durable_runs(base_output_root: str | Path, *, limit: int | None = N
             continue
         try:
             plan = load_pipeline_plan(plan_path)
-        except (OSError, ValueError, json.JSONDecodeError):
+            if _is_tmp_output_plan(plan):
+                continue
+            summary = summarize_run(plan_path)
+        except (OSError, ValueError) as exc:
+            if unreadable is not None:
+                unreadable.append(f"{plan_path.parent}: {exc}")
             continue
-        if _is_tmp_output_plan(plan):
-            continue
-        summary = summarize_run(plan_path)
         runs.append(
             {
                 "run_id": _stored_run_id(plan, plan_path),
@@ -567,7 +576,7 @@ def _ordered_selected_records(plan: Mapping[str, Any]) -> list[dict[str, Any]]:
         str(item.get("agent_key") or "").strip(): _runtime_record(item, "selected")
         for item in _scheduler_items(plan, "selected", "selected_agents")
     }
-    ordered: list[dict[str, Any]] = []
+    ordered: dict[str, dict[str, Any]] = {}
     for batch in scheduler_plan.get("selected_batches") or ():
         if not isinstance(batch, dict):
             continue
@@ -575,12 +584,11 @@ def _ordered_selected_records(plan: Mapping[str, Any]) -> list[dict[str, Any]]:
             if not isinstance(agent, dict):
                 continue
             key = str(agent.get("agent_key") or "").strip()
-            if key and key in decisions_by_key and key not in {item["agent_key"] for item in ordered}:
-                ordered.append(decisions_by_key[key])
+            if key and key in decisions_by_key:
+                ordered.setdefault(key, decisions_by_key[key])
     for key, record in decisions_by_key.items():
-        if key not in {item["agent_key"] for item in ordered}:
-            ordered.append(record)
-    return ordered
+        ordered.setdefault(key, record)
+    return list(ordered.values())
 
 
 def _ordered_unrun_records(plan: Mapping[str, Any]) -> list[dict[str, Any]]:

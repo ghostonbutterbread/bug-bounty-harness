@@ -275,17 +275,25 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 
 def _cmd_runs(args: argparse.Namespace) -> int:
-    rows = discover_durable_runs(_runs_base_output_root(args), limit=args.limit)
+    unreadable: list[str] = []
+    found = discover_durable_runs(_runs_base_output_root(args), unreadable=unreadable)
+    rows = found[: args.limit]
     payload = {
         "base_output_root": str(_runs_base_output_root(args)),
         "count": len(rows),
+        "total": len(found),
+        "unreadable": unreadable,
         "runs": rows,
     }
     if args.format == "text":
         print(_format_runs_text(rows))
+        if len(found) > len(rows):
+            print(f"showing {len(rows)} of {len(found)} runs; use --limit for more")
+        for item in unreadable:
+            print(f"unreadable run: {item}")
     else:
         print(json.dumps(payload, sort_keys=True))
-    return 0
+    return 1 if unreadable else 0
 
 
 def _cmd_run(args: argparse.Namespace) -> int:

@@ -1432,6 +1432,28 @@ def test_run_id_status_runs_listing_and_latest_resume(
     assert resumed["summary"]["simulated"] == 2
 
 
+def test_runs_shows_the_total_and_runs_it_could_not_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agents.hunt_pipeline.cli import main
+
+    plan = _write_plan(tmp_path, selected_count=1, deferred_count=0).read_text(encoding="utf-8")
+    root = tmp_path / "runs"
+    for name in ("run-a", "run-b", "run-bad"):
+        (root / name).mkdir(parents=True)
+        (root / name / "pipeline_plan.json").write_text(plan, encoding="utf-8")
+    (root / "run-bad" / "run_state.json").write_text("{cut off", encoding="utf-8")
+
+    assert main(["runs", "--output-dir", str(root), "--limit", "1"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert (payload["count"], payload["total"]) == (1, 2)
+    assert [item.split(":")[0] for item in payload["unreadable"]] == [str(root / "run-bad")]
+
+    main(["runs", "--output-dir", str(root), "--limit", "1", "--format", "text"])
+    text = capsys.readouterr().out
+    assert "showing 1 of 2 runs" in text and "unreadable run:" in text
+
+
 def test_runs_excludes_tmp_and_latest_resume_ignores_tmp(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

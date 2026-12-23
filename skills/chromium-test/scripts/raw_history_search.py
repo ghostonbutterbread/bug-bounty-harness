@@ -25,7 +25,7 @@ def index_sources(db, program, lane):
     All owners, because a file another lane or program also names is ambiguous.
     The transaction is one snapshot, so indexing may continue meanwhile.
     """
-    conn = sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)
+    conn = sqlite3.connect(Path(db).absolute().as_uri() + '?mode=ro', uri=True)
     try:
         conn.execute('BEGIN')
         # Lane rows can be overwritten; request rows may preserve older paths.

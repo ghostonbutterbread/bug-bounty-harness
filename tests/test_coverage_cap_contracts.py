@@ -25,6 +25,11 @@ from agents.xss_types import webhook
 SCRIPT_COUNT = 40
 
 
+@pytest.fixture(autouse=True)
+def _storage_stays_out_of_the_real_shared_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared" / "web_bounty"))
+
+
 class _Response:
     status_code = 200
     headers: dict[str, str] = {}

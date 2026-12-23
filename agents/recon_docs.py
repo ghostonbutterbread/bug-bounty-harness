@@ -15,12 +15,11 @@ from typing import Any
 from urllib.parse import urlparse
 
 from bounty_core.recon import start_run, write_manifest
-from bounty_core.storage import resolve_storage
 
 try:
-    from agents.storage_resolver import canonical_program
+    from agents.storage_resolver import canonical_program, default_root, resolve_storage
 except ImportError:  # run as a script with agents/ on sys.path
-    from storage_resolver import canonical_program
+    from storage_resolver import canonical_program, default_root, resolve_storage
 
 VALID_KINDS = {"product", "developer", "api", "sdk", "integration", "webhook", "permission", "workflow"}
 
@@ -105,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
         row = normalized_record(raw, source_path=str(source))
         if row:
             normalized[row["url"]] = row
-    run = start_run(tool="recon-docs", target=args.target, program=resolve_program(args), family=args.family, lane=args.lane, run_id=args.run_id, root_override=args.root)
+    run = start_run(tool="recon-docs", target=args.target, program=resolve_program(args), family=args.family, lane=args.lane, run_id=args.run_id, root_override=default_root(args.root))
     output = run.parsed_dir / "developer_docs.jsonl"
     output.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in sorted(normalized.values(), key=lambda row: row["url"])), encoding="utf-8")
     run.command_path.write_text(f"recon-docs input={source}\n", encoding="utf-8")

@@ -362,7 +362,7 @@ def build_worker_packets(
         prompt_path = packets_dir / f"{packet_id}.md"
         metadata_path = packets_dir / f"{packet_id}.json"
         attempt_run_id = new_attempt_run_id()
-        attempts_path = resolve_attempts_path(program, lane=lane, run_id=attempt_run_id)
+        attempts_path = resolve_attempts_path(program, lane=lane, run_id=attempt_run_id, create=False)
         packet = WorkerPacket(
             packet_id=packet_id,
             lane=lane,

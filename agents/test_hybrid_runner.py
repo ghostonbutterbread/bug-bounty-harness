@@ -4,7 +4,14 @@ import base64
 import json
 from pathlib import Path
 
+import pytest
+
 from agents import hybrid_runner as hybrid
+
+
+@pytest.fixture(autouse=True)
+def _storage_stays_out_of_the_real_shared_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared" / "web_bounty"))
 
 
 def test_default_config_uses_gpt55_planner_opencode_worker_and_unlimited_requests() -> None:
@@ -67,7 +74,7 @@ def test_plan_classifies_urls_and_writes_worker_packets(tmp_path: Path) -> None:
     lanes = {packet["lane"] for packet in plan["worker_packets"]}
     assert {"xss", "ssrf", "api", "auth", "object"} <= lanes
     for packet in plan["worker_packets"]:
-        expected = Path.home() / "Shared" / "web_bounty" / "canva" / packet["lane"] / "attempts" / "_runs"
+        expected = tmp_path / "shared" / "web_bounty" / "canva" / packet["lane"] / "attempts" / "_runs"
         assert Path(packet["attempts_path"]).is_relative_to(expected)
     assert plan["records"] == 4
     assert plan["clusters"] == 4

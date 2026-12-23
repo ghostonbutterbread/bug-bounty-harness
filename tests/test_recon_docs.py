@@ -51,3 +51,15 @@ def test_recon_docs_cli_writes_offline_source_artifact(tmp_path: Path) -> None:
     assert manifest["counts"]["document_sources"] == 1
     row = json.loads(output.read_text(encoding="utf-8"))
     assert row["promotion"] == "candidate-for-program-docs"
+
+
+def test_recon_docs_follow_the_shared_base_setting(tmp_path: Path, monkeypatch) -> None:
+    from agents import recon_docs
+
+    source = tmp_path / "docs.jsonl"
+    source.write_text(json.dumps({"url": "https://developers.example.com/webhooks", "kind": "webhook"}) + "\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "elsewhere" / "web_bounty"))
+    assert recon_docs.main(["demo", "--target", "developers.example.com", "--input", str(source)]) == 0
+    assert list((tmp_path / "elsewhere/web_bounty/demo").rglob("developer_docs.jsonl"))
+    assert not list((tmp_path / "home").rglob("developer_docs.jsonl"))

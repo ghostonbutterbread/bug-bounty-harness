@@ -31,10 +31,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from bounty_core.evidence import redact_event_value  # noqa: E402
-from bounty_core.storage import resolve_storage  # noqa: E402
 
 from agents.live_map import read_jsonl  # noqa: E402
-from agents.storage_resolver import resolve as resolve_lane_storage  # noqa: E402
+from agents.storage_resolver import resolve as resolve_lane_storage, resolve_storage  # noqa: E402
 from agents.surface_index.schema import normalize_path  # noqa: E402
 
 SCHEMA_VERSION = 1

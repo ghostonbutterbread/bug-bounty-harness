@@ -1,5 +1,9 @@
 # Bug Bounty Harness — Tool Reference
 
+This page covers the shared Python modules and the bypass harness. To find a
+script to run, use `bbh --find <words>` or `bbh --list`: both read the checkout,
+so they stay current, and they name the skill that owns each script.
+
 ## Core Infrastructure
 
 Shared modules imported by all harnesses.
@@ -226,17 +230,11 @@ Reduces false positives by diffing baseline vs mutated responses.
 
 ## Agents
 
-| Agent | Purpose |
-|---|---|
-| `agents/subdomain_agent.py` | Multi-source subdomain enum with takeover detection |
-| `agents/xss_hunter.py` | XSS scanning with multi-type support |
-| `agents/secrets_finder.py` | Secret/credential detection in JS, HTML, source |
-| `agents/google_dorker.py` | Google dork automation |
-| `agents/fuzz_runner.py` | Web fuzzing runner |
-| `agents/autonomous_recon.py` | Autonomous recon orchestration |
-| `agents/llm_harness.py` | LLM-assisted analysis harness |
-| `agents/code_review.py` | Code review agent |
-| `agents/payload_mutator.py` | Payload mutation for bypass testing |
+`bbh --list` shows every script with its purpose. Two that used to be listed
+here are not worth reaching for: `secrets_finder.py` flags ordinary JavaScript
+names as critical secrets (use the `jsluice` skill or `trufflehog`), and
+`subdomain_agent.py` probes without a rate limit (use `recon-ry`, `subfinder` or
+`assetfinder` through `bounty-tools`).
 
 ---
 

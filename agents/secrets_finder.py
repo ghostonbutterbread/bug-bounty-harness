@@ -1,5 +1,7 @@
 """
-Secrets Finder — detect hardcoded secrets, auth material, and sensitive endpoints.
+Old secret scanner that flags ordinary JavaScript names as critical; use the jsluice skill or trufflehog instead.
+
+Detects hardcoded secrets, auth material, and sensitive endpoints.
 
 Usage:
     from agents.secrets_finder import SecretsFinder

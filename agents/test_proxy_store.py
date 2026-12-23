@@ -152,6 +152,27 @@ def test_connect_rejects_attacker_writable_custom_parent(tmp_path, mode):
     assert stat.S_IMODE(parent.stat().st_mode) == mode
 
 
+def test_query_says_when_more_rows_match_than_it_shows(tmp_path):
+    module = load_proxy_store()
+    db = tmp_path / "proxy.sqlite"
+    with module.connect(db) as conn:
+        module.init_db(conn)
+        conn.executemany("INSERT INTO requests(flow_uid,lane,indexed_at,ts_start) VALUES (?,'fixture',1,?)",
+                         [(f"f{n}", n) for n in range(3)])
+        conn.commit()
+
+    def query(limit):
+        return module.query_requests(Namespace(
+            db=str(db), program=None, lane=None, run_id=None, agent_id=None, account_label=None, host=None,
+            method=None, path=None, param=None, no_background=False, limit=limit))
+
+    cut = query(2)
+    assert [row["flow_uid"] for row in cut["rows"]] == ["f2", "f1"]
+    assert cut["count"] == 2 and cut["more"] and "--limit" in cut["note"]
+    for limit in (3, -1):
+        assert query(limit)["count"] == 3 and "more" not in query(limit)
+
+
 def test_query_and_export_read_only_custom_database(tmp_path):
     module = load_proxy_store()
     db = tmp_path / "proxy.sqlite"

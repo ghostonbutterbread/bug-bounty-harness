@@ -274,13 +274,14 @@ class BunnySkillTests(unittest.TestCase):
             self.assertIn(_skn(phrase), router)
         for phrase in ("Duplicates: how deep to start here", "marked as a guess",
                        "Count the bugs, not the reports", "Unknown means go wide first, then deep",
-                       "The line only sets the depth", "still proves and captures an easy find"):
+                       "The line only sets the depth", "an easy find still gets logged"):
             self.assertIn(_skn(phrase), dispatch)
         # the example packet workers get copied from carries the line too
         example = dispatch_raw.split("```text", 1)[1].split("```", 1)[0]
         self.assertIn("\nDuplicates: ", example)
         self.assertIn("Start at:", example)
-        for phrase in ("Steer the depth:", "point it at the next control",
+        for phrase in ("Steer the depth:", "point the worker at the next control",
+                       "send it straight to the reporter", "The goal stays open",
                        "say how easy it was", "impact first, then lower duplicate risk"):
             self.assertIn(_skn(phrase), collaborative)
         self.assertIn("its Duplicates, Read first", offhand)

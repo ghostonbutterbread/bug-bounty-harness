@@ -81,9 +81,10 @@ def lift() -> None:
 def start() -> None:
     """Apply the limit and explain it when an uncaught MemoryError ends the script."""
     limit = apply()
-    if limit is None:
-        return
     previous = sys.excepthook
+    # Python can read the startup file twice, through lib and lib64; explain once.
+    if limit is None or getattr(previous, "explains_memory_limit", False):
+        return
 
     def explain(kind, error, trace):
         previous(kind, error, trace)
@@ -95,6 +96,7 @@ def start() -> None:
                 file=sys.stderr,
             )
 
+    explain.explains_memory_limit = True
     sys.excepthook = explain
 
 

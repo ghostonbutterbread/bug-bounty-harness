@@ -57,6 +57,13 @@ def test_a_ballooning_script_ends_and_says_why(checkout: Path) -> None:
     assert "reached BBH's limit of 300 MB" in result.stderr and "incomplete" in result.stderr
 
 
+def test_the_reason_is_given_once_when_startup_runs_twice(checkout: Path) -> None:
+    [startup] = (checkout / ".venv").glob("lib/*/site-packages/bbh_memory_limit.pth")
+    startup.write_text(startup.read_text(encoding="utf-8") * 2, encoding="utf-8")
+    result = run(checkout / ".venv/bin/python", "-c", BALLOON, limit="300")
+    assert result.stderr.count("reached BBH's limit") == 1
+
+
 def test_a_file_that_never_ends_stops_at_the_limit(checkout: Path) -> None:
     """What took the machine down twice: a reader waiting for a line end that never comes."""
     result = run(checkout / ".venv/bin/python", "-c", "for line in open('/dev/zero'): pass", limit="300")

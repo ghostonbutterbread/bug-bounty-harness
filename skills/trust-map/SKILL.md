@@ -59,10 +59,10 @@ record.
    Resolve `<lane>` through the launcher guidance in `agents/index.md`. Pick the
    owned account through `account-management`; the cookie goes only to hosts
    matching `--cookie-scope`, and no cookie value is ever written out. Pass
-   several URLs per origin to measure routes separately (a CMS route can lack
-   the app's CSP); the origin summary reports the weakest. `measure` refuses to
-   run without a saved scope. Host classifications are seed lists, so verify a
-   candidate before relying on it. Record each exact raw CSP header value verbatim on its `/map-store` control card with `--raw-control-file` and append host-census raw values to `recon/headers/header_observations.jsonl` for `/surface-index` `csp` queries.
+   several URLs per origin to measure routes separately (a CMS route can lack the app's
+   CSP); the summary reports the weakest over 2xx pages and lists error pages apart.
+   Read the `status:` line: exit 1 means nothing was measured, 3 means only part was.
+   `measure` needs a saved scope. Host classes are seed lists: verify a candidate first. Record each exact raw CSP header value verbatim on its `/map-store` control card with `--raw-control-file` and append host-census raw values to `recon/headers/header_observations.jsonl` for `/surface-index` `csp` queries.
 3. **By hand, in the task browser as an owned account** (`browser-session-policy`):
    - **Where auth lives:** which session cookie and its scope, bearer tokens in
      storage, token or refresh endpoints.

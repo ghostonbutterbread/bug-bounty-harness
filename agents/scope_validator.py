@@ -16,6 +16,7 @@ column of platform exports; a description ending in a rule keeps that rule
 scope_seed_files.parse_scope_line). Rules are parsed once per validator.
 
 CLI (read-only; never writes, pulls scope or uses the network):
+    bbh agents/scope_validator.py check --program <program> <host-or-url> [...]
     bbh agents/scope_validator.py classify <program> [--scopes-base DIR] --json
   reads {"targets": [...]} on stdin and prints one JSON verdict object; see
   docs/integrations/scope-check-ingest.md for the contract.
@@ -1113,10 +1114,12 @@ class ClassifyUsageError(ValueError):
     """Bad classify input; the CLI reports it on stderr and exits non-zero."""
 
 
-def classify_program(program: str, targets: list, scopes_base: Path | None = None) -> dict:
+def classify_program(program: str, targets: list, scopes_base: Path | None = None,
+                     *, legacy_base: Path | None = None) -> dict:
     """Classify targets against one saved program scope for display filtering.
 
-    Reads only ``<scopes_base>/<program>/`` (no legacy fallback). A missing
+    Reads only ``<scopes_base>/<program>/``; with ``legacy_base``, a program that has
+    no such directory falls back to ``<legacy_base>/<program>/scope/``. A missing
     scope directory or one without usable in-scope entries is not an error:
     every target is reported ``unchecked``. Read or parse failures of a present
     scope file raise ScopeFileReadError.
@@ -1130,6 +1133,8 @@ def classify_program(program: str, targets: list, scopes_base: Path | None = Non
 
     base = Path(scopes_base).expanduser() if scopes_base else ScopeValidator.SCOPES_BASE
     scope_dir = base / program
+    if legacy_base and not scope_dir.is_dir() and (legacy_base / program / "scope").is_dir():
+        scope_dir = legacy_base / program / "scope"
     digest = hashlib.sha256()
     validator = None
     if scope_dir.is_dir():
@@ -1177,12 +1182,69 @@ def classify_program(program: str, targets: list, scopes_base: Path | None = Non
     }
 
 
+def unenforced_exclusions(scope_dir: Path) -> list[str]:
+    """Exclusions the program lists that no saved rule enforces, so a person or agent has to apply them.
+
+    Read from the pull's inventory: prose, apps, and any host pattern that did
+    not become a line in ``out-of-scope.txt``.
+    """
+    try:
+        items = json.loads((scope_dir / "scope-items.json").read_text(encoding="utf-8"))["items"]
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        return []
+    return [str(item.get("name") or item.get("identifier") or "") for item in items
+            if isinstance(item, dict) and item.get("in_scope") is False and not item.get("enforced")]
+
+
+def apply_unenforced(result: dict, unenforced: list[str]) -> list[str]:
+    """Turn a target ``out`` when a listed host pattern covers it; return the exclusions left for the reader."""
+    entries, unread = [], []
+    for name in unenforced:
+        rules, status = parse_scope_line(name, exclusion=True)
+        usable = [entry for rule in rules if not (entry := _ScopeEntry(rule, exclusion=True)).has_invalid_authority()]
+        entries += [(name, entry) for entry in usable]
+        unread += [] if usable and status == "exact" else [name]  # the rest of a prose line still needs reading
+    for row in result["results"]:
+        host = _extract_host(row["target"])
+        if row["state"] not in ("in", "partial") or not host:
+            continue
+        url = row["target"] if "://" in row["target"] else f"https://{host}/"
+        hit = next((name for name, entry in entries if entry._match(url, host, _ip_or_none(host), exclusion=True)), None)
+        if hit:
+            row.update(state="out", rule=hit, reason=f"excluded by {hit}, which the program lists but out-of-scope.txt lacks")
+    return unread
+
+
+def check_text(result: dict, unenforced: list[str]) -> str:
+    """One line per target, then whatever the saved rules can't decide."""
+    lines = [f"{row['state'].upper()}  {row['target']}  ({row['reason']})" for row in result["results"]]
+    if result["scope_state"] != "loaded":
+        lines.append(f"No usable scope saved in {result['scope_dir']}: run `bbh agents/scope_puller.py "
+                     f"{result['program']}` before testing.")
+    if any(row["state"] == "partial" for row in result["results"]):
+        lines.append("PARTIAL means it depends on the path: check the full URL.")
+    if unenforced:
+        lines.append("The program also excludes these, which a host check can't decide: " + "; ".join(unenforced))
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
     import sys
 
-    parser = argparse.ArgumentParser(description="BBH scope validator tools")
+    repo_root = str(Path(__file__).resolve().parent.parent)
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from agents.cli_parser import AgentParser
+
+    parser = AgentParser(description="BBH scope validator tools")
     sub = parser.add_subparsers(dest="cmd", required=True)
+    check = sub.add_parser("check", help="Say whether each host or URL is in the program's saved scope, and why")
+    check.add_argument("--program", required=True, help="Scope directory name under --scopes-base")
+    check.add_argument("targets", nargs="+", help="Hosts or full URLs; a full URL is decided exactly")
+    check.add_argument("--scopes-base", type=Path, default=None,
+                       help=f"Scope root (default: {ScopeValidator.SCOPES_BASE})")
+    check.add_argument("--json", action="store_true", help="Emit JSON")
     classify = sub.add_parser(
         "classify",
         help='Classify hosts/URLs read as {"targets": [...]} JSON on stdin; prints one JSON object.',
@@ -1194,6 +1256,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if args.cmd == "check":
+            legacy = None if args.scopes_base else ScopeValidator.LEGACY_RECON_BASE
+            result = classify_program(args.program, args.targets, args.scopes_base, legacy_base=legacy)
+            unenforced = apply_unenforced(result, unenforced_exclusions(Path(result["scope_dir"])))
+            print(json.dumps({**result, "unenforced_exclusions": unenforced}, ensure_ascii=False) if args.json
+                  else check_text(result, unenforced))
+            return 0 if all(row["state"] == "in" for row in result["results"]) else 1
         try:
             payload = json.loads(sys.stdin.read())
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
@@ -1202,10 +1271,10 @@ def main(argv: list[str] | None = None) -> int:
             raise ClassifyUsageError('stdin must be a JSON object with a "targets" list')
         result = classify_program(args.program, payload["targets"], args.scopes_base)
     except ClassifyUsageError as exc:
-        print(f"scope_validator classify: usage error: {exc}", file=sys.stderr)
+        print(f"scope_validator {args.cmd}: usage error: {exc}", file=sys.stderr)
         return 2
     except OSError as exc:
-        print(f"scope_validator classify: {' '.join(str(exc).split())}", file=sys.stderr)
+        print(f"scope_validator {args.cmd}: {' '.join(str(exc).split())}", file=sys.stderr)
         return 1
     json.dump(result, sys.stdout)
     sys.stdout.write("\n")

@@ -43,7 +43,10 @@ is selected, the normal published scope and AI Policies gates below still apply.
    admission and cleanup route instead of pre-checking around it.
 2. Authority order is published program rules and scope → AI Policies → BBH
    runtime mechanics. BBH does not override scope, account, rate, or impact
-   decisions.
+   decisions. To check a host or URL, run
+   `bbh agents/scope_validator.py check --program <program> <host-or-url> ...`
+   instead of matching `in-scope.txt` by eye: it applies the exclusions and lists
+   the ones only you can judge.
 3. Begin from the current user goal and a selected current surface. Look at
    the selected URL yourself first; then, before deep testing, run
    `bbh scripts/surface_packet.py --program <program> --lane <lane> --url <url>`

@@ -43,11 +43,11 @@ bbh agents/scope_puller.py --rebuild-inventory <program>|--all   # offline, inve
 └── raw/                         # Raw platform response snapshots
 ```
 
+**In scope?** `bbh agents/scope_validator.py check --program <program> <host-or-url> ...` answers IN or OUT with the
+deciding rule, exclusions first, and lists what it can't decide: inventory `enforced: false` items (apps, exes, prose).
 Scope readers prefer `~/Shared/scopes/{program}/` and fall back to legacy `~/Shared/bounty_recon/{program}/scope/`.
-Only `in-scope.txt`/`out-of-scope.txt` feed the scope checker; inventory `enforced: false` items
-(apps, exes, prose) are not host-checked. A pull also makes one public release request per in-scope
-app/exe (iTunes lookup, Play page, download HEAD); `--no-release-check` skips them. Contract and kinds:
-`references/scope-inventory.md`.
+A pull also makes one public release request per in-scope app/exe (iTunes lookup, Play page,
+download HEAD); `--no-release-check` skips them. Contract and kinds: `references/scope-inventory.md`.
 
 Bugcrowd/Intigriti specifics, and pulls failing on a rendering or asset-shape
 requirement: `references/platform-notes.md` (category cards need `--html-file`).

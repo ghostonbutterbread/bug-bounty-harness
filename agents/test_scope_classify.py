@@ -360,3 +360,43 @@ def test_classify_cli_runs_as_script_and_through_bbh_launcher(acme):
         assert proc.returncode == 0, proc.stderr
         data = json.loads(proc.stdout)
         assert [r["state"] for r in data["results"]] == ["in", "out"]
+
+
+# ── check: one line per target ────────────────────────────────────────────
+
+
+def check(tmp_path: Path, *targets: str) -> tuple[int, str]:
+    done = subprocess.run([sys.executable, str(REPO / "agents/scope_validator.py"), "check", "--program", "p",
+                           "--scopes-base", str(tmp_path / "scopes"), *targets], capture_output=True, text=True)
+    return done.returncode, done.stdout
+
+
+def test_check_prints_a_verdict_and_reason_per_target(tmp_path):
+    make_scope(tmp_path / "scopes", "p", "*.a.test\n", "admin.a.test\n")
+    assert check(tmp_path, "https://www.a.test/x") == (0, "IN  https://www.a.test/x  (matches *.a.test)\n")
+    code, out = check(tmp_path, "www.a.test", "admin.a.test", "b.test")
+    assert code == 1 and [line.split()[0] for line in out.splitlines()] == ["IN", "OUT", "OUT"]
+
+
+def test_check_applies_listed_exclusions_the_saved_rules_lack(tmp_path):
+    scope = make_scope(tmp_path / "scopes", "p", "*.a.test\n", "")
+    names = ("ccpa*.a.test", "*dev*.a.test", "Mover (mover.a.test)", "Recent acquisitions")
+    (scope / "scope-items.json").write_text(json.dumps({"items": [
+        *({"in_scope": False, "enforced": False, "name": name} for name in names),
+        {"in_scope": False, "enforced": True, "name": "already.a.test"},
+        {"in_scope": True, "enforced": False, "name": "Our iPhone app"}]}))
+    code, out = check(tmp_path, "https://ccpa2.a.test/", "xdevy.a.test", "mover.a.test", "https://www.a.test/")
+    assert code == 1 and [line.split()[0] for line in out.splitlines()[:4]] == ["OUT", "OUT", "OUT", "IN"]
+    assert out.splitlines()[-1].endswith("can't decide: Mover (mover.a.test); Recent acquisitions")
+
+
+def test_check_says_when_no_scope_is_saved(tmp_path):
+    code, out = check(tmp_path, "a.test")
+    assert code == 1 and "UNCHECKED" in out and "scope_puller.py p" in out
+
+
+def test_check_falls_back_to_the_legacy_scope_folder(tmp_path):
+    make_scope(tmp_path / "recon" / "p", "scope", "*.a.test\n", "admin.a.test\n")
+    found = SV.classify_program("p", ["www.a.test", "admin.a.test"], tmp_path / "scopes", legacy_base=tmp_path / "recon")
+    assert [row["state"] for row in found["results"]] == ["in", "out"]
+    assert SV.classify_program("p", ["www.a.test"], tmp_path / "scopes")["scope_state"] == "missing"

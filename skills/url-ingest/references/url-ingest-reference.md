@@ -89,8 +89,9 @@ Statuses are per vulnerability lane:
 
 ## Scoped Ingest
 
-`ingest` and `aggregate` scope-filter by default (`--scope-filter auto`); the
-flag below is explicit but optional:
+`ingest` scope-filters by default (`--scope-filter auto`); the flag below is
+explicit but optional. `aggregate` is retired and only prints the recon-bus
+command to use instead:
 
 ```bash
 bbh agents/url_ingest.py ingest <program> --source urls.txt --run-id <run-id> --scope-filter auto

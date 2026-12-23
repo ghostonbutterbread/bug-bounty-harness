@@ -893,177 +893,18 @@ class TestStats(unittest.TestCase):
         self.assertIn("q:", output)
 
 
-class TestAggregateRecon(unittest.TestCase):
-    def setUp(self):
-        self.program = "aggprog"
-        M.SHARED_BASE = TEMP_SHARED
-        self.program_root = TEMP_SHARED / self.program / "web" / "recon"
-        self.source_root = self.program_root / "recon-ry" / "www.example.com" / "runs" / "2026-06-11" / "run1"
-        self.source_root.mkdir(parents=True, exist_ok=True)
-        (self.source_root / "urls.txt").write_text(
-            "https://www.example.com/a\n"
-            "https://www.example.com/assets/app.js\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "params_raw.txt").write_text(
-            "https://www.example.com/search?q=test\n"
-            "https://www.example.com/search?q=test\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "js_files.txt").write_text(
-            "https://www.example.com/assets/app.js\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "live.txt").write_text(
-            "https://live.example.com/\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "live-hosts.txt").write_text(
-            "https://docs.example.com\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "url_seed.txt").write_text(
-            "https://seed.example.com\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "baseline-wild.txt").write_text(
-            "seed.example.com\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "subdomains.txt").write_text(
-            "api.example.com\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "ffuf-results.tsv").write_text(
-            "docs.example.com\tadmin\t200\t12\t2\t1\thttps://docs.example.com/admin\n",
-            encoding="utf-8",
-        )
-        (self.source_root / "selected-2000.jsonl").write_text(
-            '{"url":"https://www.example.com/apps/search?q=logo","source":"url-map"}\n'
-            '{"url":"https://www.example.com/static/runtime.js","source":"url-map"}\n',
-            encoding="utf-8",
-        )
-
-    def tearDown(self):
-        import shutil
-
-        shutil.rmtree(TEMP_SHARED / self.program, ignore_errors=True)
-
-    def test_aggregate_writes_central_files_deltas_and_imports(self):
-        from unittest.mock import Mock
-
-        with patch.object(M.subprocess, "run", return_value=Mock(returncode=1)):
-            manifest = M.aggregate_recon(
-                self.program,
-                source_roots=[str(self.source_root)],
-                run_id="agg-run",
-                ingest_outputs=True,
-                scope_filter="off",
-            )
-
-        aggregate_dir = self.program_root / "aggregated"
-        self.assertEqual(Path(manifest["aggregate_dir"]), aggregate_dir)
-        self.assertTrue((aggregate_dir / "urls.txt").exists())
-        self.assertTrue((aggregate_dir / "alive.txt").exists())
-        self.assertTrue((aggregate_dir / "params_raw.txt").exists())
-        self.assertTrue((aggregate_dir / "params.txt").exists())
-        self.assertTrue((aggregate_dir / "jsfiles.txt").exists())
-        self.assertTrue((aggregate_dir / "runs" / "agg-run" / "delta" / "urls.txt").exists())
-        self.assertIn(
-            "https://www.example.com/search?q=test",
-            (aggregate_dir / "params.txt").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "https://live.example.com/",
-            (aggregate_dir / "alive.txt").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "https://docs.example.com",
-            (aggregate_dir / "alive.txt").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "https://seed.example.com",
-            (aggregate_dir / "urls.txt").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "api.example.com",
-            (aggregate_dir / "wild.txt").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "https://docs.example.com/admin",
-            (aggregate_dir / "dirs.txt").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "https://www.example.com/apps/search?q=logo",
-            (aggregate_dir / "params_raw.txt").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "https://www.example.com/assets/app.js",
-            (aggregate_dir / "jsfiles.txt").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "https://www.example.com/static/runtime.js",
-            (aggregate_dir / "jsfiles.txt").read_text(encoding="utf-8"),
-        )
-
-        with M.get_conn(self.program) as conn:
-            total = conn.execute("SELECT COUNT(*) FROM urls").fetchone()[0]
-            imports = conn.execute("SELECT COUNT(*) FROM imports").fetchone()[0]
-        self.assertGreaterEqual(total, 3)
-        self.assertGreaterEqual(imports, 1)
-
-    def test_aggregate_cli_prefers_input_and_keeps_source_root_alias(self):
+class TestAggregateRetired(unittest.TestCase):
+    def test_aggregate_writes_nothing_and_names_the_recon_bus_command(self):
+        aggregated = TEMP_SHARED / "aggprog" / "web" / "recon" / "aggregated"
         for flag in ("--input", "--source-root"):
-            with self.subTest(flag=flag):
-                with patch.object(M, "aggregate_recon") as aggregate:
-                    with patch.object(
-                        sys,
-                        "argv",
-                        [
-                            "url_ingest.py",
-                            "aggregate",
-                            self.program,
-                            flag,
-                            str(self.source_root),
-                            "--run-id",
-                            f"cli-{flag.lstrip('-')}",
-                            "--no-ingest",
-                        ],
-                    ):
-                        M.main()
-
-                    aggregate.assert_called_once()
-                    kwargs = aggregate.call_args.kwargs
-                    self.assertEqual(kwargs["source_roots"], [str(self.source_root)])
-                    self.assertFalse(kwargs["ingest_outputs"])
-
-    def test_aggregate_cli_defaults_to_auto_filter_with_repull(self):
-        cases = [([], "auto", True), (["--scope-filter", "off"], "off", False),
-                 (["--no-repull-scope"], "auto", False),
-                 (["--scope-filter", "off", "--repull-scope"], "off", True)]
-        for flags, mode, repull in cases:
-            with self.subTest(flags=flags), patch.object(M, "aggregate_recon") as aggregate, patch.object(
-                sys, "argv", ["url_ingest.py", "aggregate", self.program, "--no-ingest", *flags]
-            ):
+            err = io.StringIO()
+            argv = ["url_ingest.py", "aggregate", "aggprog", flag, "/runs/one", "--run-id", "r", "--no-ingest"]
+            with patch.object(M, "SHARED_BASE", TEMP_SHARED), patch.object(sys, "argv", argv), \
+                    contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as raised:
                 M.main()
-                self.assertEqual(aggregate.call_args.kwargs["scope_filter"], mode)
-                self.assertIs(aggregate.call_args.kwargs["repull_scope"], repull)
-
-    def test_aggregate_default_filters_imports_and_pulls_once_for_open_scope(self):
-        from unittest.mock import Mock
-
-        with patch.object(M.ScopeValidator, "SCOPES_BASE", TEMP_SHARED / "agg-empty-scopes"), patch.object(
-            M.ScopeValidator, "LEGACY_RECON_BASE", TEMP_SHARED / "agg-empty-legacy"
-        ), patch.object(M.subprocess, "run", return_value=Mock(returncode=1)), patch.object(
-            M, "_try_repull_scope", return_value=(False, "mock: no scope")
-        ) as pull:
-            manifest = M.aggregate_recon(self.program, source_roots=[str(self.source_root)], run_id="agg-default")
-        self.assertEqual(pull.call_count, 1)
-        modes = [row["scope_mode"] for row in manifest["imports"]]
-        self.assertGreater(len(modes), 1)
-        # Imports run in order: the first pulls and fails, the rest skip.
-        self.assertEqual(sorted(set(modes)), ["no_scope_after_pull", "no_scope_pull_skipped"])
-        self.assertEqual(modes.count("no_scope_after_pull"), 1)
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn("scripts/recon_bus.py promote-run aggprog --run-root /runs/one", err.getvalue())
+        self.assertFalse(aggregated.exists())
 
 
 class TestQueryStatus(unittest.TestCase):

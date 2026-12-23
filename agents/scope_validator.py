@@ -1215,6 +1215,24 @@ def apply_unenforced(result: dict, unenforced: list[str]) -> list[str]:
     return unread
 
 
+def note_contradictions(result: dict) -> None:
+    """Say when a target the exclusions block is also listed in scope by name.
+
+    ``*.example.com`` out with ``app.example.com`` in is a common way to write
+    "only this host". The exclusion still wins; only the program page settles it.
+    """
+    try:
+        lines = (Path(result["scope_dir"]) / "in-scope.txt").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return
+    named = {_extract_host(line.strip()) for line in lines
+             if line.strip() and not line.startswith("#") and "*" not in line and " " not in line.strip()}
+    for row in result["results"]:
+        if row["state"] == "out" and row["rule"] and _extract_host(row["target"]) in named - {None, ""}:
+            row["reason"] += ("; but in-scope.txt names this host, so the saved scope contradicts itself: "
+                              "read the program page before you test it or drop it")
+
+
 def check_text(result: dict, unenforced: list[str]) -> str:
     """One line per target, then whatever the saved rules can't decide."""
     lines = [f"{row['state'].upper()}  {row['target']}  ({row['reason']})" for row in result["results"]]
@@ -1260,6 +1278,7 @@ def main(argv: list[str] | None = None) -> int:
             legacy = None if args.scopes_base else ScopeValidator.LEGACY_RECON_BASE
             result = classify_program(args.program, args.targets, args.scopes_base, legacy_base=legacy)
             unenforced = apply_unenforced(result, unenforced_exclusions(Path(result["scope_dir"])))
+            note_contradictions(result)
             print(json.dumps({**result, "unenforced_exclusions": unenforced}, ensure_ascii=False) if args.json
                   else check_text(result, unenforced))
             return 0 if all(row["state"] == "in" for row in result["results"]) else 1

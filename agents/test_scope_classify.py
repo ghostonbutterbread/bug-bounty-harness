@@ -400,3 +400,11 @@ def test_check_falls_back_to_the_legacy_scope_folder(tmp_path):
     found = SV.classify_program("p", ["www.a.test", "admin.a.test"], tmp_path / "scopes", legacy_base=tmp_path / "recon")
     assert [row["state"] for row in found["results"]] == ["in", "out"]
     assert SV.classify_program("p", ["www.a.test"], tmp_path / "scopes")["scope_state"] == "missing"
+
+
+def test_check_points_out_a_host_that_is_listed_in_and_out(tmp_path, capsys):
+    make_scope(tmp_path, "p", "only.a.test\n", "*.a.test\n")
+    assert SV.main(["check", "--program", "p", "--scopes-base", str(tmp_path), "only.a.test", "x.a.test"]) == 1
+    first, second = capsys.readouterr().out.splitlines()[:2]
+    assert first.startswith("OUT  only.a.test") and "contradicts itself" in first
+    assert second.startswith("OUT  x.a.test") and "contradicts" not in second

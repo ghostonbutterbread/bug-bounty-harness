@@ -187,27 +187,38 @@ runner re-fires, see `references/goal-runner-stops.md`.
 This goes for every bug type. Once a find is real, ask two things:
 
 - **Is it likely a duplicate?** You judge it: how fast it turned up, what you had
-  to get past, how crowded this class is here (the program's
+  to get past or work out, how crowded this class is here (the program's
   `duplicate-intelligence.md`), and whether one fix would close it and something
   already known. `impact-fit-policy` (*Duplicates set the depth*) has the details.
-- **Could a real attacker use it?** Look at what the victim has to do or be. A long
-  list of victim steps or an unlikely account state makes it impractical. Hard for
-  you to find or build is fine; that's often what makes it new.
+- **Could a real attacker use it?** Ask what has to be true before it works, and
+  whether that's realistic. It depends on the class:
+  - XSS, CSRF: how much the victim has to do, and the state they have to be in.
+  - IDOR, access control: whether the attacker can get the ID, what access they
+    need to start with, and whether what they get matters. Often no victim step.
+  - SSRF, SQLi, RCE: whether they can reach the input, and whether they get anything
+    useful back or change anything.
+  - Race: whether it lands often enough to rely on, and what a failed try costs.
+
+  For any other class, ask the same thing: what does the attacker need first?
+  Access anyone can sign up or pay for is realistic. Hard for you to find or build
+  is fine; that's often what makes it new. If one more test could turn an
+  impractical bug into a practical one, run it before you decide.
 
 **If it's likely a duplicate or impractical, log it, write the report quickly, and
-get back to hunting for something more novel.** Write the normal report in one
-pass from the evidence you already have. Skip the impact escalation, even where a
-class skill says to load it, unless this bug is the missing piece of a chain. If
-you have a reporter, hand it over so the hunt doesn't wait. Tell Ryushe in a line
-and keep working: the goal is still open. Go past the spot you just found instead
-of collecting more of the same, and keep an impractical one as a gadget with what
-would make it practical.
+get back to hunting for something more novel.** It goes in the ledger like any
+verified bug. Write the normal report in one pass from the evidence you already
+have. Skip the impact escalation, even where another skill says to load it, unless
+this bug is the missing piece of a chain. If you have a reporter, hand it over so
+the hunt doesn't wait. Tell Ryushe in a line and keep working: the goal is still
+open. Go past the spot you just found instead of collecting more of the same, and
+keep an impractical one as a gadget with what would make it practical.
 
 **If it's practical and not a likely duplicate, it meets the goal,** and the run can
-finish once it's escalated and reported; the *Stop rule* above is for stopping
-without one. No duplicate data means unknown, not likely, so it still counts; say
-it's unknown. If the goal says what counts, such as a severity or "duplicates are
-fine", go by that. Just naming a bug type, like "find XSS", doesn't say so.
+finish once it's escalated and reported. The *Stop rule* above and the gate below
+are for stopping without one. No duplicate data means unknown, not likely, so it
+still counts; say it's unknown. If the goal says what counts, such as a severity or
+"duplicates are fine", go by that. Just naming a bug type, like "find XSS", doesn't
+say so.
 
 ## Before calling a hunt goal done
 

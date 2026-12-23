@@ -137,7 +137,7 @@ def test_allocation_exception_retains_pending_reservation(monkeypatch, tmp_path)
 
 @pytest.mark.parametrize('legacy', [False, True])
 def test_stopped_resume_dispatches_exact_program(monkeypatch, tmp_path, capsys, legacy):
-    from test_browser_safe_resume import prepared_resume
+    from agents.test_browser_safe_resume import prepared_resume
     import browser_profile_lease as profiles
     m, conn, row, recipe = prepared_resume(monkeypatch, tmp_path, task_owned=False)
     conn.execute("update browsers set program='example-program' where browser_id='browser-0'")

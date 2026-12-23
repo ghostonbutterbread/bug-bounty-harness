@@ -32,7 +32,7 @@ Read `general-security-testing-policy` first and follow its Cold-Start guidance 
      owned accounts, user IDs, PwnFox lanes, object IDs, and any account-level
      destructive restrictions. `normalized-program` lowercases the selected
      program and converts separators to `-`; it is never a generic inventory key.
-   - Read `skills/access-control/references/account-setup.md`.
+   - Read `references/account-setup.md`.
    - Confirm the needed owned accounts/resources and the feature-specific
      capability/fixture when access-control testing requires them. Do ordinary
      owned setup first, including permitted signup/free-trial enrollment, owned
@@ -57,21 +57,21 @@ Read `general-security-testing-policy` first and follow its Cold-Start guidance 
    - Check the program's `/live-map` runtime map (`bbh agents/live_map.py init
      <program>` prints its root) for existing routes, objects, hypotheses, and
      handoff packets. Use map entries as exploration leads, not proof.
-5. Read `skills/access-control/references/related-terms.md` for
+5. Read `references/related-terms.md` for
    search vocabulary and route/parameter keywords.
 6. Classify the lane:
-   - peer object/resource access -> `skills/access-control/references/technique-packs/horizontal.md`
-   - admin/support/owner/moderator/paid functionality -> `skills/access-control/references/technique-packs/vertical.md`
-   - org/workspace/team/project/store isolation -> `skills/access-control/references/technique-packs/tenant.md`
-   - wrong order, stale state, replay, skipped step -> `skills/access-control/references/technique-packs/workflow.md`
-   - anonymous, logged-out, expired, or stale session -> `skills/access-control/references/technique-packs/auth-state.md`
-   - GraphQL arguments or global IDs -> `skills/access-control/references/technique-packs/graphql-bola.md`
-   - signed URLs, CDN objects, exports, attachments, media -> `skills/access-control/references/technique-packs/storage-links.md`
-   - blocked/inconclusive direct swap; observed actor hint; deferred consumer; indirect object field; or sibling representation -> `skills/access-control/references/technique-packs/desync-secondorder-surface.md`
+   - peer object/resource access -> `references/technique-packs/horizontal.md`
+   - admin/support/owner/moderator/paid functionality -> `references/technique-packs/vertical.md`
+   - org/workspace/team/project/store isolation -> `references/technique-packs/tenant.md`
+   - wrong order, stale state, replay, skipped step -> `references/technique-packs/workflow.md`
+   - anonymous, logged-out, expired, or stale session -> `references/technique-packs/auth-state.md`
+   - GraphQL arguments or global IDs -> `references/technique-packs/graphql-bola.md`
+   - signed URLs, CDN objects, exports, attachments, media -> `references/technique-packs/storage-links.md`
+   - blocked/inconclusive direct swap; observed actor hint; deferred consumer; indirect object field; or sibling representation -> `references/technique-packs/desync-secondorder-surface.md`
    - JWT/Bearer/cookie claims influence role, tenant, object, issuer, audience, or token lifecycle -> load `/jwt-auth`
    - method/header/path/parser discrepancy -> load `/headers` for header mechanisms or `/bypass` with type `403`/`idor`
    - one live browser/proxy request must be captured and safely modified -> `/single-request-grabber`
-9. For IDOR/BOLA object mutations, load `skills/access-control/references/mutations/idor.md`. If the plain ID swap is refused or likely taken, `/idor` lists where the check and the load usually come apart.
+9. For IDOR/BOLA object mutations, load `references/mutations/idor.md`. If the plain ID swap is refused or likely taken, `/idor` lists where the check and the load usually come apart.
 10. For header mechanisms, load `/headers`; for encoding, parser, path, WAF, or filter mutations, load `/bypass` instead of duplicating bypass content here.
 11. Load `prompts/access-control-playbook.md` only for deep review, stuck analysis, or report writing — resolve with `bbh --print-command`.
 

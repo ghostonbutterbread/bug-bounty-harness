@@ -43,9 +43,9 @@ This skill is designed to be used with other skills. Use it to capture or mutate
 2. If dispatcher diagnosis is needed, run `bbh --root`; do not select a checkout manually.
 3. Read `prompts/single-request-grabber-context-pack.md` — resolve with `bbh --print-command`.
 4. Classify the mutation lane:
-   - CSRF token or one-time action token -> `skills/single-request-grabber/references/technique-packs/csrf-token.md`
-   - approved account/resource substitution -> `skills/single-request-grabber/references/technique-packs/access-control-replay.md`
-   - header or request-shape repair -> `skills/single-request-grabber/references/technique-packs/request-shape-repair.md`
+   - CSRF token or one-time action token -> `references/technique-packs/csrf-token.md`
+   - approved account/resource substitution -> `references/technique-packs/access-control-replay.md`
+   - header or request-shape repair -> `references/technique-packs/request-shape-repair.md`
 5. Read `prompts/single-request-grabber-playbook.md` for step-by-step operation or report writing.
 6. Use proxy setup helpers only if needed:
    - task-owned MITM listener -> `/agent-proxy`

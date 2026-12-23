@@ -18,7 +18,7 @@ Example:
 /sync-reports notion
 ```
 
-Harness CLI:
+Harness CLI (`--lane` is required: `web`, `api`, `apk`, `exe` or `mac`):
 
 ```bash
 bbh agents/sync_reports.py notion --lane web --verbose
@@ -34,7 +34,6 @@ bbh agents/sync_reports.py notion --lane web --verbose
 
 ## Options
 
-- `--lane` - Required: the lane the findings go to (`web`, `api`, `apk`, `exe` or `mac`).
 - `--source-dir` - Override the reports directory.
 - `--write-reports-from-memory` - If no reports exist, use Codex to write them from memory first.
 - `--verbose` - Show detailed output.

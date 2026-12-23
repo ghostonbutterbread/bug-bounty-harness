@@ -544,12 +544,13 @@ multi-instance pane registry.
 ## `browser_provisioner.py`
 
 On `request` `queued/no-capacity`, keep the **same** program/account, agent/run,
-proxy and display constraints. On the browser node, inspect before opting in to
-stops; never use a different account, raw launcher or broad process kill:
+proxy and display constraints. Release your own finished browsers, or wait, and
+then repeat the request; never use a different account, raw launcher or broad
+process kill:
 
 ```sh
-bbh skills/chromium-test/scripts/browser_provisioner.py cleanup
-bbh skills/chromium-test/scripts/browser_provisioner.py cleanup --apply  # only if the dry-run lists eligible terminal idle owners
+bbh skills/chromium-test/scripts/browser_provisioner.py status --agent-id <agent>  # your browsers and their leases
+bbh skills/chromium-test/scripts/browser_provisioner.py release --lease-id <lease-id> --agent-id <agent> --disposition completed --profile-health healthy
 bbh skills/chromium-test/scripts/browser_provisioner.py request <same original arguments>
 bbh skills/chromium-test/scripts/browser_provisioner.py resume --browser-id <exact-browser-id> --agent-id <agent> --run-id <run>
 ```

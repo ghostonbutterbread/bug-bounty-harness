@@ -2092,11 +2092,21 @@ def start_proxy(c, args):
     row = proxy_row(c, args)
     if row:
         c.commit()
-        if (not proxy_program_matches(row, args.program)
-                or (row["account"], row["purpose"]) != (slug(args.account), args.purpose)
-                or not proxy_owner_matches(row, owner)
-                or row["state"] != "running" or not proxy_ready(row)):
-            emit({"status": "proxy-conflict", "detail": "task listener unavailable or belongs to another request"}, 2)
+        # Name the field only: the other request's values are not this caller's to read.
+        differs = [name for name, same in (
+            ("program", proxy_program_matches(row, args.program)),
+            ("account", row["account"] == slug(args.account)),
+            ("purpose", row["purpose"] == args.purpose),
+            ("owner-process", proxy_owner_matches(row, owner))) if not same]
+        if differs:
+            emit({"status": "proxy-conflict", "differs": differs,
+                  "detail": "this agent/run already has a task listener for a request with a different "
+                            + ", ".join(differs) + ". Repeat the first request's purpose to share it; "
+                            "use a separate --run-id for another program, account or owner process"}, 2)
+        if row["state"] != "running" or not proxy_ready(row):
+            emit({"status": "proxy-conflict", "reason": "listener-unavailable",
+                  "detail": "this agent/run's task listener is not running or its capture cannot be verified; "
+                            "see task-proxy-status, then finish or recover it"}, 2)
         return row, False
     # Standalone mitm lanes lease from proxy_store's registry; honour its active
     # leases too, so neither allocator hands out the other's port.
@@ -4585,7 +4595,7 @@ def start(args):
                 "retry_after_seconds": 30,
                 "admission": adm,
                 "retryable": not retired,
-                "next": "run browser_provisioner.py cleanup (dry-run), then cleanup --apply only for proven terminal idle owners; retry this exact request without changing agent/run/account",
+                "next": "release any browser of your own that has finished (status --agent-id lists them), or wait; then retry this exact request without changing agent/run/account",
             },
             2,
         )
@@ -5166,14 +5176,32 @@ def other_run(args, row):
     return bool(wanted) and row["run_id"] != wanted
 
 
+def require_own_running(args, row):
+    """Refuse a browser that is not the caller's, or that is the caller's but has stopped."""
+    if not row or row["agent_id"] != args.agent_id or other_run(args, row):
+        emit({"status": "not-owner"}, 2)
+    if row["state"] == "stopped":
+        try:
+            with contextlib.closing(sqlite3.connect(
+                    f"file:{STATE.parent / 'browser_profile_leases.sqlite'}?mode=ro", uri=True)) as leases:
+                released = leases.execute("SELECT release_disposition FROM browser_profile_leases WHERE lease_id=?",
+                                          (row["lease_id"],)).fetchone()
+        except sqlite3.Error:
+            released = None
+        emit({"status": "already-stopped", "browser_id": row["browser_id"], "lease_id": row["lease_id"],
+              "disposition": released[0] if released else None,
+              "detail": "your browser has already stopped; request or resume it if you still need it"}, 2)
+    if row["state"] != "running":
+        emit({"status": "not-owner"}, 2)
+
+
 @serialized
 def touch(args):
     c = db()
     r = c.execute(
         "select * from browsers where lease_id=?", (args.lease_id,)
     ).fetchone()
-    if not r or r["agent_id"] != args.agent_id or r["state"] != "running" or other_run(args, r):
-        emit({"status": "not-owner"}, 2)
+    require_own_running(args, r)
     if lifecycle_state(c, r) in ("terminal", "expired-awaiting-input"):
         emit({"status": "owner-terminal"}, 2)
     if (
@@ -5238,8 +5266,7 @@ def status(args):
     r = c.execute(
         "select * from browsers where lease_id=?", (args.lease_id,)
     ).fetchone()
-    if not r or r["agent_id"] != args.agent_id or r["state"] != "running" or other_run(args, r):
-        emit({"status": "not-owner"}, 2)
+    require_own_running(args, r)
     running = r["state"] == "running" and unit_active(r["unit"])
     emit(
         {
@@ -5272,9 +5299,9 @@ def control_url(args):
     with node_lock(STATE):
         c = db()
         r = c.execute("select * from browsers where lease_id=?", (args.lease_id,)).fetchone()
-        if (not r or r["agent_id"] != args.agent_id or r["run_id"] != args.run_id
-                or r["state"] != "running"):
+        if r and r["run_id"] != args.run_id:  # required here, so an empty one is refused too
             emit({"status": "not-owner"}, 2)
+        require_own_running(args, r)
         meta = metadata(c, r)
         if (c.execute('SELECT 1 FROM team_grants WHERE lease_id=?', (r['lease_id'],)).fetchone()
                 or _team_pending(c, r['lease_id']) or meta.get("pending_transfer")):
@@ -5432,8 +5459,7 @@ def release(args):
     r = c.execute(
         "select * from browsers where lease_id=?", (args.lease_id,)
     ).fetchone()
-    if not r or r["agent_id"] != args.agent_id or r["state"] != "running" or other_run(args, r):
-        emit({"status": "not-owner"}, 2)
+    require_own_running(args, r)
     if not fenced_stop_release(c, args.lease_id, args.agent_id,
                                disposition=args.disposition, health=args.profile_health):
         info = record_info(r)

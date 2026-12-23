@@ -114,7 +114,9 @@ pull), use `bbh agents/scope_validator.py classify <program> --json` with
 ## Marking Coverage
 
 Before a technique run, call `next` with `--skill` and `--test-family`; include
-`--param` or `--param-preset` for parameter queues. After testing, call `mark`
+`--param` or `--param-preset` for parameter queues. With those set, `next` hides
+only what that technique or parameter already covered, plus anything dismissed as
+a whole; when `--limit` cuts the list it says `showing N of M`. After testing, call `mark`
 with the lane, status, skill, test family, technique, parameter when relevant,
 notes, evidence path, agent ID, and run ID.
 

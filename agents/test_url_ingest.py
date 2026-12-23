@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests for url_ingest.py — URL Ingestor + Review Tracker."""
 
+import contextlib
+import io
 import unittest
 import tempfile
 import os
@@ -447,6 +449,21 @@ class TestIngestRoundtrip(unittest.TestCase):
             self.assertEqual(ok, pulled)
             self.assertEqual("no enforceable line" in note, code == 3)
 
+    def test_each_import_keeps_its_own_reject_file(self):
+        scope = MagicMock(is_empty=lambda: False, scope_summary=lambda: "saved")
+        scope.partition = lambda urls: ([], urls)
+        for url in ("https://one.test/", "https://two.test/"):
+            source = Path(self.db_path).parent / "reject-source.txt"
+            source.write_text(f"{url}\n", encoding="utf-8")
+            with patch.object(M, "ScopeValidator", return_value=scope):
+                M.ingest(self.program, source_file=str(source))
+        with M.get_conn(self.program) as conn:
+            paths = [Path(row[0]) for row in conn.execute("SELECT rejected_temp_path FROM imports ORDER BY id")]
+            scoped = [Path(row[0]) for row in conn.execute("SELECT scoped_temp_path FROM imports")]
+        self.addCleanup(lambda: [path.unlink(missing_ok=True) for path in (*paths, *scoped)])
+        self.assertEqual([path.read_text(encoding="utf-8") for path in paths],
+                         ["https://one.test/\n", "https://two.test/\n"])
+
     def test_ingest_scope_filter_auto_repulls_by_default(self):
         class EmptyScope:
             def __init__(self, program: str, strict: bool = True):
@@ -747,10 +764,55 @@ class TestMark(unittest.TestCase):
         sys.stdout = old_stdout
         self.assertIn("redirect=", output)
 
+    def _next(self, **filters):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            M.query_next(self.program, lane="xss", **{"limit": 10, **filters})
+        return out.getvalue(), err.getvalue()
+
+    def test_query_next_keeps_other_params_and_families_after_a_final_mark(self):
+        url = "https://example.com/page?q=test&redirect=https://example.net/"
+        M.mark(self.program, url, lane="xss", status="dismissed", skill="gf", test_family="dyn", param_key="q")
+        M.mark(self.program, url, lane="xss", status="deep_reviewed", skill="xss", test_family="reflected")
+        for filters in ({"param_key": "redirect"}, {"skill": "dom-xss", "test_family": "dom"}, {"test_family": "dom"}):
+            self.assertIn("redirect=", self._next(**filters)[0], filters)
+        for filters in ({}, {"param_key": "q"}, {"skill": "xss", "test_family": "reflected"}):
+            self.assertNotIn("redirect=", self._next(**filters)[0], filters)
+
+    def test_query_next_leaves_out_a_url_dismissed_as_a_whole(self):
+        M.mark(self.program, "https://example.com/logout?x=1", lane="xss", status="dismissed")
+        self.assertNotIn("logout", self._next(skill="dom-xss", test_family="dom")[0])
+
+    def test_query_next_says_how_many_it_left_out(self):
+        for number in range(5):
+            M.mark(self.program, f"https://example.com/p{number}?a=1", lane="recon", status="discovered")
+        out, err = self._next(limit=2, has_query=True)
+        self.assertEqual(len(out.splitlines()), 2)
+        self.assertIn("showing 2 of 5 candidate URLs", err)
+        self.assertEqual(self._next(limit=5, has_query=True)[1], "")
+
+    def test_query_next_has_query_counts_an_empty_value(self):
+        M.mark(self.program, "https://example.com/search?q=", lane="recon", status="discovered")
+        with M.get_conn(self.program) as conn:
+            self.assertEqual(
+                conn.execute("SELECT param_keys FROM urls WHERE path = '/search'").fetchone()[0], '["q"]')
+            conn.execute("UPDATE urls SET param_keys = '[]' WHERE path = '/search'")  # as older rows have it
+            conn.commit()
+        self.assertIn("/search?q=", self._next(has_query=True)[0])
+
     def test_mark_invalid_status_rejected(self):
         # Should not raise, just prints error and returns
-        M.mark(self.program, "https://example.com/page",
-               lane="xss", status="invalid_status")
+        self.assertIs(M.mark(self.program, "https://example.com/page",
+                             lane="xss", status="invalid_status"), False)
+
+    def test_cli_exits_non_zero_when_nothing_was_stored(self):
+        for argv in (
+            ["mark", self.program, "--url", "https://example.com/page", "--lane", "xss", "--status", "tested"],
+            ["ingest", self.program, "--source", "/nonexistent/urls.txt", "--scope-filter", "off"],
+        ):
+            with patch.object(sys, "argv", ["url_ingest.py", *argv]), self.assertRaises(SystemExit) as raised:
+                M.main()
+            self.assertEqual(raised.exception.code, 1)
 
     def test_mark_new_url_auto_ingests(self):
         M.mark(self.program, "https://new.example.com/path",
@@ -1047,6 +1109,14 @@ class TestQueryStatus(unittest.TestCase):
         output = sys.stdout.getvalue()
         sys.stdout = old_stdout
         self.assertIn("deep_reviewed", output)
+
+    def test_status_shows_a_url_reviewed_only_in_another_lane(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            M.query_status(self.program, lane="ssrf", limit=10)
+        self.assertIn("https://target.com/api/v2/users?id=1", out.getvalue())
+        self.assertIn("discovered (no ssrf observations yet)", out.getvalue())
+        self.assertNotIn("[idor]", out.getvalue())
 
     def test_next_excludes_matching_test_family_only(self):
         with M.get_conn(self.program) as conn:

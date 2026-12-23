@@ -509,7 +509,10 @@ def _read_url_lines(source_file: str | None) -> tuple[list[str], str]:
 def _scope_temp_path(program: str, run_id: str | None, suffix: str) -> Path:
     safe_program = re.sub(r"[^A-Za-z0-9._-]+", "_", program).strip("._-") or "program"
     safe_run = re.sub(r"[^A-Za-z0-9._-]+", "_", run_id or "manual").strip("._-") or "manual"
-    return Path(tempfile.gettempdir()) / f"url-ingest-{safe_program}-{safe_run}-{suffix}.txt"
+    # One file per import: a second import must not overwrite the first one's rejects.
+    handle, path = tempfile.mkstemp(prefix=f"url-ingest-{safe_program}-{safe_run}-", suffix=f"-{suffix}.txt")
+    os.close(handle)
+    return Path(path)
 
 
 def _write_lines(path: Path, lines: list[str]) -> None:
@@ -1013,7 +1016,7 @@ def ingest(
     ingest unfiltered and record ``no_scope_after_pull`` on the import row.
     A failed pull is not retried for SCOPE_PULL_RETRY_AFTER. By default,
     repull unless filtering is off; explicit True requests a pull even when
-    filtering is off.
+    filtering is off. Returns False when the source file could not be read.
     """
     if repull_scope is None:
         repull_scope = scope_filter != "off"
@@ -1023,7 +1026,7 @@ def ingest(
         raw_urls, source_label = _read_url_lines(source_file)
     except FileNotFoundError:
         print(f"ERROR: file not found: {source_file}", file=sys.stderr)
-        return
+        return False
 
     staging = _prepare_scope_staging(
         program,
@@ -1046,7 +1049,7 @@ def ingest(
             host = parse_host_from_url(raw_url)
             path = parse_path_from_url(raw_url)
             parsed = urlparse(canonical)
-            param_keys = json.dumps(sorted(k for k, _ in parse_qsl(parsed.query)))
+            param_keys = json.dumps(sorted(k for k, _ in parse_qsl(parsed.query, keep_blank_values=True)))
             inserted = _upsert_url(
                 conn, canonical, uh, rh, ph, host, path, param_keys, source_for_rows, now
             )
@@ -1213,7 +1216,7 @@ def _ensure_url(conn, url: str, source: str, now: str) -> int:
     host = parse_host_from_url(url)
     path = parse_path_from_url(url)
     parsed = urlparse(canonical)
-    param_keys = json.dumps(sorted(k for k, _ in parse_qsl(parsed.query)))
+    param_keys = json.dumps(sorted(k for k, _ in parse_qsl(parsed.query, keep_blank_values=True)))
     conn.execute(
         "INSERT INTO urls (canonical_url, url_hash, route_hash, param_hash, host, path, "
         "param_keys, source, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1242,15 +1245,24 @@ def query_status(program: str, lane: str = None, url: str = None,
     If url is provided, return status for that exact URL.
     """
     with get_conn(program) as conn:
-        base_select = """
+        # The lane and parameter pick which observations to show. A URL reviewed
+        # only in another lane is still a result, with nothing for this lane.
+        join = ""
+        params = []
+        if lane:
+            join += " AND o.lane = ?"
+            params.append(lane)
+        if param_key:
+            join += " AND o.param_key = ?"
+            params.append(normalize_param_key(param_key))
+        base_select = f"""
             SELECT u.id, u.canonical_url, u.host, u.path, u.source, u.first_seen,
                    o.lane, o.param_key, o.param_location, o.status, o.notes,
                    o.evidence_path, o.agent_id, o.run_id
             FROM urls u
-            LEFT JOIN observations o ON u.id = o.url_id
+            LEFT JOIN observations o ON u.id = o.url_id{join}
         """
         conditions = []
-        params = []
 
         if url:
             uh, _, _ = url_hashes(url)
@@ -1268,13 +1280,6 @@ def query_status(program: str, lane: str = None, url: str = None,
         else:
             # No filter = return recent
             pass
-
-        if lane:
-            conditions.append("(o.lane = ? OR o.lane IS NULL)")
-            params.append(lane)
-        if param_key:
-            conditions.append("(o.param_key = ? OR o.param_key IS NULL)")
-            params.append(normalize_param_key(param_key))
 
         where_clause = " AND ".join(conditions) if conditions else "1=1"
         query = f"{base_select} WHERE {where_clause} ORDER BY u.last_seen DESC LIMIT ?"
@@ -1322,7 +1327,7 @@ def query_status(program: str, lane: str = None, url: str = None,
                     print(f"  [{obs['lane']}]{param_label}{location_label} {obs['status']}  notes={obs['notes']}  "
                           f"evidence={obs['evidence_path']}")
             else:
-                print("  Status: discovered (no observations yet)")
+                print(f"  Status: discovered (no {lane + ' ' if lane else ''}observations yet)")
 
 
 def query_history(program: str, url: str, limit: int = 50, param_key: str = None):
@@ -1399,8 +1404,16 @@ def query_next(program: str, lane: str, skill: str = None, test_family: str = No
         return
 
     with get_conn(program) as conn:
-        filters = ["u.id NOT IN (SELECT url_id FROM observations WHERE lane = ? AND status IN ('deep_reviewed', 'dismissed'))"]
-        params = [lane]
+        exact_param = normalize_param_key(param_key)
+        if skill or test_family or exact_param:
+            # The caller names one technique or parameter, so the test_runs filter
+            # below decides. A dismissal of the URL or of this parameter still holds.
+            hidden = "status = 'dismissed' AND param_key IN ('', ?)"
+            params = [lane, exact_param]
+        else:
+            hidden = "status IN ('deep_reviewed', 'dismissed')"
+            params = [lane]
+        filters = [f"u.id NOT IN (SELECT url_id FROM observations WHERE lane = ? AND {hidden})"]
         tested_filters = ["tr.url_id = u.id", "tr.lane = ?"]
         tested_params = [lane]
         if skill:
@@ -1409,7 +1422,6 @@ def query_next(program: str, lane: str, skill: str = None, test_family: str = No
         if test_family:
             tested_filters.append("tr.test_family = ?")
             tested_params.append(test_family)
-        exact_param = normalize_param_key(param_key)
         if exact_param:
             tested_filters.append("tr.param_key = ?")
             tested_params.append(exact_param)
@@ -1424,7 +1436,7 @@ def query_next(program: str, lane: str, skill: str = None, test_family: str = No
         if param_preset and not param_terms:
             return
         if has_query:
-            filters.append("u.param_keys != '[]'")
+            filters.append("u.canonical_url LIKE '%?%'")
         if param_terms:
             term_filters = []
             for term in param_terms:
@@ -1436,6 +1448,7 @@ def query_next(program: str, lane: str, skill: str = None, test_family: str = No
                 )
                 params.append(f"%{term}%")
             filters.append(f"({' OR '.join(term_filters)})")
+        total = conn.execute(f"SELECT COUNT(*) FROM urls u WHERE {' AND '.join(filters)}", params).fetchone()[0]
         params.append(limit)
         rows = conn.execute(
             f"""
@@ -1453,6 +1466,8 @@ def query_next(program: str, lane: str, skill: str = None, test_family: str = No
         return
     for row in rows:
         print(row["canonical_url"])
+    if total > len(rows):
+        print(f"showing {len(rows)} of {total} candidate URLs; raise --limit to see more", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------
@@ -1466,10 +1481,13 @@ def mark(program: str, url: str, lane: str, status: str,
          response_summary: str = None, depth: str = None,
          param_key: str = None, param_location: str = None,
          shared_base: str | Path | None = None, quiet: bool = False):
-    """Record an append-only test run and update the latest per-lane URL summary."""
+    """Record an append-only test run and update the latest per-lane URL summary.
+
+    Returns False when the status is invalid and nothing was recorded.
+    """
     if status not in VALID_STATUSES:
-        print(f"ERROR: invalid status '{status}'. Valid: {VALID_STATUSES}", file=sys.stderr)
-        return
+        print(f"ERROR: nothing recorded: invalid status '{status}'. Valid: {sorted(VALID_STATUSES)}", file=sys.stderr)
+        return False
     if lane not in VALID_LANES:
         print(f"NOTE: lane '{lane}' not in standard set {VALID_LANES}", file=sys.stderr)
 
@@ -1925,13 +1943,14 @@ def main():
         repull_scope = args.repull_scope
         if repull_scope is None:
             repull_scope = args.scope_filter == "auto"
-        ingest(
+        if ingest(
             args.program,
             source_file=args.source,
             run_id=args.run_id,
             scope_filter=args.scope_filter,
             repull_scope=repull_scope,
-        )
+        ) is False:
+            sys.exit(1)
 
     elif cmd == "aggregate":
         repull_scope = args.repull_scope
@@ -1955,13 +1974,14 @@ def main():
         if not args.url or not args.lane or not args.status:
             print("ERROR: --url, --lane, and --status are required for mark", file=sys.stderr)
             sys.exit(1)
-        mark(args.program, url=args.url, lane=args.lane, status=args.status,
-             notes=args.notes, evidence_path=args.evidence,
-             agent_id=args.agent_id, run_id=args.run_id, skill=args.skill,
-             test_family=args.test_family, technique=args.technique,
-             request_variant=args.request_variant, response_summary=args.response_summary,
-             depth=args.depth, param_key=args.param,
-             param_location=args.param_location)
+        if mark(args.program, url=args.url, lane=args.lane, status=args.status,
+                notes=args.notes, evidence_path=args.evidence,
+                agent_id=args.agent_id, run_id=args.run_id, skill=args.skill,
+                test_family=args.test_family, technique=args.technique,
+                request_variant=args.request_variant, response_summary=args.response_summary,
+                depth=args.depth, param_key=args.param,
+                param_location=args.param_location) is False:
+            sys.exit(1)
 
     elif cmd == "history":
         if not args.url:

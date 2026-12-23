@@ -100,6 +100,7 @@ reads exactly like "nothing is there".
   Recon-Ry's host filters cannot enforce a path, so `agents/recon_ry.py`
   refuses the **whole** run for any program whose saved scope has one. On
   2026-12-10 that is vimeo, epicgames and zooplus once their scope is re-pulled.
+  A host glob such as `*dev*.krisp.ai` (early_warning, krisp) does the same.
   The refusal is intended, fail-closed behavior. Cover those programs with
   request-contained tools (`tool-run` with per-request scope checks, the
   browser lane) instead of forcing Recon-Ry.

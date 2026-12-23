@@ -105,9 +105,9 @@ port and IPv6 brackets, to Recon-Ry. Equivalent default-port origins deduplicate
 HTTP and HTTPS use separate per-origin projects. It refuses invalid or non-default
 ports before SSH, even with `--allow-unscoped`: the installed downstream stages'
 end-to-end port behavior is not established. A refusal defers the target; do not
-remove its port to make it pass. Queue invokes Recon-Ry directly without staging
-`--scope-file` or `--out-scope-file`. Its host-oriented checks and output
-filtering do not enforce exclusions or constrain redirects, browser subresources,
+remove its port to make it pass. Queue stages the same
+host scope files as `start` and passes them to each Recon-Ry run. They filter
+inputs and output files; they do not constrain redirects, browser subresources,
 nested tools, scheme, or port at request time. Assess authorization for every
 stage and use a separately verified request-contained method where necessary.
 
@@ -315,7 +315,7 @@ The helper can copy known `recon-ry` artifacts into:
 
 For large runs, prefer manifest/indexing and direct project references over copying raw bulk data into Shared. Treat the Hoster project directory as the durable recon location unless Ryushe asks for a full archive copy.
 
-It writes `manifest.json` with counts for alive URLs, params, JavaScript files, secrets, dorks, and promotion state.
+It writes `manifest.json` with counts for alive URLs, hosts, params, JavaScript files, secrets, dorks, and promotion state. `not_copied` names the result files it left at the source.
 
 ## Promotion Rule
 

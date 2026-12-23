@@ -571,6 +571,8 @@ class ReconBusTests(unittest.TestCase):
         with patch.object(M.subprocess, "run", return_value=done) as run:
             M.run_httpx(batch, Path(self.tmp.name) / "out.txt", httpx_bin=str(self.make_fake_httpx()))
         command = run.call_args.args[0]
+        # httpx waits for an open stdin to close, which under an agent never happens.
+        self.assertIs(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
         for flag in ("-rl", "-t"):
             self.assertLessEqual(int(command[command.index(flag) + 1]), M.DEFAULT_TARGET_RPS)
 

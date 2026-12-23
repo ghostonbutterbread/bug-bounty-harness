@@ -311,13 +311,18 @@ def run_uro(input_path: Path, output_path: Path, *, uro_bin: str | None = None) 
     return "sort-unique"
 
 
-def probe_rps(program: str) -> float:
-    """The default pace, or the program's own limit in ``web/rate_limit.conf`` when that is lower."""
+def published_rps(program: str) -> float | None:
+    """The program's own limit in ``web/rate_limit.conf``; None when none is saved."""
     from program_config import ProgramConfig, _parse_rate_limit_conf
 
     conf = SHARED_BASE / program / "web" / "rate_limit.conf"
-    published = _parse_rate_limit_conf(conf, ProgramConfig(program)).rate_limit_rps if conf.is_file() else DEFAULT_TARGET_RPS
-    return min(DEFAULT_TARGET_RPS, published)
+    return _parse_rate_limit_conf(conf, ProgramConfig(program)).rate_limit_rps if conf.is_file() else None
+
+
+def probe_rps(program: str) -> float:
+    """The default pace, or the program's own limit when that is lower."""
+    published = published_rps(program)
+    return DEFAULT_TARGET_RPS if published is None else min(DEFAULT_TARGET_RPS, published)
 
 
 def run_httpx(input_path: Path, output_path: Path, *, httpx_bin: str | None = None,
@@ -334,6 +339,7 @@ def run_httpx(input_path: Path, output_path: Path, *, httpx_bin: str | None = No
     pace = ["-rl", str(int(rps)), "-t", str(int(rps))] if rps >= 1 else ["-rlm", str(max(1, int(rps * 60))), "-t", "1"]
     result = subprocess.run(
         [resolved, "-silent", "-no-color", *pace, "-l", str(input_path)],
+        stdin=subprocess.DEVNULL,  # httpx reads an open stdin until it closes, even with -l
         text=True,
         capture_output=True,
         check=False,

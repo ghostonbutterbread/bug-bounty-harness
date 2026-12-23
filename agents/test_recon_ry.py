@@ -53,6 +53,30 @@ def test_ingest_copies_recon_outputs_and_writes_manifest(tmp_path: Path, monkeyp
     assert manifest["recon_bus_promotion"]["status"] == "ok"
 
 
+def test_ingest_root_keeps_every_store_in_one_place(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(recon_ry.bus, "run_httpx", lambda *_a, **_k: {"ran": True, "success": True, "count": 0})
+    source, root = tmp_path / "source", tmp_path / "shared"
+    source.mkdir()
+    (source / "hosts.txt").write_text("a.example.test\nb.elsewhere.test\n", encoding="utf-8")
+    (source / "params.txt").write_text("https://a.example.test/?q=1\n", encoding="utf-8")
+    (source / "httpx.jsonl").write_text("{}\n", encoding="utf-8")
+    (root / "scopes/demo").mkdir(parents=True)
+    (root / "scopes/demo/in-scope.txt").write_text("*.example.test\n", encoding="utf-8")
+    monkeypatch.setattr(recon_ry.url_ingest, "SHARED_BASE", tmp_path / "live")
+
+    args = recon_ry.build_parser().parse_args(["ingest", "demo", "--source", str(source), "--root", str(root)])
+    manifest_path = recon_ry.ingest(args)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    recon = root / "web_bounty/demo/web/recon"
+    assert manifest_path.is_relative_to(recon)
+    assert (recon / "aggregated/hosts.txt").read_text(encoding="utf-8").splitlines() == ["a.example.test"]
+    assert manifest["url_index_summary"]["total_urls"] == 1
+    assert not (root / "demo").exists() and not (tmp_path / "live").exists()
+    assert manifest["counts"]["hosts"] == 2
+    assert manifest["not_copied"] == ["httpx.jsonl"]
+
+
 def test_ingest_says_when_the_recon_bus_did_not_take_everything(tmp_path: Path, monkeypatch, capsys) -> None:
     def refuse(_args):
         raise SystemExit("no in-scope entries loaded for program 'demo'")
@@ -465,6 +489,47 @@ def test_queue_dry_run_uses_one_exact_url_at_a_time(tmp_path: Path, capsys) -> N
     assert "one.example.com" in output
     assert "two.example.com" in output
     assert "while IFS= read -r target_url" in output
+
+
+def test_queue_passes_the_saved_scope_to_every_run(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(recon_ry.ScopeValidator, "SCOPES_BASE", tmp_path / "scopes")
+    monkeypatch.setattr(recon_ry.ScopeValidator, "LEGACY_RECON_BASE", tmp_path / "legacy")
+    (tmp_path / "scopes/synthetic").mkdir(parents=True)
+    (tmp_path / "scopes/synthetic/in-scope.txt").write_text("*.example.test\n", encoding="utf-8")
+    (tmp_path / "scopes/synthetic/out-of-scope.txt").write_text("*.dev.example.test\n", encoding="utf-8")
+    urls, root = tmp_path / "queue.txt", tmp_path / "queue-root"
+    urls.write_text("https://a.example.test/\nhttps://b.example.test/\n", encoding="utf-8")
+    recon_ry.queue_remote(recon_ry.build_parser().parse_args(
+        ["queue", "synthetic", "--url-file", str(urls), "--dry-run", "--remote-project", str(root)]))
+    home = tmp_path / "home"
+    (home / "bin").mkdir(parents=True)
+    for name in ("recon-ry", "bbh"):
+        (home / "bin" / name).write_text(f'#!/bin/sh\necho "{name} $*" >> {home}/calls\n')
+        (home / "bin" / name).chmod(0o755)
+    launch = capsys.readouterr().out.replace("printf 'pid=%s", "wait; printf 'pid=%s", 1)
+    subprocess.run(["bash", "-c", launch], check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+                   env={"HOME": str(home), "PATH": f"{home / 'bin'}:/usr/bin:/bin"})
+    runs = [line for line in (home / "calls").read_text().splitlines() if line.startswith("recon-ry recon")]
+    assert len(runs) == 2
+    for line in runs:
+        assert f"--scope-file {root}/_scope/in-scope-hosts.txt --out-scope-file {root}/_scope/out-of-scope-hosts.txt" in line
+    assert (root / "_scope/in-scope-hosts.txt").read_text().splitlines()[1:] == ["*.example.test"]
+    # Recon-Ry reads "*.x" as subdomains only, so the base is written as well.
+    assert (root / "_scope/out-of-scope-hosts.txt").read_text().splitlines()[1:] == ["*.dev.example.test", "dev.example.test"]
+
+
+@pytest.mark.parametrize("asked,used", [([], "default=1"), (["--rate-limit-rps", "0.5"], "default=0.5"),
+                                        (["--rate-limit-rps", "8"], "default=1")])
+def test_launch_never_goes_over_the_programs_own_rate(tmp_path: Path, monkeypatch, capsys, asked, used) -> None:
+    monkeypatch.setattr(recon_ry.bus, "SHARED_BASE", tmp_path)
+    (tmp_path / "synthetic/web").mkdir(parents=True)
+    (tmp_path / "synthetic/web/rate_limit.conf").write_text("default=1\n", encoding="utf-8")
+    urls = tmp_path / "queue.txt"
+    urls.write_text("https://a.example.test/\n", encoding="utf-8")
+    args = recon_ry.build_parser().parse_args(
+        ["queue", "synthetic", "--url-file", str(urls), "--allow-unscoped", "--dry-run", *asked])
+    recon_ry.queue_remote(args)
+    assert used in capsys.readouterr().out.splitlines()
 
 
 def test_queue_worker_reaches_every_host_after_failures_and_stdin_readers(tmp_path: Path, capsys) -> None:

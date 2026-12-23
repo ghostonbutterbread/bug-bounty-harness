@@ -12,9 +12,9 @@ shared app memory: when it becomes stable enough to guide a future specialist,
 promote one concise fact to `/map-store` and retain only the run learning plus
 that pointer here.
 
-This skill is not only for BaseTeam. BaseTeam can enable it with
-`--hunter-memory`, but standalone agents can use `agents/hunter_memory_tool.py`
-directly.
+Teams enable it with `--hunter-memory`; standalone agents can use `agents/hunter_memory_tool.py`
+directly. Set `HUNTER_MEMORY_LOOP_ROOT` to the `hunter-memory-loop` checkout first: without it,
+team agents run with no memory.
 
 ## Load Order
 
@@ -57,8 +57,6 @@ bbh agents/hunter_memory_tool.py harvest \
 ```
 
 ## BaseTeam Mode
-
-Set `HUNTER_MEMORY_LOOP_ROOT` to the `hunter-memory-loop` checkout first; without it the agents run with no memory.
 
 ```bash
 bbh agents/zero_day_team.py <program> <target> --hunter-memory

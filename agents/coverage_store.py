@@ -180,8 +180,8 @@ class CoverageStore:
             payload = self._load_locked()
             return self._coverage_from_payload(payload, normalized_class, target_snapshot)
 
-    def get_unexplored(self, vuln_class: str, candidates: list[str]) -> list[str]:
-        coverage = self.get_coverage(vuln_class)
+    def get_unexplored(self, vuln_class: str, candidates: list[str], snapshot_id: str | None = None) -> list[str]:
+        coverage = self.get_coverage(vuln_class, snapshot_id)
         explored = {
             relpath
             for relpath, entry in coverage.items()
@@ -210,7 +210,8 @@ class CoverageStore:
         version_label: str | None = None,
         finding_fids: list[str] | None = None,
         notes: str | None = None,
-    ) -> None:
+    ) -> list[str]:
+        """Record each indexed file as examined; return the files stored, without those the index lacks."""
         normalized_class = _normalize_relpath(vuln_class)
         normalized_method = str(method or "").strip()
         normalized_status = str(status or "").strip()
@@ -229,6 +230,7 @@ class CoverageStore:
             raise ValueError(f"invalid coverage status {status!r}; expected one of: {known}")
 
         checked_at = _timestamp_iso()
+        stored: list[str] = []
 
         with FileLock(self.lock_path):
             payload = self._load_locked()
@@ -286,10 +288,12 @@ class CoverageStore:
                     entry["notes"] = normalized_notes
 
                 class_files[relpath] = entry
+                stored.append(relpath)
                 changed = True
 
             if changed:
                 self._save_locked(payload)
+        return stored
 
     def list_classes(self, snapshot_id: str | None = None) -> list[str]:
         target_snapshot = self._resolve_snapshot_id(snapshot_id)

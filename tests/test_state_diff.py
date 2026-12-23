@@ -233,7 +233,7 @@ def test_keyed_arrays_ignore_reorder_and_report_keyed_add_remove(tmp_path: Path)
         "readers": {
             "sessions": [
                 {"id": "b", "role": "reader"},
-                {"id": "a", "role": "reader", "token": "secret-a-rotated"},
+                {"id": "a", "role": "reader", "token": "secret-a"},
             ],
         },
     }
@@ -277,7 +277,8 @@ def test_keyed_arrays_ignore_reorder_and_report_keyed_add_remove(tmp_path: Path)
         "after": {"id": "c", "password": "[REDACTED]", "role": "writer"},
     }
     assert "/readers/sessions/[id=b]" not in changes
-    assert result["summary"] == {"added": 1, "removed": 0, "changed": 1}
+    assert changes["/readers/sessions/[id=a]/token"]["after"] == "[REDACTED]"
+    assert result["summary"] == {"added": 1, "removed": 0, "changed": 2}
     assert "secret-a" not in diff_result.stdout
     assert "secret-c" not in diff_result.stdout
 
@@ -302,8 +303,8 @@ def test_secret_redaction_preserves_added_and_removed_keys(tmp_path: Path) -> No
     assert result.returncode == 0, result.stderr
     body = json.loads(result.stdout)
     changes = _changes_by_path(body)
-    assert "/account/password" not in changes
-    assert "/account/profile/token" not in changes
+    for path in ("/account/password", "/account/profile/token"):
+        assert changes[path] == {"path": path, "change": "changed", "before": "[REDACTED]", "after": "[REDACTED]"}
     assert changes["/account/profile/secret_new"] == {
         "path": "/account/profile/secret_new",
         "change": "added",
@@ -469,6 +470,70 @@ def test_expect_changed_and_unchanged_assertions_exit_codes(tmp_path: Path) -> N
     )
     assert markdown_fail.returncode == 1
     assert "FAIL expect unchanged: `/readers/sessions`" in markdown_fail.stdout
+
+
+def test_changed_secret_fails_expect_unchanged_and_never_prints_its_value_or_shape(tmp_path: Path) -> None:
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+    before = _write(tmp_path, "before.json", {
+        "user": {"recovery_email": "old@example.test", "name": "same"},
+        "secret": {"inner-old-key": "one", "count": 1},
+        "keys": [{"key": jwt + "aaaaaaaaaaaaaaaaaaaaaaaa", "role": "user"}],
+        "blob": jwt + "cccccccccccccccccccccccc",
+    })
+    after = _write(tmp_path, "after.json", {
+        "user": {"recovery_email": "attacker@example.test", "name": "same"},
+        "secret": {"inner-new-key": "two", "count": 2},
+        "keys": [{"key": jwt + "bbbbbbbbbbbbbbbbbbbbbbbb", "role": "user"}],
+        "blob": jwt + "dddddddddddddddddddddddd",
+    })
+    for output in (["--json"], []):
+        result = _run(["diff", "--before", str(before), "--after", str(after),
+                       "--expect-unchanged", "/user", *output], tmp_path)
+        assert result.returncode == 1, result.stderr
+        for secret in ("example.test", "inner-old", "inner-new", "eyJ", "aaaa", "bbbb", "cccc", "dddd"):
+            assert secret not in result.stdout, secret
+    body = json.loads(_run(["diff", "--before", str(before), "--after", str(after), "--json"], tmp_path).stdout)
+    assert body["changes"] == [
+        {"path": path, "change": "changed", "before": "[REDACTED]", "after": "[REDACTED]"}
+        for path in ("/blob", "/keys/0/key", "/secret", "/user/recovery_email")
+    ]
+
+
+def test_same_secret_passes_expect_unchanged(tmp_path: Path) -> None:
+    snapshot = _write(tmp_path, "snapshot.json", {"user": {"recovery_email": "me@example.test"}})
+    result = _run(["diff", "--before", str(snapshot), "--after", str(snapshot),
+                   "--expect-unchanged", "/user/recovery_email", "--json"], tmp_path)
+    assert result.returncode == 0, result.stdout
+    body = json.loads(result.stdout)
+    assert body["changes"] == [] and "already_redacted" not in body
+
+
+def test_expect_unchanged_fails_on_a_pointer_that_matches_nothing(tmp_path: Path) -> None:
+    before = _write(tmp_path, "before.json", {"items": [{"id": "a", "role": "user"}], "csrf_token": "x"})
+    after = _write(tmp_path, "after.json", {"items": [{"id": "a", "role": "admin"}], "csrf_token": "x"})
+    for pointer in ("/typo", "/items/0/role", "/items/[id=zz]", "/items/[id=a]/role/deeper", "/csrf_token"):
+        result = _run(["diff", "--before", str(before), "--after", str(after),
+                       "--expect-unchanged", pointer, "--json"], tmp_path)
+        assert result.returncode == 1, pointer
+        assertion = json.loads(result.stdout)["assertions"][0]
+        assert assertion["ok"] is False and "nothing at this path" in assertion["reason"], pointer
+
+
+def test_snapshots_redacted_before_the_diff_are_not_called_unchanged(tmp_path: Path) -> None:
+    normalized = []
+    for name, email in (("before", "old@example.test"), ("after", "new@example.test")):
+        raw = _write(tmp_path, f"{name}.json", {"user": {"recovery_email": email, "name": "same"}})
+        normalized.append(str(tmp_path / f"{name}.norm.json"))
+        assert _run(["normalize", "--input", str(raw), "--output", normalized[-1]], tmp_path).returncode == 0
+    args = ["diff", "--before", normalized[0], "--after", normalized[1]]
+
+    result = _run([*args, "--expect-unchanged", "/user", "--json"], tmp_path)
+    assert result.returncode == 1
+    body = json.loads(result.stdout)
+    assert body["already_redacted"] == ["/user/recovery_email"]
+    assert "diff the raw snapshots" in body["assertions"][0]["reason"]
+    assert _run([*args, "--expect-unchanged", "/user/name"], tmp_path).returncode == 0
+    assert "- `/user/recovery_email`" in _run(args, tmp_path).stdout
 
 
 def test_path_within_handles_slash_and_bracket_boundaries() -> None:

@@ -243,15 +243,16 @@ def _append_grouped_surface_section(
     context_parts.append("")
 
 
-def _coordination_briefing(program: str, reports_dir: Path) -> list[str]:
+def _coordination_briefing(program: str, reports_dir: Path, *, family: str, lane: str) -> list[str]:
     ledger_script = (REPO_ROOT / "agents" / "me_ledger.py").resolve(strict=False)
+    target = f"--program {program} --family {family} --lane {lane}"
     return [
         "## Coordination:",
         "Use the findings ledger for candidate/confirmed finding dedupe and reports.",
         "Before adding a finding, check if it already exists:",
-        f"  python3 {ledger_script} check --program {program} --file <file> --class-name <class>",
-        "If it is not a duplicate, add it to the ledger:",
-        f"  python3 {ledger_script} add --program {program} --file <file> --class-name <class> --type \"<type>\" --severity <SEVERITY>",
+        f"  python3 {ledger_script} check {target} --file <file> --class-name <class>",
+        "If it is not a duplicate and a fresh verifier reproduced it, add it to the ledger (refused without --verification):",
+        f"  python3 {ledger_script} add {target} --file <file> --class-name <class> --type \"<type>\" --severity <SEVERITY> --verification attempt:<run-id>:<attempt-id>",
         "For mapped live surfaces and indexed source-file review, load skills/coverage/SKILL.md; a finding or Attempt is not a live coverage assessment.",
         f"Write one markdown report per finding to {_display_path(reports_dir)}/<fid>_<title>.md.",
         "",
@@ -362,7 +363,9 @@ def _build_hunt_context(
                 "",
             ]
         )
-        context_parts.extend(_coordination_briefing(program_slug, resolved_reports_dir))
+        context_parts.extend(
+            _coordination_briefing(program_slug, resolved_reports_dir, family=resolved_family, lane=resolved_lane)
+        )
         return "\n".join(context_parts)
 
     context_parts.append("## Prior findings lookup:")
@@ -402,7 +405,9 @@ def _build_hunt_context(
             _group_surface_entries(unexplored_rows),
         )
 
-    context_parts.extend(_coordination_briefing(program_slug, resolved_reports_dir))
+    context_parts.extend(
+        _coordination_briefing(program_slug, resolved_reports_dir, family=resolved_family, lane=resolved_lane)
+    )
 
     context_parts.extend(
         [

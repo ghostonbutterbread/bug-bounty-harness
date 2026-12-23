@@ -113,7 +113,7 @@ every deliberate SSRF probe through `append_attempt(...)` to
 payload family, placement, expected fetch behavior, callback or response
 evidence, observed filter, block reason, and next mutation. Class, payload
 family, target, parameter, and input location are redacted event metadata. Use
-`read_attempt_bucket(program, where=..., limit=...)` for bounded cross-run
+`read_attempt_bucket(program, lane=..., where=..., limit=...)` for bounded cross-run
 discovery and `read_attempts(exact_path, ...)` for exact-run forensic review.
 
 Use this state model:

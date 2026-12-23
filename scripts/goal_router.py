@@ -27,6 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from agents.coverage_store import FileLock
 from agents.storage_resolver import normalize_family, normalize_lane
 from agents.surface_coverage import SurfaceCoverageStore, _plain, _prose
 
@@ -51,6 +52,16 @@ TECHNOLOGY_WORDS = (
     "render path",
     "source code",
     "javascript",
+)
+# An objective that asks for a vulnerability is a hunt, whatever library or old work it also mentions.
+HUNT = re.compile(
+    r"\bhunt(?:ing)?\b|\b(?:find|discover|uncover|look for|search for|get|gain|reach|achieve|prove|escalate|exploit|"
+    r"test|assess|audit)\b[^.;]*\b(?:vulnerabilit(?:y|ies)|vulns?|bugs?|xss|ato|account takeover|idor|bola|ssrf|ssti|"
+    r"sqli|sql injection|csrf|lfi|xxe|rce|race condition|access control)\b"
+)
+SKIPPED = re.compile(
+    r"\b(?:skip(?:ping)?|avoid(?:ing)?|ignor(?:e|ing)|exclud(?:e|ing)|except|without|not|don't|never|instead of|"
+    r"rather than)\b[^.;,:]*"
 )
 CLASS_SKILLS = {
     "access-control": "access-control",
@@ -90,13 +101,21 @@ def contains_any(text: str, terms: tuple[str, ...]) -> bool:
 
 
 def classify_goal(*, objective: str, url: str | None = None, vulnerability_class: str | None = None) -> str:
-    """Classify only an explicit `/goal`; normal agent work never calls this."""
-    text = normalized(" ".join((objective, url or "", vulnerability_class or "")))
-    if contains_any(text, REVALIDATION_WORDS):
+    """Classify only an explicit `/goal`; normal agent work never calls this.
+
+    Revalidation and technology review drop the lead backlog and the done-gate, so a
+    hunt never lands there: what it says to skip is not its goal, and when it both
+    hunts and retests, the one named first is the goal.
+    """
+    goal = SKIPPED.sub(" ", normalized(objective))
+    hunt = HUNT.search(goal)
+    text = " ".join((goal, normalized(url), normalized(vulnerability_class)))
+    retest = min((text.find(word) for word in REVALIDATION_WORDS if word in text), default=None)
+    if retest is not None and not (hunt and hunt.start() < retest):
         return "revalidation"
     if contains_any(text, CONTINUATION_WORDS):
         return "continuation"
-    if contains_any(text, TECHNOLOGY_WORDS) and not vulnerability_class:
+    if contains_any(text, TECHNOLOGY_WORDS) and not vulnerability_class and not hunt:
         return "technology-review"
     if url or vulnerability_class:
         return "focused-surface"
@@ -611,6 +630,13 @@ def record_checkpoint(
                      ("no_assessment", "in_progress", "blocked", "stale"))
     if decision == "bounded-stop" and (open_count or not brief["total"]) and not remaining:
         raise ValueError("bounded-stop requires remaining unknowns for open or missing Coverage")
+    unclassified = brief["unclassified_surfaces"]
+    if decision == "bounded-stop" and unclassified and not remaining:
+        raise ValueError(
+            f"bounded-stop requires remaining unknowns: {unclassified} mapped surface(s) have no vulnerability-class "
+            f"question, so nobody has decided what to test there. List them with bbh agents/coverage.py brief "
+            f"--program {state['program']} --family {family} --lane {lane} --unclassified, then add the questions that "
+            "apply with coverage.py discover --class-name, or say in --remaining what stays open and why")
     items = [
         {key: row[key] for key in ("surface_id", "class_name", "status", "host", "kind", "surface_key",
                                    "input_key", "consumer", "source_ref", "reason", "reopen_when")}
@@ -634,18 +660,23 @@ def record_checkpoint(
     if rebound_from:
         receipt["rebound_from"] = rebound_from
     # One atomic run-state file owns the checkpoint history; Coverage owns target truth.
-    state["last_checkpoint"] = receipt
-    state.setdefault("checkpoints", []).append(receipt)
-    temp_path = None
-    try:
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=run_dir,
-                                         prefix=".goal-state-", delete=False) as handle:
-            temp_path = Path(handle.name)
-            handle.write(json.dumps(state, indent=2, sort_keys=True) + "\n")
-        os.replace(temp_path, state_path)
-    finally:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
+    with FileLock(run_dir / "goal-state.json.lock"):
+        # Read again under the lock: another worker's checkpoint may have landed since.
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        if rebound_from:
+            state["family"], state["lane"] = family, lane
+        state["last_checkpoint"] = receipt
+        state.setdefault("checkpoints", []).append(receipt)
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=run_dir,
+                                             prefix=".goal-state-", delete=False) as handle:
+                temp_path = Path(handle.name)
+                handle.write(json.dumps(state, indent=2, sort_keys=True) + "\n")
+            os.replace(temp_path, state_path)
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
     return receipt
 
 

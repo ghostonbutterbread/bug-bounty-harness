@@ -12,6 +12,16 @@ subcommands, but they still print errors only to stderr. The workflow lives in
 - `brief` prints `family`, `lane`, `coverage_path`, and `ledger_exists`. When
   `ledger_exists` is `false`, that lane has no store. Check the selectors before
   treating it as unmapped.
+- `discover` refuses a program or lane that doesn't exist yet instead of creating
+  it, so a typo can't start an empty tree. `bbh scripts/program_init.py` creates one.
+- `--class-name` on `brief`, `history` and `verify` matches every spelling and alias
+  in `agents/class-skills.json`, so `xss` also finds a stored `dom-xss`. Each row
+  keeps the name it was stored under. `assess` takes another spelling
+  (`access-control` for `access_control`) but not an alias, because closing
+  `dom-xss` doesn't close `xss`; its error names the surface's own classes.
+- A host is stored and matched without `http://` or `https://`. A port stays part of it.
+- `brief --unclassified` lists the surfaces that `unclassified_surfaces` counts.
+  Rediscover one with `--class-name` to give it a question.
 
 ## Errors and exit status
 

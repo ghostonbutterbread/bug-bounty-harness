@@ -34,14 +34,16 @@ def _clean(value: str | None) -> str:
 
 
 def _host_from_url(value: str) -> str:
+    """Host with its port when that isn't the scheme's own: another port is another service."""
     text = value.strip()
     if not text:
         return ""
     try:
         parsed = urlsplit(text if "://" in text else f"//{text}")
+        host, port = (parsed.hostname or "").lower(), parsed.port
     except ValueError:
         return ""
-    return (parsed.hostname or "").lower()
+    return f"{host}:{port}" if host and port and port != {"http": 80}.get(parsed.scheme, 443) else host
 
 
 def _body_text(raw: str | None) -> str:

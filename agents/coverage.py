@@ -62,6 +62,10 @@ def _xss_canary_inventory(records: list[dict], source_ref: str) -> list[dict]:
 def cmd_surface_discover(args: argparse.Namespace) -> int:
     """Register mapped surfaces; no attempt or finding implies review state."""
     store = _surface_store(args)
+    if not store.lane_root.is_dir():
+        # Writing here would otherwise create a whole program tree for a typo.
+        raise ValueError(f"program lane not found: {store.lane_root}; check --program, --family, --lane and --root, "
+                         "or create the lane with bbh scripts/program_init.py")
     if args.input_jsonl and args.xss_canary_sources:
         raise ValueError("select only one inventory input")
     if args.input_jsonl or args.xss_canary_sources:
@@ -115,8 +119,14 @@ def cmd_surface_assess(args: argparse.Namespace) -> int:
 
 
 def cmd_surface_brief(args: argparse.Namespace) -> int:
-    result = _surface_store(args).brief(class_name=args.class_name, host=args.host,
-                                        surface_id=args.surface_id, limit=args.limit, offset=args.offset)
+    store = _surface_store(args)
+    if args.unclassified:
+        if args.class_name or args.surface_id:
+            raise ValueError("--unclassified lists surfaces that have no class; combine it only with --host")
+        result = store.unclassified(host=args.host, limit=args.limit, offset=args.offset)
+    else:
+        result = store.brief(class_name=args.class_name, host=args.host,
+                             surface_id=args.surface_id, limit=args.limit, offset=args.offset)
     print(json.dumps({"family": args.family, "lane": args.lane, **result}, indent=2))
     return 0
 
@@ -202,6 +212,9 @@ def register_commands(subparsers: argparse._SubParsersAction, *, legacy: bool = 
     brief.add_argument("--class-name")
     brief.add_argument("--host")
     brief.add_argument("--surface-id", help="One surface: its identity, current fingerprint, and class rows")
+    brief.add_argument("--unclassified", action="store_true",
+                       help="List the mapped surfaces that have no class question yet, instead of questions; "
+                            "rediscover one with --class-name to give it one")
     brief.add_argument("--limit", type=int, default=50)
     brief.add_argument("--offset", type=int, default=0, help="Page offset; follow next_offset until null")
     brief.set_defaults(func=cmd_surface_brief)

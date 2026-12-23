@@ -15,7 +15,7 @@ lane-safe.
 ```bash
 bbh scripts/append_attempt.py --program <program> --lane <lane> --run-id <run-id> --timestamp-now --json '<attempt-json-object>'
 bbh agents/manual_hunter.py <program> --lane <lane> ...
-bbh agents/me_ledger.py <arguments>
+bbh agents/me_ledger.py <command> --program <program> --family <family> --lane <lane> ...
 bbh agents/url_ingest.py <arguments>
 bbh scripts/recon_bus.py <arguments>
 bbh scripts/tool_run.py <arguments>

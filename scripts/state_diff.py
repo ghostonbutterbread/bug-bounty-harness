@@ -73,7 +73,8 @@ def build_parser() -> argparse.ArgumentParser:
     normalize.add_argument("--output", metavar="FILE", help="write canonical JSON here instead of stdout")
     _add_normalize_options(normalize)
 
-    diff = subparsers.add_parser("diff", help="compare two snapshots and evaluate pointer assertions")
+    diff = subparsers.add_parser(
+        "diff", help="compare two raw snapshots and evaluate pointer assertions; secrets print redacted")
     diff.add_argument("--before", required=True, metavar="FILE", help="before JSON snapshot")
     diff.add_argument("--after", required=True, metavar="FILE", help="after JSON snapshot")
     _add_normalize_options(diff)
@@ -89,7 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="POINTER",
-        help="assert no change is at or under POINTER (repeatable)",
+        help="assert the value at POINTER is the same; fails when neither snapshot has it (repeatable)",
     )
     diff.add_argument("--json", action="store_true", dest="as_json", help="emit JSON instead of Markdown")
     return parser

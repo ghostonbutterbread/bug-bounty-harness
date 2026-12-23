@@ -360,7 +360,7 @@ Attempts stream under the resolved program lane:
 Use `resolve_attempts_path(...)` and `append_attempt(...)`; do not encode
 vulnerability class, payload family, target, parameter, or input location in
 the path. They are redacted event metadata. Use
-`read_attempt_bucket(program, where=..., limit=...)` for bounded cross-run
+`read_attempt_bucket(program, lane=..., where=..., limit=...)` for bounded cross-run
 discovery, then `read_attempts(exact_path, ...)` for exact-run forensic review.
 
 Use this pressure-state vocabulary when merging specialist results:

@@ -66,13 +66,13 @@ def parse_wheres(specs: Sequence[str]) -> list[tuple[str, str]]:
     return [parse_where(spec) for spec in specs]
 
 
-def read_stream(path: str | Path) -> Iterator[dict[str, Any]]:
-    """Yield every valid Attempt row; blank and damaged/invalid lines are skipped."""
+def read_stream(path: str | Path) -> Iterator[dict[str, Any] | None]:
+    """Yield every valid Attempt row, and None for each damaged or invalid line so callers can count it."""
     destination = Path(path)
     if not destination.exists() or not destination.is_file():
         raise UsageError(f"attempts stream not found: {destination}")
 
-    def _iter_rows() -> Iterator[dict[str, Any]]:
+    def _iter_rows() -> Iterator[dict[str, Any] | None]:
         try:
             with destination.open(encoding="utf-8", errors="replace") as handle:
                 for line in handle:
@@ -80,11 +80,10 @@ def read_stream(path: str | Path) -> Iterator[dict[str, Any]]:
                         continue
                     try:
                         event = json.loads(line)
-                        if not isinstance(event, dict):
-                            continue
-                        yield validate_event(event)
+                        row = validate_event(event) if isinstance(event, dict) else None
                     except ValueError:
-                        continue
+                        row = None
+                    yield row
         except OSError as exc:
             raise UsageError(f"could not read attempts stream {destination}: {exc}") from None
 
@@ -226,7 +225,7 @@ class _LazyCells:
 
 def build_view(
     stream: str,
-    events: Iterable[Mapping[str, Any]],
+    events: Iterable[Mapping[str, Any] | None],
     *,
     declared_axes: Sequence[tuple[str, list[str]]] = (),
     target_contains: str | None = None,
@@ -236,9 +235,12 @@ def build_view(
 ) -> dict[str, Any]:
     """Build the compact view over all matching Attempts without a full cell grid."""
     where_pairs = list(where)
-    scanned = 0
+    scanned = invalid = 0
     matched_rows: list[tuple[dict[str, str], bool, dict[str, Any]]] = []
     for event in events:
+        if event is None:
+            invalid += 1
+            continue
         scanned += 1
         if not attempt_matches(
             event,
@@ -335,6 +337,7 @@ def build_view(
         "filled": len(filled_cells),
         "total": total,
         "scanned": scanned,
+        "skipped_invalid": invalid,
         "matched": matched,
         "unlabeled": unlabeled,
     }
@@ -372,6 +375,9 @@ def iter_markdown(view: Mapping[str, Any]) -> Iterator[str]:
     yield "\n"
     yield f"- **Stream:** `{view['stream']}`\n"
     yield f"- **Scanned:** {view['scanned']}\n"
+    if view["skipped_invalid"]:
+        yield (f"- **Skipped (invalid):** {view['skipped_invalid']} (not in this grid: damaged JSON or a row missing "
+               "timestamp, tool, target, outcome or stop_reason; bbh scripts/append_attempt.py writes valid rows)\n")
     yield f"- **Matched:** {view['matched']}\n"
     yield f"- **Filled:** {view['filled']}/{view['total']} cells\n"
     yield f"- **Unlabeled:** {view['unlabeled']}\n"
@@ -484,6 +490,7 @@ def iter_json(view: Mapping[str, Any]) -> Iterator[str]:
     yield f'  "filled": {json.dumps(view["filled"])},\n'
     yield f'  "total": {json.dumps(view["total"])},\n'
     yield f'  "scanned": {json.dumps(view["scanned"])},\n'
+    yield f'  "skipped_invalid": {json.dumps(view["skipped_invalid"])},\n'
     yield f'  "matched": {json.dumps(view["matched"])},\n'
     yield f'  "unlabeled": {json.dumps(view["unlabeled"])}\n'
     yield "}\n"

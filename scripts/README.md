@@ -60,8 +60,9 @@ checkout-local interpreter.
   `--run-id` (`[A-Za-z0-9][A-Za-z0-9._-]*`), optional `--family` for custom
   lanes and `--root` shared base; or an exact `--path`. Optional
   `--agent-id`/`--model-id` attribution.
-- **Outputs:** JSON `{attempt_id, run_id, path}` (absolute path) on stdout;
-  diagnostics on stderr.
+- **Outputs:** JSON `{attempt_id, run_id, path}` (absolute path) on stdout, plus
+  `redacted` (fields the writer wiped) and `redacted_fix` (how to respell a
+  wiped axis label) when that happened; diagnostics on stderr.
 - **Mutates:** Appends one redacted row to
   `<lane>/attempts/_runs/<run-id>/attempts.jsonl` (or `--path`), creating only
   that run directory; it never rescaffolds the lane or rewrites
@@ -508,7 +509,10 @@ checkout-local interpreter.
   token, URL userinfo) replaced by `[REDACTED]` with key presence kept, ignored
   fields/paths removed, and object keys recursively sorted. `diff`
   emits Markdown by default (summary, assertions, `before -> after` changes) or
-  JSON `{ok, assertions, changes, summary}` with `--json`. Keyed arrays with a
+  JSON `{ok, assertions, changes, summary}` with `--json`; `already_redacted`
+  lists paths masked before the diff (a change there would not show), and an
+  assertion carries a `reason` when nothing could be compared. A changed secret
+  is a change, with both sides redacted. Keyed arrays with a
   shared unique scalar identity key (`id`, `_id`, `key`, `uuid`, `name`,
   `slug`) compare order-insensitively as paths like
   `/readers/sessions/[id=abc]/role`; other arrays index-compare. Exit 0 when
@@ -570,8 +574,8 @@ checkout-local interpreter.
   with `stream`, `filters`, `axes`, `values`, `cells`, counts, and `unlabeled`.
   Markdown and JSON are streamed incrementally to stdout; only compact
   observed cells and attempt projections are stored, while missing cells are
-  rendered lazily. Every valid row is read and damaged/blank lines are skipped
-  with no item caps. Cartesian grids over `MAX_GRID_CELLS` (1,000,000 cells)
+  rendered lazily. Every valid row is read with no item caps; damaged or incomplete rows are
+  left out and counted as `skipped_invalid`. Cartesian grids over `MAX_GRID_CELLS` (1,000,000 cells)
   are refused before allocation with exit 2 and a single stderr line naming the
   cell count/limit and how to narrow with `--axis` or the filters.
 - **Mutates:** Nothing. Missing streams, invalid axes, oversized grids, and bad

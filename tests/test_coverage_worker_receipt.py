@@ -17,7 +17,9 @@ def test_assessment_event_id_and_exact_verify(tmp_path, capsys):
     second_stream = store.path.parent.parent / "attempts" / "_runs" / "worker-2" / "attempts.jsonl"
     for stream, attempt_id in ((first_stream, "A-1"), (second_stream, "A-2")):
         stream.parent.mkdir(parents=True)
-        stream.write_text(json.dumps({"attempt_id": attempt_id}) + "\n", encoding="utf-8")
+        stream.write_text(json.dumps({"attempt_id": attempt_id, "timestamp": "2026-10-14T00:00:00Z", "tool": "probe",
+                                      "target": "https://app.example/preview", "outcome": "inert",
+                                      "stop_reason": "encoded"}) + "\n", encoding="utf-8")
     first = store.assess(surface_id, class_name="xss", status="in_progress", expected_fingerprint="",
                          reason="Preview consumer remains open", evidence_refs=["attempt:worker-1:A-1"],
                          run_id="worker-1")

@@ -11,9 +11,10 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 REDACTED = "[REDACTED]"
+_MISSING = object()
 DEFAULT_VOLATILE_FIELDS = frozenset({
     "timestamp",
     "server_time",
@@ -132,7 +133,8 @@ def _unique_identity_valid(items: Sequence[Any], key: str) -> bool:
         if not isinstance(item, dict) or key not in item:
             return False
         value = item[key]
-        if not _is_scalar_identity(value):
+        # Identity labels are printed in change paths, so a credential never serves as one.
+        if not _is_scalar_identity(value) or is_credential_value(value):
             return False
         token = _identity_token(value)
         if token in seen:
@@ -171,15 +173,20 @@ def _is_ignored_path(pointer_path: str, display_path: str, options: NormalizeOpt
 def normalize_snapshot(value: Any, options: NormalizeOptions | None = None) -> Any:
     """Return a sanitized canonical copy of a JSON snapshot."""
 
-    options = options or NormalizeOptions()
+    return _redact(_filter_snapshot(value, options or NormalizeOptions()))
+
+
+def _filter_snapshot(value: Any, options: NormalizeOptions) -> Any:
+    """Drop ignored fields and paths but keep raw values, so a diff can see a changed secret."""
+
     for pointer in options.ignore_paths:
         validate_pointer(pointer)
-    return _normalize_value(value, "", "", options)
+    return _filter_value(value, "", "", options)
 
 
-def _normalize_value(value: Any, pointer_path: str, display_path: str, options: NormalizeOptions) -> Any:
+def _filter_value(value: Any, pointer_path: str, display_path: str, options: NormalizeOptions) -> Any:
     if isinstance(value, dict):
-        normalized: dict[str, Any] = {}
+        filtered: dict[str, Any] = {}
         for key in sorted(value):
             child_pointer = f"{pointer_path}/{key}"
             child_display = f"{display_path}/{key}"
@@ -187,14 +194,11 @@ def _normalize_value(value: Any, pointer_path: str, display_path: str, options: 
                 continue
             if _is_ignored_field(key, options):
                 continue
-            if is_sensitive_key(key):
-                normalized[key] = REDACTED
-            else:
-                normalized[key] = _normalize_value(value[key], child_pointer, child_display, options)
-        return normalized
+            filtered[key] = _filter_value(value[key], child_pointer, child_display, options)
+        return filtered
     if isinstance(value, list):
         identity_key = choose_identity_key(value)
-        normalized_list: list[Any] = []
+        filtered_list: list[Any] = []
         for index, item in enumerate(value):
             child_pointer = f"{pointer_path}/{index}"
             if identity_key is not None and isinstance(item, dict):
@@ -203,11 +207,17 @@ def _normalize_value(value: Any, pointer_path: str, display_path: str, options: 
                 child_display = f"{display_path}/{index}"
             if _is_ignored_path(child_pointer, child_display, options):
                 continue
-            normalized_list.append(_normalize_value(item, child_pointer, child_display, options))
-        return normalized_list
-    if is_credential_value(value):
-        return REDACTED
+            filtered_list.append(_filter_value(item, child_pointer, child_display, options))
+        return filtered_list
     return value
+
+
+def _redact(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: REDACTED if is_sensitive_key(key) else _redact(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact(item) for item in value]
+    return REDACTED if is_credential_value(value) else value
 
 
 def canonical_json(value: Any) -> str:
@@ -245,23 +255,24 @@ def diff_snapshots(
     expect_changed: Sequence[str] = (),
     expect_unchanged: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Normalize two snapshots and return changes plus assertion results."""
+    """Compare two snapshots by raw value and return redacted changes plus assertion results.
+
+    A changed secret is reported as changed with both sides redacted.
+    ``already_redacted`` lists paths whose inputs were masked before the diff, so
+    whether they changed cannot be known; it is present only when there are any.
+    """
 
     options = options or NormalizeOptions()
     for pointer in (*options.ignore_paths, *expect_changed, *expect_unchanged):
         validate_pointer(pointer)
-    normalized_before = normalize_snapshot(before, options)
-    normalized_after = normalize_snapshot(after, options)
+    before = _filter_snapshot(before, options)
+    after = _filter_snapshot(after, options)
     changes: list[dict[str, Any]] = []
-    _diff_values(normalized_before, normalized_after, "", changes)
+    masked: list[str] = []
+    _diff_values(before, after, "", changes, masked)
 
-    assertions: list[dict[str, Any]] = []
-    for pointer in expect_changed:
-        ok = any(path_within(change["path"], pointer) for change in changes)
-        assertions.append({"path": pointer, "expect": "changed", "ok": ok})
-    for pointer in expect_unchanged:
-        ok = not any(path_within(change["path"], pointer) for change in changes)
-        assertions.append({"path": pointer, "expect": "unchanged", "ok": ok})
+    assertions = [_assertion(before, after, pointer, "changed") for pointer in expect_changed]
+    assertions += [_assertion(before, after, pointer, "unchanged") for pointer in expect_unchanged]
 
     summary = {"added": 0, "removed": 0, "changed": 0}
     for change in changes:
@@ -271,7 +282,40 @@ def diff_snapshots(
         "assertions": assertions,
         "changes": changes,
         "summary": summary,
+        **({"already_redacted": masked} if masked else {}),
     }
+
+
+def _assertion(before: Any, after: Any, pointer: str, expect: str) -> dict[str, Any]:
+    """Compare the raw values at ``pointer``; what was never compared is not unchanged."""
+
+    found = _locate(before, after, "", "" if pointer == "/" else pointer)
+    changes: list[dict[str, Any]] = []
+    masked: list[str] = []
+    if found is not None:
+        _diff_values(*found, pointer, changes, masked)
+    result: dict[str, Any] = {"path": pointer, "expect": expect, "ok": bool(changes)}
+    if expect == "unchanged":
+        result["ok"] = found is not None and not changes and not masked
+        if found is None:
+            result["reason"] = ("nothing at this path in either snapshot once ignored fields are dropped, so nothing was compared; "
+                                "items with ids are written like /items/[id=abc]/role")
+        elif masked and not changes:
+            result["reason"] = "already redacted in both inputs, so a change would not show; diff the raw snapshots"
+    return result
+
+
+def _locate(before: Any, after: Any, path: str, pointer: str) -> tuple[Any, Any] | None:
+    """Return both sides of the value at ``pointer``; a side without it is ``_MISSING``."""
+
+    if path == pointer:
+        return before, after
+    for child, left, right, _secret in _children(before, after, path):
+        if path_within(pointer, child):
+            found = _locate(left, right, child, pointer)
+            if found is not None:
+                return found
+    return None
 
 
 def _record_change(changes: list[dict[str, Any]], path: str, change: str, before: Any, after: Any) -> None:
@@ -283,68 +327,57 @@ def _record_change(changes: list[dict[str, Any]], path: str, change: str, before
     })
 
 
-def _object_child(path: str, key: str) -> str:
-    return f"{path}/{key}"
+def _children(before: Any, after: Any, path: str) -> Iterator[tuple[str, Any, Any, bool]]:
+    """Pair the members of two objects or arrays as ``(path, before, after, named like a secret)``."""
 
-
-def _index_child(path: str, index: int) -> str:
-    return f"{path}/{index}"
-
-
-def _keyed_child(path: str, key: str, label: str) -> str:
-    return f"{path}/[{key}={label}]"
-
-
-def _diff_values(before: Any, after: Any, path: str, changes: list[dict[str, Any]]) -> None:
-    if type(before) is not type(after):
-        _record_change(changes, path, "changed", before, after)
+    if isinstance(before, dict) or isinstance(after, dict):
+        left = before if isinstance(before, dict) else {}
+        right = after if isinstance(after, dict) else {}
+        for key in sorted(set(left) | set(right)):
+            yield f"{path}/{key}", left.get(key, _MISSING), right.get(key, _MISSING), is_sensitive_key(key)
         return
-    if isinstance(before, dict):
-        for key in sorted(set(before) | set(after)):
-            child = _object_child(path, key)
-            if key not in before:
-                _record_change(changes, child, "added", None, after[key])
-            elif key not in after:
-                _record_change(changes, child, "removed", before[key], None)
-            else:
-                _diff_values(before[key], after[key], child, changes)
+    left = before if isinstance(before, list) else []
+    right = after if isinstance(after, list) else []
+    identity_key = choose_identity_key(left, right)
+    if identity_key is None:
+        for index in range(max(len(left), len(right))):
+            yield (f"{path}/{index}", left[index] if index < len(left) else _MISSING,
+                   right[index] if index < len(right) else _MISSING, False)
         return
-    if isinstance(before, list):
-        _diff_arrays(before, after, path, changes)
-        return
-    if before != after:
-        _record_change(changes, path, "changed", before, after)
+    left_map = {_identity_token(item[identity_key]): item for item in left}
+    right_map = {_identity_token(item[identity_key]): item for item in right}
+    for token in sorted(set(left_map) | set(right_map)):
+        label = _identity_label((right_map.get(token) or left_map[token])[identity_key])
+        yield (f"{path}/[{identity_key}={label}]", left_map.get(token, _MISSING),
+               right_map.get(token, _MISSING), False)
 
 
-def _diff_arrays(before: list[Any], after: list[Any], path: str, changes: list[dict[str, Any]]) -> None:
-    identity_key = choose_identity_key(before, after)
-    if identity_key is not None:
-        before_map = {_identity_token(item[identity_key]): item for item in before}
-        after_map = {_identity_token(item[identity_key]): item for item in after}
-        for token in sorted(set(before_map) | set(after_map)):
-            if token not in before_map:
-                item = after_map[token]
-                child = _keyed_child(path, identity_key, _identity_label(item[identity_key]))
-                _record_change(changes, child, "added", None, item)
-            elif token not in after_map:
-                item = before_map[token]
-                child = _keyed_child(path, identity_key, _identity_label(item[identity_key]))
-                _record_change(changes, child, "removed", item, None)
-            else:
-                before_item = before_map[token]
-                after_item = after_map[token]
-                child = _keyed_child(path, identity_key, _identity_label(after_item[identity_key]))
-                _diff_values(before_item, after_item, child, changes)
-        return
+def _diff_values(before: Any, after: Any, path: str, changes: list[dict[str, Any]], masked: list[str]) -> None:
+    """Record every raw difference, redacted; ``masked`` collects values redacted before they got here."""
 
-    for index in range(max(len(before), len(after))):
-        child = _index_child(path, index)
-        if index >= len(before):
-            _record_change(changes, child, "added", None, after[index])
-        elif index >= len(after):
-            _record_change(changes, child, "removed", before[index], None)
-        else:
-            _diff_values(before[index], after[index], child, changes)
+    if before is _MISSING:
+        _record_change(changes, path, "added", None, _redact(after))
+    elif after is _MISSING:
+        _record_change(changes, path, "removed", _redact(before), None)
+    elif type(before) is type(after) and isinstance(before, (dict, list)):
+        for child, left, right, secret in _children(before, after, path):
+            if not secret:
+                _diff_values(left, right, child, changes, masked)
+                continue
+            # One entry for the whole secret: which part of it moved is not printed.
+            inner: list[dict[str, Any]] = []
+            unknown: list[str] = []
+            _diff_values(left, right, child, inner, unknown)
+            if inner:
+                kind = "added" if left is _MISSING else "removed" if right is _MISSING else "changed"
+                _record_change(changes, child, kind, None if left is _MISSING else REDACTED,
+                               None if right is _MISSING else REDACTED)
+            elif unknown:
+                masked.append(child)
+    elif type(before) is not type(after) or before != after:
+        _record_change(changes, path, "changed", _redact(before), _redact(after))
+    elif before == REDACTED:
+        masked.append(path or "/")
 
 
 def render_markdown(result: dict[str, Any]) -> str:
@@ -367,7 +400,8 @@ def render_markdown(result: dict[str, Any]) -> str:
     if result["assertions"]:
         for assertion in result["assertions"]:
             status = "PASS" if assertion["ok"] else "FAIL"
-            lines.append(f"- {status} expect {assertion['expect']}: `{assertion['path']}`")
+            reason = f" ({assertion['reason']})" if assertion.get("reason") else ""
+            lines.append(f"- {status} expect {assertion['expect']}: `{assertion['path']}`{reason}")
     else:
         lines.append("- none")
     lines.extend(["", "## Changes", ""])
@@ -378,4 +412,9 @@ def render_markdown(result: dict[str, Any]) -> str:
             lines.append(f"- `{change['path']}` {change['change']}: {before} -> {after}")
     else:
         lines.append("- none")
+    if result.get("already_redacted"):
+        lines.extend(["", "## Not compared", "",
+                      "These were already redacted in both inputs, so a change would not show; diff the raw snapshots.",
+                      ""])
+        lines.extend(f"- `{path}`" for path in result["already_redacted"])
     return "\n".join(lines) + "\n"

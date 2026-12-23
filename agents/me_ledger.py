@@ -89,7 +89,7 @@ def _ghost_root(
         family=family,
         lane=lane,
         root_override=root_override,
-        create=True,
+        create=False,  # only readers come through here; a read never creates a program tree
     )
     return layout.ledgers_root
 
@@ -499,22 +499,29 @@ def cmd_cover(args: argparse.Namespace) -> int:
         family=args.family,
         root_override=root_override,
     )
-    store.mark_examined(
+    snapshot_id = str(snapshot.get("snapshot_id") or "")
+    stored = store.mark_examined(
         vuln_class=class_name,
         files=[_normalize_relpath(args.file)],
         method=args.agent,
         status="done",
         run_id=_default_run_id(),
-        snapshot_id=str(snapshot.get("snapshot_id") or ""),
+        snapshot_id=snapshot_id,
         version_label=str(snapshot.get("version_label") or ""),
     )
+    if not stored:
+        raise ValueError(
+            f"nothing recorded: {_normalize_relpath(args.file)!r} is not in this lane's shared-brain index "
+            f"({_shared_brain_index_path(args.program, lane=args.lane, family=args.family, root_override=root_override)}); "
+            "pass the file's indexed relative path. A URL or live surface goes to bbh agents/coverage.py"
+        )
     candidates = _load_shared_brain_candidates(
         args.program,
         lane=args.lane,
         family=args.family,
         root_override=root_override,
     ).get(class_name, [])
-    uncovered = len(store.get_unexplored(class_name, candidates))
+    uncovered = len(store.get_unexplored(class_name, candidates, snapshot_id=snapshot_id))
 
     print(
         json.dumps(
@@ -678,8 +685,9 @@ def _add_common_arguments(
     include_root: bool = True,
 ) -> None:
     parser.add_argument("--program", required=True)
-    parser.add_argument("--family", default="binaries", help="Storage family, e.g. binaries or web_bounty.")
-    parser.add_argument("--lane", default="apk", help="Storage lane, e.g. apk, exe, mac, web, api.")
+    # No default: a default lane silently read another lane's (often empty) ledger, so recorded findings looked new.
+    parser.add_argument("--family", required=True, help="Storage family, e.g. binaries or web_bounty.")
+    parser.add_argument("--lane", required=True, help="Storage lane, e.g. apk, exe, mac, web, api.")
     if include_root:
         parser.add_argument("--root", dest="root_override", help="Explicit local canonical root override.")
     if include_file:

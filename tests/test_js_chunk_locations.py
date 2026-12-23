@@ -275,37 +275,35 @@ class JsChunkLocationsTests(unittest.TestCase):
             self.assertEqual(row["narrowed_from"], "rich")
 
     def test_empty_sha_merge_scales_with_many_rows(self):
-        count = 10_000
+        """Five times the rows costs about five times the CPU; a pairwise merge costs 25."""
         sha = "a" * 64
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            tsv = root / "many-routes.tsv"
-            with tsv.open("w", encoding="utf-8", newline="") as fh:
-                fh.write("route\tevidence_kind\tchunk_url\tsha256\n")
-                for index in range(count):
-                    fh.write(
-                        f"https://www.example.test/page/{index}\t"
-                        f"entry_closure\thttps://static.example.test/chunk-{index}.js\t{sha}\n"
-                    )
-                for index in range(count):
-                    fh.write(
-                        f"https://www.example.test/page/{index}\t"
-                        f"proxy_html_script\thttps://static.example.test/chunk-{index}.js\t\n"
-                    )
 
-            started = time.monotonic()
-            rows, summary = js_chunk_locations.build_records(
-                route_chunks=[tsv], chunk_origin=[], provenance_sqlite=[],
-            )
-            elapsed = time.monotonic() - started
+        def cpu_seconds(count: int) -> float:
+            with tempfile.TemporaryDirectory() as td:
+                tsv = Path(td) / "many-routes.tsv"
+                with tsv.open("w", encoding="utf-8", newline="") as fh:
+                    fh.write("route\tevidence_kind\tchunk_url\tsha256\n")
+                    for kind, row_sha in (("entry_closure", sha), ("proxy_html_script", "")):
+                        for index in range(count):
+                            fh.write(
+                                f"https://www.example.test/page/{index}\t"
+                                f"{kind}\thttps://static.example.test/chunk-{index}.js\t{row_sha}\n"
+                            )
+                # CPU time, not the clock: a busy machine must not decide this test.
+                started = time.process_time()
+                rows, summary = js_chunk_locations.build_records(
+                    route_chunks=[tsv], chunk_origin=[], provenance_sqlite=[],
+                )
+                elapsed = time.process_time() - started
             self.assertEqual(len(rows), count)
             self.assertEqual(summary["rows"], count)
             self.assertTrue(all(row["chunk_sha256"] == sha for row in rows))
             self.assertTrue(all(row["evidence_kind"] == "entry_closure" for row in rows))
-            self.assertLess(
-                elapsed, 5.0,
-                f"empty-SHA merge took {elapsed:.2f}s for {count * 2} rows; likely quadratic",
-            )
+            return elapsed
+
+        small = min(cpu_seconds(2_000) for _ in range(3))
+        large = min(cpu_seconds(10_000) for _ in range(2))
+        self.assertLess(large / small, 12, f"{small:.3f}s for 2,000 rows, {large:.3f}s for 10,000")
 
     def test_cli_writes_default_lane_output(self):
         with tempfile.TemporaryDirectory() as td:

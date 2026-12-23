@@ -21,7 +21,7 @@ def fixture_env(tmp_path):
     (checkout / "scripts").mkdir(parents=True)
     (checkout / "skills/nebula-browser-lane/scripts").mkdir(parents=True)
     (checkout / ".venv/bin").mkdir(parents=True)
-    for name in ("bbh", "bbh.py"):
+    for name in ("bbh", "bbh.py", "memory_limit.py"):
         shutil.copy2(ROOT / "scripts" / name, checkout / "scripts" / name)
     shutil.copy2(HELPER, checkout / "skills/nebula-browser-lane/scripts/hold_lane.py")
     (checkout / ".venv/bin/python").symlink_to(sys.executable)

@@ -384,7 +384,7 @@ class EntryPoint(unittest.TestCase):
         (root/'scripts').mkdir(parents=True)
         (root/'skills/chromium-test/scripts').mkdir(parents=True)
         source = SCRIPT.parents[3]
-        for name in ('bbh', 'bbh.py'):
+        for name in ('bbh', 'bbh.py', 'memory_limit.py'):
             shutil.copyfile(source/'scripts'/name, root/'scripts'/name)
         shutil.copyfile(SCRIPT, root/'skills/chromium-test/scripts/task_proxy_incident.py')
         shutil.copyfile(SCRIPT.parent/'browser_lifecycle.py', root/'skills/chromium-test/scripts/browser_lifecycle.py')

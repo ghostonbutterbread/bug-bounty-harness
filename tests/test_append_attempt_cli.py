@@ -306,7 +306,7 @@ def _fake_runtime_checkout(tmp_path: Path) -> Path:
     """A selected checkout whose runtime interpreter sees only its own Core."""
     checkout = tmp_path / "runtime-beta"
     (checkout / "scripts").mkdir(parents=True)
-    for name in ("bbh", "bbh.py", "append_attempt.py"):
+    for name in ("bbh", "bbh.py", "memory_limit.py", "append_attempt.py"):
         shutil.copy2(ROOT / "scripts" / name, checkout / "scripts" / name)
     (checkout / "agents").symlink_to(ROOT / "agents", target_is_directory=True)
     python = checkout / ".venv" / "bin" / "python"

@@ -36,6 +36,14 @@ from agents.hunt_pipeline.runtime_contract import (
 from agents.hunt_pipeline.runtime_adapter import grouped_decisions_to_base_team_agent_specs
 
 
+# LiveBaseTeamAdapter sends the same source-only prompt in live mode and does not
+# pass on the approved environment, so a live wave must not read as live testing.
+LIVE_WAVE_NOTE = (
+    "agents were given source-only instructions and no approved environment; "
+    "count this wave as source review, not as live testing"
+)
+
+
 class PipelineRuntimeAdapter(Protocol):
     def execute(self, specs: Sequence[AgentSpec]) -> dict[str, str]:
         ...
@@ -157,7 +165,7 @@ class LiveBaseTeamAdapter:
             "Hunt-pipeline source-only execution rules:\n"
             "- Treat the target source tree as read-only. Do not modify vendor/source files.\n"
             f"- You may write PoCs, repro notes, scratch files, and evidence only under: {artifact_dir}\n"
-            "- Do not launch the target app, browse live vendor services, send network traffic to Canva, "
+            "- Do not launch the target app, browse live vendor services, send network traffic to the target's services, "
             "or perform VM/live-testing actions unless a separate live-testing approval is present.\n"
             "- If you produce a PoC, keep it benign and local/source-backed, and include a short README or notes file.\n"
         )
@@ -597,6 +605,7 @@ def execute_next_wave(
             "queued_trigger_entry_ids": list(new_trigger_entry_ids),
             "triggered_hypothesis_ids": sorted(triggered_hypothesis_ids),
             "execution_mode": execution_mode,
+            **({"note": LIVE_WAVE_NOTE} if execution_mode == "live" else {}),
             "spec_metrics": spec_metrics,
             "selected_wave": _selected_wave_number(state),
         }
@@ -611,6 +620,7 @@ def execute_next_wave(
             "failed_agents": {record["agent_key"]: log_paths.get(record["agent_key"], "") for record in failed},
             "specs_path": str(specs_path),
             "execution_mode": execution_mode,
+            **({"note": LIVE_WAVE_NOTE} if execution_mode == "live" else {}),
             "runtime_promotion_decision": promotion_decision,
             "skip_chain": bool(state["run_config"].get("skip_chain", False)),
             "trigger_entry_ids": list(trigger_entry_ids),

@@ -792,6 +792,13 @@ def test_failed_agents_wait_for_retry_failed_and_name_their_log(
     assert (retried["summary"]["completed"], retried["summary"]["failed"]) == (2, 0)
 
 
+def test_source_prompt_does_not_name_another_program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    prompt = _source_adapter(tmp_path, monkeypatch, {})._render_source_hunt_prompt(_spec_for("agent-1"))
+
+    assert "send network traffic to the target's services" in prompt
+    assert "Canva" not in prompt
+
+
 def test_coverage_is_recorded_only_for_agents_that_finished(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2334,6 +2341,7 @@ def test_live_subcommand_uses_same_gates_and_calls_live_adapter_when_approved(
     result = json.loads(capsys.readouterr().out)
     assert result["ok"] is True
     assert result["execution_mode"] == "live"
+    assert "not as live testing" in result["note"]
     assert result["runtime_promotion_decision"]["status"] == "promoted"
     assert called["keys"] == ["agent-1"]
     state = json.loads(run_state_path_for_plan(plan_path).read_text(encoding="utf-8"))

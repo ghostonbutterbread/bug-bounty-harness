@@ -2070,6 +2070,20 @@ class MapStore:
 # ---------------------------------------------------------------------------
 
 
+def split_tags(value: str) -> list[str]:
+    """Argparse type for a tag option that repeats and also takes a comma-separated list."""
+    return [tag.strip() for tag in value.split(",") if tag.strip()]
+
+
+class _Once(argparse.Action):
+    """An option that takes one value: a repeat is an error, where argparse would keep only the last."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, self.default) != self.default:
+            raise argparse.ArgumentError(self, "takes one value and was given twice; run the command once per value")
+        setattr(namespace, self.dest, values)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = AgentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -2092,7 +2106,7 @@ def _build_parser() -> argparse.ArgumentParser:
     behavior_body.add_argument("--body")
     behavior_body.add_argument("--body-file")
     behavior_body.add_argument("--body-stdin", action="store_true")
-    behavior_write_p.add_argument("--tags", default="")
+    behavior_write_p.add_argument("--tags", "--tag", type=split_tags, action="extend", default=[], help="Comma-separated or repeated")
     behavior_write_p.add_argument("--anchor", action="append", default=None, help="Feature/component/field identifier at which to retrieve this behavior; repeat")
     behavior_write_p.add_argument("--summary", default=None, help="One-line observed source-to-consumer map (unknown edges explicitly unknown)")
     behavior_write_p.add_argument("--agent", default="ghost")
@@ -2101,9 +2115,9 @@ def _build_parser() -> argparse.ArgumentParser:
     behavior_query_p = behavior_sub.add_parser("query", aliases=["search", "list"], help="Query named application behaviors")
     _add_common(behavior_query_p)
     behavior_query_p.add_argument("--kind", default=None)
-    behavior_query_p.add_argument("--url", default=None)
+    behavior_query_p.add_argument("--url", action=_Once, default=None)
     behavior_query_p.add_argument("--location", default=None, help="Exact feature/component/field anchor or behavior name; combine with --kind")
-    behavior_query_p.add_argument("--tags", default="")
+    behavior_query_p.add_argument("--tags", "--tag", type=split_tags, action="extend", default=[], help="Comma-separated or repeated")
     behavior_query_p.add_argument("--limit", type=int, default=10)
     behavior_query_p.add_argument("--json", action="store_true")
     behavior_show_p = behavior_sub.add_parser("show", help="Read one selected behavior and linked observation state")
@@ -2118,14 +2132,14 @@ def _build_parser() -> argparse.ArgumentParser:
     # write
     write_p = sub.add_parser("write", aliases=["add", "record"], help="Write a surface observation")
     _add_common(write_p)
-    write_p.add_argument("--url", default="", help="Normalised URL (empty for app/surface-wide)")
+    write_p.add_argument("--url", action=_Once, default="", help="Normalised URL (empty for app/surface-wide)")
     write_p.add_argument("--surface", required=True, help="Surface type: js, xss, auth, etc.")
     body_group = write_p.add_mutually_exclusive_group(required=True)
     body_group.add_argument("--body", help="Markdown observation content. Prefer --body-file or --body-stdin for content with shell metacharacters.")
     body_group.add_argument("--body-file", help="Read Markdown observation content from file")
     body_group.add_argument("--body-stdin", action="store_true", help="Read Markdown observation content from stdin")
     write_p.add_argument("--scope", default=URL_SCOPE, choices=sorted(VALID_SCOPES))
-    write_p.add_argument("--tags", default="", help="Comma-separated tags")
+    write_p.add_argument("--tags", "--tag", type=split_tags, action="extend", default=[], help="Tags; comma-separated or repeated")
     write_p.add_argument("--behavior", action="append", default=[], help="Existing application behavior name/ID to link; repeat for multiple")
     write_p.add_argument("--crossfamily", default="", help="Comma-separated family/program/lane refs")
     write_p.add_argument("--agent", default="ghost")
@@ -2149,7 +2163,7 @@ def _build_parser() -> argparse.ArgumentParser:
     query_p.add_argument("--surface", default=None, help="Surface filter")
     query_p.add_argument("--text", "--query", dest="text", default=None, help="Only entries whose title, URL, tags or body contain every one of these words")
     query_p.add_argument("--scope", default=None, choices=sorted(VALID_SCOPES))
-    query_p.add_argument("--tags", default="", help="Comma-separated required tags")
+    query_p.add_argument("--tags", "--tag", type=split_tags, action="extend", default=[], help="Required tags; comma-separated or repeated")
     query_p.add_argument("--status", default="", help="Comma-separated lifecycle statuses to include")
     query_p.add_argument("--agent-id", default=None, help="Only show observations written by this agent ID")
     query_p.add_argument("--run-id", default=None, help="Only show observations written by this run ID")
@@ -2285,7 +2299,7 @@ def _run_write(store: MapStore, args: argparse.Namespace) -> int:
         body = Path(args.body_file).read_text(encoding="utf-8").strip()
     elif args.body_stdin:
         body = sys.stdin.read().strip()
-    tags = [t.strip() for t in args.tags.split(",") if t.strip()]
+    tags = args.tags
     crossfamily = [c.strip() for c in args.crossfamily.split(",") if c.strip()]
     if "gadget" in {slugify(t) for t in tags} and not (str(args.needs or "").strip() and str(args.gives or "").strip()):
         print("ERROR: a gadget write needs --needs and --gives (see the map-store skill, Gadget Entries); "
@@ -2339,7 +2353,7 @@ def _run_behavior(store: MapStore, args: argparse.Namespace) -> int:
             body = sys.stdin.read().strip()
         path = store.write_behavior(
             name=args.name, kinds=args.kind, observation_paths=args.observation, body=body,
-            tags=[tag.strip() for tag in args.tags.split(",") if tag.strip()],
+            tags=args.tags,
             anchors=args.anchor, summary=args.summary,
             agent=args.agent, run_id=args.run_id, model_id=args.model_id,
         )
@@ -2361,7 +2375,7 @@ def _run_behavior(store: MapStore, args: argparse.Namespace) -> int:
     try:
         entries = store.query_behaviors(
             kind=args.kind, url=args.url, location=args.location,
-            tags=[tag.strip() for tag in args.tags.split(",") if tag.strip()],
+            tags=args.tags,
             limit=args.limit + 1,
         )
     except ValueError as exc:
@@ -2414,7 +2428,7 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
     if intent == GADGET_INTENT and args.limit is not None and args.limit < 1:
         print("ERROR: gadget query limit must be positive", file=sys.stderr)
         return 2
-    requested_tags = [t.strip() for t in args.tags.split(",") if t.strip()]
+    requested_tags = list(args.tags)
     needs_term = None
     gives_term = None
     for flag, raw in (("--needs", str(args.needs or "").strip().lower()),

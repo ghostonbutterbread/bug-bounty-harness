@@ -76,8 +76,9 @@ both record types.
   `intended-behavior`, `sandboxed`
 - Chain synthesis: `gadget`, `residual`
 
-Use lowercase hyphenated tags. Tags beginning with `{surface}-` are visible to
-that surface's agent.
+Use lowercase hyphenated tags. `query --surface xss` also finds entries filed
+elsewhere that are tagged `xss` or anything starting with `xss-`. Pass several
+tags as `--tags a,b` or by repeating the option.
 
 ## Lifecycle Status
 

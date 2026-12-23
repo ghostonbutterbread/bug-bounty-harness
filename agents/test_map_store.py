@@ -2013,3 +2013,20 @@ def test_surface_filter_takes_the_plain_tag_and_any_spelling(cli):
               for surface in ("idor", "IDOR", "rich_pins", "rich-pins", "ssrf")}
     assert titles == {"idor": ["object ids"], "IDOR": ["object ids"], "rich_pins": ["pin renderer"],
                       "rich-pins": ["pin renderer"], "ssrf": []}
+
+
+def test_tags_repeat_and_split_and_a_second_url_is_refused(cli, capsys):
+    write = ("write", "--surface", "xss", "--title", "envelope", "--body", "zebra in the body", "--url", "https://app.com/x")
+    assert cli(*write, "--tag", "one", "--tag", "two,three", "--tags", "four")[0] == 0
+    [entry] = json.loads(cli("query", "--json")[1])
+    assert entry["tags"] == ["four", "one", "three", "two"]
+
+    def found(*args: str) -> int:
+        return len(json.loads(cli("query", "--json", *args)[1]))
+
+    assert found("--tag", "one", "--tag", "two", "--text", "zebra") == 1
+    assert found("--tag", "one", "--tag", "two", "--text", "giraffe") == 0
+    assert found("--tag", "missing", "--tag", "two") == 0
+    with pytest.raises(SystemExit):
+        cli(*write, "--url", "https://app.com/y")
+    assert "--url: takes one value and was given twice" in capsys.readouterr().err

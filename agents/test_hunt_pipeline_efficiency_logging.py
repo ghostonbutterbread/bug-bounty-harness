@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 
 from agents.base_team import AgentSpec
+from agents.hunt_pipeline import efficiency_logging
 from agents.hunt_pipeline.efficiency_logging import (
     build_agent_usage_row,
     finalize_efficiency_logging,
@@ -56,7 +58,7 @@ def _plan(plan_path: Path) -> dict:
     }
 
 
-def _write_rollout(root: Path, *, marker: str, cwd: str, name: str = "rollout-test.jsonl") -> Path:
+def _write_rollout(root: Path, *, marker: str, cwd: str, name: str = "rollout-2026-05-15T20-45-38-session-123.jsonl") -> Path:
     rollout = root / ".codex" / "sessions" / "2026" / "05" / "15" / name
     rollout.parent.mkdir(parents=True, exist_ok=True)
     rows = [
@@ -222,6 +224,25 @@ def test_find_matching_rollout_uses_unique_marker_and_artifact_cwd(tmp_path: Pat
 
     assert matched == expected
 
+
+
+def test_an_agents_session_is_found_without_reading_the_others(tmp_path: Path) -> None:
+    mine = _write_rollout(tmp_path, marker="run-eff | agent key: pack-1", cwd="/repo", name="rollout-2026-session-123.jsonl")
+    old = _write_rollout(tmp_path, marker="run-eff | agent key: pack-1", cwd="/repo", name="rollout-2026-other.jsonl")
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("prompt", encoding="utf-8")
+    os.utime(old, (1, 1))
+    os.utime(prompt, (100, 100))
+    read: list[Path] = []
+
+    def record(path: Path, **_wanted: str) -> bool:
+        read.append(path)
+        return False
+
+    with patch.object(Path, "home", return_value=tmp_path), patch.object(efficiency_logging, "_rollout_matches", record):
+        find_matching_rollout(session_id="session-123")
+        find_matching_rollout(marker="run-eff", prompt_path=prompt)
+    assert read == [mine, mine]
 
 
 def test_parse_rollout_usage_extracts_token_totals_and_tool_calls(tmp_path: Path) -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import glob
 import json
 import re
 from dataclasses import asdict
@@ -82,7 +83,7 @@ def finalize_efficiency_logging(
         spec_details = details_map.get(spec.key, {})
         usage = build_agent_usage_row(run_id, spec, result.get(spec.key, "missing"), spec_details)
         agent_rows.append(usage)
-        spike_rows.extend(build_tool_output_spike_rows(run_id, spec, spec_details, usage.get("codex_session_id")))
+        spike_rows.extend(build_tool_output_spike_rows(run_id, spec, usage["rollout_path"]))
         specialist_rows.extend(build_specialist_request_rows(run_id, spec, spec_details))
     _append_jsonl(efficiency_dir / "agent_usage.jsonl", agent_rows)
     _append_jsonl(efficiency_dir / "tool_output_spikes.jsonl", spike_rows)
@@ -169,11 +170,9 @@ def build_agent_usage_row(
 def build_tool_output_spike_rows(
     run_id: str,
     spec: AgentSpec,
-    execution_details: Mapping[str, Any],
-    codex_session_id: str | None,
+    rollout: str,
 ) -> list[dict[str, Any]]:
-    rollout = _agent_rollout(execution_details, codex_session_id)
-    if rollout is None:
+    if not rollout:
         return []
     usage = parse_rollout_usage(rollout)
     rows: list[dict[str, Any]] = []
@@ -350,17 +349,27 @@ def _agent_rollout(execution_details: Mapping[str, Any], codex_session_id: str |
         marker=str(execution_details.get("prompt_marker") or "").strip(),
         session_id=codex_session_id or "",
         cwd=str(execution_details.get("cwd") or "").strip(),
+        prompt_path=execution_details.get("prompt_path"),
     )
 
 
-def find_matching_rollout(*, marker: str = "", session_id: str = "", cwd: str = "") -> Path | None:
+def find_matching_rollout(
+    *, marker: str = "", session_id: str = "", cwd: str = "", prompt_path: str | Path | None = None
+) -> Path | None:
+    """Find an agent's Codex session without reading everyone else's, which can be gigabytes."""
     sessions_root = Path.home() / ".codex" / "sessions"
     if not sessions_root.exists():
         return None
     marker = marker.strip()
     session_id = str(session_id or "").strip()
     cwd = str(cwd or "").strip()
-    candidates = sorted(sessions_root.rglob("rollout-*.jsonl"), key=lambda item: item.stat().st_mtime, reverse=True)
+    # Codex puts the session id in the file name.
+    name = f"rollout-*{glob.escape(session_id)}.jsonl" if session_id else "rollout-*.jsonl"
+    written = {path: path.stat().st_mtime for path in sessions_root.rglob(name)}
+    prompt = Path(prompt_path) if prompt_path else None
+    # The prompt is written before the agent starts, so an older session can't be this agent's.
+    earliest = prompt.stat().st_mtime if prompt and prompt.is_file() else 0.0
+    candidates = sorted((path for path in written if written[path] >= earliest), key=written.__getitem__, reverse=True)
     for candidate in candidates:
         try:
             if _rollout_matches(candidate, marker=marker, session_id=session_id, cwd=cwd):

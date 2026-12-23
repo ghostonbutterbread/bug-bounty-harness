@@ -6,7 +6,7 @@ import re
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 import fcntl
 
@@ -29,6 +29,8 @@ PLAN_FILENAME = "pipeline_plan.json"
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 RUNNABLE_STATUSES = {"selected", "deferred"}
+# Set by --dry-run waves. No agent ran, so a real wave still has to run these.
+SIMULATED_STATUS = "simulated"
 TERMINAL_STATUSES = {"completed", "failed", "skipped"}
 
 
@@ -75,6 +77,7 @@ def discover_durable_runs(base_output_root: str | Path, *, limit: int | None = N
                 "target_kind": str(plan.get("target_kind") or ""),
                 "selected": int(summary.get("selected") or 0),
                 "completed": int(summary.get("completed") or 0),
+                "simulated": int(summary.get("simulated") or 0),
                 "unrun": int(summary.get("unrun") or 0),
                 "next_wave": int(summary.get("next_wave_count") or 0),
                 "path": str(plan_path.parent),
@@ -268,15 +271,20 @@ def summarize_run(
     max_agents: int | None = None,
     concurrent_agents: int | None = None,
     skip_chain: bool = False,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
+    """Summarize a run. ``dry_run`` reports the wave the next dry run would simulate."""
+
     plan = load_pipeline_plan(plan_path)
     state = initialize_run_state(plan_path, plan)
     run_config = _normalized_run_config(state.get("run_config"))
     agents = _agent_list(state)
+    simulated = sum(1 for item in agents if _is_simulated(item))
     counts = {
         "total": len(agents),
         "selected": _count_status(agents, "selected"),
-        "completed": _count_status(agents, "completed"),
+        "completed": sum(1 for item in agents if item.get("status") == "completed" and not _is_simulated(item)),
+        "simulated": simulated,
         "running": _count_status(agents, "running"),
         "failed": _count_status(agents, "failed"),
         "paused": _count_status(agents, "paused"),
@@ -284,10 +292,10 @@ def summarize_run(
         "deferred": _count_status(agents, "deferred"),
         "skipped": _count_status(agents, "skipped"),
     }
-    counts["unrun"] = sum(1 for item in agents if item.get("status") in RUNNABLE_STATUSES)
+    counts["unrun"] = simulated + sum(1 for item in agents if item.get("status") in RUNNABLE_STATUSES)
     next_wave = next_wave_records(
         plan,
-        state,
+        state if dry_run else requeue_simulated_agents(state),
         max_agents=max_agents,
         concurrent_agents=concurrent_agents,
         skip_chain=skip_chain,
@@ -419,16 +427,39 @@ def _hypothesis_roles_by_id(plan: Mapping[str, Any]) -> dict[str, str]:
 def recover_running_agents(state: Mapping[str, Any]) -> dict[str, Any]:
     """Treat persisted running records as stale after the runtime lock is acquired."""
 
+    return _requeue_agents(state, lambda item: item.get("status") == "running", "recovered_from_running")
+
+
+def requeue_simulated_agents(state: Mapping[str, Any]) -> dict[str, Any]:
+    """Put agents that only a dry run went through back in the queue."""
+
+    return _requeue_agents(state, _is_simulated, "requeued_after_dry_run")
+
+
+def _is_simulated(record: Mapping[str, Any]) -> bool:
+    # Dry runs saved before the simulated status existed were stored as completed.
+    details = record.get("details") if isinstance(record.get("details"), Mapping) else {}
+    return record.get("status") == SIMULATED_STATUS or (
+        record.get("status") == "completed" and details.get("adapter") == "dry-run"
+    )
+
+
+def _requeue_agents(
+    state: Mapping[str, Any],
+    should_requeue: Callable[[Mapping[str, Any]], bool],
+    marker: str,
+) -> dict[str, Any]:
     updated = dict(state)
     agents = dict(updated.get("agents") or {})
     for key, value in list(agents.items()):
-        if not isinstance(value, dict) or value.get("status") != "running":
+        if not isinstance(value, dict) or not should_requeue(value):
             continue
-        recovered = dict(value)
-        recovered["status"] = _recovered_runnable_status(value)
-        recovered["updated_at"] = _timestamp_iso()
-        recovered["recovered_from_running"] = True
-        agents[key] = recovered
+        agents[key] = {
+            **value,
+            "status": _recovered_runnable_status(value),
+            "updated_at": _timestamp_iso(),
+            marker: True,
+        }
     updated["agents"] = agents
     return updated
 

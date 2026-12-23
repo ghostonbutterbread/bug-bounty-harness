@@ -473,8 +473,9 @@ def test_resume_executes_next_deferred_wave_without_remapping(tmp_path: Path) ->
 
     assert result["ok"] is True
     assert result["agent_keys"] == ["agent-3", "agent-4"]
-    assert result["summary"]["completed"] == 4
-    assert result["summary"]["unrun"] == 1
+    assert result["summary"]["completed"] == 2
+    assert result["summary"]["simulated"] == 2
+    assert result["summary"]["unrun"] == 3
     specs = [json.loads(line) for line in Path(result["specs_path"]).read_text(encoding="utf-8").splitlines()]
     assert [item["key"] for item in specs] == ["agent-3", "agent-4"]
     assert specs[0]["metadata"]["scheduler_decision"]["reason"] == "max agents cap reached"
@@ -497,7 +498,7 @@ def test_skip_chain_omits_pure_amplifier_wave_without_marking_terminal(tmp_path:
     assert state["run_config"]["skip_chain"] is True
     assert state["agents"]["agent-1"]["status"] == "selected"
     assert state["agents"]["agent-2"]["status"] == "selected"
-    assert state["agents"]["agent-3"]["status"] == "completed"
+    assert state["agents"]["agent-3"]["status"] == "simulated"
 
 
 def test_skip_chain_falls_through_to_deferred_entry_when_selected_are_chain_only(tmp_path: Path) -> None:
@@ -515,7 +516,7 @@ def test_skip_chain_falls_through_to_deferred_entry_when_selected_are_chain_only
     state = json.loads(run_state_path_for_plan(plan_path).read_text(encoding="utf-8"))
     assert state["agents"]["agent-1"]["status"] == "selected"
     assert state["agents"]["agent-2"]["status"] == "selected"
-    assert state["agents"]["agent-3"]["status"] == "completed"
+    assert state["agents"]["agent-3"]["status"] == "simulated"
 
 
 def test_skip_chain_keeps_mixed_entry_amplifier_group_runnable(tmp_path: Path) -> None:
@@ -791,7 +792,9 @@ def test_runtime_collapses_duplicate_source_groups_and_marks_member_records_comp
     payload["hypotheses"][1]["focus_files"] = ["src/ipc1.ts"]
     plan_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    result = execute_next_wave(plan_path, max_agents=2, concurrent_agents=2)
+    result = execute_next_wave(
+        plan_path, max_agents=2, concurrent_agents=2, execute_live=True, adapter=PromisingEntryAdapter()
+    )
 
     assert result["ok"] is True
     assert result["executed"] == 2
@@ -863,7 +866,8 @@ def test_resume_clears_pause_and_executes_next_wave(tmp_path: Path) -> None:
     assert code == 0
     summary = summarize_run(plan_path, concurrent_agents=2)
     assert summary["pause_requested"] is False
-    assert summary["completed"] == 2
+    assert summary["completed"] == 0
+    assert summary["simulated"] == 2
 
 
 def test_adapter_missing_result_marks_wave_failed_not_running(tmp_path: Path) -> None:
@@ -977,8 +981,9 @@ def test_run_planning_inputs_write_hypotheses_by_default_without_live_execution(
     payload = json.loads((out / "pipeline_plan.json").read_text(encoding="utf-8"))
     metadata = payload["artifact_metadata"]["hypotheses"]
     rows = [json.loads(line) for line in (out / "hypotheses.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert result["executed"] == 1
-    assert result["summary"]["completed"] == 1
+    assert result["executed"] == 0
+    assert result["simulated"] == 1
+    assert result["summary"]["completed"] == 0
     assert metadata["path"] == str(out / "hypotheses.jsonl")
     assert metadata["count"] == len(rows) == 1
 
@@ -1186,7 +1191,7 @@ def test_run_id_status_runs_listing_and_latest_resume(
     assert resume_code == 0
     resumed = json.loads(capsys.readouterr().out)
     assert resumed["summary"]["pipeline_plan"].endswith("hunt_pipeline_out/run-zzz/pipeline_plan.json")
-    assert resumed["summary"]["completed"] == 2
+    assert resumed["summary"]["simulated"] == 2
 
 
 def test_runs_excludes_tmp_and_latest_resume_ignores_tmp(
@@ -1217,8 +1222,8 @@ def test_runs_excludes_tmp_and_latest_resume_ignores_tmp(
     assert resume_code == 0
     resumed = json.loads(capsys.readouterr().out)
     assert Path(resumed["summary"]["pipeline_plan"]) == durable_plan
-    assert resumed["summary"]["completed"] == 1
-    assert summarize_run(tmp_plan)["completed"] == 0
+    assert resumed["summary"]["simulated"] == 1
+    assert summarize_run(tmp_plan)["simulated"] == 0
 
 
 def test_pause_stop_and_run_existing_plan_support_run_id_locator(
@@ -1251,7 +1256,7 @@ def test_pause_stop_and_run_existing_plan_support_run_id_locator(
     assert run_code == 0
     run_payload = json.loads(capsys.readouterr().out)
     assert run_payload["summary"]["run_id"] == "run-exec"
-    assert run_payload["executed"] == 1
+    assert run_payload["simulated"] == 1
 
 
 def test_live_supports_run_id_locator(
@@ -1797,11 +1802,34 @@ def test_default_run_dry_run_flag_still_uses_dry_run_adapter(tmp_path: Path, cap
     assert code == 0
     result = json.loads(capsys.readouterr().out)
     assert result["ok"] is True
-    assert result["executed"] == 1
+    assert result["executed"] == 0
+    assert result["simulated"] == 1
     assert result["execution_mode"] == "dry-run"
     state = json.loads(run_state_path_for_plan(plan_path).read_text(encoding="utf-8"))
     assert state["agents"]["agent-1"]["details"]["adapter"] == "dry-run"
     assert state["run_config"]["live_testing_enabled"] is False
+
+
+def test_real_wave_still_runs_agents_that_only_a_dry_run_went_through(tmp_path: Path) -> None:
+    plan_path = _write_plan(tmp_path, selected_count=2, deferred_count=1, concurrent_agents=3)
+    state = initialize_run_state(plan_path)
+    # A dry run saved before the simulated status existed.
+    state["agents"]["agent-3"].update({"status": "completed", "details": {"adapter": "dry-run"}})
+    save_run_state(state, run_state_path_for_plan(plan_path))
+
+    dry = execute_next_wave(plan_path, concurrent_agents=3)
+
+    assert (dry["executed"], dry["simulated"]) == (0, 2)
+    assert dry["summary"]["next_wave_count"] == 0
+    summary = summarize_run(plan_path, concurrent_agents=3)
+    assert (summary["completed"], summary["simulated"], summary["unrun"]) == (0, 3, 3)
+    assert summary["next_wave_agent_keys"] == ["agent-1", "agent-2"]
+
+    real = execute_next_wave(plan_path, concurrent_agents=3, execute_live=True, adapter=PromisingEntryAdapter())
+    assert real["agent_keys"] == ["agent-1", "agent-2"]
+    assert (real["executed"], real["simulated"]) == (2, 0)
+    assert real["summary"]["completed"] == 2
+    assert real["summary"]["next_wave_agent_keys"] == ["agent-3"]
 
 
 def test_default_source_hunt_run_calls_source_adapter_even_with_valid_decision(
@@ -2193,7 +2221,7 @@ def test_live_testing_flag_persists_and_resume_reads_saved_config(
     second = json.loads(capsys.readouterr().out)
     assert second["execution_mode"] == "live"
     assert second["summary"]["live_testing_enabled"] is True
-    assert called["keys"] == ["agent-2"]
+    assert called["keys"] == ["agent-1"]
     state = json.loads(run_state_path_for_plan(plan_path).read_text(encoding="utf-8"))
     assert state["run_config"]["live_testing_enabled"] is True
     assert state["last_wave"]["live_testing_enabled"] is True
@@ -2415,7 +2443,7 @@ def test_resume_recovers_stale_running_agents_after_interrupted_process(tmp_path
     state["agents"]["agent-1"]["status"] = "running"
     save_run_state(state, run_state_path_for_plan(plan_path))
 
-    result = execute_next_wave(plan_path)
+    result = execute_next_wave(plan_path, execute_live=True, adapter=PromisingEntryAdapter())
 
     assert result["ok"] is True
     assert result["agent_keys"] == ["agent-1"]
@@ -2431,7 +2459,9 @@ def test_resume_recovers_stale_running_deferred_agents_as_deferred(tmp_path: Pat
     state["agents"]["agent-2"]["status"] = "running"
     save_run_state(state, run_state_path_for_plan(plan_path))
 
-    result = execute_next_wave(plan_path, max_agents=2, concurrent_agents=2)
+    result = execute_next_wave(
+        plan_path, max_agents=2, concurrent_agents=2, execute_live=True, adapter=PromisingEntryAdapter()
+    )
 
     assert result["ok"] is True
     assert result["agent_keys"] == ["agent-2", "agent-3"]

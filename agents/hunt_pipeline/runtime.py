@@ -9,6 +9,7 @@ from typing import Any, Mapping, Protocol, Sequence
 from agents.base_team import AgentSpec, BaseTeam
 from agents.hunt_pipeline.promotion_decision import evaluate_runtime_promotion_decision
 from agents.hunt_pipeline.run_state import (
+    SIMULATED_STATUS,
     initialize_run_state,
     load_pipeline_plan,
     load_control_flags,
@@ -16,6 +17,7 @@ from agents.hunt_pipeline.run_state import (
     next_wave_records,
     pipeline_runtime_lock,
     recover_running_agents,
+    requeue_simulated_agents,
     run_state_path_for_plan,
     save_run_state,
     summarize_run,
@@ -376,6 +378,8 @@ def execute_next_wave(
         if execute_live and live_testing_requested and promotion_decision.get("promoted") is not True:
             return _blocked_live_execution_result(plan, resolved_plan_path, promotion_decision)
         state = recover_running_agents(initialize_run_state(resolved_plan_path, plan))
+        if execute_live:
+            state = requeue_simulated_agents(state)
         state["run_config"] = _resolved_run_config(
             state,
             live_testing_enabled=live_testing_enabled,
@@ -420,6 +424,7 @@ def execute_next_wave(
                     max_agents=max_agents,
                     concurrent_agents=concurrent_agents,
                     skip_chain=bool(state["run_config"].get("skip_chain", False)),
+                    dry_run=not execute_live,
                 ),
             }
 
@@ -486,6 +491,7 @@ def execute_next_wave(
                     max_agents=max_agents,
                     concurrent_agents=concurrent_agents,
                     skip_chain=bool(state["run_config"].get("skip_chain", False)),
+                    dry_run=not execute_live,
                 ),
             }
 
@@ -496,7 +502,7 @@ def execute_next_wave(
             state = update_agent_statuses(
                 state,
                 completed,
-                status="completed",
+                status="completed" if execute_live else SIMULATED_STATUS,
                 details={"adapter": execution_mode, "specs_path": str(specs_path)},
             )
         for record in failed:
@@ -545,7 +551,8 @@ def execute_next_wave(
         save_run_state(state, run_state_path_for_plan(resolved_plan_path))
         return {
             "ok": not failed,
-            "executed": len(wave),
+            "executed": len(wave) if execute_live else 0,
+            "simulated": 0 if execute_live else len(completed),
             "agent_keys": [record["agent_key"] for record in wave],
             "specs_path": str(specs_path),
             "execution_mode": execution_mode,
@@ -560,6 +567,7 @@ def execute_next_wave(
                 max_agents=max_agents,
                 concurrent_agents=concurrent_agents,
                 skip_chain=bool(state["run_config"].get("skip_chain", False)),
+                dry_run=not execute_live,
             ),
             "efficiency_dir": str(efficiency_dir),
         }

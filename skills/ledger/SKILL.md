@@ -7,8 +7,8 @@ description: Coordinate BBH findings, prior-proof checks, and report handoff.
 
 Use this skill for the Bug Bounty Harness ledger and its adjacent durable hunt
 records. It owns finding deduplication, not mapped-versus-reviewed coverage, and the
-canonical artifact locations. It does not provide a general session briefing;
-use the shared `atme` skill for a concise “what are we working on?” summary.
+canonical artifact locations. It isn't for session briefings (use `atme` for a
+concise “what are we working on?” summary) or non-BBH project status.
 
 ## When to Use
 
@@ -17,8 +17,10 @@ use the shared `atme` skill for a concise “what are we working on?” summary.
 - When importing a real finding into BBH's report pipeline.
 - When writing target-specific handoff, hypothesis, or timeline context.
 
-Do not use this for a general conversational status update, non-BBH project
-status, or to hand-edit generated ledgers.
+**Could an attacker use the bug for something else? Save it as a gadget too**
+(`map-store`, *Gadget Entries*), even with no FID yet. That's how the next hunter
+finds it, and the write says what it opens. Recording a finding says so too, but
+a handoff note, or a class like IDOR or access control, can't feed a chain alone.
 
 ## Resolve Context First
 
@@ -160,9 +162,8 @@ bbh agents/me_ledger.py cover \
   --class-name <vuln-class> --agent <agent>
 ```
 
-Completion: the relevant command reports the selected lane and updates the
-pipeline; never edit `ledger.json`, `coverage.json`, or generated indexes by
-hand.
+Completion: the command reports the selected lane and updates the pipeline.
+Never edit `ledger.json`, `coverage.json`, or generated indexes by hand.
 
 **Board starter before the final report.** After a finding has a ledger FID and
 the finding owner populates its `EVIDENCE.md` with the verified claim and exact
@@ -189,9 +190,8 @@ Keep reusable target knowledge in the resolved source/version root:
 - Handoffs: takeover-ready scope, lane, evidence, and blocker.
 - FAQ: solved target-specific workflow facts, never secrets.
 
-Submit findings through `manual_hunter.py`; load `/coverage` and use the legacy
-`me_ledger.py cover` only after explicit static source-file/class review. Live
-surface/class assessments use `agents/coverage.py`, not this ledger command.
+Load `/coverage` and use the legacy `me_ledger.py cover` only after explicit
+static source-file/class review; live assessments use `agents/coverage.py`.
 Leave a handoff even when no finding was produced.
 
 ## Safety and Verification

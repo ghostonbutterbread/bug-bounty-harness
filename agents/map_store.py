@@ -92,7 +92,7 @@ except ImportError:
         query = "&".join(f"{key}={val}" if val else key for key, val in query_pairs)
         return urlunsplit((parsed.scheme.lower() or "https", host, path, query, ""))
 
-from agents.chain_suppliers import finding_suppliers, findings_without_host  # noqa: E402
+from agents.chain_suppliers import class_gives, finding_suppliers, findings_without_host  # noqa: E402
 from agents.gadget_chain import (  # noqa: E402
     ANY_SUPPLIER, CHAIN_RESULTS, PRECONDITIONS, WORDS as CHAIN_WORDS, ChainResults, chain_states, class_filter_value,
     entry_classes, entry_live, feeding, fold_guesses, format_gives, format_needs, parse_gives, parse_needs, parse_term, satisfies,
@@ -2618,6 +2618,43 @@ def _chain_headline(summary: dict, path: str) -> str:
     else:
         text = "OPENS nothing we have on file yet"
     return f"{text} | saved {path}"
+
+
+def finding_headline(program: str, finding: dict, *, family: str, lane: str, root: str | Path | None = None,
+                     added: bool = True) -> str:
+    """One line for a finding that was just recorded: what it opens, or why no chain can use it.
+
+    Most ledger classes (IDOR, access control, ATO) name a kind of bug, not what
+    an attacker walks away with, so 117 of 157 live findings fed no chain on
+    2026-12-22 and nothing said so. The finding is already saved, so a failure
+    here is only a warning.
+    """
+    fid = str(finding.get("fid") or "")
+    if not fid:
+        return ""
+    where = f"--program {shlex.quote(program)}"
+    where += f" --family {family}" if family != "web_bounty" else ""
+    where += f" --lane {lane}" if lane != "web" else ""
+    try:
+        store = MapStore(program, family=family, lane=lane, root=str(root) if root else None, create=False)
+        summary = store.chain_summary(f"finding:{fid}")
+        if summary["written"] is not None:
+            see = f" | see them: bbh agents/map_store.py unlocked {where}" if summary["opens"] else ""
+            return _chain_headline(summary, f"finding:{fid}") + see
+        word = class_gives(finding.get("class_name"))
+        if word and not any(row["path"] == f"finding:{fid}" for row in store.findings_without_host()):
+            return ""  # dormant or closed: nothing should build on it
+    except Exception as exc:  # noqa: BLE001 - an exit 1 here would make the agent record the same finding again
+        print(f"WARNING: the finding is saved; only its chain summary failed ({type(exc).__name__}: {exc})",
+              file=sys.stderr)
+        return ""
+    if not added or family != "web_bounty":
+        return ""
+    why = ("the ledger names no host for it" if word
+           else f"class `{finding.get('class_name') or 'unknown'}` doesn't say what an attacker gets")
+    return (f"NO CHAIN CAN USE {fid} YET: {why}. If an attacker can use this bug for something else, save it as a gadget"
+            f" too, and it shows what it opens: bbh agents/map_store.py write {where} --url ... --surface ... --tags gadget"
+            " --needs ... --gives ... --body ...")
 
 
 def door_line(number: int, row: dict) -> str:

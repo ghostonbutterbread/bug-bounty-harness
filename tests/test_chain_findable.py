@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -26,11 +27,19 @@ def _gadget(title: str, needs: str, gives: str, slug: str) -> list[str]:
             "--body", "Capability:\n", "--needs", needs, "--gives", gives]
 
 
-@pytest.fixture
-def waiting(tmp_path: Path) -> Path:
+@pytest.fixture(scope="module")
+def _seven_waiters(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    built = tmp_path_factory.mktemp("waiters")
     for number in range(6):
-        _sh(tmp_path, _gadget(f"Waiter {number}", f"xss@{APP}", f"data-leak@{APP}", f"w{number}"))
-    _sh(tmp_path, _gadget("Email change skips OTP", f"xss@{APP}", "ato", "email"))
+        _sh(built, _gadget(f"Waiter {number}", f"xss@{APP}", f"data-leak@{APP}", f"w{number}"))
+    _sh(built, _gadget("Email change skips OTP", f"xss@{APP}", "ato", "email"))
+    return built
+
+
+@pytest.fixture
+def waiting(_seven_waiters: Path, tmp_path: Path) -> Path:
+    """Seven gadgets waiting for an XSS. Built once, because each write is its own process; every test gets a copy."""
+    shutil.copytree(_seven_waiters, tmp_path, dirs_exist_ok=True)
     return tmp_path
 
 
@@ -113,3 +122,65 @@ def test_goal_plan_opens_with_what_to_work_first(waiting: Path, pipe: str) -> No
     assert "1. Email change skips OTP -> ato" in seen and "7. Waiter" in seen, seen
     plan = json.loads(_sh(waiting, args, tool="scripts/goal_router.py"))
     assert list(plan)[0] == "work_first" and plan["unlocked_gadgets"]["total"] == 7
+
+
+# Recording a finding is where agents go when they have a bug, by two routes: the ledger command and a note import.
+LEDGER = "agents/me_ledger.py"
+
+
+def _add(cls: str, where: str = f"https://{APP}/profile") -> list[str]:
+    return ["add", "--family", "web_bounty", "--lane", "web", "--file", where, "--class", cls, "--type", f"{cls} bug",
+            "--severity", "HIGH", "--verification", "verifier: reproduced, boundary crossed"]
+
+
+def _import(root: Path, cls: str, pipe: str) -> str:
+    note = root / "note.md"
+    note.write_text(f"# Bug in profile\n\nType: {cls} bug\nClass: {cls}\nURL: https://{APP}/profile\nSeverity: HIGH\n"
+                    "Attacker gets: script in another member's session\nAttacker needs: an account and one click\n"
+                    "Proof: the second owned account ran it\nVerification: verifier: reproduced, boundary crossed\n",
+                    encoding="utf-8")
+    line = shlex.join([sys.executable, "agents/manual_hunter.py", "example", "--family", "web_bounty", "--lane", "web",
+                       "--root", str(root), "--from-file", str(note)])
+    return subprocess.run(["bash", "-c", f"{line} {pipe}"], cwd=ROOT, env=os.environ.copy(), text=True,
+                          capture_output=True, timeout=60).stdout
+
+
+@pytest.mark.parametrize("pipe", ["2>&1 | tail -2", "2>&1 | tail -8", "2>&1 | tail -20", "2>/dev/null"])
+def test_recording_a_finding_says_what_it_opens(waiting: Path, pipe: str) -> None:
+    seen = _sh(waiting, _add("xss"), pipe, tool=LEDGER)
+    assert "OPENS 7 doors (7 NEW); best: Email change skips OTP -> ato" in seen, seen
+    assert "map_store.py unlocked --program example" in seen
+
+
+@pytest.mark.parametrize("pipe", ["2>&1 | tail -1", "2>&1 | tail -25", '2>&1 | grep -vE "^\\s*$"'])
+def test_importing_a_finding_note_says_what_it_opens(waiting: Path, pipe: str) -> None:
+    seen = _import(waiting, "xss", pipe)
+    assert "OPENS 7 doors (7 NEW); best: Email change skips OTP -> ato" in seen, seen
+
+
+def test_the_ledger_receipt_is_still_json(waiting: Path) -> None:
+    receipt = json.loads(_sh(waiting, _add("xss"), tool=LEDGER))
+    assert receipt["added"] is True and list(receipt)[-1] == "opens"
+
+
+@pytest.mark.parametrize(("cls", "where", "why"), [
+    ("idor", f"https://{APP}/basket", "class `idor` doesn't say what an attacker gets"),
+    ("xss", "main.js", "the ledger names no host for it"),
+])
+def test_a_finding_no_chain_can_use_says_why_and_how_to_fix_it(waiting: Path, cls: str, where: str, why: str) -> None:
+    first = json.loads(_sh(waiting, _add(cls, where), tool=LEDGER))
+    assert why in first["opens"] and "map_store.py write --program example" in first["opens"]
+    again = json.loads(_sh(waiting, _add(cls, where), tool=LEDGER))
+    assert again["duplicate"] is True and "opens" not in again  # said once, not on every sighting
+
+
+def test_a_chain_failure_never_loses_the_finding(tmp_path: Path, monkeypatch, capsys) -> None:
+    from agents import map_store
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("index unreadable")
+
+    monkeypatch.setattr(map_store.MapStore, "chain_summary", broken)
+    line = map_store.finding_headline("example", {"fid": "D01", "class_name": "xss"}, family="web_bounty", lane="web",
+                                      root=tmp_path)
+    assert line == "" and "the finding is saved" in capsys.readouterr().err

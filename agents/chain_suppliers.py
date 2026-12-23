@@ -50,6 +50,12 @@ def _finding_host(finding: dict, known_hosts: set[str]) -> str:
     return ""
 
 
+def class_gives(class_name: object) -> str | None:
+    """The chain word a finding's class hands over, or None when the class only names a kind of bug."""
+    key = _class_key(str(class_name or ""))
+    return None if key in NOT_THE_CAPABILITY else FINDING_GIVES.get(class_labels().get(key, key))
+
+
 def _live_findings(ledger_file: Path, known_hosts: Iterable[str]) -> Iterator[tuple[dict, str, str, str]]:
     """``(finding, class, capability, host)`` for each finding we still have; the host may be empty."""
     try:
@@ -61,7 +67,7 @@ def _live_findings(ledger_file: Path, known_hosts: Iterable[str]) -> Iterator[tu
         if not isinstance(finding, dict) or not finding.get("fid"):
             continue
         key = _class_key(str(finding.get("class_name") or ""))
-        gives = None if key in NOT_THE_CAPABILITY else FINDING_GIVES.get(labels.get(key, key))
+        gives = class_gives(finding.get("class_name"))
         submission = finding.get("submission") if isinstance(finding.get("submission"), dict) else {}
         closed = submission.get("state") in ("dropped", "submitted-closed") and submission.get("result") != "duplicate"
         tier = str(finding.get("review_tier") or finding.get("tier") or "").upper()

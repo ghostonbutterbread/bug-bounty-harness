@@ -354,6 +354,24 @@ class BbhLauncherTests(unittest.TestCase):
         status, err = self._main_stderr(["no_such_tool_anywhere"])
         self.assertIn("repository-relative path", err)
 
+    def test_help_answers_what_do_we_have_and_a_lost_agent_gets_the_same_list(self) -> None:
+        for args in (["--help"], [], ["agents/"], ["search", "example"]):
+            run = subprocess.run([sys.executable, str(SCRIPT), *args], text=True, capture_output=True, check=False)
+            seen = (run.stdout + run.stderr).splitlines()[:20]
+            self.assertTrue(any("query --program P --gives" in line for line in seen), args)
+            self.assertTrue(any("unlocked --program P" in line for line in seen), args)
+
+    def test_every_command_the_help_lists_exists_and_takes_those_options(self) -> None:
+        for _question, command in M.QUESTIONS:
+            path, *rest = command.split()
+            self.assertTrue((ROOT / path).is_file(), path)
+            sub = rest[:1] if rest[0] != "--help" else []
+            helped = subprocess.run([sys.executable, str(ROOT / path), *sub, "--help"], text=True, capture_output=True,
+                                    check=False, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)})
+            self.assertEqual(helped.returncode, 0, command + helped.stderr)
+            for option in (word for word in rest if word.startswith("--")):
+                self.assertIn(option, helped.stdout, command)
+
     def test_absolute_path_error_names_the_checkout_interpreter_form(self) -> None:
         status, err = self._main_stderr(["/tmp/scratch/helper.py"])
         self.assertEqual(status, 2)

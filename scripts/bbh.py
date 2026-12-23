@@ -326,14 +326,38 @@ def command_for(path: Path, args: list[str]) -> list[str]:
     raise ValueError("BBH target must be a Python file or an executable script")
 
 
+# What an agent comes here asking, and the command that answers it. Keep it to one screen:
+# the skills own the detail, and tests/test_bbh_launcher.py checks that every command still exists.
+QUESTIONS: Final = (
+    ("I'm stuck. What do we have that gives me X?",
+     "agents/map_store.py query --program P --gives html-injection --intent gadget"),
+    ("What can we chain right now?", "agents/map_store.py unlocked --program P"),
+    ("What do we know about this URL?", "agents/map_store.py query --program P --url URL"),
+    ("Save a gadget and see what it opens",
+     "agents/map_store.py write --program P --url URL --surface CLASS --tags gadget --needs ... --gives ... --body ..."),
+    ("Record a finding a verifier reproduced", "agents/me_ledger.py add --help"),
+    ("Which controls are left to beat?", "agents/controls.py board --program P"),
+    ("Which leads are open?", "agents/leads.py search --program P"),
+    ("What's covered so far?", "agents/coverage.py brief --program P --family web_bounty --lane web"),
+    ("Log a deliberate test", "scripts/append_attempt.py --help"),
+)
+
+
 def usage() -> str:
     return "Usage: bbh [--root | --print-command PATH | REPO_RELATIVE_SCRIPT [ARG ...]]"
+
+
+def questions() -> str:
+    lines = [f"  {asked}\n    bbh {command}" for asked, command in QUESTIONS]
+    return "\n".join(["Start here (P is the program):", *lines,
+                      "Any tool: bbh <path> --help. How to use them well: the skill of the same name (map-store, ledger, ...)."])
 
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in {"-h", "--help"}:
         print(usage())
+        print(questions())
         return 0
     if args == ["--root"]:
         print(REPO_ROOT)
@@ -358,6 +382,8 @@ def main(argv: list[str] | None = None) -> int:
         command = command_for(path, args[1:])
     except (ValueError, RuntimeError) as exc:
         print(f"bbh: {exc}", file=sys.stderr)
+        if not Path(args[0]).suffix and "did you mean" not in str(exc):
+            print(questions(), file=sys.stderr)  # `bbh agents/` or `bbh search`: they're looking for a tool
         return 2
     environment = os.environ.copy()
     # Package-style BBH imports must resolve from the same physical checkout as

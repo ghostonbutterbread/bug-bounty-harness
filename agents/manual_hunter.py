@@ -46,6 +46,7 @@ from agents.ledger_tombstones import (
     active_tombstones,
     delete_finding_by_fid,
 )
+from agents.map_store import finding_headline
 from agents.report_checker import (
     FindingRecord,
     _load_ledger_findings,
@@ -1499,6 +1500,9 @@ class ManualHunter:
             print(f"Evidence packet: {evidence_path}")
         self._print_chain_suggestions(finding)
         print(f"Added finding {finding['fid']}")
+        opens = finding_headline(self.program, finding, family=self.family, lane=self.lane, root=self.storage_root)
+        if opens:
+            print(opens)
         return 0
 
     def set_submission(

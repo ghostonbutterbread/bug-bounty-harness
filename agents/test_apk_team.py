@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +21,7 @@ from agents.base_team.findings import extract_findings_from_log
 class FakeProcess:
     returncode = 0
 
-    def wait(self) -> int:
+    def wait(self, timeout=None) -> int:
         return 0
 
 
@@ -210,8 +211,7 @@ class ApkTeamOutputRootTests(unittest.TestCase):
             "file": "src/Main.java",
             "description": "Requires prior XSS to reach a command sink.",
         }
-        chainer_module = SimpleNamespace(main=Mock(return_value=1))
-        spec = SimpleNamespace(loader=SimpleNamespace(exec_module=Mock()))
+        run_chainer = Mock(return_value={"findings": 1, "developed": 1, "failed": {}})
 
         with (
             patch.object(apk_team, "SubagentLogger", None),
@@ -236,15 +236,14 @@ class ApkTeamOutputRootTests(unittest.TestCase):
             patch.object(apk_team, "update_team_finding", return_value=finding),
             patch.object(apk_team, "build_chain_graph", return_value={"nodes": [], "edges": []}),
             patch.object(apk_team, "get_chainable_findings", return_value=[finding]),
-            patch.object(apk_team.importlib.util, "spec_from_file_location", return_value=spec),
-            patch.object(apk_team.importlib.util, "module_from_spec", return_value=chainer_module),
+            patch.object(apk_team.chainer, "run_chainer", run_chainer),
             patch.object(apk_team, "pretty_print_findings"),
         ):
             builder_cls.return_value.run.return_value = []
 
             apk_team.orchestrate_apk_team("Example Program", str(self.tmp / "example.apk"), chain=True)
 
-        chainer_args = chainer_module.main.call_args.args[0]
+        chainer_args = run_chainer.call_args.args[0]
         self.assertEqual(
             chainer_args[chainer_args.index("--output-dir") + 1],
             str(storage.reports_root / "chained"),
@@ -701,6 +700,7 @@ case "$(cat "$FAKE_DIR/mode")" in
   fail) echo "not logged in" >&2; exit 7 ;;
   silent) exit 0 ;;
   empty) echo '{}' ;;
+  slow) for _ in $(seq 40); do echo tick >> "$FAKE_DIR/ticks"; sleep 0.1; done ;;
   finding|appended)
     [ -f "$FAKE_DIR/append_to" ] && cat "$FAKE_DIR/finding.json" >> "$(cat "$FAKE_DIR/append_to")"
     cat "$FAKE_DIR/finding.json" ;;
@@ -778,6 +778,41 @@ def test_an_agent_that_answered_empty_is_a_clean_run(team_run, monkeypatch, flag
     code, summary, error = team_run("empty", *flags)
     assert (code, summary["profiles_run"], summary["incomplete"]) == (0, ["deep-link-hunter"], [])
     assert "ran but was not recorded as tested" in error, "a memory failure is not an agent failure"
+
+
+def test_an_agent_past_the_time_limit_is_stopped_and_named(team_run, monkeypatch):
+    monkeypatch.setattr("agents.base_team.apk_compat.AGENT_TIMEOUT_SECONDS", 1)
+    code, summary, _ = team_run("slow")
+    assert code == 1 and summary["profiles_failed"] == {"deep-link-hunter": "stopped at the time limit"}
+    ticks = (team_run.fakes / "ticks").stat().st_size
+    time.sleep(0.5)
+    assert (team_run.fakes / "ticks").stat().st_size == ticks, "codex must stop, not only its launcher"
+
+
+def test_findings_that_could_not_be_written_are_named(team_run, monkeypatch):
+    team_run("empty")
+    [findings] = (team_run.root / "out").rglob("findings.jsonl")
+    findings.chmod(0o444)
+    monkeypatch.setattr(apk_team, "reset_findings_store", lambda _path: None)
+    code, summary, error = team_run("finding")
+    assert code == 1 and summary["profiles_failed"] == {"deep-link-hunter": "its findings could not be saved"}
+    assert "Permission denied" in error and "they are only in" in error
+
+
+def test_a_cut_off_line_in_the_findings_file_is_named(team_run):
+    team_run("empty")
+    [findings] = (team_run.root / "out").rglob("findings.jsonl")
+    (team_run.fakes / "append_to").write_text(str(findings), encoding="utf-8")
+    (team_run.fakes / "finding.json").write_text('{"type": "cut o\n' + json.dumps(FINDING) + "\n", encoding="utf-8")
+    code, _, error = team_run("appended")
+    assert code == 3 and "1 line(s) in" in error
+
+
+def test_chain_runs_the_real_chainer(team_run, capsys, monkeypatch):
+    monkeypatch.setattr(apk_team, "get_chainable_findings", lambda findings: findings)
+    monkeypatch.setattr(apk_team.chainer, "_codex_develop_chain", lambda *_: apk_team.chainer._empty_chain("no login"))
+    code, _, error = team_run("finding", "--chain")
+    assert code == 3 and "D01 was not chained: no login" in error
 
 
 def test_one_crashed_profile_does_not_lose_the_others(team_run, monkeypatch):

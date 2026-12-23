@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib
-import importlib.util
 import json
 import math
 import os
@@ -38,18 +36,21 @@ from agents.apk_prefingerprint import EXIT_FAILED, EXIT_PARTIAL, ApkExtractionEr
 from agents.apk_profiles import ApkHuntProfile, BUILTIN_PROFILES, PROFILE_BY_KEY
 from agents.apk_surface_registry import ApkSurfaceRegistry
 from agents.brainstorm_adapters import brainstorm_intent_to_apk_profile
+from agents import chainer
 from agents.chain_matrix import build_chain_graph, get_chainable_findings
 from agents.decompiler import decompile_smali_targets
 from agents.dynamic_agent_builder import DynamicAgentBuilder
 from agents.hunter_memory_adapter import (
     HunterMemoryRef,
-    _ensure_core_importable,
     build_hunter_memory_ref,
     harvest_hunter_memory_from_log,
 )
 from agents.ledger import create_team_ledger_from_storage, update_team_finding
+from agents.base_team.compat import escape_format, hunter_memory_unavailable
+from agents.base_team.findings import log_has_empty_result, unusable_finding_lines
 from agents.base_team.promotion import promote_reviewed_findings
 from agents.base_team.review import finding_dedupe_key
+from agents.base_team.runtime import EXIT_NO_ANSWER, EXIT_TIMED_OUT, WAIT_FOR_CHILD, exit_reason
 from agents.base_team.storage import resolve_team_storage
 from agents.snapshot_identity import get_snapshot_identity
 from agents.verbosity import clamp_verbosity
@@ -78,8 +79,6 @@ except ImportError:  # pragma: no cover
 FINDINGS_FILENAME = "findings.jsonl"
 DEFAULT_MAX_AGENTS = 8
 MAX_PARALLEL_AGENTS = 10
-# Stands in for an exit code when the agent exited 0 but gave neither a finding nor `{}`.
-EXIT_NO_ANSWER = -2
 _APK_TEAM_LOGGER = None
 
 APK_STATIC_PROFILE_DEFS: list[dict[str, Any]] = [
@@ -237,9 +236,9 @@ class APKTeam(BaseTeam):
         patterns: Sequence[str],
         upstream_prompt: str,
     ) -> str:
-        pattern_lines = "\n".join(f"- {_escape_format(item)}" for item in patterns) or "- None"
-        description = _escape_format(description)
-        upstream_section = _escape_format(upstream_prompt.strip())
+        pattern_lines = "\n".join(f"- {escape_format(item)}" for item in patterns) or "- None"
+        description = escape_format(description)
+        upstream_section = escape_format(upstream_prompt.strip())
         if upstream_section:
             upstream_section = f"\n\nExisting brainstorm context:\n{upstream_section}\n"
         return (
@@ -265,11 +264,6 @@ class APKTeam(BaseTeam):
             "- When you find an issue, append a single-line JSON object to {findings_path} and print the same JSON line to stdout.\n"
             "- Use keys: agent, category, class_name, type, file, line, description, severity, context, source, trust_boundary, flow_path, sink, exploitability.\n"
         )
-
-
-def _escape_format(value: Any) -> str:
-    """Keep braces from the app's own code from being read as template fields."""
-    return str(value).replace("{", "{{").replace("}", "}}")
 
 
 def _estimate_tokens(text: str | bytes | None) -> int:
@@ -389,8 +383,8 @@ if [ "$APK_TEAM_AGENT_CLI" = "codex" ]; then
   {
     cat "$APK_TEAM_PROMPT_FILE"
     printf '\n\nAgent working directory: %s\nAgent log file: %s\n' "$APK_TEAM_AGENT_WORKDIR" "$log_path"
-  } | codex exec -s danger-full-access --skip-git-repo-check - >> "$log_path" 2>&1
-  status=$?
+  } | codex exec -s danger-full-access --skip-git-repo-check - >> "$log_path" 2>&1 &
+@WAIT_FOR_CHILD@
 else
   printf 'unsupported_cli=%s\n' "$APK_TEAM_AGENT_CLI" >> "$log_path"
   status=127
@@ -398,7 +392,7 @@ fi
 
 printf 'exit_code=%s\n' "$status" >> "$log_path"
 exit "$status"
-'''.strip()
+'''.strip().replace("@WAIT_FOR_CHILD@", WAIT_FOR_CHILD)
 
 
 def _build_prompt_base(
@@ -724,14 +718,6 @@ def _append_brainstorm_hypothesis_loaded(
         print(f"[apk_team][brainstorm] coverage warning for {hypothesis.id}: {exc}", flush=True)
 
 
-def _agent_log_has_empty_result(log_path: Path) -> bool:
-    try:
-        text = log_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return False
-    return bool(re.search(r"(?m)^\s*\{\s*\}\s*$", text))
-
-
 def _append_brainstorm_completion(
     session: AgentSession,
     *,
@@ -742,7 +728,7 @@ def _append_brainstorm_completion(
     coverage_path = getattr(session, "coverage_path", None)
     if coverage_path is None or not getattr(session.profile, "brainstorm_metadata", None):
         return
-    if exit_code == -9:
+    if exit_code == EXIT_TIMED_OUT:
         _append_brainstorm_coverage(coverage_path, session.profile, "agent_timeout")
         return
     if exit_code != 0:
@@ -764,7 +750,7 @@ def _append_brainstorm_completion(
     if initial_salvaged:
         _append_brainstorm_coverage(coverage_path, session.profile, "agent_duplicate_only")
         return
-    if _agent_log_has_empty_result(session.log_path):
+    if log_has_empty_result(session.log_path):
         _append_brainstorm_coverage(coverage_path, session.profile, "agent_completed_no_finding")
         return
     _append_brainstorm_coverage(coverage_path, session.profile, "agent_invalid_output")
@@ -1051,7 +1037,7 @@ def _run_single_profile(
     )
     if initial_salvaged and not final_salvaged:
         print(f"[apk_team] {profile.key}: everything it reported is already in the ledger, so nothing goes to review")
-    if exit_code == 0 and not (initial_salvaged or final_salvaged or _agent_log_has_empty_result(session.log_path)):
+    if exit_code == 0 and not (initial_salvaged or final_salvaged or log_has_empty_result(session.log_path)):
         exit_code = EXIT_NO_ANSWER
     return profile, exit_code
 
@@ -1113,7 +1099,9 @@ def orchestrate_apk_team(
     ensure_directory(team_root)
     ensure_directory(agents_root)
 
-    if SubagentLogger is not None:
+    if SubagentLogger is None:
+        print("[apk_team] step logging is off: the optional subagent_logger package is not installed")
+    else:
         try:
             _APK_TEAM_LOGGER = SubagentLogger("apk_team", program_slug, f"apkt_{int(time.time())}")
             _APK_TEAM_LOGGER.start(target=str(apk_path))
@@ -1154,11 +1142,8 @@ def orchestrate_apk_team(
         print(f"[apk_team] extracted root={extracted_root}")
 
     if hunter_memory:
-        try:
-            _ensure_core_importable()
-            importlib.import_module("hunter_memory")
-        except Exception as exc:
-            incomplete.append(f"--hunter-memory was asked for but is off: {exc}")
+        if reason := hunter_memory_unavailable():
+            incomplete.append(f"--hunter-memory was asked for but is off: {reason}")
             hunter_memory = False
 
     # MGP — shared memory across agents; best-effort
@@ -1296,9 +1281,7 @@ def orchestrate_apk_team(
 
     def _record_outcome(profile: ApkHuntProfile, exit_code: int) -> None:
         if exit_code != 0:
-            failed_profiles[profile.key] = (
-                "ended without a finding or an empty result" if exit_code == EXIT_NO_ANSWER else f"exit code {exit_code}"
-            )
+            failed_profiles[profile.key] = exit_reason(exit_code)
             return
         # MGP: only an agent that answered counts as tested
         if mem is not None:
@@ -1373,6 +1356,8 @@ def orchestrate_apk_team(
             print(f"[apk_team] Finished {index}/{len(profiles)}: {profile.key} (exit={exit_code})")
 
     raw_findings = load_findings(findings_path)
+    if unusable := unusable_finding_lines(findings_path):
+        incomplete.append(f"{len(unusable)} line(s) in {findings_path} are not usable findings and were not reviewed")
     prefiltered_findings: list[dict[str, Any]] = []
     prefilter_rejected = 0
     for finding in raw_findings:
@@ -1539,11 +1524,7 @@ def orchestrate_apk_team(
         if chainable:
             chain_input_path = write_chainable_findings_input(team_root / "chainable_findings.json", chainable)
             try:
-                spec = importlib.util.spec_from_file_location("chainer", Path(__file__).parent / "chainer.py")
-                chainer_mod = importlib.util.module_from_spec(spec)  # type: ignore[assignment]
-                assert spec.loader is not None
-                spec.loader.exec_module(chainer_mod)  # type: ignore[union-attr]
-                chainer_mod.main(
+                chains = chainer.run_chainer(
                     [
                         program_slug,
                         "--source",
@@ -1555,9 +1536,11 @@ def orchestrate_apk_team(
                     ]
                 )
                 print(
-                    f"[apk_team] Chainer finished, reports in {storage.reports_root / 'chained'}; "
+                    f"[apk_team] Chainer complete: {chains['developed']} chain(s) developed from "
+                    f"{chains['findings']} finding(s), reports in {storage.reports_root / 'chained'}; "
                     f"graph nodes={len(graph.get('nodes', []))} edges={len(graph.get('edges', []))}"
                 )
+                incomplete.extend(f"{fid} was not chained: {why}" for fid, why in chains["failed"].items())
             except Exception as exc:
                 print(f"[apk_team] Chainer failed: {exc}")
                 incomplete.append(f"the chainer failed: {type(exc).__name__}: {exc}")
@@ -1658,7 +1641,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(json.dumps(result, indent=2, sort_keys=True))
     for reason in result["incomplete"]:
         print(f"[apk_team] INCOMPLETE: {reason}", file=sys.stderr)
-    if not result["profiles_run"]:
+    if not result["profiles_run"] and not result["raw_findings"]:
         print("[apk_team] ERROR: no agent gave a result, so this says nothing about the app", file=sys.stderr)
         return EXIT_FAILED
     return EXIT_PARTIAL if result["incomplete"] else 0

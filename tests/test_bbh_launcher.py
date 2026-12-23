@@ -365,7 +365,7 @@ class BbhLauncherTests(unittest.TestCase):
         for _question, command in M.QUESTIONS:
             path, *rest = command.split()
             self.assertTrue((ROOT / path).is_file(), path)
-            sub = rest[:1] if rest[0] != "--help" else []
+            sub = [] if rest[0].startswith("--") else rest[:1]
             helped = subprocess.run([sys.executable, str(ROOT / path), *sub, "--help"], text=True, capture_output=True,
                                     check=False, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)})
             self.assertEqual(helped.returncode, 0, command + helped.stderr)

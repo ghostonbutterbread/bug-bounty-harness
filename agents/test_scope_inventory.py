@@ -28,6 +28,7 @@ _REAL_LOCK_DIR = inv.lock_dir  # captured before the autouse fixture replaces it
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(scope_puller.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(scope_puller, "refresh_duplicate_intelligence", lambda *_args, **_kwargs: None)
 
     def no_network(*_args, **_kwargs):
         raise AssertionError("unexpected network call")

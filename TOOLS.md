@@ -124,6 +124,24 @@ Token buckets pace one process only; parallel workers or a sweep left running in
 
 ---
 
+### `agents/duplicate_intel.py`
+
+Pulls duplicate evidence for one saved program: how our own reports closed, the
+original behind each HackerOne duplicate, HackerOne disclosed reports, and
+HuntDeck totals. `scope_puller.py` runs it after each scope refresh. Platform
+requests are read-only; it writes only `duplicate-intelligence.json` and one
+marked block of `duplicate-intelligence.md` in the program's scope directory.
+
+| Command | Use |
+| --- | --- |
+| `bbh agents/duplicate_intel.py pull <program> --if-older-than 7` | Refresh one program |
+| `bbh agents/duplicate_intel.py check` | Test the tokens without printing them |
+
+Tokens: `~/.config/bug-bounty-harness/{hackerone,bugcrowd}.env`, mode 0600.
+Test: `.venv/bin/python -m pytest agents/test_duplicate_intel.py -q`.
+
+---
+
 ### `agents/scope_validator.py`
 
 Validates that recon and testing targets stay within program scope.

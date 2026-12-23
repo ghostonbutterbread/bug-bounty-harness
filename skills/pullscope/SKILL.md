@@ -39,7 +39,7 @@ bbh agents/scope_puller.py --rebuild-inventory <program>|--all   # offline, inve
 ├── scope-history.jsonl          # Append-only: added/removed/changed items, release_changed
 ├── scope-pull.json              # Last pull: pulled_at, last_attempt_status, last_error
 ├── asset-descriptions.md        # What each asset is for, when the platform says; reference only
-├── duplicate-intelligence.md    # Manual, non-authoritative risk observations
+├── duplicate-intelligence.md    # Who beat us, how crowded it is (+ .json of the pulled facts)
 └── raw/                         # Raw platform response snapshots
 ```
 
@@ -52,9 +52,9 @@ app/exe (iTunes lookup, Play page, download HEAD); `--no-release-check` skips th
 Bugcrowd/Intigriti specifics, and pulls failing on a rendering or asset-shape
 requirement: `references/platform-notes.md` (category cards need `--html-file`).
 
-## Manual duplicate intelligence
+## Duplicate intelligence
 
-When the operator supplies competition, known-issue, duplicate, accepted-report
-or disclosure information, record it under the program's scope directory as
-`references/duplicate-intelligence.md` describes. Local record only: never fetch
-a platform or refresh to enter it, and it is never scope authorization.
+Read `duplicate-intelligence.md` before you pick a target; check whether the root cause or fix is taken, not just the title.
+Every scope refresh fills its *Platform pull* block; `bbh agents/duplicate_intel.py pull <program>` refreshes it alone.
+If a token fails, tell Ryushe which file it names; never ask for one in chat, print it, or open that file. Record facts the
+operator supplies outside that block, per `references/duplicate-intelligence.md`. None of it is scope authorization.

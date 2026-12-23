@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -17,6 +18,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from agents.base_team import AgentSpec, BaseTeam  # noqa: E402
+from agents.hunt_pipeline.runtime import review_error_summary  # noqa: E402
 from agents.hunting_policy import resolve_policy_selection  # noqa: E402
 
 
@@ -142,6 +144,9 @@ class SingleAgentTeam(BaseTeam):
         self.hypothesis_id = str(hypothesis_id or "").strip()
         self.brainstorm_spec = str(brainstorm_spec or "").strip()
         self.fresh = bool(fresh)
+        self.agent_prompt = ""
+        self.agent_handle: subprocess.Popen[Any] | None = None
+        self.agent_log_path: Path | None = None
 
         super().__init__(
             program=program,
@@ -187,18 +192,26 @@ class SingleAgentTeam(BaseTeam):
             raise RuntimeError(f"SingleAgentTeam expected one profile, got {len(specs)}")
         return self._render_prompt(specs[0])
 
+    def spawn_agent(self, prompt: str, agent_name: str, log_path: Path) -> subprocess.Popen[Any]:
+        self.agent_prompt = prompt
+        self.agent_log_path = log_path
+        self.agent_handle = super().spawn_agent(prompt, agent_name, log_path)
+        return self.agent_handle
+
     def _extract_findings_from_log(self, log_path: Path, default_agent: str) -> list[dict[str, Any]]:
-        findings = super()._extract_findings_from_log(log_path, default_agent)
+        findings: list[dict[str, Any]] = []
         if not log_path.exists():
             return findings
-        try:
-            text = log_path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return findings
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+        # Codex prints the prompt into its log. Context files in it can hold
+        # finding-shaped JSON that this agent never reported.
+        text = text.replace(self.agent_prompt.strip(), "", 1)
 
-        for match in re.finditer(r"```(?:json)?\s*(?P<payload>[\[{].*?[\]}])\s*```", text, re.DOTALL):
+        payloads = [line.strip() for line in text.splitlines() if line.strip().startswith("{")]
+        payloads += re.findall(r"```(?:json)?\s*([\[{].*?[\]}])\s*```", text, re.DOTALL)
+        for raw in payloads:
             try:
-                payload = json.loads(match.group("payload"))
+                payload = json.loads(raw)
             except json.JSONDecodeError:
                 continue
             candidates = payload if isinstance(payload, list) else [payload]
@@ -383,11 +396,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         "novel": len(novel),
         "ledger_path": str(team.ledger_path),
         "findings_path": str(team.findings_path),
+        # Includes duplicates and findings held for a chain, which the three counts above leave out.
+        "reported": len(team._partial_findings),
+        "log_path": str(team.agent_log_path or ""),
     }
+    review_error = review_error_summary([*confirmed, *dormant, *novel])
+    if review_error:
+        output["review_error"] = review_error
+    returncode = team.agent_handle.returncode if team.agent_handle else None
+    if returncode != 0:
+        output["error"] = f"agent did not finish (exit code {returncode}); the counts are not a clean result, see log_path"
     if team.hunting_policy.enabled:
         output["hunting_policy"] = team.hunting_policy.to_dict()
     print(json.dumps(output, indent=2, sort_keys=True))
-    return 0
+    return 1 if "error" in output else 0
 
 
 if __name__ == "__main__":

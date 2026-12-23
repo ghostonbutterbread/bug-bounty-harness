@@ -106,6 +106,7 @@ class LiveBaseTeamAdapter:
         self.team.writable_artifact_dir = self.artifacts_dir
         self.last_execution_details: dict[str, dict[str, Any]] = {}
         self.last_promising_entry_ids: tuple[str, ...] = ()
+        self.last_review_error = ""
 
     def execute(self, specs: Sequence[AgentSpec]) -> dict[str, str]:
         handles = {}
@@ -189,6 +190,7 @@ class LiveBaseTeamAdapter:
         ledger = self.team.load_ledger()
         new_findings = self.team.deduplicate_findings(review_findings, ledger)
         confirmed, dormant, novel = self.team.stage2_review(new_findings, self.team.target_path)
+        self.last_review_error = review_error_summary(confirmed + dormant + novel)
         reviewed = self.team.update_reviewed_findings(confirmed + dormant + novel)
         for key, spec in specs_by_key.items():
             if statuses.get(key) != "completed":
@@ -213,6 +215,14 @@ class LiveBaseTeamAdapter:
             ]
         )
 
+
+
+def review_error_summary(findings: Sequence[Mapping[str, Any]]) -> str:
+    """BaseTeam files a finding its reviewer failed on under dormant; say how many those are."""
+    failed = sum(1 for finding in findings if finding.get("review_error"))
+    if not failed:
+        return ""
+    return f"the reviewer failed on {failed} of {len(findings)} findings; they are saved as INCONCLUSIVE, not reviewed"
 
 
 def _terminate_live_handles(team: BaseTeam, handles: Mapping[str, Any], *, write_traces: bool = True) -> None:
@@ -599,6 +609,7 @@ def execute_next_wave(
             )
         except Exception as exc:  # the agents already ran; losing their status would run them all again
             efficiency_error = f"usage was not recorded for this wave: {type(exc).__name__}: {exc}"
+        review_error = str(getattr(runtime_adapter, "last_review_error", "") or "")
         state["last_wave"] = {
             "agent_keys": [record["agent_key"] for record in wave],
             "specs_path": str(specs_path),
@@ -614,6 +625,7 @@ def execute_next_wave(
             "triggered_hypothesis_ids": sorted(triggered_hypothesis_ids),
             "execution_mode": execution_mode,
             **({"note": LIVE_WAVE_NOTE} if execution_mode == "live" else {}),
+            **({"review_error": review_error} if review_error else {}),
             "spec_metrics": spec_metrics,
             "selected_wave": _selected_wave_number(state),
         }
@@ -644,6 +656,7 @@ def execute_next_wave(
             ),
             "efficiency_dir": str(efficiency_dir),
             **({"efficiency_error": efficiency_error} if efficiency_error else {}),
+            **({"review_error": review_error} if review_error else {}),
         }
 
 

@@ -710,6 +710,19 @@ def test_source_wave_does_not_reread_findings_an_earlier_run_logged(
     assert adapter.last_execution_details["agent-1"]["cwd"] == str(tmp_path / "out" / "agent_artifacts")
 
 
+def test_wave_says_when_the_reviewer_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plan_path = _write_plan(tmp_path, selected_count=1, deferred_count=0)
+    finding = json.dumps({"file": "src/ipc.ts", "type": "open bridge", "class_name": "ipc", "severity": "HIGH"})
+    adapter = _source_adapter(tmp_path, monkeypatch, {"agent-1": (0, finding + "\n")})
+    adapter.team.stage2_review = lambda findings, target: (
+        [], [{**item, "review_tier": "INCONCLUSIVE", "review_error": "reviewer down"} for item in findings], []
+    )
+    result = execute_next_wave(plan_path, execute_live=True, adapter=adapter)
+
+    assert "failed on 1 of 1 findings" in result["review_error"]
+    assert _load_state(plan_path)["last_wave"]["review_error"] == result["review_error"]
+
+
 def _load_state(plan_path: Path) -> dict:
     return json.loads(run_state_path_for_plan(plan_path).read_text(encoding="utf-8"))
 

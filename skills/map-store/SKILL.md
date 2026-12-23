@@ -1,6 +1,6 @@
 ---
 name: map-store
-description: "Use when you learn app behavior future agents should query: endpoints, auth, defenses, negatives."
+description: "Use when you learn app behavior or find a gadget, or need one: ask what we have and what it opens."
 ---
 
 # Map Store
@@ -446,10 +446,10 @@ stand alone (one `needs` group is only preconditions), live findings on a known
 host, controls bypassed through to their payoff, and anything those feed. A
 converter nothing feeds doesn't count: "HTML injection → XSS" isn't XSS until we
 have the HTML injection. So `needs` says what's still missing; leaving it out
-claims we have it. Every gadget `write` or `chain` update prints each door it
-opens to stderr, best payoff first with NEW ones marked. `--class` keeps a chain
-that touches the class at either end. With a host missing it's only possible; if
-one hostless card is behind several, find its real host and set it with `chain`.
+claims we have it. **The last line of every gadget `write` or `chain` update says
+what you just opened:** how many doors, how many NEW, and the best one; prove it
+next. The full list is above it, on stderr. `--class` keeps a chain that touches the
+class at either end. If one hostless card is behind several, set its real host.
 
 **Say how a chain ended,** or the next run tests it again: `chain-result` takes
 `proven` end to end, or `dead` with `--wake`, what would make it worth another
@@ -465,7 +465,7 @@ we have on the right host means the chain is already unlocked — work it. Repor
 bounded missing-gadget search when it's none.
 
 ```bash
-bbh agents/map_store.py unlocked --program <program> --family web_bounty --lane web --class xss --json
+bbh agents/map_store.py unlocked --program <program> --family web_bounty --lane web --class xss
 bbh agents/map_store.py query --program <program> --family web_bounty --lane web --gives xss@www.example.com --class xss --intent gadget --json
 bbh agents/map_store.py chain-result --program <program> --family web_bounty --lane web --supplier <path> --waiter <path> --result dead --reason "<what the test showed>" --wake "<what would reopen it>"
 bbh agents/map_store.py write --program <program> --family web_bounty --lane web --url <url> --surface auth --title "Email change skips OTP" --tags gadget,auth --needs "xss@www.example.com | victim-session@www.example.com" --gives ato --body-file <body.md>

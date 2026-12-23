@@ -260,6 +260,31 @@ class BunnySkillTests(unittest.TestCase):
         self.assertEqual(table["xss"]["escalation"], ["impact-escalation", "xss-escalation"])
         self.assertEqual(table["ssrf"]["escalation"], ["impact-escalation", "ssrf-impact-escalation"])
 
+    def test_coordinator_chooses_surfaces_by_impact_and_passes_the_duplicate_depth(self):
+        router = _skn(ROUTER.read_text(encoding="utf-8"))
+        dispatch_raw = (SKILLS / "bunny" / "references" / "dispatch.md").read_text(encoding="utf-8")
+        dispatch = _skn(dispatch_raw)
+        collaborative = _skn(COLLABORATIVE.read_text(encoding="utf-8"))
+        offhand = _skn(OFFHAND.read_text(encoding="utf-8"))
+        for phrase in ("Load impact-fit-policy too", "Choosing surfaces.",
+                       "bbh agents/duplicate_intel.py pull <program> --if-older-than 7",
+                       "duplicate-intelligence.md", "don't hold up the hunt",
+                       "Crowded never takes a surface off the list",
+                       "each hunter packet's Duplicates line"):
+            self.assertIn(_skn(phrase), router)
+        for phrase in ("Duplicates: how deep to start here", "marked as a guess",
+                       "Count the bugs, not the reports", "Unknown means go wide first, then deep",
+                       "The line only sets the depth", "still proves and captures an easy find"):
+            self.assertIn(_skn(phrase), dispatch)
+        # the example packet workers get copied from carries the line too
+        example = dispatch_raw.split("```text", 1)[1].split("```", 1)[0]
+        self.assertIn("\nDuplicates: ", example)
+        self.assertIn("Start at:", example)
+        for phrase in ("Steer the depth:", "point it at the next control",
+                       "say how easy it was", "impact first, then lower duplicate risk"):
+            self.assertIn(_skn(phrase), collaborative)
+        self.assertIn("its Duplicates, Read first", offhand)
+
     def test_fetcher_family_steward_keeps_one_hunter_per_family(self):
         collaborative = _skn(COLLABORATIVE.read_text(encoding="utf-8"))
         dispatch = _skn((SKILLS / "bunny" / "references" / "dispatch.md")

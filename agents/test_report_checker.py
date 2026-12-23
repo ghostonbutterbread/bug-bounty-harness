@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
@@ -674,6 +676,47 @@ class ReportCheckerRootTests(unittest.TestCase):
         raw_lines = (explicit_storage.ledgers_root / "findings.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(raw_lines), 1)
         self.assertNotIn("event", json.loads(raw_lines[0]))
+
+    def _ledger_only_finding(self) -> tuple[Path, Path]:
+        """A finding as manual ingest leaves it: in the ledger only, without source-flow fields."""
+        root = self.tmp / "ledger-only"
+        added = core_ledger.add_finding(
+            {"identity": "fixture:idor:owned", "title": "Owned invoice read", "type": "idor", "class_name": "idor",
+             "file": "/api/v1/invoices", "status": "confirmed", "review_tier": "CONFIRMED", "severity": "HIGH",
+             "description": "Owned fixture.", "exploitability": "one free account", "agent": "manual"},
+            program=self.program, family="binaries", lane="apk", root_override=root, packet_mode="evidence_only",
+        )
+        self.assertEqual(added["finding"]["fid"], "D01")
+        return root, self._storage(root_override=root).ledgers_root / "ledger.json"
+
+    def _check(self, root: Path, *flags: str, **codex) -> int:
+        with patch.object(report_checker, "_run_codex_check", **codex), redirect_stderr(io.StringIO()) as err:
+            rc = report_checker.main([self.program, "--family", "binaries", "--lane", "apk", "--root", str(root),
+                                      "--finding", "D01", *flags])
+        self.stderr = err.getvalue()
+        return rc
+
+    def test_a_check_that_never_ran_leaves_the_ledger_alone_and_fails(self) -> None:
+        root, ledger = self._ledger_only_finding()
+        before = ledger.read_bytes()
+        self.assertEqual(self._check(root, side_effect=FileNotFoundError("codex")), 1)
+        self.assertIn("D01 was not checked", self.stderr)
+        self.assertEqual(ledger.read_bytes(), before)
+
+    def test_a_check_writes_only_what_it_changed(self) -> None:
+        root, ledger = self._ledger_only_finding()
+        before = json.loads(ledger.read_text(encoding="utf-8"))["findings"][0]
+        payload = {"finding_id": "D01", "confidence": "HIGH", "suggested_finding_updates": {"line": 7},
+                   "validation": {"performed": True, "function_name_correct": True, "flow_correct": True,
+                                  "severity_justified": True, "blocked_reason_accurate": True}}
+        output = (payload, root / "codex-output.txt")
+        self.assertEqual(self._check(root, "--expand-only", return_value=output), 0)
+        self.assertEqual(json.loads(ledger.read_text(encoding="utf-8"))["findings"][0]["status"], "confirmed")
+        self.assertEqual(self._check(root, "--validate-only", return_value=output), 0)
+        after = json.loads(ledger.read_text(encoding="utf-8"))["findings"][0]
+        changed = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
+        self.assertEqual(changed, {"line", "status", "raw_validation_artifact"})
+        self.assertEqual(after["status"], "validated-confirmed")
 
 
 if __name__ == "__main__":

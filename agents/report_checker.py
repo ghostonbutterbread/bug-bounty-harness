@@ -18,11 +18,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from agents.ledger import read_team_findings, update_team_finding
+from agents.ledger import patch_finding_by_fid, read_team_findings, update_team_finding
 from agents.reporting.markdown import markdown_link_destinations
 from agents.source_roots import source_root_candidates
 from agents.storage_resolver import resolve_family_lane, resolve_storage
 from bounty_core.finding import normalize_severity  # noqa: E402
+from bounty_core.reports import EVIDENCE_ONLY  # noqa: E402
 from agents.report_paths import (
     REPORT_NAV_GENERATED_MARKER,
     is_seeded_report_index,
@@ -423,16 +424,16 @@ def _load_ledger_findings(
             "sink": item.get("sink"),
             "discovered_date": item.get("discovered_date"),
             "last_seen": item.get("last_seen"),
-            "description": "",
-            "context": "",
-            "source": "",
-            "trust_boundary": "",
-            "flow_path": "",
-            "exploitability": "",
-            "severity": "UNKNOWN",
-            "agent": item.get("vuln_class"),
+            "description": item.get("description"),
+            "context": item.get("context"),
+            "source": item.get("source"),
+            "trust_boundary": item.get("trust_boundary"),
+            "flow_path": item.get("flow_path"),
+            "exploitability": item.get("exploitability"),
+            "severity": item.get("severity"),
+            "agent": item.get("agent") or item.get("vuln_class"),
         }
-        findings.append(FindingRecord.from_dict(mapped))
+        findings.append(FindingRecord.from_dict({key: value for key, value in mapped.items() if value is not None}))
     return findings
 
 
@@ -754,8 +755,9 @@ def _select_findings(
 ) -> list[FindingRecord]:
     real_findings = [item for item in findings if not is_placeholder_finding(item)]
     if finding_id:
+        # An exact FID is a deliberate choice, also when most of its source-flow fields are blank.
         needle = finding_id.strip().upper()
-        return [item for item in real_findings if item.fid.upper() == needle]
+        return [item for item in findings if item.fid.upper() == needle]
     if vuln_class:
         needle = vuln_class.strip().lower()
         return [item for item in real_findings if item.vuln_class.strip().lower() == needle]
@@ -1118,7 +1120,7 @@ def _derive_status(result: dict[str, Any], expand_only: bool, validate_only: boo
     validation = result["validation"]
     expansion = result["expansion"]
     if expand_only:
-        status = "validation-skipped"
+        status = ""
     else:
         checks = [
             validation["function_name_correct"],
@@ -1481,6 +1483,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ledger_enabled = not args.skip_ledger_update
     results: list[dict[str, Any]] = []
     chain_candidates: list[dict[str, Any]] = []
+    unchecked: list[str] = []
 
     if verbosity.verbose:
         print(f"[report_checker] program={program} findings={len(selected)} hunt_type={args.hunt_type}")
@@ -1527,6 +1530,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 validate_only=args.validate_only,
             )
         except Exception as exc:
+            unchecked.append(finding.fid)
+            print(f"[report_checker] {finding.fid} was not checked, its ledger entry is unchanged: {exc}", file=sys.stderr)
             raw_output_path = artifact_dir / f"{artifact_stem}_codex_output.txt"
             if not raw_output_path.exists():
                 raw_output_path.write_text(str(exc) + "\n", encoding="utf-8")
@@ -1541,14 +1546,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "suggested_finding_updates": {},
             }
 
-        status, chain_status = _derive_status(audit, args.expand_only, args.validate_only)
+        checked = finding.fid not in unchecked
+        # No verdict without a check: a failed run, or --expand-only for the status, keeps the stored value.
+        status, chain_status = _derive_status(audit, args.expand_only, args.validate_only) if checked else ("", "")
         updated_finding = _apply_suggested_updates(finding, audit)
         updated_finding.setdefault("severity", finding.severity)
         current_status = str(updated_finding.get("status", "")).strip()
         current_chain_status = str(updated_finding.get("chain_status", "")).strip()
-        if not current_status or current_status == finding.status:
+        if status and (not current_status or current_status == finding.status):
             updated_finding["status"] = status
-        if not current_chain_status or current_chain_status == finding.chain_status:
+        if chain_status and (not current_chain_status or current_chain_status == finding.chain_status):
             updated_finding["chain_status"] = chain_status
         updated_finding["fid"] = finding.fid
         updated_finding["vuln_class"] = updated_finding.get("vuln_class") or finding.vuln_class
@@ -1561,19 +1568,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         updated_finding["sink"] = updated_finding.get("sink") or finding.sink
         updated_finding["raw_validation_artifact"] = str(raw_output_path)
 
-        if ledger_enabled and finding.fid:
+        if ledger_enabled and finding.fid and checked:
+            loaded = finding.to_finding_dict()
+            changes = {key: value for key, value in updated_finding.items() if loaded.get(key) != value}
             try:
-                update_team_finding(
-                    program,
-                    updated_finding,
-                    snapshot_id="report-checker",
-                    version_label="",
-                    run_id="report-checker",
-                    agent="report-checker",
-                    lane=resolved_lane,
-                    family=resolved_family,
-                    root_override=storage_root,
+                patched = patch_finding_by_fid(
+                    program, finding.fid, changes, lane=resolved_lane, family=resolved_family,
+                    root_override=storage_root, packet_mode=EVIDENCE_ONLY,
                 )
+                if patched is None:  # not in the ledger yet
+                    update_team_finding(
+                        program,
+                        updated_finding,
+                        snapshot_id="report-checker",
+                        version_label="",
+                        run_id="report-checker",
+                        agent="report-checker",
+                        lane=resolved_lane,
+                        family=resolved_family,
+                        root_override=storage_root,
+                    )
             except Exception as exc:
                 audit["further_investigation"].append(f"ledger update failed: {exc}")
 
@@ -1650,7 +1664,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"needs_work={summary['validated_needs_work']} "
             f"chain_candidates={summary['chain_candidates']}"
         )
-    return 0
+    return 1 if unchecked else 0
 
 
 if __name__ == "__main__":

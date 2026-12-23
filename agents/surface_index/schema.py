@@ -15,7 +15,7 @@ import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = "surface_index/4"
+SCHEMA_VERSION = "surface_index/5"
 
 DDL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -298,13 +298,21 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def mtime_iso(path: Path) -> str | None:
+def file_stamp(path: Path) -> tuple[str, int]:
+    """(mtime, bytes) of a source, counting SQLite's `-wal` file.
+
+    A commit in WAL mode lands in `<db>-wal` and leaves the main file alone, so
+    the main file on its own looks unchanged. Raises OSError if path is missing.
+    """
+    st = path.stat()
+    mtime, size = st.st_mtime, st.st_size
     try:
-        return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        )
+        wal = path.with_name(path.name + "-wal").stat()
+        if wal.st_size:
+            mtime, size = max(mtime, wal.st_mtime), size + wal.st_size
     except OSError:
-        return None
+        pass
+    return datetime.fromtimestamp(mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), size
 
 
 def jdump(value) -> str:
@@ -368,6 +376,7 @@ _OPAQUE_ID = re.compile(
     r"[0-9a-f]{16,}|[0-9]{6,})$"
 )
 _MIXED_ID = re.compile(r"^[A-Za-z0-9_]{10,12}$")
+_VERSIONED_WORD = re.compile(r"^[a-z]+(?:_[a-z]+)*_v\d{1,2}$")  # checkout_v2 is a route name, not an ID
 _ASSET_EXT = re.compile(
     r"\.(?:js|mjs|css|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|eot|map|mp4|webm|mov|avi)$",
     re.I,
@@ -393,7 +402,8 @@ def normalize_path(path: str | None) -> str:
             parts.append("*")
             continue
         # Mixed alphanumeric opaque IDs without hyphenated word-slug shape.
-        if _MIXED_ID.match(seg) and any(c.isdigit() for c in seg) and any(c.isalpha() for c in seg):
+        if (_MIXED_ID.match(seg) and not _VERSIONED_WORD.match(seg)
+                and any(c.isdigit() for c in seg) and any(c.isalpha() for c in seg)):
             parts.append("*")
             continue
         parts.append(seg)

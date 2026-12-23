@@ -114,7 +114,7 @@ normal query refresh after new captures.
 exact raw `csp`/`csp_report_only` or `csp_ro`, `note`). Raw header values are
 stored byte-exact in `header_observations.raw_csp` and
  `raw_csp_report_only`; derived `csp_verdict`, `csp_class`, and posture JSON are
- separate columns. Schema version is `surface_index/4`.
+ separate columns. Schema version is `surface_index/5`.
 
 A capture producer appends one JSON object per line to
 `recon/headers/header_observations.jsonl` (never edit the derived snapshot):
@@ -185,8 +185,12 @@ control identity, bypass families, and exact raw value on the control board.
   proxy-derived mappings carry `proxy_html_script`, `proxy_referer`, or
   `proxy_sequence` evidence kinds.
 - `hypotheses`: leads with route/object references; these are not proof.
-- `gaps`: missing or partial sources and index limitations. An empty packet or
-  missing field means unknown, not safe.
+- `gaps`: missing or partial sources and index limitations, including rows left
+  out by the scope file (`rows_out_of_scope`) and scope lines nothing could read
+  (`scope_lines_unusable`). An empty packet or missing field means unknown, not safe.
+- `totals` and `truncated` in a packet: the real size of each section, and which
+  ones `--limit` cut. A URL seed only matches its own host; if the index has that
+  path on other hosts, the error names them.
 - `global_params`: a flat parameter vocabulary from `param_inventory.json`; it
   is not attributed to a route and is not proof that a route accepts a field.
 

@@ -7,7 +7,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from .schema import mtime_iso
+from .schema import file_stamp
 
 SOURCE_SPECS = [
     ("url_index", "recon/url_index/url_index.sqlite", "sqlite", "url_index"),
@@ -74,8 +74,7 @@ def _fill_status(st: dict, root: Path) -> tuple[Path, bool]:
     path = root / st["path"]
     if path.exists():
         st["exists_flag"] = 1
-        st["bytes"] = path.stat().st_size
-        st["mtime"] = mtime_iso(path)
+        st["mtime"], st["bytes"] = file_stamp(path)
     else:
         st["error"] = "missing"
     return path, path.exists()

@@ -12,7 +12,6 @@ import shutil
 import sqlite3
 import stat
 import sys
-import tempfile
 
 
 def stamp(path):
@@ -21,35 +20,28 @@ def stamp(path):
 
 
 def index_sources(db, program, lane):
-    """Read a stable private copy including WAL; never open SQLite on originals."""
-    paths = [Path(str(db) + suffix) for suffix in ('', '-wal', '-shm')]
-    before = [stamp(p) if p.exists() else None for p in paths]
-    if before[0] is None:
-        raise ValueError('missing-index')
-    with tempfile.TemporaryDirectory(prefix='raw-history-') as directory:
-        dest = Path(directory) / 'index.sqlite'
-        for src, suffix, signature in zip(paths, ('', '-wal', '-shm'), before):
-            if signature is not None:
-                shutil.copyfile(src, Path(str(dest) + suffix))
-        after = [stamp(p) if p.exists() else None for p in paths]
-        if before != after:
-            raise ValueError('index-changed-during-snapshot')
-        conn = sqlite3.connect(dest.as_uri() + '?mode=ro', uri=True)
-        try:
-            # Lane rows can be overwritten; request rows may preserve older paths.
-            def records(table, path):
-                columns = {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}
-                identity = 'capture_dev, capture_ino' if {'capture_dev', 'capture_ino'} <= columns else 'NULL, NULL'
-                return conn.execute(f'SELECT DISTINCT lane, program, {path}, {identity} FROM {table}').fetchall()
-            lanes = records('lanes', 'flow_file')
-            rows = records('requests', 'raw_flow_file')
-            alias_columns = {row[1] for row in conn.execute('PRAGMA table_info(capture_lane_aliases)')}
-            selected_lanes = {lane}
-            if {'generation_lane', 'logical_lane'} <= alias_columns:
-                selected_lanes.update(row[0] for row in conn.execute(
-                    'SELECT generation_lane FROM capture_lane_aliases WHERE logical_lane = ?', (lane,)))
-        finally:
-            conn.close()
+    """Read the capture paths of every owner in one read-only transaction.
+
+    All owners, because a file another lane or program also names is ambiguous.
+    The transaction is one snapshot, so indexing may continue meanwhile.
+    """
+    conn = sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)
+    try:
+        conn.execute('BEGIN')
+        # Lane rows can be overwritten; request rows may preserve older paths.
+        def records(table, path):
+            columns = {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}
+            identity = 'capture_dev, capture_ino' if {'capture_dev', 'capture_ino'} <= columns else 'NULL, NULL'
+            return conn.execute(f'SELECT DISTINCT lane, program, {path}, {identity} FROM {table}').fetchall()
+        lanes = records('lanes', 'flow_file')
+        rows = records('requests', 'raw_flow_file')
+        alias_columns = {row[1] for row in conn.execute('PRAGMA table_info(capture_lane_aliases)')}
+        selected_lanes = {lane}
+        if {'generation_lane', 'logical_lane'} <= alias_columns:
+            selected_lanes.update(row[0] for row in conn.execute(
+                'SELECT generation_lane FROM capture_lane_aliases WHERE logical_lane = ?', (lane,)))
+    finally:
+        conn.close()
     sources = {}
     ambiguous = False
     for row_lane, row_program, path, dev, ino in lanes + rows:

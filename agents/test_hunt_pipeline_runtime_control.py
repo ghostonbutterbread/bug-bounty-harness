@@ -16,6 +16,7 @@ from agents.hunt_pipeline.operator_approval_schema import (
     write_runtime_operator_approval_schema,
 )
 from agents.hunt_pipeline.preflight_report import build_runtime_preflight_report, write_runtime_preflight_report
+from agents.hunt_pipeline.promotion_decision import evaluate_runtime_promotion_decision
 from agents.hunt_pipeline.promotion_readiness import (
     build_runtime_promotion_readiness_checklist,
     non_live_readiness_stub,
@@ -192,6 +193,7 @@ def _add_valid_runtime_promotion_decision(plan_path: Path, tmp_path: Path) -> di
             "program": "demo",
             "target_path": str((tmp_path / "target").resolve(strict=False)),
             "appmap_run": str((tmp_path / "appmap" / "run-1").resolve(strict=False)),
+            "environment_id": "aitestvm-1",
         },
         "controls": {
             "bounded_live_execution": True,
@@ -2427,6 +2429,34 @@ def test_execute_live_rejected_when_environment_approval_expired_before_writes(t
     assert "runtime_environment_approval has expired" in result["runtime_promotion_decision"]["details"]
     assert not run_state_path_for_plan(plan_path).exists()
     assert not (plan_path.parent / "runtime_agent_specs.jsonl").exists()
+
+
+def test_execute_live_rejected_when_decision_names_another_environment(tmp_path: Path) -> None:
+    plan_path = _write_plan(tmp_path, selected_count=1, deferred_count=0)
+    _add_valid_runtime_promotion_decision(plan_path, tmp_path)
+    payload = json.loads(plan_path.read_text(encoding="utf-8"))
+    payload["runtime_environment_approval"]["environment_id"] = "aitestvm-2"
+    plan_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    result = execute_next_wave(plan_path, execute_live=True, live_testing_enabled=True, adapter=FailingIfCalledAdapter())
+
+    assert result["ok"] is False
+    assert result["runtime_promotion_decision"]["status"] == "wrong_scope"
+    assert "scope.environment_id" in result["runtime_promotion_decision"]["details"]
+    assert not run_state_path_for_plan(plan_path).exists()
+
+
+@pytest.mark.parametrize("section", ["runtime_environment_approval", "runtime_action_policy"])
+@pytest.mark.parametrize(("expires_at", "status"), [("2999-01-01T00:00:00", "promoted"), ("2000-01-01T00:00:00", "expired")])
+def test_approval_time_without_a_timezone_is_read_as_utc(
+    tmp_path: Path, section: str, expires_at: str, status: str
+) -> None:
+    plan_path = _write_plan(tmp_path, selected_count=1, deferred_count=0)
+    _add_valid_runtime_promotion_decision(plan_path, tmp_path)
+    payload = json.loads(plan_path.read_text(encoding="utf-8"))
+    payload[section]["expires_at"] = expires_at
+
+    assert evaluate_runtime_promotion_decision(payload, plan_path=plan_path)["status"] == status
 
 
 def test_execute_live_rejected_when_environment_approval_scope_mismatches_before_writes(tmp_path: Path) -> None:

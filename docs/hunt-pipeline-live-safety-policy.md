@@ -79,7 +79,7 @@ The guardrail is:
 
 Before spawning promoted live agents, runtime must verify:
 
-- the promotion decision references an approved environment id
+- the promotion decision references an approved environment id (its `scope.environment_id` must equal the approval's `environment_id`)
 - the environment approval record is valid and unexpired
 - the plan target/run intent matches the environment approval
 - generated attachment instructions stay within approved route roots

@@ -1202,3 +1202,13 @@ finding, whether or not it was echoed.
 **Impact:** false candidates for anyone importing these classes. Direction: look for
 the payload itself, and compare with the same page without it. No skill or script
 calls them today; prompts only use the payload lists.
+
+## Three tests fail now and then on an overloaded machine
+
+- `tests/test_recon_tool_run.py::ReconToolRunTests::test_holder_names_the_run_when_only_a_grandchild_scanner_holds_the_lock`:
+  2026-12-22, 24 at a time, 1 of 48 runs on plain beta (`c32f5608`) and 2 of 48 on the next version. The lock message
+  sometimes leaves out "descendant of pid".
+- `tests/test_js_chunk_locations.py::JsChunkLocationsTests::test_empty_sha_merge_scales_with_many_rows` (5 second limit,
+  took 51) and `tests/test_nebula_abandoned_lock_regression.py::test_handoff_completion_live_resumes_timer` ("lane owner
+  state is ambiguous"): once each in one full run at load 61, then 0 of 48 on both versions.
+- Impact: a false red in the suite. For the scaling test, compare two sizes instead of using a fixed time limit.

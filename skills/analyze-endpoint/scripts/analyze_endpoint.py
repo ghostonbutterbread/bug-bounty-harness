@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
-"""Create a sanitized endpoint-analysis artifact folder from a raw HTTP request."""
+"""Create or update a sanitized endpoint-analysis artifact folder from a raw HTTP request.
+
+Values from the path, query, body, cookies and referrer are written as a length and a
+hash. Only values that cannot carry a secret are kept as they are: true/false, numbers up
+to three digits and short lowercase words, and never under a name like token or code.
+Running it again on the same endpoint adds what is new; it leaves notes.md, replay.md and
+anything an analyst filled in alone.
+"""
 
 from __future__ import annotations
 
 import argparse
+import email
 import hashlib
 import json
 import re
+import shlex
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -47,6 +56,15 @@ TRACKING_HEADERS = {
     "x-canva-analytics",
     "priority",
 }
+# Headers whose value is safe to keep as sent. Any other header is treated like a body field.
+PLAIN_HEADERS = (BROWSER_CONTEXT_HEADERS - {"referer"}) | {
+    "host", "content-type", "content-length", "connection", "cache-control", "pragma", "priority",
+    "upgrade-insecure-requests", "x-requested-with", "x-http-method-override", "x-canva-request", "dnt", "te",
+}
+SECRET_NAME = re.compile(
+    r"token|secret|auth|session|pass|pwd|csrf|xsrf|cookie|key|code|otp|pin|cvv|cvc|sig|nonce|jwt|ticket"
+    r"|credential|assertion|state|^sid$", re.I)
+PLAIN_VALUE = re.compile(r"-?\d{1,3}|(?=.{1,24}$)/?[a-z]+(?:[_/.-][a-z]+)*/?|")
 
 
 def now_iso() -> str:
@@ -122,7 +140,11 @@ def looks_identifier(segment: str) -> bool:
         return True
     if re.fullmatch(r"\d{4,}", segment):
         return True
-    if len(segment) >= 9 and re.fullmatch(r"[A-Za-z0-9_-]+", segment):
+    if "@" in segment or "%40" in segment:
+        return True
+    if (len(segment) >= 9 and re.fullmatch(r"[A-Za-z0-9_-]+", segment)) or (
+        len(segment) >= 20 and re.fullmatch(r"[A-Za-z0-9_.~%=+:-]+", segment)  # JWTs and encoded tokens
+    ):
         has_alpha = any(ch.isalpha() for ch in segment)
         has_digit_or_case_mix = any(ch.isdigit() for ch in segment) or (
             any(ch.islower() for ch in segment) and any(ch.isupper() for ch in segment)
@@ -166,17 +188,40 @@ def value_fingerprint(value: str) -> dict[str, Any]:
     }
 
 
+def redact_url(url: str) -> str:
+    """The URL with identifiers and query values replaced; no userinfo and no fragment."""
+    parsed = urlsplit(url)
+    host = parsed.netloc.rsplit("@", 1)[-1]
+    query = "&".join(f"{name}={safe_text(name, value) or placeholder(name)}" if value else f"{name}="
+                     for name, value in parse_qsl(parsed.query, keep_blank_values=True))
+    return f"{parsed.scheme}://{host}{route_template(parsed.path)[0]}" + (f"?{query}" if query else "")
+
+
+def safe_text(name: str, value: str) -> str | None:
+    """What may be written for a value, or None when it has to be fingerprinted."""
+    if SECRET_NAME.search(name):
+        return None
+    if re.match(r"https?://", value):
+        try:
+            return redact_url(value)
+        except ValueError:
+            return None
+    return value if PLAIN_VALUE.fullmatch(value) else None
+
+
+def placeholder(name: str, lane: str = "", *, fresh: bool = False) -> str:
+    stem = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_").upper() or "VALUE"
+    return "<" + "_".join(x for x in ("FRESH" if fresh else "", stem, lane) if x) + ">"
+
+
 def sanitize_value(name: str, value: str, location: str) -> Any:
     lname = name.lower()
-    if location == "cookie" or lname in SECRET_HEADER_NAMES:
+    if location == "header" and lname not in SECRET_HEADER_NAMES | AUTH_CONTEXT_HEADERS and lname in PLAIN_HEADERS:
+        return value
+    if location in {"cookie", "path"} or lname in SECRET_HEADER_NAMES | AUTH_CONTEXT_HEADERS:
         return value_fingerprint(value)
-    if location == "header" and lname in AUTH_CONTEXT_HEADERS:
-        return value_fingerprint(value)
-    if re.search(r"(token|secret|auth|session|password|csrf|xsrf|cookie|key)", lname):
-        return value_fingerprint(value)
-    if len(value) > 120:
-        return {"sample": value[:32] + "...", "length": len(value)}
-    return value
+    safe = safe_text(name, value)
+    return value_fingerprint(value) if safe is None else safe
 
 
 def cookie_names(cookie_header: str | None) -> list[str]:
@@ -232,32 +277,29 @@ def sanitized_example(value: Any, location: str, path: str) -> Any:
         }
     if isinstance(value, str) and scalar_type(value) == "email":
         return "<OWNED_EMAIL>"
-    name = path
-    if location == "header" and path.startswith("header."):
-        name = path.split(".", 1)[1]
-    if location == "cookie" and path.startswith("cookie."):
-        name = path.split(".", 1)[1]
-    return sanitize_value(name, str(value), location)
+    if isinstance(value, bool) or value is None:
+        return value
+    return sanitize_value(path.split(".", 1)[-1], str(value), location)
 
 
-def sanitize_json_for_replay(value: Any, lane: str, key: str = "") -> Any:
-    key_l = key.lower()
+def sanitize_json_for_replay(value: Any, lane: str, path: str = "") -> Any:
     if isinstance(value, dict):
-        return {
-            child_key: sanitize_json_for_replay(child, lane, child_key)
-            for child_key, child in value.items()
-        }
+        return {key: sanitize_json_for_replay(child, lane, f"{path}.{key}") for key, child in value.items()}
     if isinstance(value, list):
-        return [sanitize_json_for_replay(child, lane, key) for child in value]
-    if isinstance(value, str):
-        if "@" in value and "." in value:
-            return "<OWNED_EMAIL>"
-        if re.search(r"(token|secret|auth|session|password|csrf|xsrf|cookie|key)", key_l):
-            placeholder = re.sub(r"[^A-Za-z0-9]+", "_", key).strip("_").upper() or "VALUE"
-            return f"<FRESH_{placeholder}_{lane}>"
-        if key_l in {"user", "userid", "user_id", "owner", "ownerid", "owner_id"}:
-            return f"<USER_ID_{lane}>"
-    return value
+        return [sanitize_json_for_replay(child, lane, path) for child in value]
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, str) and scalar_type(value) == "email":
+        return "<OWNED_EMAIL>"
+    key = path.rsplit(".", 1)[-1]
+    if SECRET_NAME.search(path):
+        return placeholder(key, lane, fresh=True)
+    if key.lower() in {"user", "userid", "user_id", "owner", "ownerid", "owner_id"}:
+        return f"<USER_ID_{lane}>"
+    safe = safe_text(key, str(value))
+    if safe is None:
+        return placeholder(key, lane)
+    return safe if isinstance(value, str) else value
 
 
 def body_paths(value: Any, prefix: str = "body") -> dict[str, Any]:
@@ -268,21 +310,47 @@ def body_paths(value: Any, prefix: str = "body") -> dict[str, Any]:
             found[path] = child
             found.update(body_paths(child, path))
     elif isinstance(value, list):
-        for index, child in enumerate(value[:3]):
+        for child in value:
             path = f"{prefix}[]"
             found[path] = child
             found.update(body_paths(child, path))
     return found
 
 
+def form_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    for name, value in pairs:
+        if name in fields:
+            first = fields[name]
+            fields[name] = [*first, value] if isinstance(first, list) else [first, value]
+        else:
+            fields[name] = value
+    return fields
+
+
 def load_body(body: str, content_type: str | None) -> tuple[str, Any]:
     if not body:
         return "none", None
-    if content_type and "json" in content_type.lower():
+    ctype = (content_type or "").lower()
+    if "json" in ctype or body.lstrip()[:1] in ("{", "["):
         try:
             return "json", json.loads(body)
         except json.JSONDecodeError:
             return "json-invalid", None
+    if "x-www-form-urlencoded" in ctype:
+        return "form", form_fields(parse_qsl(body.strip("\n"), keep_blank_values=True))
+    if "multipart/form-data" in ctype:
+        message = email.message_from_string(f"Content-Type: {content_type}\n\n{body}")
+        parts = message.get_payload() if message.is_multipart() else []
+        pairs = []
+        for part in parts:
+            name = part.get_param("name", header="content-disposition")
+            if name:
+                is_file = part.get_filename() is not None
+                pairs.append((str(name), {"file": part.get_content_type()} if is_file else str(part.get_payload())))
+        if pairs:
+            return "multipart", form_fields(pairs)
+        return "multipart-invalid", None
     return "raw", None
 
 
@@ -344,7 +412,7 @@ def build_parameters(
         entry["observed_examples"] = [{"redacted": True}]
         entry["fuzzing"]["guidance"] = "do not fuzz cookie value; refresh from owned lane"
         params[f"cookie.{name}"] = entry
-    if body_format == "json" and body_obj is not None:
+    if body_obj is not None:
         for path, value in body_paths(body_obj).items():
             role = "content"
             if path.lower().endswith("user") or path.lower().endswith("userid"):
@@ -359,14 +427,22 @@ def build_parameters(
 
 
 def body_schema_summary(body_format: str, body_obj: Any) -> Any:
-    if body_format != "json" or body_obj is None:
+    if body_obj is None:
         return {"format": body_format}
 
     def summarize(value: Any) -> Any:
         if isinstance(value, dict):
             return {key: summarize(child) for key, child in value.items()}
         if isinstance(value, list):
-            return [summarize(value[0])] if value else []
+            shapes: list[Any] = []
+            for child in value:
+                shape = summarize(child)
+                known = next((s for s in shapes if isinstance(s, dict)), None)
+                if isinstance(shape, dict) and known is not None:
+                    merge(known, shape)
+                elif shape not in shapes:
+                    shapes.append(shape)
+            return shapes
         return scalar_type(value)
 
     return summarize(body_obj)
@@ -382,40 +458,104 @@ def replay_template(
     pwnfox_color: str | None,
 ) -> str:
     lane = (pwnfox_color or "LANE").upper()
-    replay_body = body
-    if body_format == "json" and body_obj is not None:
-        replay_body = json.dumps(sanitize_json_for_replay(body_obj, lane), separators=(",", ":"))
+    safe_body = None if body_obj is None else sanitize_json_for_replay(body_obj, lane)
     lines = [
         "# Sanitized Replay Template",
         "",
         "Resolve fresh auth from an approved owned agent lane before running. Do not paste live cookies or tokens into this file.",
         "",
         "```bash",
-        f"curl {json.dumps(url_template)} \\",
+        f"curl {shlex.quote(url_template)} \\",
         f"  -X {method} \\",
     ]
     for name, value in headers:
         lname = name.lower()
-        if lname == "cookie":
-            continue
-        placeholder = value
+        if lname in {"cookie", "content-length"} or (lname == "content-type" and body_format == "multipart"):
+            continue  # curl sets the length, and the boundary of a multipart body
         if lname in SECRET_HEADER_NAMES or lname in AUTH_CONTEXT_HEADERS:
-            placeholder = f"<FRESH_{re.sub(r'[^A-Za-z0-9]+', '_', name).strip('_').upper()}_{lane}>"
-        elif len(value) > 120:
-            placeholder = f"<{re.sub(r'[^A-Za-z0-9]+', '_', name).strip('_').upper()}_{lane}>"
-        lines.append(f"  -H {json.dumps(f'{name}: {placeholder}')} \\")
+            shown = placeholder(name, lane, fresh=True)
+        else:
+            shown = sanitize_value(name, value, "header")
+            shown = placeholder(name, lane) if isinstance(shown, dict) else shown
+        lines.append(f"  -H {shlex.quote(f'{name}: {shown}')} \\")
     if header_value(headers, "cookie"):
         lines.append(f"  -b '<FRESH_COOKIE_JAR_{lane}>' \\")
-    if replay_body:
-        lines.append(f"  --data-binary {json.dumps(replay_body)}")
-    else:
-        lines[-1] = lines[-1].rstrip(" \\")
+    pairs = [(name, item) for name, value in safe_body.items() for item in (value if isinstance(value, list) else [value])
+             ] if body_format in {"form", "multipart"} else []
+    if body_format == "multipart":
+        for name, item in pairs:
+            field = f"{name}=@{placeholder(name + '_file')}" if isinstance(item, dict) else f"{name}={item}"
+            lines.append(f"  -F {shlex.quote(field)} \\")
+    elif body_format == "form":
+        lines.append(f"  --data-raw {shlex.quote('&'.join(f'{name}={item}' for name, item in pairs))} \\")
+    elif safe_body is not None:
+        lines.append(f"  --data-binary {shlex.quote(json.dumps(safe_body, separators=(',', ':')))} \\")
+    elif body:
+        lines.append(f"  --data-binary '<BODY_{lane}: {body_format}, {len(body)} characters, not parsed>' \\")
+    lines[-1] = lines[-1].rstrip(" \\")
     lines.extend(["```", "", "## Fresh Auth Requirements", ""])
     lines.append(f"- Cookie jar: `<FRESH_COOKIE_JAR_{lane}>`")
     for name, _ in headers:
         if name.lower() in AUTH_CONTEXT_HEADERS:
             lines.append(f"- Header `{name}`: refresh from owned `{lane}` lane")
     return "\n".join(lines) + "\n"
+
+
+def merge(known: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    """Add what `new` brings to `known` in place; whatever is already filled in stays."""
+    for key, value in new.items():
+        have = known.get(key)
+        if isinstance(have, dict) and isinstance(value, dict):
+            merge(have, value)
+        elif isinstance(have, list) and isinstance(value, list):
+            names = {item.get("name") for item in have if isinstance(item, dict)} - {None}
+            have.extend(item for item in value if item not in have
+                        and not (isinstance(item, dict) and item.get("name") in names))
+        elif have in (None, "", "unknown", "null"):
+            known[key] = value
+    return known
+
+
+def read_json(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise SystemExit(f"{path} is not valid JSON ({exc}); fix or move it first, nothing was written")
+    if not isinstance(data, dict):
+        raise SystemExit(f"{path} is not a JSON object; fix or move it first, nothing was written")
+    return data
+
+
+def merge_contract(known: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    if not known:
+        return new
+    # These hold request values, not analysis, and older versions wrote them raw.
+    known["identity"] = new["identity"]
+    known["redaction"] = new["redaction"]
+    known.setdefault("source", {})["referer"] = new["source"]["referer"]
+    known.setdefault("request_shape", {})["headers"] = [
+        {**item, "value": sanitize_value(item["name"], item["value"], "header")}
+        if isinstance(item.get("value"), str) else item
+        for item in known["request_shape"].get("headers", [])
+    ]
+    count = int(known["source"].get("observation_count") or 0) + 1
+    merge(known, new)
+    known["source"]["observation_count"] = count
+    known["updated_at"] = new["updated_at"]
+    return known
+
+
+def merge_parameters(known: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    for path, entry in known.items():
+        location = entry.get("location", "")
+        entry["observed_examples"] = [
+            sanitized_example(item, location, path) if isinstance(item, str) and not item.startswith("<") else
+            item if not (isinstance(item, dict) and "sample" in item) else {"redacted": True, "length": item.get("length")}
+            for item in entry.get("observed_examples", [])
+        ]
+    return merge(known, new)
 
 
 def write_json(path: Path, data: Any) -> None:
@@ -438,16 +578,17 @@ def main(argv: list[str]) -> int:
     method, target, headers, body = parse_raw_request(raw)
     url = full_url(target, headers, args.scheme)
     parsed = urlsplit(url)
+    host = parsed.netloc.rsplit("@", 1)[-1]
     template_path, route_params = route_template(parsed.path)
     query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
     body_format, body_obj = load_body(body, header_value(headers, "content-type"))
     cookies = cookie_names(header_value(headers, "cookie"))
     timestamp = now_iso()
-    url_template = f"{parsed.scheme}://{parsed.netloc}{template_path}"
-    if parsed.query:
-        url_template += f"?{parsed.query}"
-    endpoint_hash = hashlib.sha256(f"{method} {parsed.netloc} {template_path}".encode()).hexdigest()[:10]
-    endpoint_id = f"{method} {parsed.netloc}{template_path}"
+    url_template = redact_url(url)
+    referer = header_value(headers, "referer")
+    referer = redact_url(referer) if referer else None
+    endpoint_hash = hashlib.sha256(f"{method} {host} {template_path}".encode()).hexdigest()[:10]
+    endpoint_id = f"{method} {host}{template_path}"
     out_dir = (
         Path(args.base)
         / args.program
@@ -455,10 +596,11 @@ def main(argv: list[str]) -> int:
         / "recon"
         / "maps"
         / "endpoints"
-        / parsed.netloc
+        / host
         / f"{slug_for(method, template_path)}_{endpoint_hash}"
     )
-    out_dir.mkdir(parents=True, exist_ok=True)
+    known_contract = read_json(out_dir / "contract.json")
+    known_parameters = read_json(out_dir / "parameters.json")
 
     parameters = build_parameters(route_params, query_pairs, headers, cookies, body_format, body_obj)
     header_roles = [
@@ -479,8 +621,8 @@ def main(argv: list[str]) -> int:
         "identity": {
             "method": method,
             "scheme": parsed.scheme,
-            "host": parsed.netloc,
-            "path": parsed.path,
+            "host": host,
+            "path": template_path,
             "route_template": template_path,
             "full_url_template": url_template,
         },
@@ -489,7 +631,7 @@ def main(argv: list[str]) -> int:
             "pwnfox_color": args.pwnfox_color,
             "account_alias": args.account_alias,
             "ui_flow": args.ui_flow,
-            "referer": header_value(headers, "referer"),
+            "referer": referer,
             "observation_count": 1,
         },
         "request_shape": {
@@ -523,7 +665,7 @@ def main(argv: list[str]) -> int:
             "notes": "Keep auth-bound fields stable unless testing owned auth/object binding.",
         },
         "redaction": {
-            "secret_values_saved": False,
+            "request_values": "length and hash; only true/false, numbers up to 3 digits and short lowercase words are kept",
             "cookie_values": "names-only",
             "secret_headers": "fingerprint-or-placeholder",
         },
@@ -547,7 +689,7 @@ def main(argv: list[str]) -> int:
 ## Summary
 
 - State change: {contract["state_change"]["class"]}; exact semantics still need confirmation.
-- Source UI/referrer: {header_value(headers, "referer") or "unknown"}
+- Source UI/referrer: {referer or "unknown"}
 - PwnFox/account lane: {args.pwnfox_color or "unknown"} / {args.account_alias or "unknown"}
 
 ## Open Questions
@@ -564,15 +706,23 @@ def main(argv: list[str]) -> int:
 - Load `access-control` or `idor` for owned cross-account object binding.
 """
 
+    contract = merge_contract(known_contract, contract)
+    parameters = merge_parameters(known_parameters, parameters)
+    out_dir.mkdir(parents=True, exist_ok=True)
     write_json(out_dir / "contract.json", contract)
     write_json(out_dir / "parameters.json", parameters)
-    (out_dir / "replay.md").write_text(
-        replay_template(method, url_template, headers, body, body_format, body_obj, args.pwnfox_color),
-        encoding="utf-8",
-    )
     with (out_dir / "observations.jsonl").open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(observation, sort_keys=True) + "\n")
-    (out_dir / "notes.md").write_text(notes, encoding="utf-8")
+    replay = replay_template(method, url_template, headers, body, body_format, body_obj, args.pwnfox_color)
+    for name, text in (("replay.md", replay), ("notes.md", notes)):
+        path = out_dir / name
+        if not path.exists():
+            path.write_text(text, encoding="utf-8")
+        elif path.read_text(encoding="utf-8") != text:
+            print(f"kept the existing {path}", file=sys.stderr)
+    if body and body_obj is None:
+        print(f"body not parsed ({body_format}, {len(body)} characters): its fields are missing from "
+              "parameters.json", file=sys.stderr)
     print(out_dir)
     return 0
 

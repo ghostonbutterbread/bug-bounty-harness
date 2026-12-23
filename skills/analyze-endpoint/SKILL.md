@@ -26,11 +26,11 @@ This skill turns proxy evidence into a durable endpoint folder. It is not a live
 
 ## Storage
 
-Write endpoint analysis under the resolved lane's `recon/endpoints/` tree. For
+Write endpoint analysis under the resolved lane's `recon/maps/endpoints/` tree. For
 current web-lane targets, this usually means:
 
 ```text
-~/Shared/web_bounty/{program}/web/recon/endpoints/{host}/{method}_{route_slug}_{hash}/
+~/Shared/web_bounty/{program}/web/recon/maps/endpoints/{host}/{method}_{route_slug}_{hash}/
   contract.json
   parameters.json
   replay.md
@@ -60,7 +60,7 @@ Keep this skill's canonical contract shape either way.
    - fuzzing guidance: mutate, keep stable, object-id swap, omit/null/type-change, or do not fuzz
 5. Inspect sibling requests before assigning semantics to unclear fields. Compare same route, same `X-*` request marker, nearby UI flow, and frontend JS names. If still unclear, write `unknown` with evidence instead of guessing.
 6. Write `replay.md` with a sanitized curl/template and fresh-auth instructions. Use placeholders such as `<FRESH_COOKIE_JAR_GREEN>`, `<FRESH_AUTHZ_GREEN>`, `<USER_ID_GREEN>`.
-7. Append each new observation to `observations.jsonl`; merge new fields into `contract.json` and `parameters.json` without deleting older evidence.
+7. Run the script again for each new observation: it appends to `observations.jsonl`, merges new fields into `contract.json` and `parameters.json`, and leaves your edits, `replay.md` and `notes.md` alone.
 
 ## Handoff
 

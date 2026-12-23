@@ -95,6 +95,33 @@ def test_strict_escaper_yields_no_hits_on_generated_set(tmp_path, sandbox_flag):
     assert summary["counts"]["fired"] == 0 and summary["counts"]["structural"] == 0
 
 
+def test_run_where_every_candidate_errors_is_invalid(tmp_path, sandbox_flag):
+    code = tmp_path / "enf.js"
+    code.write_text("function clean(s){return s}")
+    out = tmp_path / "out"
+    r = _run(["run", "--code", str(code), "--call", "sanitise(input)", "--max", "20", "--out", str(out), *sandbox_flag])
+    assert r.returncode == 1
+    assert "INVALID RUN" in r.stdout and "sanitise is not defined" in r.stdout
+    assert json.loads((out / "summary.json").read_text())["status"] == "INVALID RUN"
+
+
+def test_partly_errored_and_capped_run_says_how_much_was_tested(tmp_path, monkeypatch, capsys):
+    code = tmp_path / "x.js"
+    code.write_text("function f(s){return s}")
+    cands = tmp_path / "c.txt"
+    cands.write_text("one\ntwo\nthree\n")
+
+    def fake(_code, _call, _sink, rows, *_a):
+        return [{"id": c["id"], "family": "user", "payload": c["payload"], "output_snippet": "", "fired": False,
+                 "structural": [], "css": [], "error": "Error: rejected" if c["id"] == 1 else None} for c in rows
+                ], {"sandbox": "on", "blocked_requests": [], "code_load_errors": []}
+    monkeypatch.setattr(eh, "fuzz", fake)
+    assert eh.main(["run", "--code", str(code), "--call", "f(input)", "--no-generate", "--candidates", str(cands),
+                    "--max", "2", "--out", str(tmp_path / "o")]) == 0
+    text = capsys.readouterr().out
+    assert "1 of 3 candidates tested: 1 cut by --max, 1 errored (first: Error: rejected)" in text
+
+
 def test_code_is_read_from_a_fresh_temp_copy_and_cwd_is_untouched(tmp_path, monkeypatch):
     src_dir = tmp_path / "caller"
     src_dir.mkdir()

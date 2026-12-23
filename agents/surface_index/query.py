@@ -7,13 +7,13 @@ import re
 import sqlite3
 import sys
 from collections import defaultdict
-from datetime import datetime, timezone
 from pathlib import Path
 
 from .schema import (
     SCHEMA_VERSION,
     clean_host,
     dom_control_location_id,
+    file_stamp,
     jload,
     normalize_path,
     route_location_id,
@@ -82,7 +82,7 @@ def _live_source(row: dict, root_path: Path) -> dict:
     if not p.is_absolute():
         p = root_path / p
     try:
-        st = p.stat()
+        live_mtime, live_bytes = file_stamp(p)
     except OSError:
         was_missing = d.get("exists_flag") == 0
         d.update({
@@ -93,16 +93,15 @@ def _live_source(row: dict, root_path: Path) -> dict:
             "stale_reason": None if was_missing else "missing",
         })
         return d
-    live_mtime = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     changed = (
         str(d.get("mtime") or "") != live_mtime
-        or d.get("bytes") != st.st_size
+        or d.get("bytes") != live_bytes
         or d.get("exists_flag") != 1
     )
     d.update({
         "live_exists": True,
         "live_mtime": live_mtime,
-        "live_bytes": st.st_size,
+        "live_bytes": live_bytes,
         "stale": changed,
         "stale_reason": "changed_since_build" if changed else None,
     })
@@ -526,7 +525,8 @@ def _packet_seed_matches(con: sqlite3.Connection, seed: str) -> list[dict]:
         ).fetchone()
         if row:
             return [dict(row)]
-    # URL/path seed -> normalized route or JS chunk; prefer kind=route over DOM inputs
+    # URL/path seed -> normalized route or JS chunk; prefer kind=route over DOM inputs.
+    # A URL names its host: never answer it with a location on another one.
     if "://" in s or s.startswith("/"):
         p = url_parts(s) if "://" in s else {"host": None, "path": s, "path_key": normalize_path(s)}
         if p.get("host") and p.get("path_key"):
@@ -542,8 +542,9 @@ def _packet_seed_matches(con: sqlite3.Connection, seed: str) -> list[dict]:
                 f"order by {_kind_order_sql()}, l.location_id limit 20",
                 (p["host"], p["path_key"]),
             )]
-            if rows:
-                return rows
+            return rows
+        if "://" in s:
+            return []
         if p.get("path_key"):
             rows = [dict(r) for r in con.execute(
                 f"select * from locations l where l.path_key=? "
@@ -585,6 +586,21 @@ def _packet_seed_matches(con: sqlite3.Connection, seed: str) -> list[dict]:
         (like, like, like, like, like),
     )]
     return rows
+
+
+def _no_match_message(con: sqlite3.Connection, seed: str) -> str:
+    message = f"no location matched seed: {seed}"
+    p = url_parts(seed) if "://" in seed else {}
+    if p.get("host"):
+        others = [r[0] for r in con.execute(
+            "select distinct host from locations where path_key=? and host is not null order by host",
+            (p["path_key"],),
+        )]
+        if others:
+            more = f" and {len(others) - 5} more" if len(others) > 5 else ""
+            message += (f"; {p['host']} has no location for {p['path_key']}, "
+                        f"but these hosts do: {', '.join(others[:5])}{more}")
+    return message
 
 
 def _coverage_key_matches(surface_key, input_key, path_key: str | None) -> bool:
@@ -726,23 +742,34 @@ def packet(index: Path, *, location_id: str | None = None, seed: str | None = No
         elif seed:
             matches = _packet_seed_matches(con, seed)
             if not matches:
-                raise KeyError(f"no location matched seed: {seed}")
+                raise KeyError(_no_match_message(con, seed))
             loc_row = matches[0]
         else:
             raise ValueError("--location-id or --seed is required")
         loc_id = loc_row["location_id"]
-        fields = [_field_row(r) for r in con.execute(
-            "select * from fields where location_id = ? order by name, location_kind limit ?", (loc_id, max(1, limit))
-        )]
+        limit = max(1, limit)
+        totals: dict[str, int] = {}
+
+        def capped(name: str, rows: list) -> list:
+            totals[name] = len(rows)
+            return rows[:limit]
+
+        fields = capped("fields", [_field_row(r) for r in con.execute(
+            "select * from fields where location_id = ? order by name, location_kind", (loc_id,)
+        )])
         edges = []
+        totals["edges"] = con.execute(
+            "select count(*) from edges where src_id = ? or dst_id = ?", (loc_id, loc_id)
+        ).fetchone()[0]
         for r in con.execute(
             f"select * from edges where src_id = ? or dst_id = ? order by {_EDGE_ORDER_SQL} limit ?",
-            (loc_id, loc_id, max(1, limit)),
+            (loc_id, loc_id, limit),
         ):
             e = dict(r)
             e["evidence"] = jload(e.pop("evidence_json", "[]"), [])
             edges.append(e)
         related_ids, hostpaths, hosts, object_ids, flow_ids = _expand_related(con, loc_row, edges, limit=limit)
+        totals["edges"] = max(totals["edges"], len(edges))  # surfaces add edges of their own
         header_observations = []
         if _table_exists(con, "header_observations"):
             for r in con.execute(
@@ -751,23 +778,21 @@ def packet(index: Path, *, location_id: str | None = None, seed: str | None = No
                 h = _header_row(r)
                 if h.get("location_id") in related_ids or (h.get("host"), h.get("path_key")) in hostpaths:
                     header_observations.append(h)
-                    if len(header_observations) >= max(1, limit):
-                        break
+        header_observations = capped("header_observations", header_observations)
         q_ids = ",".join("?" for _ in related_ids)
-        urls = [dict(r) for r in con.execute(
-            f"select * from urls where location_id in ({q_ids}) order by last_seen desc limit ?",
-            (*tuple(related_ids), max(1, limit)),
-        )]
+        urls = capped("urls", [dict(r) for r in con.execute(
+            f"select * from urls where location_id in ({q_ids}) order by last_seen desc", tuple(related_ids),
+        )])
         for u in urls:
             u["param_keys"] = jload(u.pop("param_keys_json", "[]"), [])
         observations = []
         for r in con.execute(
-            f"select * from observations where location_id in ({q_ids}) order by timestamp desc limit ?",
-            (*tuple(related_ids), max(1, limit)),
+            f"select * from observations where location_id in ({q_ids}) order by timestamp desc", tuple(related_ids),
         ):
             o = dict(r)
             o["tags"] = jload(o.pop("tags_json", "[]"), [])
             observations.append(o)
+        observations = capped("observations", observations)
         objects = []
         for r in con.execute("select * from objects order by object_id"):
             o = dict(r)
@@ -779,8 +804,7 @@ def packet(index: Path, *, location_id: str | None = None, seed: str | None = No
             if match:
                 o["details"] = jload(o.pop("details_json", {}), {})
                 objects.append(o)
-                if len(objects) >= limit:
-                    break
+        objects = capped("objects", objects)
         flows = []
         for r in con.execute("select * from flows order by flow_id"):
             f = dict(r)
@@ -789,8 +813,7 @@ def packet(index: Path, *, location_id: str | None = None, seed: str | None = No
                 f["steps"] = jload(f.pop("steps_json", "[]"), [])
                 f["details"] = jload(f.pop("details_json", {}), {})
                 flows.append(f)
-                if len(flows) >= limit:
-                    break
+        flows = capped("flows", flows)
         behaviors = []
         has_raw_control = _column_exists(con, "behaviors", "raw_control")
         for r in con.execute("select * from behaviors order by behavior_id"):
@@ -803,8 +826,7 @@ def packet(index: Path, *, location_id: str | None = None, seed: str | None = No
                 if not has_raw_control:
                     b["raw_control"] = None
                 behaviors.append(b)
-                if len(behaviors) >= limit:
-                    break
+        behaviors = capped("behaviors", behaviors)
         cov_surfaces = []
         if hosts:
             host_ph = ",".join("?" for _ in hosts)
@@ -816,27 +838,23 @@ def packet(index: Path, *, location_id: str | None = None, seed: str | None = No
                 if not any(h == s.get("host") and _coverage_key_matches(s.get("surface_key"), s.get("input_key"), pk)
                            for h, pk in hostpaths):
                     continue
+                cov_surfaces.append(s)
+            cov_surfaces = capped("coverage_surfaces", cov_surfaces)
+            for s in cov_surfaces:
                 assessments = []
                 for a in con.execute("select * from coverage_assessments where surface_id = ?", (s["surface_id"],)):
                     ad = dict(a)
                     ad["evidence"] = jload(ad.pop("evidence_json", "[]"), [])
                     assessments.append(ad)
                 s["assessments"] = assessments
-                cov_surfaces.append(s)
-                if len(cov_surfaces) >= limit:
-                    break
-        url_obs = []
-        for r in con.execute(
-            f"select * from url_observations where location_id in ({q_ids}) order by created_at desc limit ?",
-            (*tuple(related_ids), max(1, limit)),
-        ):
-            url_obs.append(dict(r))
-        url_tests = []
-        for r in con.execute(
-            f"select * from url_test_runs where location_id in ({q_ids}) order by completed_at desc limit ?",
-            (*tuple(related_ids), max(1, limit)),
-        ):
-            url_tests.append(dict(r))
+        url_obs = capped("url_observations", [dict(r) for r in con.execute(
+            f"select * from url_observations where location_id in ({q_ids}) order by created_at desc",
+            tuple(related_ids),
+        )])
+        url_tests = capped("url_test_runs", [dict(r) for r in con.execute(
+            f"select * from url_test_runs where location_id in ({q_ids}) order by completed_at desc",
+            tuple(related_ids),
+        )])
         route_ids = set()
         for row in con.execute(
             f"select details_json from locations where location_id in ({q_ids})",
@@ -860,17 +878,22 @@ def packet(index: Path, *, location_id: str | None = None, seed: str | None = No
                 h["source_object_ids"] = sorted(object_refs)
                 h["details"] = jload(h.pop("details_json", {}), {})
                 hypotheses.append(h)
-                if len(hypotheses) >= limit:
-                    break
         except sqlite3.Error:
             hypotheses = []
+        hypotheses = capped("hypotheses", hypotheses)
         gaps = []
-        for r in con.execute("select * from gaps order by kind, gap_id limit ?", (max(1, limit),)):
+        for r in con.execute("select * from gaps order by kind, gap_id"):
             g = dict(r)
             g["details"] = jload(g.pop("details_json", {}), {})
             gaps.append(g)
+        gaps = capped("gaps", gaps)
         sources = [dict(r) for r in con.execute("select * from sources order by source_id")]
-        loc = _loc_row_for_query(loc_row, fields, len(fields))
+        loc = _loc_row_for_query(loc_row, fields, totals["fields"])
+        truncated = {name: f"showing {limit} of {total}" for name, total in totals.items() if total > limit}
+        if len(edges) >= limit:
+            truncated.setdefault("edges", f"showing {limit}; the walk through surfaces stopped there")
+        if len(matches) >= 20:
+            truncated["seed_matches"] = "showing 20; more locations may match this seed"
         return {
             "schema_version": SCHEMA_VERSION,
             "query": {
@@ -879,6 +902,8 @@ def packet(index: Path, *, location_id: str | None = None, seed: str | None = No
                 "seed_match_count": len(matches) if seed else 1,
                 "seed_matches": [m.get("location_id") for m in matches[:20]] if seed and len(matches) > 1 else [],
             },
+            "totals": totals,
+            "truncated": truncated,
             "location": loc,
             "related_location_ids": sorted(related_ids),
             "fields": fields,

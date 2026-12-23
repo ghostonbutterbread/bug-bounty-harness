@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from agents import js_offline_campaign as C
 from agents.brainstorm_spec import parse_brainstorm_spec
 
@@ -212,3 +214,25 @@ def test_dry_run_previews_flow_without_durable_campaign(tmp_path: Path, capsys) 
     assert "js-general-map" in summary["lanes"]
     assert "js-anomaly-hunter" in summary["lanes"]
     assert summary["always_on_anomaly_hunter"] is True
+
+
+def test_dry_run_never_replaces_an_existing_campaign(tmp_path: Path) -> None:
+    js_run = _write_js_run(tmp_path)
+    campaign = tmp_path / "campaign"
+    assert C.main(["prepare", "--js-run-root", str(js_run), "--campaign-root", str(campaign)]) == 0
+    candidates = campaign / "mapstore_candidates.jsonl"
+    candidates.write_text('{"kind": "agent work"}\n')
+    with pytest.raises(SystemExit, match="not empty"):
+        C.main(["dry-run", "--js-run-root", str(js_run), "--campaign-root", str(campaign)])
+    assert candidates.read_text() == '{"kind": "agent work"}\n'
+
+
+def test_packets_missing_on_disk_are_counted(tmp_path: Path, capsys) -> None:
+    js_run = _write_js_run(tmp_path)
+    with (js_run / "packets.jsonl").open("a") as handle:
+        handle.write(json.dumps({"packet_path": "packets/gone.md", "url": "https://app.example.com/x.js"}) + "\n")
+    assert C.main(["dry-run", "--js-run-root", str(js_run)]) == 0
+    captured = capsys.readouterr()
+    summary = json.loads(captured.out)
+    assert (summary["packet_count"], summary["packets_missing"]) == (1, 1)
+    assert "1 of 2 packets" in captured.err

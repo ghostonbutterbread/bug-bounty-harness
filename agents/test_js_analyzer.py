@@ -7,6 +7,7 @@ import io
 import json
 import os
 import sqlite3
+import time
 from argparse import Namespace
 from datetime import datetime, timedelta, timezone
 
@@ -568,7 +569,7 @@ def test_custom_env_inventory_and_observe_share_real_library(monkeypatch, tmp_pa
     observations = tmp_path / "observations.jsonl"
     observations.write_text(json.dumps({"sha256": "abc123", "title": "Test observation"}) + "\n")
     with patch.object(J, "http_get", side_effect=AssertionError("unexpected network")):
-        assert J.main(["inventory", "demo", "--input", str(source), "--run-id", "test", "--source-map-wayback", "off"]) == 0
+        assert J.main(["inventory", "demo", "--input", str(source), "--run-id", "test", "--source-map-wayback", "off"]) == 1
         assert J.main(["observe", "demo", "--input", str(observations)]) == 0
     library = tmp_path / "artifacts" / "demo" / "web" / "recon" / "js" / "_library"
     assert (library / "ledger.json").is_file()
@@ -604,7 +605,7 @@ def test_inventory_explicit_destinations_override_empty_artifact_root(monkeypatc
     source.write_text("")
     output, library, integrations = (tmp_path / name for name in ("out", "lib", "integrations"))
     assert J.main(["inventory", "demo", "--input", str(source), "--output-root", str(output),
-                   "--library-root", str(library), "--integration-index-root", str(integrations)]) == 0
+                   "--library-root", str(library), "--integration-index-root", str(integrations)]) == 1
     summary = json.loads((output / "manifest.json").read_text())["config"]
     assert summary == {"config_path": "", "shared_web_base": "", "program_root": "", "js_root": ""}
     assert (library / "ledger.json").is_file()
@@ -1309,7 +1310,7 @@ def test_inventory_ignores_redirect_page_body(tmp_path: Path):
             "inventory", "demo", "--source-map-wayback", "off", "--page", "https://app.example.com/account",
             "--target-host", "example.com", "--output-root", str(tmp_path / "out"),
             "--library-root", str(tmp_path / "library"),
-        ]) == 0
+        ]) == 1
     assert (tmp_path / "out" / "metadata.jsonl").read_text() == ""
 
 
@@ -1405,7 +1406,7 @@ def test_inventory_does_not_fetch_arbitrary_php_input_without_script_evidence(tm
             "--target-host", "example.com", "--output-root", str(tmp_path / "out"),
             "--library-root", str(tmp_path / "lib"),
             "--integration-index-root", str(tmp_path / "integrations"),
-        ]) == 0
+        ]) == 1
     get.assert_not_called()
     assert J.read_jsonl(tmp_path / "out" / "metadata.jsonl") == []
 
@@ -1425,7 +1426,7 @@ def test_browser_observed_php_script_requires_target_host_for_input(tmp_path: Pa
             "inventory", "demo", "--source-map-wayback", "off", "--input", str(source), "--provenance-input", str(hints),
             "--output-root", str(tmp_path / "out"), "--library-root", str(tmp_path / "lib"),
             "--integration-index-root", str(tmp_path / "integrations"),
-        ]) == 0
+        ]) == 1
     get.assert_not_called()
     assert J.read_jsonl(tmp_path / "out" / "metadata.jsonl") == []
 
@@ -1450,7 +1451,7 @@ def test_inventory_does_not_archive_non_script_response_from_php_url(tmp_path: P
             "--target-host", "example.com", "--output-root", str(tmp_path / "out"),
             "--library-root", str(tmp_path / "lib"),
             "--integration-index-root", str(tmp_path / "integrations"),
-        ]) == 0
+        ]) == 1
     get.assert_called_once()
     assert J.read_jsonl(tmp_path / "out" / "metadata.jsonl") == []
     assert not list((tmp_path / "lib" / "downloads").iterdir())
@@ -1507,7 +1508,7 @@ def test_browser_observed_php_script_does_not_reuse_cached_html(tmp_path: Path):
         assert J.main(common + ["--page", page, "--output-root", str(tmp_path / "page")]) == 0
     with patch.object(J, "http_get") as get:
         assert J.main(common + ["--input", str(source), "--provenance-input", str(hints),
-                         "--output-root", str(tmp_path / "observed")]) == 0
+                         "--output-root", str(tmp_path / "observed")]) == 1
     get.assert_not_called()
     assert J.read_jsonl(tmp_path / "observed" / "metadata.jsonl") == []
     assert json.loads((tmp_path / "observed" / "manifest.json").read_text())["downloads_reused"] == 0
@@ -2118,7 +2119,7 @@ def test_inventory_failed_fetch_remains_partial_and_retryable(tmp_path: Path):
             '--run-id', 'stable', '--output-root', str(tmp_path / 'out'),
             '--library-root', str(tmp_path / 'lib'), '--integration-index-root', str(tmp_path / 'integrations')]
     with patch.object(J, 'http_get', side_effect=[(b'', None, ''), (b'const ok = 1;', 200, 'application/javascript')]) as fetch:
-        assert J.main(base) == 0
+        assert J.main(base) == 1
         state = json.loads((tmp_path / 'out' / 'manifest.json').read_text())['coverage_state']
         assert state['status'] == 'incomplete' and len(state['retryable_failed']) == 1
         assert J.main(base + ['--resume']) == 0
@@ -2134,7 +2135,7 @@ def test_inventory_limit_bounds_failed_attempts(tmp_path: Path):
             '--run-id', 'stable', '--output-root', str(tmp_path / 'out'),
             '--library-root', str(tmp_path / 'lib'), '--integration-index-root', str(tmp_path / 'integrations')]
     with patch.object(J, 'http_get', return_value=(b'', None, '')) as fetch:
-        assert J.main(base + ['--limit', '1']) == 0
+        assert J.main(base + ['--limit', '1']) == 1
         assert fetch.call_count == 1
     state = json.loads((tmp_path / 'out' / 'manifest.json').read_text())['coverage_state']
     assert state['status'] == 'incomplete' and state['pause_reason'] == 'url_limit'
@@ -2176,9 +2177,11 @@ def test_failed_resume_does_not_reappend_library_rows(tmp_path: Path):
     with (patch.object(J, 'http_get', return_value=(b'//# sourceMappingURL=bad.map', 200, 'application/javascript')),
           patch.object(J, 'http_get_limited', return_value=(b'', 404, '', False))):
         assert J.main(base) == 0
+        time.sleep(1.1)  # provenance times are whole seconds; a retry must reuse the first one
         assert J.main(base + ['--resume']) == 0
-    assert not (tmp_path / 'lib' / 'metadata.jsonl').exists()
-    assert not (tmp_path / 'lib' / 'provenance.jsonl').exists()
+    # The bundle itself is in the library once, though its source map keeps failing.
+    assert [row['url'] for row in J.read_jsonl(tmp_path / 'lib' / 'metadata.jsonl')] == [url]
+    assert len(J.read_jsonl(tmp_path / 'lib' / 'provenance.jsonl')) == 1
 
 
 def test_resume_reconciles_torn_multirow_provenance_and_sqlite(tmp_path: Path):
@@ -2320,7 +2323,7 @@ def test_disk_floor_during_bundle_write_pauses_with_pending_url(tmp_path: Path):
         return real_check(path, size, **kwargs)
     with (patch.object(J, 'http_get', return_value=(b'const ok=1;', 200, 'application/javascript')),
           patch.object(J, 'check_output_space', side_effect=block_bundle)):
-        assert J.main(base) == 0
+        assert J.main(base) == 1
     state = json.loads((tmp_path / 'out' / 'manifest.json').read_text())['coverage_state']
     assert state['pause_reason'] == 'disk_floor' and state['pending'] == ['https://app.example.com/a.js']
 
@@ -2338,7 +2341,7 @@ def test_oversized_page_is_partial_not_empty_complete(tmp_path: Path):
     with patch.object(J, 'http_get', return_value=response):
         assert J.main(['inventory', 'demo', '--page', page, '--target-host', 'example.com',
                        '--output-root', str(tmp_path / 'out'), '--library-root', str(tmp_path / 'lib'),
-                       '--integration-index-root', str(tmp_path / 'integration')]) == 0
+                       '--integration-index-root', str(tmp_path / 'integration')]) == 1
     state = json.loads((tmp_path / 'out' / 'manifest.json').read_text())['coverage_state']
     assert state['status'] == 'incomplete'
     assert state['pending_pages'] == [page]
@@ -2395,9 +2398,11 @@ def _vendor_input_run(tmp_path: Path, hint: dict | None, *, target_host: bool = 
     page_html = (b"<html></html>", 200, "text/html")
     with patch.object(J, "http_get", side_effect=lambda url, timeout=20, **kw: page_html if url.startswith("https://app.")
                       else (b"document.write(location.hash)", 200, "application/javascript")) as get:
-        assert J.main(argv) == 0
+        result = J.main(argv)
     fetched = [call.args[0] for call in get.call_args_list]
-    return vendor, fetched, J.read_jsonl(tmp_path / "out" / "metadata.jsonl")
+    rows = J.read_jsonl(tmp_path / "out" / "metadata.jsonl")
+    assert result == (0 if rows else 1)
+    return vendor, fetched, rows
 
 
 SCOPED_LOAD = {"page_url": "https://app.example.com/checkout", "proxy_request_id": "req-9",
@@ -2442,12 +2447,13 @@ def _vendor_page_run(tmp_path: Path, html: bytes, scripts: dict[str, tuple[bytes
         raise AssertionError(f"unexpected fetch: {url}")
 
     with patch.object(J, "http_get", side_effect=fake_get):
-        assert J.main([
+        result = J.main([
             "inventory", "demo", "--source-map-wayback", "off", "--page", page, "--target-host", "example.com",
             "--output-root", str(tmp_path / "out"), "--library-root", str(tmp_path / "library"),
             "--integration-index-root", str(tmp_path / "integrations"), *(extra or []),
-        ]) == 0
+        ])
     rows = {row["url"]: row for row in J.read_jsonl(tmp_path / "out" / "metadata.jsonl")}
+    assert result == (0 if rows else 1)
     return calls, rows, J.read_jsonl(tmp_path / "out" / "page_context.jsonl")[0]
 
 
@@ -2532,7 +2538,7 @@ def test_inventory_input_rejects_non_public_vendor_host_even_with_provenance(tmp
             "inventory", "demo", "--source-map-wayback", "off", "--input", str(source), "--provenance-input", str(hints),
             "--target-host", "example.com", "--output-root", str(tmp_path / "out"),
             "--library-root", str(tmp_path / "lib"), "--integration-index-root", str(tmp_path / "integrations"),
-        ]) == 0
+        ]) == 1
     get.assert_not_called()
 
 
@@ -2595,3 +2601,146 @@ def test_inventory_page_collects_preloaded_chunks_and_records_limitation(tmp_pat
     ]
     manifest = json.loads((tmp_path / "out" / "manifest.json").read_text())
     assert manifest["coverage_state"]["page_mode_limitation"].startswith("page_mode_initial_scripts_only")
+
+
+def _run_args(tmp_path: Path, *extra: str, run_id: str = 'one') -> list[str]:
+    return ['inventory', 'demo', '--source-map-wayback', 'off', '--target-host', 'example.com', '--run-id', run_id,
+            '--output-root', str(tmp_path / f'out-{run_id}'), '--library-root', str(tmp_path / 'lib'),
+            '--integration-index-root', str(tmp_path / 'integrations'), *extra]
+
+
+def _state(tmp_path: Path, run_id: str = 'one') -> dict:
+    return json.loads((tmp_path / f'out-{run_id}' / 'manifest.json').read_text())['coverage_state']
+
+
+def _site(files: dict[str, bytes]):
+    """Serve bundles and maps from a dict; anything else is a 404."""
+    return (patch.object(J, 'http_get', side_effect=lambda url, **_: (
+                (files[url], 200, 'application/javascript') if url in files else (b'', 404, ''))),
+            patch.object(J, 'http_get_limited', side_effect=lambda url, **_: J.HttpResult(
+                (files[url], 200, 'application/json', False) if url in files else (b'', 404, '', False))))
+
+
+def test_bundle_with_unavailable_map_is_indexed_and_updated_when_the_map_arrives(tmp_path: Path):
+    url = 'https://app.example.com/a.js'
+    source = tmp_path / 'urls.txt'
+    source.write_text(url + '\n')
+    files = {url: b'fetch("/api/a");\n//# sourceMappingURL=a.js.map'}
+    get, get_map = _site(files)
+    with get, get_map:
+        assert J.main(_run_args(tmp_path, '--input', str(source))) == 0
+        assert _state(tmp_path)['retryable_failed'] == {url: 'source_map_fetch_failed'}
+        database = tmp_path / 'lib' / 'js_info.sqlite'
+        with sqlite3.connect(database) as db:
+            assert db.execute('SELECT js_url FROM js_url_aliases').fetchall() == [(url,)]
+        files[url + '.map'] = json.dumps({'version': 3, 'sources': ['a.ts'], 'sourcesContent': ['let a']}).encode()
+        assert J.main(_run_args(tmp_path, '--input', str(source), '--resume')) == 0
+    assert _state(tmp_path)['status'] == 'complete'
+    with sqlite3.connect(database) as db:
+        rows = db.execute('SELECT metadata_json FROM js_files').fetchall()
+    assert [json.loads(row[0])['source_map_status'] for row in rows] == ['downloaded']
+
+
+def test_skip_cached_still_indexes_a_bundle_the_library_never_listed(tmp_path: Path):
+    url = 'https://app.example.com/a.js'
+    source = tmp_path / 'urls.txt'
+    source.write_text(url + '\n')
+    get, get_map = _site({url: b'fetch("/api/a")'})
+    with get, get_map:
+        assert J.main(_run_args(tmp_path, '--input', str(source))) == 0
+        (tmp_path / 'lib' / 'metadata.jsonl').unlink()
+        (tmp_path / 'lib' / 'js_info.sqlite').unlink()
+        assert J.main(_run_args(tmp_path, '--input', str(source), '--skip-cached-processing', run_id='two')) == 0
+        assert [row['url'] for row in J.read_jsonl(tmp_path / 'lib' / 'metadata.jsonl')] == [url]
+        assert J.main(_run_args(tmp_path, '--input', str(source), '--skip-cached-processing', run_id='three')) == 0
+    assert json.loads((tmp_path / 'out-three' / 'manifest.json').read_text())['cached_urls_skipped'] == 1
+
+
+def test_changed_bundle_at_the_same_url_gets_its_own_source_map(tmp_path: Path):
+    url = 'https://app.example.com/app.js'
+    source = tmp_path / 'urls.txt'
+    source.write_text(url + '\n')
+    files = {}
+
+    def build(name: str) -> None:
+        files[url] = f'console.log("{name}");\n//# sourceMappingURL=app.js.map'.encode()
+        files[url + '.map'] = json.dumps({'version': 3, 'sources': [f'src/{name}.ts'], 'sourcesContent': [name]}).encode()
+
+    def modules(run_id: str) -> list[str]:
+        return [row['source'] for row in J.read_jsonl(tmp_path / f'out-{run_id}' / 'source_map_modules.jsonl')]
+
+    get, get_map = _site(files)
+    with get, get_map as fetched_map:
+        build('old')
+        assert J.main(_run_args(tmp_path, '--input', str(source))) == 0
+        build('new')
+        ledger_path = tmp_path / 'lib' / 'ledger.json'
+        ledger = json.loads(ledger_path.read_text())
+        ledger['urls'][url]['last_fetched_at'] = '2020-01-01T00:00:00Z'
+        ledger_path.write_text(json.dumps(ledger))
+        assert J.main(_run_args(tmp_path, '--input', str(source), run_id='two')) == 0
+        assert fetched_map.call_count == 2
+        assert J.main(_run_args(tmp_path, '--input', str(source), run_id='three')) == 0
+        assert fetched_map.call_count == 2  # same bundle again: the cached map is its own
+    assert (modules('one'), modules('two'), modules('three')) == (['src/old.ts'], ['src/new.ts'], ['src/new.ts'])
+
+
+def test_bundle_over_its_module_budget_is_parked_and_the_rest_go_on(tmp_path: Path):
+    urls = [f'https://app.example.com/{name}.js' for name in ('big', 'one', 'two')]
+    source = tmp_path / 'urls.txt'
+    source.write_text('\n'.join(urls) + '\n')
+    files = {url: b'const ok=1;' for url in urls}
+    files[urls[0]] = b'const big=1;\n//# sourceMappingURL=big.js.map'
+    files[urls[0] + '.map'] = json.dumps({'version': 3, 'sources': ['a', 'b'], 'sourcesContent': ['a', 'b']}).encode()
+    get, get_map = _site(files)
+    with get, get_map:
+        for resume in ((), ('--resume',)):
+            assert J.main(_run_args(tmp_path, '--input', str(source), '--source-map-module-limit', '1', *resume)) == 0
+            state = _state(tmp_path)
+            assert state['pending'] == [urls[0]] and state['succeeded'] == urls[1:]
+            assert state['pause_reason'] == 'module_budget' and state['collected_count'] == 3
+        assert J.main(_run_args(tmp_path, '--input', str(source), '--source-map-module-limit', '2', '--resume')) == 0
+    assert _state(tmp_path)['status'] == 'complete'
+
+
+def test_missing_input_file_is_an_error(tmp_path: Path):
+    with pytest.raises(SystemExit, match='--input file not found'):
+        J.main(_run_args(tmp_path, '--input', str(tmp_path / 'absent.txt')))
+    assert not (tmp_path / 'out-one' / 'manifest.json').exists()
+
+
+def test_unreadable_page_is_pending_and_not_complete(tmp_path: Path, capsys):
+    page = 'https://app.example.com/app'
+    with patch.object(J, 'http_get', return_value=(b'denied', 403, 'text/html')):
+        assert J.main(_run_args(tmp_path, '--page', page)) == 1
+    state = _state(tmp_path)
+    assert state['status'] == 'incomplete' and state['pending_pages'] == [page]
+    assert f'page not read: {page} (http_403)' in capsys.readouterr().err
+
+
+def test_input_with_nothing_to_collect_is_empty_and_counts_what_it_dropped(tmp_path: Path):
+    source = tmp_path / 'urls.txt'
+    source.write_text('not a url\nhttps://app.example.com/load.php\nhttps://elsewhere.test/a.js\n')
+    with patch.object(J, 'http_get', side_effect=AssertionError('nothing should be fetched')):
+        assert J.main(_run_args(tmp_path, '--input', str(source))) == 1
+    manifest = json.loads((tmp_path / 'out-one' / 'manifest.json').read_text())
+    assert manifest['coverage_state']['status'] == 'empty'
+    assert manifest['skipped_input'] == {'not_a_url': 1, 'not_script': 1}
+    assert manifest['excluded_off_scope']['total'] == 1
+
+
+def test_signal_lists_are_stored_in_full_and_packets_say_what_they_show(tmp_path: Path):
+    url = 'https://app.example.com/a.js'
+    source = tmp_path / 'urls.txt'
+    source.write_text(url + '\n')
+    body = '\n'.join([*(f'query Op{i:03d} {{ a }}' for i in range(120)),
+                      *(f'const r{i}=1;const o{i}={{path:"/api/route{i:03d}"}};' for i in range(320))]).encode()
+    get, get_map = _site({url: body})
+    with get, get_map:
+        assert J.main(_run_args(tmp_path, '--input', str(source))) == 0
+    row = J.read_jsonl(tmp_path / 'out-one' / 'metadata.jsonl')[0]
+    assert len(row['graphql_operations']) == row['signal_counts']['graphql_operations'] == 120
+    assert len(row['route_hints']) == 320
+    packet = Path(row['packet_paths'][0]).read_text()
+    assert '(showing 20 of 120; all in metadata.jsonl)' in packet
+    assert '- showing 80 of 320; all in metadata.jsonl' in packet

@@ -84,7 +84,7 @@ For a scoped page, use `terminal(command="bbh agents/js_analyzer.py inventory
 '<jsfiles-path>' --target-host '<approved-host>'")`. Read the specific command
 help before changing limits, provenance input, or `--refresh`. If early packet
 review is intended, set an explicit run ID or output root so the consumer knows
-where completed packets appear.
+where completed packets appear. Exit 1 means nothing was collected; otherwise `coverage_state` lists what is still pending.
 
 The helper hashes/deduplicates bodies, records URL aliases, creates bounded packets, and retrieves bounded
 in-scope maps from response headers or actual comment declarations. Review `source_map_modules.jsonl` and

@@ -936,8 +936,15 @@ def run_capture(args: argparse.Namespace) -> dict[str, Any]:
             "written": snapshot_written,
             "gaps": snapshot_gaps,
         },
-        "gaps": snapshot_gaps + list(payload.get("capture_gaps") or []),
+        # Everything this capture could not read, frames included.
+        "gaps": snapshot_gaps + list(payload.get("capture_gaps") or []) + [
+            {"kind": "frame", **gap} if isinstance(gap, dict) else {"kind": "frame", "reason": str(gap)}
+            for gap in node["frame_gaps"]
+        ],
     }
+    if node["frame_gaps"]:
+        print(f"{len(node['frame_gaps'])} frame(s) could not be read; their controls are not in this capture",
+              file=sys.stderr)
     return receipt
 
 

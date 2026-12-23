@@ -195,6 +195,44 @@ def test_minified_backtick_source_sites(snippet, signature, name):
     assert any(h["name"] == name for h in hits)
 
 
+_VARIABLE = "URLSearchParams-variable.get(NAME)"
+
+
+# Bundlers rename the receiver, so the variable has to be followed from its assignment.
+@pytest.mark.parametrize(
+    ("snippet", "names"),
+    [
+        ('let e=new URLSearchParams(window.location.search);if("1"===e.get("paid"))f({a:1},e.has("sid"))',
+         ["paid", "sid"]),
+        ('var a=new URLSearchParams(window?.parent?.location?.search),i=a?.get("redirect")||""', ["redirect"]),
+        ("const $=new URL(location.href).searchParams;$.get(`next`)", ["next"]),
+        ('var h=(new URL(f)).searchParams,k={},m=h.get("gclid")', ["gclid"]),
+    ],
+)
+def test_minified_query_variable_reads(snippet, names):
+    result = scan_source_sites(snippet)
+    assert [h["name"] for h in result["hits"] if h["signature"] == _VARIABLE] == names
+    assert not result["truncated"]
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        'function a(){var e=new URLSearchParams(location.search)}function b(e){return e.get("accept")}',
+        'var e=new URLSearchParams(location.search);e=headers;e.get("accept")',
+        'var e=new URLSearchParams;e.set("q",1);e.get("q")',
+        'var e=new URLSearchParams({q:1});e.get("q")',
+        'var e=new Map(rows);e.get("row")',
+    ],
+)
+def test_reused_name_and_built_query_are_not_url_reads(snippet):
+    assert not scan_source_sites(snippet)["hits"]
+
+
+def test_capitalised_query_helper_is_found_without_another_get():
+    assert [h["name"] for h in scan_source_sites('var v=GetQueryString("next")')["hits"]] == ["next"]
+
+
 def test_literal_matching_rules_accept_every_string_delimiter():
     """Guard against a new rule re-introducing the quote-only class."""
     assert [item.signature for item in SOURCE_RULES if "['\\\"]" in item.pattern.pattern] == []

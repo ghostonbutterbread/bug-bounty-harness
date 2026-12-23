@@ -525,6 +525,47 @@ class SchemaHelperTests(unittest.TestCase):
             self.assertTrue(builder.in_scope_host("app.example.test"))
             self.assertFalse(builder.in_scope_host("other.invalid"))
 
+    def _scope_builder(self, root: Path, text: str):
+        (root / "context").mkdir()
+        (root / "context/in-scope.txt").write_text(text, encoding="utf-8")
+        return build.SurfaceBuilder(root, program="fixture")
+
+    def test_scope_uses_the_shared_matcher(self):
+        with tempfile.TemporaryDirectory() as td:
+            builder = self._scope_builder(
+                Path(td),
+                "app*.example.test\n*.shop.test | website | tier 1\n10.9.0.0/16\n"
+                "https://api.path.test/v1/*\nThe mobile apps\n",
+            )
+            for host in ("app-na2.example.test", "a.shop.test", "10.9.3.4", "api.path.test"):
+                self.assertTrue(builder.in_scope_host(host), host)
+            for host in ("www.example.test", "10.8.3.4", "path.test"):
+                self.assertFalse(builder.in_scope_host(host), host)
+            gap = next(g for g in builder.gaps.values() if g["kind"] == "scope_lines_unusable")
+            self.assertEqual(gap["details_json"]["lines"], ["The mobile apps"])
+
+    def test_rows_outside_scope_are_counted(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            builder = self._scope_builder(root, "other.example.test\n")
+            _create_source_url_index(root)
+            builder.load()
+            self.assertFalse([l for l in builder.locations.values() if l["kind"] == "route"])
+            gap = next(g for g in builder.gaps.values() if g["kind"] == "rows_out_of_scope")
+            self.assertGreaterEqual(gap["details_json"]["rows"], 1)
+            self.assertIn("app.example.test", gap["details_json"]["top_hosts"])
+
+    def test_scope_file_with_no_rule_says_nothing_was_filtered(self):
+        with tempfile.TemporaryDirectory() as td:
+            builder = self._scope_builder(Path(td), "See the policy page\n")
+            self.assertTrue(builder.in_scope_host("anything.example"))
+            self.assertIn("scope_file_without_rules", {g["kind"] for g in builder.gaps.values()})
+
+    def test_versioned_route_names_keep_their_own_key(self):
+        self.assertEqual(schema.normalize_path("/shop/checkout_v2"), "/shop/checkout_v2")
+        for opaque in ("dQw4w9WgXcQ", "kx9d2m1qpz", "article_12"):
+            self.assertEqual(schema.normalize_path(f"/w/{opaque}"), "/w/*")
+
     def test_field_hints_and_ids(self):
         self.assertTrue(schema.field_hints("bannerUrl")["url_like"])
         self.assertTrue(schema.field_hints("brandname")["html_or_text_like"])
@@ -769,6 +810,50 @@ class BuildAndQueryTests(unittest.TestCase):
         self.assertTrue(row["stale"])
         brief = query.brief(self.index)
         self.assertIn("apimap.endpoint_ops", brief["stale_sources"])
+
+    def test_commit_in_the_wal_makes_the_index_stale(self):
+        db = self.root / "recon/url_index/url_index.sqlite"
+        writer = sqlite3.connect(db)
+        try:
+            writer.execute("pragma journal_mode=wal")
+            writer.execute("update urls set last_seen=last_seen")
+            writer.commit()
+            index = Path(build.build_index(self.root, out_dir=self.root / "wal-build", program="fixture",
+                                           update_latest=False)["sqlite"])
+            self.assertFalse([r for r in query._stale_reasons(index, self.root) if r.startswith("url_index")])
+            before = db.stat()
+            writer.execute("insert into urls(canonical_url,url_hash,route_hash,param_hash,host,path,param_keys,"
+                           "source,first_seen,last_seen) select canonical_url||'x','n1','n2','n3',host,'/new-route',"
+                           "param_keys,source,first_seen,last_seen from urls where id=1")
+            writer.commit()
+            self.assertEqual((before.st_size, before.st_mtime_ns), (db.stat().st_size, db.stat().st_mtime_ns))
+            self.assertIn("url_index:changed_since_build", query._stale_reasons(index, self.root))
+        finally:
+            writer.close()
+
+    def test_url_seed_never_answers_with_another_host(self):
+        for seed in ("https://other.example.test/_ajax/form/submissions", "https://other.example.test/nothing-here"):
+            with self.assertRaises(KeyError):
+                query.packet(self.index, seed=seed)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = cli.main(["packet", "--root", str(self.root), "--index", str(self.index),
+                           "--seed", "https://other.example.test/_ajax/form/submissions"])
+        self.assertEqual(rc, 2)
+        self.assertIn("app.example.test", err.getvalue())  # says who does have that path
+
+    def test_packet_says_how_much_the_limit_cut(self):
+        full = query.packet(self.index, seed="https://app.example.test/_ajax/form/submissions")
+        total = len(full["fields"])
+        self.assertGreater(total, 1)
+        self.assertNotIn("fields", full["truncated"])
+        cut = query.packet(self.index, seed="https://app.example.test/_ajax/form/submissions", limit=1)
+        self.assertEqual(len(cut["fields"]), 1)
+        self.assertEqual(cut["location"]["field_count"], total)
+        self.assertEqual(cut["totals"]["fields"], total)
+        self.assertEqual(cut["truncated"]["fields"], f"showing 1 of {total}")
+        self.assertEqual(cut["truncated"]["gaps"], f"showing 1 of {len(full['gaps'])}")
+        self.assertIn(f"## Fields (showing 1 of {total})", cli._packet_md(cut))
 
     def test_missing_at_build_is_not_stale(self):
         rows = query.list_sources(self.index, self.root)

@@ -599,24 +599,30 @@ checkout-local interpreter.
 
 ## `memory_limit.py`
 
-- **Purpose:** Stop one runaway script at a memory limit, before the machine
-  runs out and every agent session goes down with it. `bbh`, pytest and every
-  Python started from the checkout's `.venv` apply it by themselves; there's
-  nothing to call.
-- **Inputs:** `show`, or `install` (which `setup.sh --install-python-deps` runs).
-  `BBH_MEMORY_LIMIT_MB=<MB>` sets another limit for one run; `0` turns it off.
-- **Outputs:** The limit in MB per process: a quarter of the machine's memory,
-  at least 2048. A Python script that reaches it ends with a `MemoryError` and a
-  line saying so; its result is incomplete, so don't read it as clean.
-- **Mutates:** `show` nothing; `install` writes `bbh_memory_limit.pth` into the
-  environment's `site-packages`.
+- **Purpose:** Pace memory like a rate limit, so a script can finish any job
+  without taking the machine down. `bbh` and pytest give each run its own memory
+  group; there's nothing to call. Up to its RAM budget a script runs at full
+  speed, past it the extra goes to disk, and only a script that fills that too is
+  stopped. The kill stays in its group, so no agent session ends with it.
+- **Inputs:** `show`, `report`, or `install` (which `setup.sh
+  --install-python-deps` runs). `BBH_MEMORY_LIMIT_MB=<MB>` gives one run another
+  RAM budget; `0` gives it the whole pool.
+- **Outputs:** `show`: the budget (a quarter of the machine's memory, at least
+  2048 MB, and half as much again on disk), the pool all scripts share (half of
+  the machine's memory), and what runs in it. `report`: the scripts that held
+  more than 1 GB, biggest first. A stopped script's result is incomplete, so
+  don't read it as clean.
+- **Mutates:** `show` and `report` nothing. Every `bbh` start makes a temporary
+  systemd user scope in `bbh.slice`. A script over 1 GB adds a line to
+  `~/.local/state/ghost/memory-peaks.jsonl`. `install` writes
+  `bbh_memory_limit.pth` into the environment's `site-packages`.
 - **Example:** `bbh scripts/memory_limit.py show`.
-- **Verification:** `.venv/bin/python -m pytest tests/test_memory_limit.py tests/test_script_policy.py -q`
-- **Owner/scope:** Bug Bounty Harness / per-process memory. A script that starts
-  `claude` passes `preexec_fn=lift`, because one session reserves more than the
-  limit. System `python3` and other tools started outside `bbh` are not covered,
-  and several scripts at once can still fill the machine: check
-  `memory_guard.py` before a wave.
+- **Verification:** `.venv/bin/python -m pytest tests/test_memory_limit.py tests/test_memory_pool.py tests/test_script_policy.py -q`
+- **Owner/scope:** Bug Bounty Harness / memory per script. Without systemd user
+  groups, and for `.venv/bin/python` started directly, only the plain limit
+  holds: a `MemoryError` at the RAM budget. A script that starts `claude` passes
+  `preexec_fn=lift`, because one session reserves more than it uses. System
+  `python3` and tools started outside `bbh` are not in the pool.
 - **Last verified:** 2026-12-23.
 
 ## `memory_guard.py`

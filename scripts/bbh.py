@@ -423,7 +423,9 @@ def main(argv: list[str] | None = None) -> int:
     # Package-style BBH imports must resolve from the same physical checkout as
     # the selected launcher; inherited PYTHONPATH must not select another tree.
     environment["PYTHONPATH"] = str(REPO_ROOT)
-    load_sibling("memory_limit").apply()
+    memory = load_sibling("memory_limit")
+    memory.join_pool(path.name)  # without a group, the plain limit below still holds
+    memory.apply()
     os.execvpe(command[0], command, environment)
     raise AssertionError("os.execvpe returned unexpectedly")
 

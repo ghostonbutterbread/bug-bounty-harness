@@ -81,6 +81,7 @@ Usage:
     validator.validate_or_fail("api.target.com")   # raises if not in scope
 """
 
+import functools
 import hashlib
 import ipaddress
 import json
@@ -414,7 +415,7 @@ class _ScopeEntry:
         if pattern_path not in ("", "/") and (
             _ambiguous_path(target_path)
             or (exclusion and ":" in target_path)
-            or any(ord(c) < 32 or ord(c) == 127 for c in target)
+            or _CONTROL.search(target)
         ):
             return exclusion
         if exclusion:
@@ -737,7 +738,7 @@ class ScopeValidator:
                 path = parsed.path.rstrip("*")
                 if (parsed.hostname or "").startswith("*.") and (
                     path in ("", "/") or _ambiguous_path(path)
-                    or any(ord(c) < 32 or ord(c) == 127 for c in entry.raw)
+                    or _CONTROL.search(entry.raw)
                 ) and entry.matches(domain, exclusion=True):
                     return False
         for entry in self._entries:
@@ -969,9 +970,13 @@ def _ambiguous_path(path: str) -> bool:
         any(char in path for char in "%\\;")
         or "//" in path
         or any(segment.endswith(".") for segment in path.split("/"))
-        or any(ord(char) <= 32 or ord(char) >= 127 for char in path)
+        or bool(_NOT_PLAIN_ASCII.search(path))
     )
 
+
+# One pattern instead of a loop over every character: recon lists have millions of URLs.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_NOT_PLAIN_ASCII = re.compile(r"[^\x21-\x7e]")
 
 # httpx-style output: a target followed only by bracketed annotations, e.g.
 # "https://api.example.com [192.168.1.1]" or "... [200] [nginx]".
@@ -979,7 +984,7 @@ _TOOL_ANNOTATION = re.compile(r"^(\S+)(?:[ \t]+\[[^\]]*\])+$")
 
 
 def _unsafe_controls(value: str) -> bool:
-    controls = [c for c in value if ord(c) < 32 or ord(c) == 127]
+    controls = _CONTROL.findall(value)
     if not controls:
         return False
     # Tabs are permitted only in an exact tool-annotation shape, which is
@@ -1030,7 +1035,7 @@ def _extract_host(target: str) -> str:
     # Python and HTTP clients disagree on backslashes, encoded hosts,
     # userinfo, control characters and malformed ports. Refuse these before
     # comparing either side, rather than guessing a destination.
-    if any(ord(c) < 32 or ord(c) == 127 for c in target):
+    if _CONTROL.search(target):
         return ""
     if "\\" in target.split("?", 1)[0].split("#", 1)[0]:
         return ""
@@ -1074,6 +1079,7 @@ def _ip_or_none(host: str):
         return None
 
 
+@functools.lru_cache(maxsize=65536)  # a recon list repeats the same hosts all the time
 def _safe_host(host: str) -> str:
     """Accept unambiguous ASCII DNS names and canonical IP literals only."""
     host = host.lower()

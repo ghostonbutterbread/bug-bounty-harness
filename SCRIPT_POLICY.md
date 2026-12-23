@@ -177,11 +177,14 @@ taken down every agent session on the machine at once.
   whose size you don't control, and don't collect a whole corpus in a list.
 - Check that an input is a regular file before you read it. A device, or a huge
   file without line breaks, never gives a line reader its first line.
-- Every process has a memory limit (`bbh scripts/memory_limit.py show`). `bbh`,
-  pytest and the checkout's `.venv/bin/python` apply it by themselves. A script
-  that reaches it ends with a `MemoryError`, and that run is incomplete. Fix how
-  it reads its input before you run it again; raise `BBH_MEMORY_LIMIT_MB` only
-  when it really needs the memory at once.
+- Treat memory like a rate limit: how much a script holds at once is limited,
+  how much work it does isn't. `bbh` gives each script a RAM budget. Past it the
+  extra goes to disk, so a big job gets slower and still finishes. A script that
+  fills that too is stopped alone, and that run is incomplete.
+- All scripts share one pool (`bbh scripts/memory_limit.py show`). When it's
+  nearly full, a new script waits up to a minute for room.
+- `memory: X held 1800 MB at its peak` means X probably loads its whole input.
+  Make it read in pieces; `bbh scripts/memory_limit.py report` lists the worst.
 
 ### Pace bounds volume; item counts do not
 

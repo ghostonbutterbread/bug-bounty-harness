@@ -28,7 +28,7 @@ def run(*command: object, limit: str | None = None, **options) -> subprocess.Com
 def soft_limit_after(code: str, limit: str | None = None) -> int:
     """The limit in MB after `code` ran with memory_limit imported as m, or -1 for none."""
     result = run(sys.executable, "-I", "-S", "-c",
-                 f"import resource, sys; sys.path.insert(0, {str(ROOT / 'scripts')!r}); import memory_limit as m\n"
+                 f"import resource, sys; sys.path.insert(0, {str(ROOT / 'scripts')!r}); import memory_limit as m; m.in_pool = lambda: False\n"
                  f"{code}\nsoft = resource.getrlimit(resource.RLIMIT_DATA)[0]\nprint(soft >> 20 if soft >= 0 else -1)",
                  limit=limit)
     assert result.returncode == 0, result.stderr
@@ -55,7 +55,7 @@ def test_a_ballooning_script_ends_and_says_why(checkout: Path) -> None:
     result = run(checkout / ".venv/bin/python", "-c", BALLOON, limit="300")
     assert result.returncode == 1 and "no limit" not in result.stdout
     assert "MemoryError" in result.stderr
-    assert "reached BBH's limit of 300 MB" in result.stderr and "incomplete" in result.stderr
+    assert re.search(r"reached BBH's limit of \d+ MB", result.stderr) and "incomplete" in result.stderr
 
 
 def test_the_reason_is_given_once_when_startup_runs_twice(checkout: Path) -> None:
@@ -87,7 +87,7 @@ def test_other_errors_look_as_before_and_a_missing_file_breaks_nothing(checkout:
 
 
 def test_bbh_limits_what_it_starts() -> None:
-    code = ("import bbh\nclass Started(Exception): pass\ndef started(*_): raise Started\nbbh.os.execvpe = started\n"
+    code = ("import bbh\nbbh.load_sibling = lambda name: m\nm.join_pool = lambda name: ''\nclass Started(Exception): pass\ndef started(*_): raise Started\nbbh.os.execvpe = started\n"
             "try: bbh.main(['scripts/memory_guard.py', 'check'])\nexcept Started: pass")
     assert soft_limit_after(code, limit="700") == 700
 

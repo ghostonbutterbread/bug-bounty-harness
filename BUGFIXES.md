@@ -1341,3 +1341,15 @@ lower one in a sentence. The scope pull should save the number in its own field.
 DORMANT_ACTIVE or DORMANT_HYPOTHETICAL. A test fixes this for DORMANT_ACTIVE but
 gives no reason.
 **Impact:** `--chain` skips them without saying so. Waiting for Ryushe's decision.
+
+## `recon/bus.py append` holds its whole input, and probes by default
+
+**Location:** `agents/recon/bus.py`, `_append` and `read_file_lines`.
+**Evidence:** measured 2026-12-23: 200,000 new URLs took 235 MB and 10 seconds, so
+memory grows by about 1 KB per new URL. Adding one URL to a list of 3.1 million
+took 63 MB. `--liveness` defaults to `probe`, which sends a request to every new
+URL with httpx, without the program's own User-Agent. If the run is stopped, the
+answers so far are lost and nothing says which URLs were requested.
+**Impact:** a very large append is slow but fits the memory budget. The default
+sends live traffic from a command that reads like a local one. Decide whether
+`known` should be the default, and save probe results as they come in.

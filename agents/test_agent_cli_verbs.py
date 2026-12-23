@@ -83,3 +83,32 @@ def test_blocker_check_shows_a_differently_worded_blocker(base, capsys):
     assert unrelated["open_blockers_total"] == 1
     listed = json.loads(run(blockers, capsys, "list", *base, "--text", "survey")[1])
     assert [row["blocker_key"] for row in listed["open_blockers"]] == ["edge-406"]
+
+
+def test_flag_names_carried_over_from_other_tools_work(base, tmp_path, capsys):
+    run(map_store, capsys, "write", *base, "--url", "https://a.example/api", "--surface", "authz", "--title", "Owner check",
+        "--body", "got 403", "--agent-id", "hunter-1")
+    for flags in (["--host", "a.example"], ["--search", "owner 403"], ["--agent-id", "hunter-1"]):
+        assert "Owner check" in run(map_store, capsys, "query", *base, *flags)[1], flags
+    assert "Owner check" not in run(map_store, capsys, "query", *base, "--host", "b.example")[1]
+    run(controls, capsys, "add", *base, "--name", "bio sanitizer", "--stops", "script tags", "--url", "https://a.example/bio")
+    for flag in ("--control-id", "--control", "--card"):
+        code, out, err = run(controls, capsys, "show", *base, flag, "bio-sanitizer")
+        assert code == 0 and "bio-sanitizer" in out, err
+
+
+def test_map_store_query_covers_a_whole_host_and_says_when_an_exact_url_misses(base, capsys):
+    for url, title in (("https://a.example/", "Root"), ("https://a.example/api/v1", "Deep"),
+                       ("https://sub.a.example/x", "Sub"), ("https://nota.example/", "Other")):
+        run(map_store, capsys, "write", *base, "--url", url, "--surface", "authz", "--title", title, "--body", "b")
+
+    def titles(*flags):
+        return {row["title"] for row in json.loads(run(map_store, capsys, "query", *base, *flags, "--json")[1])}
+
+    assert titles("--host", "a.example") == titles("--host", "https://a.example/any") == {"Root", "Deep"}
+    assert titles("--host", "*.a.example") == {"Root", "Deep", "Sub"}
+    assert titles("--url", "a.example") == {"Root"}  # --url stays exact: dedupe depends on it
+    assert "1 more on a.example at other URLs: use --host a.example" in run(map_store, capsys, "query", *base, "--url", "a.example")[1]
+    missed = run(map_store, capsys, "query", *base, "--url", "https://a.example/nope")[1]
+    assert missed.startswith("2 more on a.example") and "(no observations found)" in missed
+    assert "more on" not in run(map_store, capsys, "query", *base, "--url", "https://a.example/api/v1")[1]

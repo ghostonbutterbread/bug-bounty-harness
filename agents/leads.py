@@ -105,7 +105,7 @@ def parser() -> argparse.ArgumentParser:
     create.add_argument("--impact", choices=VALID_IMPACTS, default=None,
                        help="Distance to a meaningful trust boundary; stored as the impact-<level> tag so goal plans can rank the lead")
     create.add_argument("--evidence-ref", action="append", required=True); create.add_argument("--tag", action="append", default=[])
-    create.add_argument("--agent", default="ghost"); create.add_argument("--run-id", default=None); create.add_argument("--status", default="candidate")
+    create.add_argument("--agent", "--agent-id", dest="agent", default="ghost"); create.add_argument("--run-id", default=None); create.add_argument("--status", default="candidate")
     create.add_argument("--relative-id", action="store_true", help="Print the portable MapStore-relative Lead ID instead of the legacy absolute path")
     create.add_argument("--control", action="append", default=[],
                         help="Control ID (controls.py) this lead asks how to get past; repeat; the lead appears on that control's card")
@@ -124,7 +124,7 @@ def parser() -> argparse.ArgumentParser:
     summary = subs.add_parser("summary", help="Count open leads by status and class for /status")
     common(summary); summary.add_argument("--class", dest="vuln_class", default="")
     status = subs.add_parser("update-status", aliases=["update"], help="Update a lead lifecycle status")
-    common(status); status.add_argument("--path", required=True); status.add_argument("--status", required=True); status.add_argument("--reason", required=True); status.add_argument("--agent", default="ghost")
+    common(status); status.add_argument("--path", required=True); status.add_argument("--status", required=True); status.add_argument("--reason", required=True); status.add_argument("--agent", "--agent-id", dest="agent", default="ghost")
     return p
 
 

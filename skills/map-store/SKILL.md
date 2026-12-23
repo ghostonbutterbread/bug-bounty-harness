@@ -609,7 +609,7 @@ virtual environment, including the installed Bounty Core dependency.
 
 ```bash
 bbh agents/map_store.py init --program <program> --family web_bounty --lane web
-bbh agents/map_store.py query --program <program> --family web_bounty --lane web --url "https://app.example/path" --surface xss
+bbh agents/map_store.py query --program <program> --family web_bounty --lane web --host app.example --surface xss  # whole host; --url is one exact URL
 bbh agents/map_store.py query --program <program> --family web_bounty --lane web --agent-id <current-agent> --run-id <current-run> --limit 20
 bbh agents/map_store.py query --program <program> --family web_bounty --lane web --tags gadget,confirmed
 bbh agents/map_store.py query --program <program> --family web_bounty --lane web --tags gadget --status active,candidate

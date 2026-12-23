@@ -2931,7 +2931,7 @@ def parser() -> argparse.ArgumentParser:
     show = subs.add_parser("show", aliases=["get", "card", "read"], help="Print one control card with its linked observations and leads")
     common(show)
     show.add_argument("card", nargs="?", default="", help="Control ID or name, as printed by board or match")
-    show.add_argument("--id", "--name", dest="id", default="", help="Same as the positional control")
+    show.add_argument("--id", "--name", "--control-id", "--control", "--card", dest="id", default="", help="Same as the positional control")
     show.add_argument("--json", action="store_true")
 
     queue = subs.add_parser("queue", help="Rank controls worth a dedicated bypass campaign")

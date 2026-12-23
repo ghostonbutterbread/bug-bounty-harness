@@ -463,6 +463,15 @@ def _entry_test_labels(entry: dict) -> set[str]:
     return labels
 
 
+def _on_host(url: str, wanted: str) -> bool:
+    """Whether ``url`` is on this host; ``*.example.com`` also takes its subdomains, ``wanted`` may be a full URL."""
+    host = (urlsplit(normalize_url(url)).hostname or "") if url else ""
+    wanted = urlsplit(normalize_url(wanted)).hostname or ""
+    if wanted.startswith("*."):
+        return host == wanted[2:] or host.endswith(wanted[1:])
+    return bool(host) and host == wanted
+
+
 def build_query_intent_summary(
     results: list[dict],
     *,
@@ -1612,12 +1621,12 @@ class MapStore:
         gives: str | None = None,
         vuln_class: str | None = None,
         text: str | None = None,
+        host: str | None = None,
     ) -> list[dict]:
         """Query observations from the index.
 
         Args:
-            url: Normalised URL to match (fuzzy: matches if the index entry
-                URL contains this value, or vice versa).
+            url: Exact normalised URL. App- and surface-wide entries always pass.
             surface: Filter to this surface type. Also includes entries
                 tagged ``{surface}-relevant`` from other surfaces.
             scope: Filter to ``app``, ``surface``, or ``url``.
@@ -1640,6 +1649,8 @@ class MapStore:
                 compatible hosts.
             gives: A chain word: gadgets that give it (host-aware with ``@host``).
             text: Words that must all appear in the entry's index fields or body.
+            host: Every entry whose URL is on this host, at any path;
+                ``*.example.com`` also takes subdomains.
 
         Returns:
             List of matching index entries, newest first.
@@ -1703,6 +1714,8 @@ class MapStore:
             elif url and entry_scope != URL_SCOPE:
                 # App-wide and surface-wide always pass URL filter
                 pass
+            if host and not _on_host(entry_url, host):
+                continue
 
             # --- Scope filtering ----------------------------------------------
             if scope and entry_scope != scope:
@@ -2080,7 +2093,7 @@ def _build_parser() -> argparse.ArgumentParser:
     behavior_write_p.add_argument("--tags", default="")
     behavior_write_p.add_argument("--anchor", action="append", default=None, help="Feature/component/field identifier at which to retrieve this behavior; repeat")
     behavior_write_p.add_argument("--summary", default=None, help="One-line observed source-to-consumer map (unknown edges explicitly unknown)")
-    behavior_write_p.add_argument("--agent", default="ghost")
+    behavior_write_p.add_argument("--agent", "--agent-id", dest="agent", default="ghost")
     behavior_write_p.add_argument("--model-id", help="Optional model identifier for AI-review attribution")
     behavior_write_p.add_argument("--run-id", default=None)
     behavior_query_p = behavior_sub.add_parser("query", aliases=["search", "list"], help="Query named application behaviors")
@@ -2113,7 +2126,7 @@ def _build_parser() -> argparse.ArgumentParser:
     write_p.add_argument("--tags", default="", help="Comma-separated tags")
     write_p.add_argument("--behavior", action="append", default=[], help="Existing application behavior name/ID to link; repeat for multiple")
     write_p.add_argument("--crossfamily", default="", help="Comma-separated family/program/lane refs")
-    write_p.add_argument("--agent", default="ghost")
+    write_p.add_argument("--agent", "--agent-id", dest="agent", default="ghost")
     write_p.add_argument("--model-id", help="Optional model identifier for AI-review attribution")
     write_p.add_argument("--run-id", default=None)
     write_p.add_argument("--title", default="")
@@ -2130,9 +2143,10 @@ def _build_parser() -> argparse.ArgumentParser:
     # query
     query_p = sub.add_parser("query", aliases=["search", "list"], help="Find observations by URL, surface, tags or words")
     _add_common(query_p)
-    query_p.add_argument("--url", default=None, help="URL to query")
+    query_p.add_argument("--url", default=None, help="Entries for exactly this URL, plus app-wide ones; use --host for a whole host")
+    query_p.add_argument("--host", default=None, help="Every entry on this host at any path; *.example.com takes subdomains")
     query_p.add_argument("--surface", default=None, help="Surface filter")
-    query_p.add_argument("--text", "--query", dest="text", default=None, help="Only entries whose title, URL, tags or body contain every one of these words")
+    query_p.add_argument("--text", "--query", "--search", dest="text", default=None, help="Only entries whose title, URL, tags or body contain every one of these words")
     query_p.add_argument("--scope", default=None, choices=sorted(VALID_SCOPES))
     query_p.add_argument("--tags", default="", help="Comma-separated required tags")
     query_p.add_argument("--status", default="", help="Comma-separated lifecycle statuses to include")
@@ -2177,7 +2191,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Lifecycle status (canonical name or supported alias)",
     )
     status_p.add_argument("--reason", required=True, help="Evidence-backed reason for the status change")
-    status_p.add_argument("--agent", default="ghost")
+    status_p.add_argument("--agent", "--agent-id", dest="agent", default="ghost")
     status_p.add_argument("--model-id", help="Optional model identifier for AI-review attribution")
     status_p.add_argument("--json", action="store_true", help="Output updated index entry as JSON")
 
@@ -2188,7 +2202,7 @@ def _build_parser() -> argparse.ArgumentParser:
     tag_p.add_argument("--add", action="append", default=[], help="Marker tag to add; repeat for several")
     tag_p.add_argument("--remove", action="append", default=[], help="Marker tag to remove; repeat for several")
     tag_p.add_argument("--reason", required=True, help="Evidence-backed reason for the change")
-    tag_p.add_argument("--agent", default="ghost")
+    tag_p.add_argument("--agent", "--agent-id", dest="agent", default="ghost")
     tag_p.add_argument("--json", action="store_true", help="Output updated index entry as JSON")
 
     chain_p = sub.add_parser("chain", help="Set a gadget's needs, gives or headline in place")
@@ -2199,7 +2213,7 @@ def _build_parser() -> argparse.ArgumentParser:
     chain_p.add_argument("--headline", default=None, help="Plain-words name for the board when the title is unclear (max 70 chars; empty clears)")
     chain_p.add_argument("--class", dest="vuln_class", default=None, help="Only show unlocks touching this vulnerability class or alias in the chain summary")
     chain_p.add_argument("--reason", required=True, help="Why these values")
-    chain_p.add_argument("--agent", default="ghost")
+    chain_p.add_argument("--agent", "--agent-id", dest="agent", default="ghost")
     chain_p.add_argument("--json", action="store_true", help="Output updated index entry as JSON")
 
     result_p = sub.add_parser("chain-result", help="Record what testing one supplier -> waiting gadget pair showed")
@@ -2209,7 +2223,7 @@ def _build_parser() -> argparse.ArgumentParser:
     result_p.add_argument("--result", required=True, choices=CHAIN_RESULTS, help="proven end to end, dead, or open to take a verdict back")
     result_p.add_argument("--reason", required=True, help="What the test showed")
     result_p.add_argument("--wake", default="", help="For dead: what change would make it worth testing again")
-    result_p.add_argument("--agent", default="ghost")
+    result_p.add_argument("--agent", "--agent-id", dest="agent", default="ghost")
     result_p.add_argument("--run-id", default=None)
     result_p.add_argument("--json", action="store_true", help="Output the recorded row as JSON")
 
@@ -2452,10 +2466,8 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
     # Broad app/surface observations belong to app-facts or coverage queries;
     # including them here makes unrelated coverage look URL-specific.
     effective_scope = URL_SCOPE if intent == DEDUPE_INTENT and args.url else args.scope
-    results = store.query(
-        url=args.url,
+    filters = dict(
         surface=args.surface,
-        scope=effective_scope,
         tags=requested_tags,
         statuses=[s.strip() for s in args.status.split(",") if s.strip()],
         agent_id=args.agent_id,
@@ -2463,7 +2475,6 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
         include_archived=args.include_archived,
         since=since,
         until=until,
-        limit=query_limit,
         cross_family=args.cross_family,
         cross_family_entries=cross_entries,
         needs=needs_term,
@@ -2471,6 +2482,15 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
         vuln_class=getattr(args, "vuln_class", None),
         text=args.text,
     )
+    results = store.query(url=args.url, host=args.host, scope=effective_scope, limit=query_limit, **filters)
+    if args.url and not args.host:
+        # An exact lookup that misses must not read as "nothing known about this host".
+        asked = normalize_url(args.url)
+        host = urlsplit(asked).hostname
+        elsewhere = sum(normalize_url(entry["url"]) != asked for entry in store.query(host=host, **filters)) if host else 0
+        if elsewhere and (urlsplit(asked).path == "/" or not any(entry.get("scope") == URL_SCOPE for entry in results)):
+            print(f"{elsewhere} more on {host} at other URLs: use --host {host} instead of --url",
+                  file=sys.stderr if args.json else sys.stdout)
     has_more = intent == GADGET_INTENT and args.limit is not None and len(results) > args.limit
     if has_more:
         results = results[: args.limit]

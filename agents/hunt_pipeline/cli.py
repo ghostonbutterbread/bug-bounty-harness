@@ -159,6 +159,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_chain_mode_args(live_parser)
     _add_trigger_chain_args(live_parser)
     live_parser.add_argument("--no-ledger", action="store_true", help="skip live BaseTeam ledger/review/persistence writes")
+    _add_retry_failed_arg(live_parser)
     live_parser.set_defaults(func=_cmd_live)
 
     pause_parser = subparsers.add_parser("pause", help="request that no new waves start")
@@ -361,6 +362,7 @@ def _execute_and_print_live(
         execute_live=True,
         live_testing_enabled=live_testing_enabled,
         no_ledger=bool(getattr(args, "no_ledger", False)),
+        retry_failed=bool(args.retry_failed),
     )
     print(json.dumps(result, sort_keys=True))
     return 0 if result.get("ok") is True else 2
@@ -474,7 +476,11 @@ def _add_runtime_args(parser: argparse.ArgumentParser, *, allow_plan_inputs: boo
     _add_chain_mode_args(parser)
     _add_trigger_chain_args(parser)
     parser.add_argument("--no-ledger", action="store_true", help="skip live BaseTeam ledger/review/persistence writes")
-    parser.add_argument("--dry-run", action="store_true", help="simulate execution with the dry-run BaseTeam adapter")
+    dry_run_or_retry = parser.add_mutually_exclusive_group()  # a dry run must not requeue agents
+    dry_run_or_retry.add_argument(
+        "--dry-run", action="store_true", help="simulate execution with the dry-run BaseTeam adapter"
+    )
+    _add_retry_failed_arg(dry_run_or_retry)
     parser.add_argument(
         "--live-testing",
         "--live",
@@ -490,6 +496,14 @@ def _add_runtime_args(parser: argparse.ArgumentParser, *, allow_plan_inputs: boo
         dest="execute_live_compat",
         action="store_true",
         help=argparse.SUPPRESS,
+    )
+
+
+def _add_retry_failed_arg(parser: argparse._ActionsContainer) -> None:
+    parser.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="put failed agents back in the queue first; without this they are never run again",
     )
 
 

@@ -703,6 +703,101 @@ def test_source_wave_does_not_reread_findings_an_earlier_run_logged(
     assert adapter.last_execution_details["agent-1"]["cwd"] == str(tmp_path / "out" / "agent_artifacts")
 
 
+def _load_state(plan_path: Path) -> dict:
+    return json.loads(run_state_path_for_plan(plan_path).read_text(encoding="utf-8"))
+
+
+def test_failed_agents_wait_for_retry_failed_and_name_their_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agents.hunt_pipeline import runtime
+    from agents.hunt_pipeline.cli import main
+
+    plan_path = _write_plan(tmp_path, selected_count=2, deferred_count=0, concurrent_agents=2)
+    agents = {"agent-1": (0, "done\n"), "agent-2": (1, "ERROR: 401 Unauthorized\n")}
+    monkeypatch.setattr(
+        runtime, "_default_adapter", lambda **kwargs: _source_adapter(tmp_path, monkeypatch, agents)
+    )
+
+    assert main(["run", "--pipeline-plan", str(plan_path)]) == 2
+    first = json.loads(capsys.readouterr().out)
+    assert first["error"] == "1 of 2 agents failed"
+    log_path = first["failed_agents"]["agent-2"]
+    assert "401 Unauthorized" in Path(log_path).read_text(encoding="utf-8")
+    assert _load_state(plan_path)["agents"]["agent-2"]["details"]["log_path"] == log_path
+
+    agents["agent-2"] = (0, "done\n")
+    assert main(["resume", "--pipeline-plan", str(plan_path), "--retry-failed"]) == 0
+    retried = json.loads(capsys.readouterr().out)
+    assert retried["agent_keys"] == ["agent-2"]
+    assert retried["failed_agents"] == {}
+    assert (retried["summary"]["completed"], retried["summary"]["failed"]) == (2, 0)
+
+
+def test_coverage_is_recorded_only_for_agents_that_finished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = _source_adapter(tmp_path, monkeypatch, {"agent-1": (0, "done\n"), "agent-2": (1, "crashed\n")})
+    covered: list[str] = []
+    adapter.team.update_coverage = lambda agent_name, surface, finding_count: covered.append(agent_name)
+
+    assert adapter.execute([_spec_for("agent-1"), _spec_for("agent-2")]) == {
+        "agent-1": "completed",
+        "agent-2": "failed",
+    }
+    assert covered == ["agent-1"]
+
+
+def test_failure_to_save_findings_says_the_agents_ran(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plan_path = _write_plan(tmp_path, selected_count=1, deferred_count=0)
+    adapter = _source_adapter(tmp_path, monkeypatch, {"agent-1": (0, "done\n")})
+
+    def broken_ledger():
+        raise OSError("ledger is read-only")
+
+    adapter.team.load_ledger = broken_ledger
+
+    result = execute_next_wave(plan_path, execute_live=True, adapter=adapter)
+
+    assert result["ok"] is False
+    assert result["executed"] == 1
+    assert "the agents ran, but saving their findings failed (OSError: ledger is read-only)" in result["error"]
+    assert Path(result["failed_agents"]["agent-1"]).read_text(encoding="utf-8") == "done\n"
+
+
+def test_bad_line_in_agent_notes_does_not_lose_the_finished_wave(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan_path = _write_plan(tmp_path, selected_count=1, deferred_count=0)
+    notes = tmp_path / "out" / "agent_artifacts" / "agent-1" / "specialist_requests.jsonl"
+    notes.parent.mkdir(parents=True)
+    notes.write_text("{not json\n", encoding="utf-8")
+    adapter = _source_adapter(tmp_path, monkeypatch, {"agent-1": (0, "done\n")})
+
+    result = execute_next_wave(plan_path, execute_live=True, adapter=adapter)
+
+    assert result["ok"] is True
+    assert "specialist_requests.jsonl line 1 is not valid JSON" in result["efficiency_error"]
+    assert _load_state(plan_path)["agents"]["agent-1"]["status"] == "completed"
+
+
+def test_clone_sampled_agent_survives_a_crash(tmp_path: Path) -> None:
+    from agents.hunt_pipeline.plan_clone import clone_pipeline_plan
+
+    source = _write_plan(tmp_path, selected_count=1, deferred_count=2)
+    _, plan_path = clone_pipeline_plan(
+        source, output_dir=tmp_path / "clone", run_id="clone", sample_agents=2, concurrent_agents=2
+    )
+    state = initialize_run_state(plan_path)
+    state["agents"]["agent-1"]["status"] = "completed"
+    state["agents"]["agent-2"]["status"] = "running"  # deferred in the source, selected in the clone
+    save_run_state(state, run_state_path_for_plan(plan_path))
+
+    result = execute_next_wave(plan_path, execute_live=True, adapter=PromisingEntryAdapter())
+
+    assert result["agent_keys"] == ["agent-2"]
+
+
 def test_runtime_parser_accepts_skip_chain_for_light_runs() -> None:
     args = build_parser().parse_args(["resume", "--output-dir", "/tmp/demo-run", "--skip-chain"])
 

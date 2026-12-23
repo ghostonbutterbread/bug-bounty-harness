@@ -17,6 +17,7 @@ from agents.hunt_pipeline.run_state import (
     next_wave_records,
     pipeline_runtime_lock,
     recover_running_agents,
+    requeue_failed_agents,
     requeue_simulated_agents,
     run_state_path_for_plan,
     save_run_state,
@@ -130,12 +131,18 @@ class LiveBaseTeamAdapter:
             }
             for key in specs_by_key
         }
-        if not self.no_ledger:
-            self._persist_findings(specs_by_key, log_paths)
-        return {
-            key: "completed" if completed.get(key, ("", 1))[1] == 0 else "failed"
-            for key in (spec.key for spec in specs)
+        statuses = {
+            spec.key: "completed" if completed.get(spec.key, ("", 1))[1] == 0 else "failed" for spec in specs
         }
+        if not self.no_ledger:
+            try:
+                self._persist_findings(specs_by_key, log_paths, statuses)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"the agents ran, but saving their findings failed ({type(exc).__name__}: {exc}); "
+                    "their output is in the agent logs"
+                ) from exc
+        return statuses
 
     def _render_source_hunt_prompt(self, spec: AgentSpec) -> str:
         prompt = self.team._render_prompt(spec)
@@ -155,7 +162,12 @@ class LiveBaseTeamAdapter:
             "- If you produce a PoC, keep it benign and local/source-backed, and include a short README or notes file.\n"
         )
 
-    def _persist_findings(self, specs_by_key: Mapping[str, AgentSpec], log_paths: Mapping[str, Path]) -> None:
+    def _persist_findings(
+        self,
+        specs_by_key: Mapping[str, AgentSpec],
+        log_paths: Mapping[str, Path],
+        statuses: Mapping[str, str],
+    ) -> None:
         raw_findings: list[dict[str, Any]] = []
         findings_by_agent: dict[str, list[dict[str, Any]]] = {}
         for key, spec in specs_by_key.items():
@@ -171,6 +183,8 @@ class LiveBaseTeamAdapter:
         confirmed, dormant, novel = self.team.stage2_review(new_findings, self.team.target_path)
         reviewed = self.team.update_reviewed_findings(confirmed + dormant + novel)
         for key, spec in specs_by_key.items():
+            if statuses.get(key) != "completed":
+                continue  # a crashed or timed-out agent did not cover its surface
             self.team.update_coverage(
                 agent_name=key,
                 surface=spec.surface,
@@ -361,6 +375,7 @@ def execute_next_wave(
     execute_live: bool = False,
     live_testing_enabled: bool | None = None,
     no_ledger: bool | None = None,
+    retry_failed: bool = False,
     adapter: PipelineRuntimeAdapter | None = None,
 ) -> dict[str, Any]:
     resolved_plan_path = Path(plan_path).expanduser().resolve(strict=False)
@@ -380,6 +395,8 @@ def execute_next_wave(
         state = recover_running_agents(initialize_run_state(resolved_plan_path, plan))
         if execute_live:
             state = requeue_simulated_agents(state)
+            if retry_failed:
+                state = requeue_failed_agents(state)
         state["run_config"] = _resolved_run_config(
             state,
             live_testing_enabled=live_testing_enabled,
@@ -434,6 +451,8 @@ def execute_next_wave(
         save_run_state(state, run_state_path_for_plan(resolved_plan_path))
 
         specs_path: Path | None = None
+        specs: Sequence[AgentSpec] = ()
+        runtime_adapter: PipelineRuntimeAdapter | None = None
         try:
             specs, spec_metrics = grouped_decisions_to_base_team_agent_specs(
                 [record["decision"] for record in wave],
@@ -467,19 +486,28 @@ def execute_next_wave(
             )
             result = runtime_adapter.execute(specs)
         except Exception as exc:  # keep durable state resumable after adapter/conversion failures
-            state = update_agent_statuses(
-                state,
-                wave,
-                status="failed",
-                details={"adapter": execution_mode, "error": f"{type(exc).__name__}: {exc}"},
-            )
+            log_paths = _log_paths_by_record_key(specs, runtime_adapter)
+            for record in wave:
+                state = update_agent_statuses(
+                    state,
+                    [record],
+                    status="failed",
+                    details={
+                        "adapter": execution_mode,
+                        "error": f"{type(exc).__name__}: {exc}",
+                        "log_path": log_paths.get(record["agent_key"], ""),
+                    },
+                )
             state = _preserve_control_flags(state, run_state_path_for_plan(resolved_plan_path))
             save_run_state(state, run_state_path_for_plan(resolved_plan_path))
             return {
                 "ok": False,
                 "error": f"{type(exc).__name__}: {exc}",
-                "executed": 0,
+                "executed": len(wave) if log_paths else 0,
                 "agent_keys": [record["agent_key"] for record in wave],
+                "failed_agents": {
+                    record["agent_key"]: log_paths.get(record["agent_key"], "") for record in wave
+                },
                 "execution_mode": execution_mode,
                 "runtime_promotion_decision": promotion_decision,
                 "skip_chain": bool(state["run_config"].get("skip_chain", False)),
@@ -505,6 +533,7 @@ def execute_next_wave(
                 status="completed" if execute_live else SIMULATED_STATUS,
                 details={"adapter": execution_mode, "specs_path": str(specs_path)},
             )
+        log_paths = _log_paths_by_record_key(specs, runtime_adapter)
         for record in failed:
             state = update_agent_statuses(
                 state,
@@ -514,6 +543,7 @@ def execute_next_wave(
                     "adapter": execution_mode,
                     "specs_path": str(specs_path),
                     "adapter_status": record_statuses.get(record["agent_key"], "missing"),
+                    "log_path": log_paths.get(record["agent_key"], ""),
                 },
             )
         execution_details = getattr(runtime_adapter, "last_execution_details", {})
@@ -523,13 +553,17 @@ def execute_next_wave(
                 state.get("pending_trigger_entry_ids", ()),
                 new_trigger_entry_ids,
             )
-        efficiency_dir = finalize_efficiency_logging(
-            resolved_plan_path,
-            plan,
-            specs=specs,
-            result=result,
-            execution_details=execution_details if isinstance(execution_details, Mapping) else {},
-        )
+        efficiency_error = ""
+        try:
+            efficiency_dir = finalize_efficiency_logging(
+                resolved_plan_path,
+                plan,
+                specs=specs,
+                result=result,
+                execution_details=execution_details if isinstance(execution_details, Mapping) else {},
+            )
+        except Exception as exc:  # the agents already ran; losing their status would run them all again
+            efficiency_error = f"usage was not recorded for this wave: {type(exc).__name__}: {exc}"
         state["last_wave"] = {
             "agent_keys": [record["agent_key"] for record in wave],
             "specs_path": str(specs_path),
@@ -551,9 +585,11 @@ def execute_next_wave(
         save_run_state(state, run_state_path_for_plan(resolved_plan_path))
         return {
             "ok": not failed,
+            **({"error": f"{len(failed)} of {len(wave)} agents failed"} if failed else {}),
             "executed": len(wave) if execute_live else 0,
             "simulated": 0 if execute_live else len(completed),
             "agent_keys": [record["agent_key"] for record in wave],
+            "failed_agents": {record["agent_key"]: log_paths.get(record["agent_key"], "") for record in failed},
             "specs_path": str(specs_path),
             "execution_mode": execution_mode,
             "runtime_promotion_decision": promotion_decision,
@@ -570,6 +606,7 @@ def execute_next_wave(
                 dry_run=not execute_live,
             ),
             "efficiency_dir": str(efficiency_dir),
+            **({"efficiency_error": efficiency_error} if efficiency_error else {}),
         }
 
 
@@ -751,11 +788,21 @@ def _append_runtime_specs(path: Path, specs: Sequence[AgentSpec]) -> Path:
     return path
 
 
-def _record_statuses_from_grouped_specs(
-    wave: Sequence[Mapping[str, Any]],
+def _log_paths_by_record_key(
     specs: Sequence[AgentSpec],
-    result: Mapping[str, str],
+    adapter: PipelineRuntimeAdapter | None,
 ) -> dict[str, str]:
+    """Agent logs of the wave that just ran. Empty when no agent was started."""
+
+    details = getattr(adapter, "last_execution_details", None) or {}
+    return {
+        record_key: str(details[spec_key]["log_path"])
+        for record_key, spec_key in _spec_keys_by_record_key(specs).items()
+        if (details.get(spec_key) or {}).get("log_path")
+    }
+
+
+def _spec_keys_by_record_key(specs: Sequence[AgentSpec]) -> dict[str, str]:
     spec_key_by_record_key: dict[str, str] = {}
     for spec in specs:
         source_group = spec.metadata.get("source_group") if isinstance(spec.metadata, Mapping) else {}
@@ -765,6 +812,15 @@ def _record_statuses_from_grouped_specs(
             if cleaned:
                 spec_key_by_record_key[cleaned] = spec.key
         spec_key_by_record_key.setdefault(spec.key, spec.key)
+    return spec_key_by_record_key
+
+
+def _record_statuses_from_grouped_specs(
+    wave: Sequence[Mapping[str, Any]],
+    specs: Sequence[AgentSpec],
+    result: Mapping[str, str],
+) -> dict[str, str]:
+    spec_key_by_record_key = _spec_keys_by_record_key(specs)
     statuses: dict[str, str] = {}
     for record in wave:
         agent_key = str(record.get("agent_key") or "").strip()

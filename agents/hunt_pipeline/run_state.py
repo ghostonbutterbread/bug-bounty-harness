@@ -363,12 +363,13 @@ def next_wave_records(
     selected_pending = [
         record
         for record in _ordered_selected_records(plan)
-        if _state_status(agents_by_key, record["agent_key"]) == "selected"
+        # clone-plan selects agents that _recovered_runnable_status puts back as deferred
+        if _state_status(agents_by_key, record["agent_key"]) in RUNNABLE_STATUSES
     ]
     deferred_pending = [
         record
         for record in _ordered_unrun_records(plan)
-        if _state_status(agents_by_key, record["agent_key"]) == "deferred"
+        if _state_status(agents_by_key, record["agent_key"]) in RUNNABLE_STATUSES
     ]
     if skip_chain:
         selected_pending = _filter_chain_records(plan, selected_pending)
@@ -434,6 +435,12 @@ def requeue_simulated_agents(state: Mapping[str, Any]) -> dict[str, Any]:
     """Put agents that only a dry run went through back in the queue."""
 
     return _requeue_agents(state, _is_simulated, "requeued_after_dry_run")
+
+
+def requeue_failed_agents(state: Mapping[str, Any]) -> dict[str, Any]:
+    """Put failed agents back in the queue."""
+
+    return _requeue_agents(state, lambda item: item.get("status") == "failed", "requeued_after_failure")
 
 
 def _is_simulated(record: Mapping[str, Any]) -> bool:

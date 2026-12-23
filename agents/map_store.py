@@ -95,7 +95,7 @@ except ImportError:
 from agents.chain_suppliers import finding_suppliers, findings_without_host  # noqa: E402
 from agents.gadget_chain import (  # noqa: E402
     ANY_SUPPLIER, CHAIN_RESULTS, PRECONDITIONS, WORDS as CHAIN_WORDS, ChainResults, chain_states, class_filter_value,
-    entry_classes, entry_live, feeding, format_gives, format_needs, missing_hosts, parse_gives, parse_needs, parse_term, satisfies,
+    entry_classes, entry_live, feeding, fold_guesses, format_gives, format_needs, parse_gives, parse_needs, parse_term, satisfies,
     suppliers_for, term_word, unclear_needs, unlocked_chains, write_chain_summary,
 )
 from agents.storage_resolver import resolve_storage  # noqa: E402
@@ -2515,6 +2515,30 @@ def _print_ruled_out_before(row: dict, *, file=None) -> None:
               f" (reopens when: {before['wake']})", file=file or sys.stdout)
 
 
+def _print_folded(card: dict, titles: dict[str, str], *, file=None) -> None:
+    """One entry for several guesses that share a missing host, with the one edit that settles them."""
+    file = file or sys.stdout
+    terms = "; ".join(f"{side} {' + '.join(values)}" for side, values in card["terms"].items())
+    what = ("possible chains hang on one card with no host" if card["why"] == "no-host" else
+            "possible chains are fed by one card, but don't say which host they need it on")
+    print(f"  - {len(card['chains'])} {what}: {card['title']} ({terms}) [{card['path']}]", file=file)
+    if card["why"] == "wanted-anywhere":
+        print("    Before working one, put the host it needs on it: map_store.py chain --path ... --needs ..."
+              " --reason ...", file=file)
+    else:
+        if card["path"].startswith("control:"):
+            name = shlex.quote(card["title"].removeprefix("Bypassed control: "))
+            fix = f"controls.py record --name {name} --gives ... --reason ..."
+        else:
+            sides = " ".join(f"--{side} ..." for side in card["terms"])
+            fix = f"map_store.py chain --path {shlex.quote(card['path'])} {sides} --reason ..."
+        print(f"    Put its real host on it to settle them: {fix}", file=file)
+    for path in card["chains"][:3]:
+        print(f"      {titles.get(path, path)}", file=file)
+    if len(card["chains"]) > 3:
+        print(f"      ... {len(card['chains']) - 3} more (map_store.py unlocked --json lists them)", file=file)
+
+
 def _show_chain_summary(store: MapStore, path: str, *, program: str, cls: str | None, action: str = "write") -> None:
     """Print the summary for a saved entry. The save already happened, so a failure here is only a warning."""
     try:
@@ -2546,14 +2570,18 @@ def _print_chain_summary(summary: dict, *, program: str = "", cls: str | None = 
         print(f"  Unlocked by this {action}: {len(newly)}", file=file)
         if opens:
             print(f"  Doors it opens: {len(opens)} ({len(newly)} NEW), best payoff first:", file=file)
-    for row in opens[:10]:
+    listed, folded = fold_guesses(opens)
+    for row in listed[:10]:
         mark = "NEW " if row.get("new") and summary.get("ready") else ""
         print(f"  - {mark}{row['title']} [{row.get('surface') or 'gadget'}] adds {format_gives(row['gain'])} —"
               f" {_confidence_text(row)}; via {_chain_path_text(row)}", file=file)
         print(f"    {row['path']}", file=file)
         _print_ruled_out_before(row, file=file)
-    if len(opens) > 10:
-        print(f"  ... {len(opens) - 10} more (map_store.py query --needs <what this gives> --intent gadget)", file=file)
+    titles = {row["path"]: row["title"] for row in opens}
+    for card in folded:
+        _print_folded(card, titles, file=file)
+    if len(listed) > 10:
+        print(f"  ... {len(listed) - 10} more (map_store.py query --needs <what this gives> --intent gadget)", file=file)
     if advanced:
         print(f"  Advanced but not complete: {len(advanced)}", file=file)
         for row in advanced[:3]:
@@ -2584,8 +2612,8 @@ def _run_unlocked(store: MapStore, args: argparse.Namespace) -> int:
         print("ERROR: unlocked limit must be positive", file=sys.stderr)
         return 2
     rows = store.unlocked_chains(vuln_class=args.vuln_class, host=args.host, include_proven=args.include_proven)
-    shown = rows[: args.limit] if args.limit is not None else rows
-    needs_host = missing_hosts(rows)
+    listed, folded = fold_guesses(rows)
+    shown = listed[: args.limit]
     without_host = store.findings_without_host()
     unclear = store.unclear_needs()
     confirmed = sum(bool(row["host_confirmed"]) for row in rows)
@@ -2595,9 +2623,9 @@ def _run_unlocked(store: MapStore, args: argparse.Namespace) -> int:
             "host": args.host or "",
             "total": len(rows),
             "host_confirmed": confirmed,
-            "has_more": len(rows) > len(shown),
+            "has_more": len(listed) > len(shown),
             "shown": shown,
-            "needs_host": needs_host,
+            "folded": folded,
             "findings_without_host": without_host,
             "unclear_needs": unclear,
         }, indent=2))
@@ -2617,11 +2645,7 @@ def _run_unlocked(store: MapStore, args: argparse.Namespace) -> int:
         print("(no complete chains found)")
         return 0
     print(f"{confirmed} host-confirmed, {len(rows) - confirmed} possible (a host is missing). Best payoff first.")
-    # One supplier with no host can stand behind dozens of guesses: show that card once, not every guess.
-    grouped = [card for card in needs_host if len(card["chains"]) >= 3]
-    hidden = {path for card in grouped for path in card["chains"]}
-    listed = [row for row in rows if row["path"] not in hidden]
-    for row in listed[: args.limit]:
+    for row in shown:
         gives = format_gives(row.get("gives") or []) or "(no gives)"
         proven = ", already proven" if row.get("proven") else ""
         print(f"- {row['title']} [{row.get('surface') or 'gadget'}] ({_confidence_text(row)}{proven}) gives {gives}")
@@ -2635,22 +2659,10 @@ def _run_unlocked(store: MapStore, args: argparse.Namespace) -> int:
             print(f"  Starts from: {_chain_path_text(row)}")
         _print_ruled_out_before(row)
     titles = {row["path"]: row["title"] for row in rows}
-    for card in grouped:
-        print(f"- {len(card['chains'])} possible chains hang on one card with no host: {card['title']}"
-              f" ({'; '.join(f'{side} ' + ' + '.join(terms) for side, terms in card['terms'].items())}) [{card['path']}]")
-        if card["path"].startswith("control:"):
-            name = shlex.quote(card["title"].removeprefix("Bypassed control: "))
-            fix = f"controls.py record --name {name} --gives ... --reason ..."
-        else:
-            sides = " ".join(f"--{side} ..." for side in card["terms"])
-            fix = f"map_store.py chain --path {shlex.quote(card['path'])} {sides} --reason ..."
-        print(f"  Put its real host on it to settle them: {fix}")
-        for path in card["chains"][:5]:
-            print(f"    {titles[path]} [{path}]")
-        if len(card["chains"]) > 5:
-            print(f"    ... {len(card['chains']) - 5} more (--json lists them)")
-    if args.limit is not None and len(listed) > args.limit:
-        print(f"(more: {len(listed) - args.limit}; raise --limit)")
+    for card in folded:
+        _print_folded(card, titles)
+    if len(listed) > len(shown):
+        print(f"(more: {len(listed) - len(shown)}; raise --limit)")
     return 0
 
 

@@ -43,8 +43,9 @@ lines without a mode skill.
   close-to-bug gadgets and leads: re-observe each step, confirm
   `grants`/`requires` in the real actor, origin, and consumer, prove the joined
   chain, and record how it ended with `map_store.py chain-result` (`proven`, or
-  `dead` with what would reopen it); a word match is a candidate, not proof. Put
-  the list (or `none`) first in the packet.
+  `dead` with what would reopen it); a word match is a candidate, not proof. A
+  `folded` entry is several guesses that share one missing host: settle that host,
+  don't work them one by one. Put the list (or `none`) first in the packet.
 - **Missing gadget:** before reporting a missing capability or parking, run
   `bbh agents/map_store.py query --program <program> --family <family> --lane
   <lane> --gives <capability> --class <class> --intent gadget --json` (host-aware

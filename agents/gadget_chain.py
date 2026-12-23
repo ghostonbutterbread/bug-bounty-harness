@@ -820,6 +820,31 @@ def missing_hosts(rows: list[dict]) -> list[dict]:
     return sorted(cards.values(), key=lambda card: (-len(card["chains"]), card["path"]))
 
 
+FOLD_AT = 3
+
+
+def fold_guesses(rows: list[dict]) -> tuple[list[dict], list[dict]]:
+    """``(rows worth reading one by one, folded)``: guesses that share one cause become one entry.
+
+    Host-confirmed chains are never folded. ``why`` is ``no-host`` when the card
+    itself names no host, or ``wanted-anywhere`` when the gadgets it feeds don't
+    say which host they need it on. Every folded chain is still named in ``chains``.
+    """
+    guesses = [row for row in rows if not row["host_confirmed"]]
+    folded = [{**card, "why": "no-host"} for card in missing_hosts(guesses) if len(card["chains"]) >= FOLD_AT]
+    hidden = {path for card in folded for path in card["chains"]}
+    fed: dict[str, dict] = {}
+    for row in guesses:
+        for supplier in row["suppliers"] if row["path"] not in hidden else []:
+            fed.setdefault(supplier["path"], {"path": supplier["path"], "title": supplier["title"],
+                                              "terms": {"gives": supplier["gives"]}, "chains": [],
+                                              "why": "wanted-anywhere"})["chains"].append(row["path"])
+    folded += [card for card in fed.values() if len(card["chains"]) >= FOLD_AT]
+    hidden |= {path for card in folded for path in card["chains"]}
+    folded.sort(key=lambda card: (-len(card["chains"]), card["path"]))
+    return [row for row in rows if row["path"] not in hidden], folded
+
+
 def suppliers_for(entries: list[dict], want: str, results: ChainResults | None = None) -> dict[str, list[dict]]:
     """Who gives this term: ``have`` it now, or ``converters`` that would once something feeds them."""
     resolved = resolve_chains(entries, results)

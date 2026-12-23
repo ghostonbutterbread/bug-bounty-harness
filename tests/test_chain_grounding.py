@@ -366,6 +366,29 @@ def test_guesses_that_hang_on_one_hostless_card_are_shown_as_one(tmp_path: Path)
     assert "4 host-confirmed, 0 possible" in _cmd(tmp_path, "unlocked").stdout
 
 
+def test_folded_guesses_stay_out_of_the_json_and_the_goal_plan(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    real = _write(store, "Real XSS", "one-click", f"xss@{WWW}")
+    sink = _write(store, "Session action", f"xss@{WWW}", "ato")
+    source = _write(store, "Notification markup", "own-account", "html-injection")
+    leak = _write(store, "Media id leak", "own-account", f"known-id@{WWW}")
+    for number in range(4):
+        _write(store, f"Markup sink {number}", "html-injection@admin.example.test", "cookie-write")
+        _write(store, f"Media read {number}", "known-id", "cross-account-read")
+    data = json.loads(_cmd(tmp_path, "unlocked", "--json").stdout)
+    assert (data["total"], _paths(data["shown"]), data["has_more"]) == (9, [sink], False)
+    assert _paths(data["shown"][0]["suppliers"]) == [real]
+    assert {(card["path"], card["why"], len(card["chains"])) for card in data["folded"]} == {
+        (source, "no-host", 4), (leak, "wanted-anywhere", 4)}
+    plan = subprocess.run([sys.executable, "scripts/goal_router.py", "plan", "--program", "example", "--objective",
+                           "Find a new vulnerability", "--root", str(tmp_path)], cwd=ROOT, text=True, capture_output=True)
+    again = _cmd(tmp_path, "chain", "--path", source, "--gives", "html-injection + redirect", "--reason", "seen")
+    assert "4 possible chains hang on one card with no host" in again.stderr and "possible (host" not in again.stderr
+    unlocked = json.loads(plan.stdout)["unlocked_gadgets"]
+    assert [row["gadget_path"] for row in unlocked["shown"]] == [sink] and unlocked["total"] == 9
+    assert sorted(card["chains"] for card in unlocked["folded"]) == [4, 4]
+
+
 def test_chain_result_commands_round_trip(tmp_path: Path) -> None:
     store = _store(tmp_path)
     supplier = _write(store, "Real XSS", "one-click", f"xss@{WWW}")

@@ -311,8 +311,9 @@ partial advances; and this gadget's needs with their suppliers, or the next
 `--gives` query. When nothing feeds the gadget itself yet, it says so and lists
 what it would open. `map_store.py unlocked --program <program> --class <class>
 [--host <host>] [--json]` lists chains still to prove: host-confirmed first, then
-best payoff, shortest chain, newest supplier. `needs_host` in the JSON names cards
-whose missing host keeps chains a guess. The same list opens the goal plan and
+best payoff, shortest chain, newest supplier. Three or more guesses that
+share one missing host are folded into one entry (`folded` in the JSON): settle
+that host instead of working them one by one. The same list opens the goal plan and
 Bunny hunter packets, and is an **Unlocked chain** row on the bypass board.
 
 **How a chain ended.** `chain-result --supplier <path> --waiter <path> --result

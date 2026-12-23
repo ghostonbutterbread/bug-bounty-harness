@@ -142,7 +142,8 @@ UNLOCKED_GADGET_STEP = (
     "control:<id>). Re-observe every step on the live app, confirm the matched grants/requires in the real actor, "
     "origin and consumer, and prove the joined chain end to end; a word match is a candidate, not proof. Record "
     "the outcome with map_store.py chain-result (proven, or dead with what would reopen it) so the next run does "
-    "not redo it. When needs_host names a card behind several chains, find that card's real host first."
+    "not redo it. A folded entry is several guesses that share one missing host: settle that host first, and "
+    "never work its chains one by one."
 )
 LEAD_BACKLOG_STEP = (
     "After the plan's unlocked_gadgets and close-to-bug gadgets, work its ranked lead backlog: re-observe each "
@@ -309,7 +310,7 @@ def collect_unlocked_gadgets(*, program: str, vulnerability_class: str | None = 
     """Complete gadget chains whose needed capabilities are supplied. Reads MapStore only."""
     from urllib.parse import urlsplit
 
-    from agents.gadget_chain import class_filter_value, missing_hosts
+    from agents.gadget_chain import class_filter_value, fold_guesses
     from agents.map_store import MapStore
     vuln_class = normalized(vulnerability_class) or ""
     host = (urlsplit(url if "://" in url else "//" + url).hostname or "").lower() if url else ""
@@ -321,8 +322,9 @@ def collect_unlocked_gadgets(*, program: str, vulnerability_class: str | None = 
                 "scope": {"class": class_filter_value(vuln_class) or "", "host": host or "all",
                           "family": family, "lane": lane},
                 "unavailable": f"{type(exc).__name__}: {exc}"[:200]}
+    listed, folded = fold_guesses(rows)
     compact = []
-    for row in rows:
+    for row in listed[:limit]:
         compact.append({
             "class": row.get("surface", ""),
             "classes": row.get("classes", []),
@@ -341,13 +343,13 @@ def collect_unlocked_gadgets(*, program: str, vulnerability_class: str | None = 
         })
     return {
         "applicable": True,
-        "total": len(compact),
+        "total": len(rows),
         "limit": limit,
         "scope": {"class": class_filter_value(vuln_class) or "", "host": host or "all",
                   "family": family, "lane": lane},
-        "shown": compact[:limit],
-        "needs_host": [{**{key: card[key] for key in ("path", "title", "terms")}, "chains": len(card["chains"])}
-                       for card in missing_hosts(rows)[:3]],
+        "shown": compact,
+        "folded": [{**{key: card[key] for key in ("path", "title", "terms", "why")}, "chains": len(card["chains"])}
+                   for card in folded[:3]],
         "order": "host-confirmed first, then best payoff, shortest chain, newest supplier",
         "how_to_work": UNLOCKED_GADGET_STEP,
     }

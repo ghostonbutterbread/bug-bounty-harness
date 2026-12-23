@@ -956,6 +956,18 @@ def test_board_tiers_split_single_and_multi_and_count_only_remaining_edges(contr
     assert board["suggested"]["id"] == "one-left"  # first remaining hop, never the bypassed chain head
 
 
+def test_a_first_hop_that_buys_nothing_alone_keeps_its_chain(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    _card(controls, obs, "Inner sanitizer", gives="xss", severity="high")
+    _card(controls, obs, "Outer filter", gives="xss", severity="high", behind="sanitized", next_control="inner-sanitizer")
+    _card(controls, obs, "Lone filter", gives="xss", severity="high", behind="sanitized")
+    _card(controls, obs, "Inner encoder", gives="xss", severity="high", behind="encoded")
+    _card(controls, obs, "Outer rule", gives="xss", severity="high", behind="sanitized", next_control="inner-encoder")
+    tiers = controls.board()["tiers"]
+    assert tiers["single"] == [], "a second hop is never one edge away while the first still stands"
+    assert [(entry["id"], entry["remaining_edges"]) for entry in tiers["multi"]] == [("outer-filter", 2)]
+
+
 def test_board_tiers_rank_multi_by_payoff_then_remaining_edges_and_keep_all_entries(controls: ControlStore,
                                                                                     store: MapStore):
     obs = _observation(store)

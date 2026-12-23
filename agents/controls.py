@@ -2141,6 +2141,11 @@ def _chain_entry(chain: dict, rows_by_id: dict[str, dict], record_reader=None) -
     if truncated:
         missing.append(f"chain truncated at {MAX_CHAIN_HOPS} hops; more may remain")
     remaining_rows = [rows_by_id[hop["id"]] for hop in open_hops if hop["id"] in rows_by_id]
+    buys_nothing = bool(rank_row.get("bottom"))
+    if buys_nothing and first_open and first_open is not last:
+        # Alone the next hop buys nothing; linked, it buys whatever the end of the chain does.
+        end_row = rows_by_id.get(last["id"]) or _default_rank_row(last, record_reader)
+        buys_nothing = bool(end_row.get("bottom"))
     best_tier = min((row["tier"] for row in remaining_rows), default=rank_row["tier"])
     closed_hops = sum(hop.get("status") in CLOSED_STATUSES for hop in hops)
     return {
@@ -2153,7 +2158,7 @@ def _chain_entry(chain: dict, rows_by_id: dict[str, dict], record_reader=None) -
         "missing": missing, "next": first_open["id"] if first_open else "",
         "severity": rank_row.get("severity", ""), "tier": best_tier,
         "state": rank_row.get("state", ""), "rank_state": rank_row.get("rank_state", "candidate"),
-        "bottom": bool(rank_row.get("bottom")), "not_target": bool(rank_row.get("not_target")),
+        "bottom": buys_nothing, "not_target": bool(rank_row.get("not_target")),
         "difficulty": rank_row.get("difficulty", ""), "chance": rank_row.get("chance", UNCLASSIFIED_CHANCE),
         "cost": rank_row.get("cost", (0, FEEDBACK_RANK["unknown"])),
         "origin": rank_row.get("origin", ""), "visibility": rank_row.get("visibility", ""),

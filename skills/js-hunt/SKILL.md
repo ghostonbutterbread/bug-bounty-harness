@@ -185,8 +185,8 @@ Helpers in `~/Shared/tools/` for getting from a ranked static lead to live valid
 
 - `unify_corpus.py` — run it before any census, or `.md` packet bodies stay unsearchable.
 - `sink_targets.py` — `run` turns byte offsets into (line, column), which minified bodies need.
-  `shape` finds rules that co-occur across sink families. A family's name doesn't prove what it
-  matches, so filtering inside one family gives you neither a finding nor a negative.
+  `shape` finds rules that occur together across sink families, which filtering inside one family
+  can't. A family's name doesn't prove what it matches, so its zero isn't a negative either.
 - `string_index.py` — gets you from a label on screen back to a body, through the i18n keys,
   telemetry names, messages and CSS-module hashes that minifiers can't rename.
 - `module_graph.py` — which modules define or require each other, and which ids were never

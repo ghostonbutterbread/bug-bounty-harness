@@ -172,7 +172,8 @@ class RawHistoryTest(unittest.TestCase):
         db.execute('pragma journal_mode=wal')
         db.execute("insert into lanes(lane,program,flow_file) values('other','program-b',?)", (str(other),))
         db.commit()
-        originals = [self.db, Path(str(self.db) + '-wal'), Path(str(self.db) + '-shm'), self.capture, other]
+        # Not -shm: every SQLite reader marks its snapshot there.
+        originals = [self.db, Path(str(self.db) + '-wal'), self.capture, other]
         before = [signature(p) for p in originals]
         proc, events = self.run_search('--contains-hex', '6e6565646c6500ff')
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -305,7 +306,7 @@ class RawHistoryTest(unittest.TestCase):
             db.execute('pragma journal_mode=wal')
             db.execute("insert into lanes(lane,program,flow_file) values('other','program-b',?)", (str(self.root / 'other'),))
             db.commit()
-            originals = [self.db, Path(str(self.db) + '-wal'), Path(str(self.db) + '-shm'), self.capture]
+            originals = [self.db, Path(str(self.db) + '-wal'), self.capture]
             for name, suffix in suffixes.items():
                 with self.subTest(suffix=name):
                     self.capture.write_bytes(valid + suffix)
@@ -490,6 +491,25 @@ class RawHistoryTest(unittest.TestCase):
         self.assertEqual(events[-1]['sources'], 1)
         self.assertEqual(events[-1]['matches'], 2)
         self.assertEqual([e['occurrence'] for e in events[:-1]], [1, 2])
+
+    def test_index_is_read_in_place_as_one_snapshot_while_a_writer_is_busy(self):
+        spec = importlib.util.spec_from_file_location('raw_history_search', SCRIPT)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        writer = sqlite3.connect(self.db, isolation_level=None)
+        self.addCleanup(writer.close)
+        writer.execute('pragma journal_mode=wal')
+        writer.execute('begin immediate')
+        writer.execute("insert into lanes(lane,program,flow_file) values('lane-b','program-b',?)", (str(self.capture),))
+        before = [signature(p) for p in (self.db, Path(str(self.db) + '-wal'))]
+        with mock.patch.object(mod.shutil, 'copyfile', side_effect=AssertionError('copied the index')):
+            sources, ambiguous = mod.index_sources(self.db, 'program-a', 'lane-a')
+            self.assertEqual(([path for path, _ in sources], ambiguous), ([self.capture], False))
+            self.assertEqual(before, [signature(p) for p in (self.db, Path(str(self.db) + '-wal'))])
+            writer.execute('commit')
+            # The other owner of the same capture still makes it ambiguous.
+            self.assertEqual(mod.index_sources(self.db, 'program-a', 'lane-a'), ([], True))
 
     def test_source_replaced_after_discovery_is_not_read(self):
         spec = importlib.util.spec_from_file_location('raw_history_search', SCRIPT)

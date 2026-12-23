@@ -166,6 +166,37 @@ def test_cli_lead_followup_requires_a_public_lead_and_returns_its_card(tmp_path)
     assert [item["id"] for item in followup["hypotheses"]] == [created["id"]]
 
 
+def test_cli_lead_followup_follows_a_lead_that_was_created_again(tmp_path):
+    program = "demo"
+    prepare_mapstore_root(tmp_path, program)
+
+    def create_lead(basis: str) -> str:
+        return subprocess.run(
+            [
+                sys.executable, str(ROOT / "agents" / "leads.py"), "create", "--program", program,
+                "--root", str(tmp_path), "--relative-id", "--class", "authz", "--surface", "export",
+                "--title", "Export authorization seam", "--observed-basis", basis, "--candidate-chain", "c",
+                "--exact-unknown", "q", "--next-discriminator", "n", "--evidence-ref", "e",
+            ],
+            cwd=ROOT, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": ""}, check=True,
+        ).stdout.strip()
+
+    owner = ("--agent-id", "agent-a", "--run-id", "run-a")
+    lead_ids, expected = [], []
+    for basis in ("first", "second", "third"):
+        lead_ids.append(create_lead(basis))
+        created = run_cli(tmp_path, "create", program, *owner, "--title", basis, "--surface", "export",
+                          "--lead-id", lead_ids[-1])
+        run_cli(tmp_path, "release", program, created["id"], *owner)
+        expected.append(created["id"])
+
+    for asked in (lead_ids[-1], lead_ids[0]):
+        followup = run_cli(tmp_path, "lead-followup", program, "--agent-id", "agent-b", "--run-id", "run-b",
+                           "--lead-id", asked)
+        assert followup["lead"]["path"] == lead_ids[-1]
+        assert sorted(item["id"] for item in followup["hypotheses"]) == sorted(expected)
+
+
 def test_cli_lead_followup_canonicalizes_relative_storage_for_legacy_absolute_lookup(tmp_path):
     program = "demo"
     prepare_mapstore_root(tmp_path, program)

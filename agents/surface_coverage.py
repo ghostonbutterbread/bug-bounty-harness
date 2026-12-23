@@ -16,11 +16,21 @@ from typing import Any
 
 from agents.storage_resolver import resolve_storage
 from agents.coverage_evidence import verify_references
+from agents.gadget_chain import class_filter_value
 from agents.map_store import MAP_DIRNAME
+from agents.vuln_classes import _class_key
 
 STATES = {"no_assessment", "in_progress", "blocked", "bounded_review"}
 # Read old lane-local SQLite rows without rewriting history or changing XSS pressure.
 LEGACY_STATUSES = {"untested": "no_assessment", "exhausted": "bounded_review"}
+# A decision made on another mapped version is stale, whatever status is stored (``a`` assessments, ``s`` surfaces).
+REVIEW_STATUS_SQL = """CASE WHEN a.status NOT IN ('untested','no_assessment') AND a.assessed_fingerprint != ''
+                                 AND a.assessed_fingerprint !=
+                                     CASE WHEN s.fingerprint != '' THEN s.fingerprint
+                                          ELSE '@mapper-run:' || s.run_id END THEN 'stale'
+                            WHEN a.status = 'untested' THEN 'no_assessment'
+                            WHEN a.status = 'exhausted' THEN 'bounded_review'
+                            ELSE a.status END"""
 # A browser rule only holds for the engine it was tested in; another client may ship an older one.
 _BROWSER_RULE = re.compile(
     r"\b(?:csp(?!\.\w|-report)|content-security-policy|strict-dynamic|trusted types|samesite|corb|orb|"
@@ -128,6 +138,21 @@ def _prose(value: Any, label: str, *, required: bool = False) -> str:
     return text
 
 
+def _bare_host(host: str) -> str:
+    """``https://app.example/`` and ``app.example`` are one host; a port or another scheme stays."""
+    return re.sub(r"^https?://", "", str(host or "").strip().lower()).rstrip("/")
+
+
+def _surface_id(identity: dict[str, str]) -> str:
+    return "S-" + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
+
+
+def _add_filters(db: sqlite3.Connection) -> None:
+    """Compare stored classes and hosts by meaning; rows keep the spelling they were recorded with."""
+    db.create_function("class_of", 1, class_filter_value, deterministic=True)
+    db.create_function("host_of", 1, _bare_host, deterministic=True)
+
+
 def _columns(db: sqlite3.Connection, table: str) -> set[str]:
     return {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
 
@@ -159,6 +184,7 @@ class SurfaceCoverageStore:
 
     def __init__(self, program: str, *, family: str, lane: str, root_override: str | Path | None = None) -> None:
         layout = resolve_storage(program, family=family, lane=lane, root_override=root_override, create=False)
+        self.lane_root = layout.lane_root
         self.path = layout.ledgers_root / "surface_coverage.sqlite"
         self._maps_root = layout.recon_root / MAP_DIRNAME
         self._evidence_scope = (layout.program, layout.family, layout.lane, root_override)
@@ -167,6 +193,7 @@ class SurfaceCoverageStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(self.path, timeout=15)
         db.row_factory = sqlite3.Row
+        _add_filters(db)
         db.execute("PRAGMA busy_timeout=15000")
         db.executescript("""
             CREATE TABLE IF NOT EXISTS surfaces (
@@ -220,6 +247,7 @@ class SurfaceCoverageStore:
         """Open an existing index without running schema setup or migration."""
         db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15)
         db.row_factory = sqlite3.Row
+        _add_filters(db)
         db.execute("PRAGMA busy_timeout=15000")
         return db
 
@@ -239,7 +267,7 @@ class SurfaceCoverageStore:
                 try:
                     identity = {
                         "kind": _plain(row.get("kind"), "kind", required=True),
-                        "host": _plain(row.get("host"), "host", required=True).lower(),
+                        "host": _bare_host(_plain(row.get("host"), "host", required=True)),
                         "surface_key": _plain(row.get("surface_key"), "surface_key", required=True),
                         "input_key": _plain(row.get("input_key"), "input_key"),
                         "consumer": _plain(row.get("consumer"), "consumer"),
@@ -251,7 +279,13 @@ class SurfaceCoverageStore:
                     if not isinstance(classes, list) or any(value is not None and not isinstance(value, str) for value in classes):
                         raise ValueError("class_names must be a list of strings")
                     class_names = [_plain(value or "", "class_name").lower() for value in classes]
-                    surface_id = "S-" + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
+                    surface_id = _surface_id(identity)
+                    # A surface stored before hosts lost their scheme keeps its ID, and so its reviews.
+                    for scheme in ("https://", "http://"):
+                        older = {**identity, "host": scheme + identity["host"]}
+                        if db.execute("SELECT 1 FROM surfaces WHERE id=?", (_surface_id(older),)).fetchone():
+                            identity, surface_id = older, _surface_id(older)
+                            break
                     timestamp = _now()
                     previous = db.execute("SELECT fingerprint,source_ref,run_id,first_seen FROM surfaces WHERE id=?",
                                           (surface_id,)).fetchone()
@@ -321,8 +355,8 @@ class SurfaceCoverageStore:
                 own_tokens = _key_tokens(own["surface_key"], own["host"])
                 candidates = db.execute("""SELECT DISTINCT s.id,s.kind,s.surface_key,s.input_key,s.consumer
                                            FROM surfaces s JOIN assessments a ON a.surface_id=s.id
-                                           WHERE s.host=? AND s.id!=? AND a.class_name IN
-                                             (SELECT class_name FROM assessments WHERE surface_id=?)
+                                           WHERE host_of(s.host)=host_of(?) AND s.id!=? AND class_of(a.class_name) IN
+                                             (SELECT class_of(class_name) FROM assessments WHERE surface_id=?)
                                            ORDER BY s.surface_key,s.id""",
                                         (own["host"], surface_id, surface_id)).fetchall()
                 matches = []
@@ -417,14 +451,21 @@ class SurfaceCoverageStore:
             for number, result in enumerate(checked, 1):
                 if result["status"] != "resolved":
                     kind = "Attempt" if typed[number - 1].startswith("attempt:") else "MapStore"
+                    if result["status"] == "invalid":
+                        raise ValueError(f"evidence reference {number} (Attempt) is a row missing timestamp, tool, "
+                                         "target, outcome or stop_reason, which every Attempts reader skips; "
+                                         "record it again with bbh scripts/append_attempt.py and use that attempt_id")
                     raise ValueError(f"evidence reference {number} ({kind}) is {result['status']}; "
                                      "use the returned attempt_id and exact stream or a retained indexed map path")
         with self._connect() as db:
             row = db.execute("SELECT fingerprint,run_id FROM surfaces WHERE id=?", (surface_id,)).fetchone()
-            assessment = db.execute("SELECT 1 FROM assessments WHERE surface_id=? AND class_name=?",
-                                    (surface_id, class_name)).fetchone()
-            if row is None or assessment is None:
-                raise ValueError("surface/class question not discovered")
+            stored = [found[0] for found in db.execute(
+                "SELECT class_name FROM assessments WHERE surface_id=? ORDER BY class_name", (surface_id,))]
+            if class_name not in stored:  # access-control answers access_control; an alias is another question
+                class_name = next((name for name in stored if _class_key(name) == _class_key(class_name)), None)
+            if row is None or class_name is None:
+                raise ValueError("surface/class question not discovered"
+                                 + (f"; this surface's class questions are: {', '.join(stored)}" if stored else ""))
             current = row["fingerprint"]
             mapper_run = "@mapper-run:" + row["run_id"]
             # Unversioned inventory: brief's assessed_fingerprint for the current run is the same version.
@@ -469,8 +510,8 @@ class SurfaceCoverageStore:
             filters.append("surface_id=?")
             values.append(_plain(surface_id, "surface_id", required=True))
         if class_name:
-            filters.append("class_name=?")
-            values.append(_plain(class_name, "class_name", required=True).lower())
+            filters.append("class_of(class_name)=?")
+            values.append(class_filter_value(_plain(class_name, "class_name", required=True)))
         if event_id is not None:
             filters.append("event_id=?")
             values.append(event_id)
@@ -489,6 +530,27 @@ class SurfaceCoverageStore:
                  "axes": json.loads(row["axes_json"]),
                  "evidence_refs": json.loads(row["evidence_json"])} for row in reversed(rows)]
 
+    def unclassified(self, *, host: str | None = None, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        """Mapped surfaces with no vulnerability-class question yet; brief only counts them."""
+        if not 1 <= limit <= 200:
+            raise ValueError("limit must be between 1 and 200")
+        if offset < 0:
+            raise ValueError("offset must be nonnegative")
+        items, total = [], 0
+        if self.path.exists():
+            where = " FROM surfaces s WHERE NOT EXISTS (SELECT 1 FROM assessments a WHERE a.surface_id=s.id)"
+            values = [_bare_host(_plain(host, "host"))] if host else []
+            where += " AND host_of(s.host)=?" if host else ""
+            with self._read_connection() as db:
+                total = db.execute("SELECT COUNT(*)" + where, values).fetchone()[0]
+                items = [dict(row) for row in db.execute(
+                    "SELECT s.id AS surface_id,s.kind,s.host,s.surface_key,s.input_key,s.consumer,s.source_ref,s.run_id,"
+                    "s.fingerprint" + where + " ORDER BY s.host,s.surface_key,s.input_key,s.id LIMIT ? OFFSET ?",
+                    [*values, limit, offset])]
+        return {"unclassified_surfaces": total, "items": items, "coverage_path": str(self.path),
+                "ledger_exists": self.path.exists(), "offset": offset,
+                "next_offset": offset + len(items) if offset + len(items) < total else None}
+
     def brief(self, *, class_name: str | None = None, host: str | None = None,
               surface_id: str | None = None, limit: int = 50, offset: int = 0) -> dict[str, Any]:
         if not 1 <= limit <= 200:
@@ -503,15 +565,15 @@ class SurfaceCoverageStore:
         # Surface-level filters apply to every count; the class filter applies to questions only.
         surface_filters, surface_values = [], []
         if host:
-            surface_filters.append("s.host=?")
-            surface_values.append(_plain(host, "host").lower())
+            surface_filters.append("host_of(s.host)=?")
+            surface_values.append(_bare_host(_plain(host, "host")))
         if surface_id:
             surface_filters.append("s.id=?")
             surface_values.append(_plain(surface_id, "surface_id"))
         filters, values = list(surface_filters), list(surface_values)
         if class_name:
-            filters.append("a.class_name=?")
-            values.append(_plain(class_name, "class_name").lower())
+            filters.append("class_of(a.class_name)=?")
+            values.append(class_filter_value(_plain(class_name, "class_name")))
         where = " WHERE " + " AND ".join(filters) if filters else ""
         with self._read_connection() as db:
             reviewed = ("a.reviewed_version" if "reviewed_version" in _columns(db, "assessments")
@@ -519,13 +581,7 @@ class SurfaceCoverageStore:
             questions = """WITH questions AS (SELECT s.*,a.class_name,a.status,a.pressure,a.reason,a.boundary,
                        a.axes_json,a.evidence_json,a.reopen_when,a.assessed_fingerprint,a.agent,
                        a.assessment_run_id,a.updated_at,""" + reviewed + """,
-                       CASE WHEN a.status NOT IN ('untested','no_assessment') AND a.assessed_fingerprint != ''
-                                 AND a.assessed_fingerprint !=
-                                     CASE WHEN s.fingerprint != '' THEN s.fingerprint
-                                          ELSE '@mapper-run:' || s.run_id END THEN 'stale'
-                            WHEN a.status = 'untested' THEN 'no_assessment'
-                            WHEN a.status = 'exhausted' THEN 'bounded_review'
-                            ELSE a.status END AS review_status
+                       """ + REVIEW_STATUS_SQL + """ AS review_status
                        FROM assessments a JOIN surfaces s ON s.id=a.surface_id""" + where + ") "
             counts = {row["review_status"]: row["n"] for row in db.execute(
                 questions + "SELECT review_status, COUNT(*) AS n FROM questions GROUP BY review_status", values)}

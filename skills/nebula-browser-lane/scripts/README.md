@@ -14,7 +14,8 @@
   in the [lane skill](../SKILL.md).
   Use `--help` for all options.
 - **Inputs:** SSH configuration/key; optional `--timeout SECONDS`,
-  `--receipt PATH` and `--slot 1|2` (default: first free). Control operations
+  `--receipt PATH` and `--slot 1|2` (default: the first that is unlocked and
+  has no browser left on its port). Control operations
   require the private generation receipt, which records its slot.
 - **Outputs:** Reports readiness (slot, local CDP URL), receipt path, and state/errors.
   Slot 1 is the original lane (`/tmp/nebula-lane.lock`, port 9333, the base state
@@ -31,6 +32,7 @@
 - **Limits:** Explicit renewal only; no in-flight detection, global SSH/CDP
   fencing, or retroactive timeout. SSH/network disconnect may be delayed. Handoff
   recovery requires the original receipt and the same local state directory.
-  Browser leftovers outlive lease expiry; an occupied CDP port blocks startup
+  `release` is refused until the receipt's own browser is stopped, but lease
+  expiry still leaves it running; an occupied CDP port blocks startup in that slot
   until exact-receipt cleanup or legacy-owner reconciliation. Profiles remain.
-- **Last verified:** 2026-12-11 (offline fixture; two slots).
+- **Last verified:** 2026-12-22 (offline fixture; two slots).

@@ -81,7 +81,7 @@ bbh agents/hybrid_runner.py deep-dive recon canva \
 
 ## Planner Loop
 
-1. Resolve canonical recon input from `/url-ingest` aggregate storage.
+1. Resolve canonical recon input with `bbh scripts/recon_bus.py query`.
 2. Classify the full input into route/host/param clusters.
 3. Create focused worker packets by lane.
 4. Spawn workers only when execution is approved.
@@ -117,7 +117,7 @@ Workers must write at least:
 
 Vulnerability class, payload family, target, parameter, and input location are
 redacted event metadata, not path taxonomy. Use
-`read_attempt_bucket(program, where=..., limit=...)` for bounded cross-run
+`read_attempt_bucket(program, lane=..., where=..., limit=...)` for bounded cross-run
 discovery; use `read_attempts(exact_path, ...)` only for exact-run forensic
 review.
 

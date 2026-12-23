@@ -14,6 +14,8 @@ Usage:
   python3 xss_framework.py --target "https://target.com" --mode dom --program myprog
   python3 xss_framework.py --target "https://target.com/search?q=test" --mode discover
   python3 xss_framework.py --target "https://target.com" --stored-url "https://target.com/comments"
+
+Exit codes: 0 findings, 1 none, 2 the target never answered so nothing was measured.
 """
 
 from __future__ import annotations
@@ -298,6 +300,7 @@ class ParameterDiscovery(_PacedPhase):
         # Set when a discovery source could not be read in full, so the caller
         # can tell a thin result from an exhausted one.
         self.partial_sources: list[str] = []
+        self.answered = 0
         # web.archive.org is a third-party API with its own published rate, so
         # it is paced by the provider table and not by the target's ceiling.
         self._archive_limiter = (
@@ -352,8 +355,10 @@ class ParameterDiscovery(_PacedPhase):
             resp = self.session.get(target, timeout=15)
             self._observe(resp)
             resp.raise_for_status()
-        except Exception:
+        except Exception as exc:
+            self.partial_sources.append(f"js:page ({_fetch_problem(exc)})")
             return found
+        self.answered += 1
 
         script_urls = self._get_script_urls(resp.text, target)
         js_contents = [resp.text]  # Also scan inline scripts in HTML
@@ -365,8 +370,8 @@ class ParameterDiscovery(_PacedPhase):
                 self._observe(js_resp)
                 js_resp.raise_for_status()
                 js_contents.append(js_resp.text)
-            except Exception:
-                continue
+            except Exception as exc:
+                self.partial_sources.append(f"js:script {url} ({_fetch_problem(exc)})")
 
         for content in js_contents:
             for match in JS_PARAM_PATTERN.finditer(content):
@@ -543,6 +548,8 @@ class XSSScreener(_PacedPhase):
     def __init__(self, session: httpx.Client, rate_limit: float = DEFAULT_PAYLOAD_RPS):
         self.session = session
         self._init_pace(rate_limit)
+        self.answered = 0
+        self.partial_sources: list[str] = []
 
     def screen(self, target: str, params: list[DiscoveredParam]) -> list[ScreenResult]:
         candidates: list[ScreenResult] = []
@@ -568,10 +575,15 @@ class XSSScreener(_PacedPhase):
         try:
             resp = self.session.get(url, timeout=12)
             self._observe(resp)
-        except Exception:
+        except Exception as exc:
+            self.partial_sources.append(f"screen:{param} ({_fetch_problem(exc)})")
             return None
 
         body = resp.text
+        if _is_blocked(resp.status_code, body):
+            self.partial_sources.append(f"screen:{param} (blocked, HTTP {resp.status_code})")
+        else:
+            self.answered += 1
         if marker not in body and html.unescape(body).find(marker) == -1:
             return ScreenResult(
                 param=param,
@@ -1000,6 +1012,8 @@ class DOMTester(_PacedPhase):
         self._source_re = [re.compile(p) for p in DOM_SOURCES]
         self._sink_re = [re.compile(p) for p in DOM_SINKS]
         self._init_pace(rate_limit)
+        self.answered = 0
+        self.partial_sources: list[str] = []
 
     def analyze(self, target: str) -> list[XSSFinding]:
         findings: list[XSSFinding] = []
@@ -1009,8 +1023,12 @@ class DOMTester(_PacedPhase):
             resp = self.session.get(target, timeout=15)
             self._observe(resp)
             resp.raise_for_status()
-        except Exception:
+            if _is_blocked(resp.status_code, resp.text):
+                raise RuntimeError("block page")
+        except Exception as exc:
+            self.partial_sources.append(f"dom:page ({_fetch_problem(exc)})")
             return findings
+        self.answered += 1
 
         js_files = self._collect_js(resp.text, target)
         js_contents: list[tuple[str, str]] = [("inline", resp.text)]
@@ -1022,8 +1040,8 @@ class DOMTester(_PacedPhase):
                 self._observe(js_resp)
                 js_resp.raise_for_status()
                 js_contents.append((url, js_resp.text))
-            except Exception:
-                continue
+            except Exception as exc:
+                self.partial_sources.append(f"dom:script {url} ({_fetch_problem(exc)})")
 
         for js_url, content in js_contents:
             chains = self._find_chains(content)
@@ -1126,7 +1144,7 @@ class BypassEngine:
     }
 
     def detect_block_type(self, response_text: str, status_code: int) -> str:
-        if status_code in (403, 406, 429, 503):
+        if _is_blocked(status_code, response_text):
             return "waf_block"
         for block_type, patterns in self.BLOCK_SIGNATURES.items():
             for pattern in patterns:
@@ -1573,6 +1591,16 @@ class XSSFramework(_PacedPhase):
                 unique.append(f)
         return unique
 
+    def partial_sources(self) -> list[str]:
+        return [source for phase in (self.discovery, self.screener, self.dom_tester)
+                for source in getattr(phase, "partial_sources", [])]
+
+    def status(self) -> str:
+        """Say `not measured` when the app never answered: zero findings then mean nothing."""
+        if not any(getattr(phase, "answered", 0) for phase in (self.discovery, self.screener, self.dom_tester)):
+            return "not measured"
+        return "incomplete" if self.partial_sources() else "complete"
+
     def _save_report(self) -> None:
         ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         out_dir = (
@@ -1598,7 +1626,8 @@ class XSSFramework(_PacedPhase):
             # Sources that answered incompletely. Empty means every source this
             # run consulted answered in full; a later reader must be able to
             # tell "nothing there" from "we could not see all of it".
-            "partial_sources": list(getattr(self.discovery, "partial_sources", [])),
+            "status": self.status(),
+            "partial_sources": self.partial_sources(),
             "findings": [asdict(f) for f in self.findings],
         }
         json_path = out_dir / f"xss_framework_{ts}.json"
@@ -1610,6 +1639,7 @@ class XSSFramework(_PacedPhase):
             f"",
             f"- **Program**: {self.program}",
             f"- **Mode**: {self.mode}",
+            f"- **Status**: {self.status()}",
             f"- **Timestamp**: {ts}",
             f"- **Findings**: {len(self.findings)} ({sum(1 for f in self.findings if f.confirmed)} confirmed)",
             f"",
@@ -1637,6 +1667,9 @@ class XSSFramework(_PacedPhase):
         print("  XSS FRAMEWORK RESULTS")
         print("=" * 60)
         print(f"  Target  : {self.target}")
+        print(f"  Status  : {self.status().upper()}")
+        for source in self.partial_sources():
+            print(f"            not read: {source}")
         print(f"  Total   : {len(self.findings)}")
         print(f"  P1      : {sum(1 for f in self.findings if f.severity == 'P1')}")
         print(f"  P2      : {sum(1 for f in self.findings if f.severity == 'P2')}")
@@ -1667,18 +1700,23 @@ class XSSFramework(_PacedPhase):
 # ---------------------------------------------------------------------------
 
 WAF_BLOCK_CODES = {403, 406, 429, 503}
-WAF_BODY_SIGS = [
-    "access denied", "blocked", "cloudflare", "sucuri", "incapsula",
-    "mod_security", "request rejected", "illegal request",
-    "web application firewall", "reference #",
-]
+# Text only a block page carries. A vendor name or the word "blocked" is not
+# enough: plenty of normal pages load a script from cloudflare.com.
+WAF_BLOCK_PAGE = re.compile(
+    r"<title>\s*(?:access denied|request rejected|attention required!|just a moment|sucuri website firewall)"
+    r"|sorry, you have been blocked|the requested url was rejected|incapsula incident id"
+    r"|errors\.edgesuite\.net|generated by (?:mod_security|wordfence)",
+    re.I,
+)
 
 
 def _is_blocked(status_code: int, body: str) -> bool:
-    if status_code in WAF_BLOCK_CODES:
-        return True
-    lowered = body.lower()
-    return any(sig in lowered for sig in WAF_BODY_SIGS)
+    return status_code in WAF_BLOCK_CODES or bool(WAF_BLOCK_PAGE.search(body))
+
+
+def _fetch_problem(exc: Exception) -> str:
+    response = getattr(exc, "response", None)
+    return f"HTTP {response.status_code}" if response is not None else str(exc) or type(exc).__name__
 
 
 def _inject_param(base_url: str, param: str, value: str) -> str:
@@ -1893,6 +1931,8 @@ Examples:
             Path(args.output).write_text(json.dumps(data, indent=2), encoding="utf-8")
             print(f"[+] Results saved: {args.output}")
 
+        if not findings and framework.status() == "not measured":
+            return 2
         return 0 if findings else 1
 
     except KeyboardInterrupt:

@@ -38,6 +38,7 @@ def fixture_env(tmp_path):
     ssh.write_text('''#!/usr/bin/env python3
 import os, selectors, subprocess, sys
 command = sys.argv[-1].replace('/tmp/nebula-lane.lock', os.environ['FIXTURE_LOCK'])
+command = command.replace('PORT = 9333', 'PORT = ' + os.environ['FIXTURE_PORT'])
 remote = subprocess.Popen(['/bin/sh', '-c', command], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 sel = selectors.DefaultSelector()
 sel.register(sys.stdin.buffer, selectors.EVENT_READ, 'input')
@@ -68,8 +69,22 @@ sys.exit(remote.wait())
            "XDG_CONFIG_HOME": str(tmp_path / "config"),
            "XDG_DATA_HOME": str(tmp_path / "data"),
            "XDG_CACHE_HOME": str(tmp_path / "cache"),
-           "TMPDIR": str(tmp_path), "FIXTURE_LOCK": str(tmp_path / "lock")}
+           "TMPDIR": str(tmp_path), "FIXTURE_LOCK": str(tmp_path / "lock"),
+           "FIXTURE_PORT": str(free_slot_ports())}
     return env
+
+
+def free_slot_ports():
+    """A port whose successor is free too, standing in for 9333 and 9334: a real lane may use those here."""
+    while True:
+        with socket.socket() as first, socket.socket() as second:
+            first.bind(('127.0.0.1', 0))
+            port = first.getsockname()[1]
+            try:
+                second.bind(('127.0.0.1', port + 1))
+            except (OSError, OverflowError):
+                continue
+            return port
 
 
 def start(env):

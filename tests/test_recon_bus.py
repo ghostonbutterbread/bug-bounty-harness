@@ -508,6 +508,41 @@ class ReconBusTests(unittest.TestCase):
         self.assertFalse(self.aggregate("alive.txt").exists())
         self.assertFalse(self.aggregate("wild.txt").exists())
 
+    def test_out_of_scope_values_are_quarantined_and_the_rest_is_appended(self):
+        self.scope_patcher.stop()
+        self.addCleanup(self.scope_patcher.start)
+        scopes = M.SHARED_BASE.parent / "scopes" / "demo"
+        scopes.mkdir(parents=True)
+        (scopes / "in-scope.txt").write_text("*.example.com\n", encoding="utf-8")
+        with patch("sys.stderr", new_callable=io.StringIO) as stderr, patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            code = M.main(["append", "demo", "--kind", "js", "--no-index",
+                           "--value", "https://app.example.com/a.js", "--value", "https://cdn.other.test/b.js"])
+        self.assertEqual(code, 0)
+        quarantine = self.recon("quarantine", "out_of_scope_js.txt")
+        self.assertEqual(quarantine.read_text(encoding="utf-8").splitlines(), ["https://cdn.other.test/b.js"])
+        self.assertEqual(self.aggregate("jsfiles.txt").read_text(encoding="utf-8").splitlines(), ["https://app.example.com/a.js"])
+        self.assertEqual(json.loads(stdout.getvalue())["quarantined"], {"count": 1, "path": str(quarantine)})
+        self.assertIn(f"1 out-of-scope js value(s) NOT appended, quarantined at {quarantine}", stderr.getvalue())
+        # Nothing under aggregated/ (run copies included) may name the refused value.
+        for path in self.aggregate().rglob("*"):
+            if path.is_file():
+                self.assertNotIn("cdn.other.test", path.read_text(encoding="utf-8"), path)
+
+    def test_hosts_granted_by_url_or_with_one_excluded_path_are_kept(self):
+        self.scope_patcher.stop()
+        self.addCleanup(self.scope_patcher.start)
+        scopes = M.SHARED_BASE.parent / "scopes" / "demo"
+        scopes.mkdir(parents=True)
+        (scopes / "in-scope.txt").write_text("https://app.example.com\n*.shop.test\n", encoding="utf-8")
+        (scopes / "out-of-scope.txt").write_text("https://www.shop.test/blog\ndev.shop.test\n", encoding="utf-8")
+        with patch("sys.stderr", new_callable=io.StringIO):
+            M.append(args(kind="host", value=["app.example.com", "www.shop.test", "dev.shop.test", "other.test"]))
+        self.assertEqual(self.aggregate("hosts.txt").read_text(encoding="utf-8").splitlines(), ["app.example.com", "www.shop.test"])
+        self.assertEqual(
+            self.recon("quarantine", "out_of_scope_host.txt").read_text(encoding="utf-8").splitlines(),
+            ["dev.shop.test", "other.test"],
+        )
+
     def test_find_tool_checks_user_tool_directories_when_path_is_minimal(self):
         home = Path(self.tmp.name) / "home"
         binary = home / "go" / "bin" / "httpx"
@@ -516,6 +551,25 @@ class ReconBusTests(unittest.TestCase):
         binary.chmod(binary.stat().st_mode | 0o111)
         with patch.object(M.Path, "home", return_value=home), patch.object(M.shutil, "which", return_value=None):
             self.assertEqual(M.find_tool("httpx"), str(binary))
+
+    def test_cli_exits_non_zero_on_a_partial_result(self):
+        broken = {"ran": True, "success": False, "error": "httpx failed", "output": "", "count": 0}
+        argv = ["append", "demo", "--kind", "url", "--no-index", "--value", "https://example.com/a"]
+        with patch("sys.stdout", new_callable=io.StringIO) as stdout, patch.object(M, "run_httpx", return_value=broken):
+            self.assertEqual(M.main(argv), 1)
+        self.assertEqual(json.loads(stdout.getvalue())["status"], "partial_probe_failed")
+        with patch("sys.stdout", new_callable=io.StringIO), patch.object(M, "run_httpx", side_effect=self.fake_httpx):
+            self.assertEqual(M.main(argv), 0)
+
+    def test_probe_keeps_the_per_host_pace(self):
+        batch = Path(self.tmp.name) / "batch.txt"
+        batch.write_text("https://example.com/a\n", encoding="utf-8")
+        done = subprocess.CompletedProcess([], 0, stdout="https://example.com/a\n", stderr="")
+        with patch.object(M.subprocess, "run", return_value=done) as run:
+            M.run_httpx(batch, Path(self.tmp.name) / "out.txt", httpx_bin=str(self.make_fake_httpx()))
+        command = run.call_args.args[0]
+        for flag in ("-rl", "-t"):
+            self.assertLessEqual(int(command[command.index(flag) + 1]), M.DEFAULT_TARGET_RPS)
 
     def test_probe_failure_retains_pending_delta_for_retry(self):
         def failed_httpx(input_path: Path, output_path: Path, *, httpx_bin: str | None = None) -> dict[str, object]:

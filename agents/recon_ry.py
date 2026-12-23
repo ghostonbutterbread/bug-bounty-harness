@@ -216,10 +216,10 @@ def ingest(args: argparse.Namespace) -> Path:
                     httpx_bin=None,
                 )
             )
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
             promotion = {"status": "partial_promotion_failed", "error": str(exc)}
         manifest = {
-            "status": "ok" if promotion.get("status") == "ok" else "partial",
+            "status": "ok" if promotion.get("status") in {"ok", "nothing_to_promote"} else "partial",
             "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
             "exit_code": 0,
             "source": source_label,
@@ -240,6 +240,18 @@ def ingest(args: argparse.Namespace) -> Path:
     finally:
         if temp_remote_dir and not args.keep_fetched:
             shutil.rmtree(temp_remote_dir, ignore_errors=True)
+
+
+def ingest_command(args: argparse.Namespace) -> None:
+    manifest_path = ingest(args)
+    print(manifest_path)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    promotion = manifest.get("recon_bus_promotion") or {}
+    if manifest["status"] != "ok":
+        raise SystemExit(
+            "Recon-Ry outputs were saved, but the Recon Bus did not take all of them: "
+            f"{promotion.get('error') or promotion.get('failed_appends')}"
+        )
 
 
 def ssh_command(remote: str, ssh_key: Path | None, command: str) -> list[str]:
@@ -629,8 +641,10 @@ def queue_remote(args: argparse.Namespace) -> None:
         "set -eu\n"
         f"queue_root={shell_quote(queue_root)}\n"
         f"queue_file={shell_quote(queue_file)}\n"
+        "total=0; completed=0; failed=''\n"
         "while IFS= read -r target_url || [ -n \"$target_url\" ]; do\n"
         "  [ -n \"$target_url\" ] || continue\n"
+        "  total=$((total + 1))\n"
         "  target_host=$(python3 -c 'from urllib.parse import urlparse; import sys; print(urlparse(sys.argv[1]).hostname)' \"$target_url\")\n"
         "  target_scheme=${target_url%%://*}\n"
         "  project=\"$queue_root/$target_scheme-$target_host\"\n"
@@ -639,11 +653,24 @@ def queue_remote(args: argparse.Namespace) -> None:
         "  : > \"$project/wild.txt\"\n"
         "  cp \"$queue_root/rate_limit.conf\" \"$project/rate_limit.conf\"\n"
         "  item_log=\"$HOME/recon-ry-logs/queue-$(date -u +%Y%m%dT%H%M%SZ)-$target_scheme-$target_host.log\"\n"
-        "  \"$HOME/bin/recon-ry\" recon --exact-urls --project \"$project\" --url \"$target_url\" -v > \"$item_log\" 2>&1\n"
-        "  echo '[*] recon complete; aggregating run into Recon Bus' >> \"$item_log\"\n"
-        f"  bbh scripts/recon_bus.py promote-run {shell_quote(args.program)} --run-root \"$project\" --no-probe >> \"$item_log\" 2>&1\n"
-        "  printf 'completed target=%s log=%s\\n' \"$target_url\" \"$item_log\"\n"
+        # </dev/null: the tools inside read stdin, which here is the rest of the queue.
+        "  step=recon; rc=0\n"
+        "  \"$HOME/bin/recon-ry\" recon --exact-urls --project \"$project\" --url \"$target_url\" -v > \"$item_log\" 2>&1 </dev/null || rc=$?\n"
+        "  if [ \"$rc\" -eq 0 ]; then\n"
+        "    step=promotion\n"
+        "    echo '[*] recon complete; aggregating run into Recon Bus' >> \"$item_log\"\n"
+        f"    bbh scripts/recon_bus.py promote-run {shell_quote(args.program)} --run-root \"$project\" --no-probe >> \"$item_log\" 2>&1 </dev/null || rc=$?\n"
+        "  fi\n"
+        "  if [ \"$rc\" -eq 0 ]; then\n"
+        "    completed=$((completed + 1))\n"
+        "    printf 'completed target=%s log=%s\\n' \"$target_url\" \"$item_log\"\n"
+        "  else\n"
+        "    failed=\"$failed $target_url\"\n"
+        "    printf 'failed target=%s step=%s exit=%s log=%s\\n' \"$target_url\" \"$step\" \"$rc\" \"$item_log\"\n"
+        "  fi\n"
         "done < \"$queue_file\"\n"
+        "printf 'queue finished: %s of %s completed, failed:%s\\n' \"$completed\" \"$total\" \"${failed:- none}\"\n"
+        "[ -z \"$failed\" ]\n"
     )
     remote_cmd = (
         "set -eu; "
@@ -870,7 +897,7 @@ def build_parser() -> argparse.ArgumentParser:
     ingest_parser.add_argument("--ssh-key", default=str(DEFAULT_SSH_KEY))
     ingest_parser.add_argument("--work-dir", default="/tmp")
     ingest_parser.add_argument("--keep-fetched", action="store_true")
-    ingest_parser.set_defaults(func=lambda args: print(ingest(args)))
+    ingest_parser.set_defaults(func=ingest_command)
 
     status_parser = subparsers.add_parser("status", help="Show remote recon-ry processes/logs.")
     status_parser.add_argument("--remote", default=DEFAULT_REMOTE)

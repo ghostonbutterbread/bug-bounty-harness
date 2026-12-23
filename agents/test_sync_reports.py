@@ -99,6 +99,34 @@ class TestSyncReports(unittest.TestCase):
         self.assertEqual(codes, [0, 0])
         self.assertEqual([(row["file"], row["class_name"]) for row in rows], [("src/render.js", "dom-xss")])
 
+    def test_a_finding_without_a_file_is_named_and_fails_the_sync(self):
+        self.report_path.write_text(
+            "## [CONFIRMED] Kept\nFile: src/a.py\nClass: idor\n### Description\nFixture.\n"
+            "## [CONFIRMED] Dropped\nClass: idor\n### Description\nFixture.\n"
+        )
+        (self.source_dir / "no-route.md").write_text("# Tenant export\nClass: idor\nDescription: Owned fixture.\n")
+        with redirect_stdout(out := io.StringIO()), redirect_stderr(io.StringIO()):
+            rc = sync_reports_main("synthetic_program", lane="apk", source_dir=str(self.source_dir), storage_root=self.tmp / "storage-root")
+        self.assertEqual(rc, 1)
+        self.assertIn("Imported: 1 new findings", out.getvalue())
+        self.assertRegex(out.getvalue(), rf"Not imported: 2 without a File: or URL: \(.*{self.report_path.name}: Dropped")
+        self.assertIn("no-route.md", out.getvalue())
+
+    def test_severity_with_a_score_keeps_its_level_and_an_unusable_one_warns(self):
+        self.report_path.write_text(
+            "## [CONFIRMED] One\nFile: src/a.py\n**Severity:** High (CVSS 3.1: 8.1)\n### Description\nFixture.\n"
+            "## [CONFIRMED] Two\nFile: src/b.py\nSeverity: spicy\n### Description\nFixture.\n"
+        )
+        single = self.source_dir / "single.md"
+        single.write_text("File: src/c.py\nSeverity: Medium - needs a login\nDescription: Fixture.\n")
+        with redirect_stdout(io.StringIO()), redirect_stderr(errors := io.StringIO()):
+            rc = sync_reports_main("synthetic_program", lane="apk", source_dir=str(self.source_dir), storage_root=self.tmp / "storage-root")
+        self.assertEqual(rc, 0, errors.getvalue())
+        rows = json.loads(next((self.tmp / "storage-root").rglob("ledger.json")).read_text())["findings"]
+        self.assertEqual({row["file"]: (row["severity"], row["severity_label"]) for row in rows},
+                         {"src/a.py": ("HIGH",) * 2, "src/b.py": ("UNKNOWN",) * 2, "src/c.py": ("MEDIUM",) * 2})
+        self.assertEqual(errors.getvalue().count("Severity 'spicy' is not a recognized level"), 1)
+
     def test_sentence_vulnerability_label_does_not_fail_sync(self):
         self.report_path.write_text(
             "## [CONFIRMED] Finding\nFile: src/render.js\n"

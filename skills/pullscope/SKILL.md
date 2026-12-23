@@ -9,15 +9,15 @@ Fetches and parses scope from HackerOne, Bugcrowd and Intigriti.
 **Policy:** load `program-testing-policy` now, before testing the program; it
 owns scope freshness and program rules.
 
-**Agent rule:** before starting work on a program, run
-`bbh agents/scope_puller.py <program> --if-older-than 7`. It pulls only when the saved
-scope is 7+ days old; a failed refresh keeps the saved scope, warns and exits 0 (no retry for 24 h).
-An existing scope dir is always refreshed from the platform and source URL it records, into the same
-dir; omit `--platform`. A different `--platform` refuses unless `--force-platform` (it would replace
-the program's scope). A recorded platform the puller cannot pull (e.g. `yeswehack`) is not pulled:
-the reason is recorded and the saved scope stays as it is. A saved dir with no recorded source URL is
-not pulled either (the dir name may not be the platform handle): `--platform P --force-platform` pulls it by
-name, or pass the program page URL (that writes the dir named by its handle).
+**Agent rule:** before starting work on a program, run `bbh agents/scope_puller.py <program> --if-older-than 7`. It
+pulls only when the saved scope is 7+ days old; a failed refresh keeps the saved scope, warns and exits 0 (no retry for
+24 h). Exit 3 means the scope was saved but the checker can't enforce every exclusion. It prints those by name: stay off
+them by hand, or settle each one in `scope-review.json` (`references/platform-notes.md`) and pull again. An existing
+scope dir is always refreshed from the platform and source URL it records, into the same dir; omit `--platform`. A
+different `--platform` refuses unless `--force-platform` (it would replace the program's scope). A recorded platform the
+puller cannot pull (e.g. `yeswehack`) is not pulled: the reason is recorded and the saved scope stays as it is. A saved
+dir with no recorded source URL is not pulled either (the dir name may not be the platform handle): `--platform P
+--force-platform` pulls it by name, or pass the program page URL (that writes the dir named by its handle).
 
 ```
 /pullscope superdrug --platform hackerone      # also: h1/superdrug, canva --platform bugcrowd
@@ -30,7 +30,7 @@ bbh agents/scope_puller.py --rebuild-inventory <program>|--all   # offline, inve
 ```
 ~/Shared/scopes/{program}/
 ├── in-scope.txt                 # All in-scope domains/URLs
-├── out-of-scope.txt             # Strict host/CIDR exclusions for scope filters
+├── out-of-scope.txt             # Exclusions the checker enforces: hosts, globs, CIDRs, URL paths
 ├── out-of-scope.json            # Complete platform exclusion records, including prose
 ├── assets.json                  # Normalized target groups/assets
 ├── rules-of-engagement.json     # Platform, source URL, rules text, machine tags
@@ -43,11 +43,11 @@ bbh agents/scope_puller.py --rebuild-inventory <program>|--all   # offline, inve
 └── raw/                         # Raw platform response snapshots
 ```
 
+**In scope?** `bbh agents/scope_validator.py check --program <program> <host-or-url> ...` answers IN or OUT with the
+deciding rule, exclusions first, and lists what it can't decide: inventory `enforced: false` items (apps, exes, prose).
 Scope readers prefer `~/Shared/scopes/{program}/` and fall back to legacy `~/Shared/bounty_recon/{program}/scope/`.
-Only `in-scope.txt`/`out-of-scope.txt` feed the scope checker; inventory `enforced: false` items
-(apps, exes, prose) are not host-checked. A pull also makes one public release request per in-scope
-app/exe (iTunes lookup, Play page, download HEAD); `--no-release-check` skips them. Contract and kinds:
-`references/scope-inventory.md`.
+A pull also makes one public release request per in-scope app/exe (iTunes lookup, Play page,
+download HEAD); `--no-release-check` skips them. Contract and kinds: `references/scope-inventory.md`.
 
 Bugcrowd/Intigriti specifics, and pulls failing on a rendering or asset-shape
 requirement: `references/platform-notes.md` (category cards need `--html-file`).

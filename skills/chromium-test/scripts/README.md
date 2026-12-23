@@ -525,6 +525,11 @@ multi-instance pane registry.
 
   A locked response may list **explicitly available alternatives**. An agent must
   select and acquire one of them itself; the script never switches identities.
+  Every listed account is checked in its own auth domain. `status` reports its
+  CDP probe in `browser_probe` but does not save a failed one, so asking about
+  someone else's browser cannot get in the way of its release. `acquire` exits 2
+  whenever it granted no lease, and any command that cannot get the database
+  within five seconds returns `busy`; retry it.
   Use browser capture for stateful flows, then send bounded IDOR/BOLA replays
   through the task MITM lane using the deliberately selected account's approved
   auth seed/session bridge.
@@ -539,12 +544,13 @@ multi-instance pane registry.
 ## `browser_provisioner.py`
 
 On `request` `queued/no-capacity`, keep the **same** program/account, agent/run,
-proxy and display constraints. On the browser node, inspect before opting in to
-stops; never use a different account, raw launcher or broad process kill:
+proxy and display constraints. Release your own finished browsers, or wait, and
+then repeat the request; never use a different account, raw launcher or broad
+process kill:
 
 ```sh
-bbh skills/chromium-test/scripts/browser_provisioner.py cleanup
-bbh skills/chromium-test/scripts/browser_provisioner.py cleanup --apply  # only if the dry-run lists eligible terminal idle owners
+bbh skills/chromium-test/scripts/browser_provisioner.py status --agent-id <agent>  # your browsers and their leases
+bbh skills/chromium-test/scripts/browser_provisioner.py release --lease-id <lease-id> --agent-id <agent> --disposition completed --profile-health healthy
 bbh skills/chromium-test/scripts/browser_provisioner.py request <same original arguments>
 bbh skills/chromium-test/scripts/browser_provisioner.py resume --browser-id <exact-browser-id> --agent-id <agent> --run-id <run>
 ```
@@ -1003,6 +1009,10 @@ Do not use this command to bypass a refusal with a different account/slot.
   its contents: indexing and replay are allowed while a capture is active, so
   concurrent appends or in-place writes may be observed and are not an immutable
   snapshot. Stop the capture before readback when a quiescent file is required.
+- **Stop:** signals the recorded PID only when its command and start time are
+  the ones this lane recorded. A PID it cannot match is left alone and reported
+  as `stop-failed` with `reason: process-identity-unverified`; look at that
+  process yourself before ending it.
 - **Verification:** fenced `agents/test_standalone_fd_independent_review.py`, `agents/test_standalone_exact_mount.py`, `agents/test_mitm_lane.py`, and `agents/test_hoster_mitm_lane.py`.
 - **Owner/scope:** Chromium Test skill.
 - **Last verified:** 2026-11-07.
@@ -1013,7 +1023,10 @@ Do not use this command to bypass a refusal with a different account/slot.
   SSH dispatch.
 - **Inputs:** Lane/account identity, remote connection, port, and lifecycle
   controls.
-- **Outputs:** Sanitized lane lease and status receipts.
+- **Outputs:** Sanitized lane lease and status receipts. Exit code 2 means the
+  lane was not started, or not stopped, indexed and released. If a start fails
+  after launching mitmdump, `acquire-start` stops it before giving the lease
+  back; when it cannot, it keeps the lease and says so.
 - **Mutates:** The selected Hoster lane and local lease metadata for explicit
   lifecycle operations.
 - **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest agents/test_hoster_mitm_lane.py -q`
@@ -1025,13 +1038,13 @@ Do not use this command to bypass a refusal with a different account/slot.
 - **Purpose:** Search retained raw proxy captures for individual occurrences without relying on the collapsed request index.
 - **Inputs:** Exact program/lane and byte search term, optional index or explicitly selected capture, and optional raw output.
 - **Outputs:** JSON-lines matches and an explicit completeness summary; decoder failures produce a source-error and incomplete summary.
-- **Mutates:** Only a private temporary index copy, which is deleted; never the original database, WAL, SHM, or capture files.
+- **Mutates:** Nothing it reads: the index is opened read-only and captures are never written. SQLite itself may create or mark the `-shm` file (and an empty `-wal`) beside the index, as for any reader.
 - **Owner/scope:** Chromium Test / local proxy history; retained content and explicit captures only.
 - **Last verified:** 2026-11-18 (script-index contract); raw-history reader verification is described below.
 - **Invocation:** `bbh skills/chromium-test/scripts/raw_history_search.py --program <program> --lane <lane> --contains <text>`; use `--contains-hex <hex>` for arbitrary bytes and `--db <path>` for a nondefault index. Search terms in command arguments may be visible to other local processes; do not use secret terms in argv.
-- **Inputs and output:** a private temporary copy of the existing index (including WAL), plus retained capture files named by exact program/lane index metadata. JSON lines report source byte bounds, match occurrence and byte offsets, matching field names, then a summary. If a decoder raises an ordinary exception while reading a record, a `source-error` event identifies its source and starting byte offset with a fixed reason, never parser text or capture data; matches before that record remain valid and the process exits 2 after the incomplete summary. Memory exhaustion, interrupts, and exit signals are not converted to decoder errors; exceptions outside the decoder retain their existing behavior. Source paths and metadata can themselves be sensitive. Only with explicit `--show-raw` are full fields emitted in base64: these can include credentials and bodies; handle output as secrets. Search covers reconstructed request/status lines, URL, headers and raw bodies as separate fields; terms cannot span fields. Start lines use mitmproxy's retained byte components with synthetic separators, and status codes are serialized as decimal; the URL is reconstructed. These are not guaranteed wire-exact, particularly for HTTP/2 and HTTP/3, which do not have HTTP/1 start lines. Search does not reconstruct the entire original wire message. Body search uses stored raw content bytes, not decompressed bodies.
+- **Inputs and output:** the existing index (including WAL), read in place as one snapshot, plus retained capture files named by exact program/lane index metadata. JSON lines report source byte bounds, match occurrence and byte offsets, matching field names, then a summary. If a decoder raises an ordinary exception while reading a record, a `source-error` event identifies its source and starting byte offset with a fixed reason, never parser text or capture data; matches before that record remain valid and the process exits 2 after the incomplete summary. Memory exhaustion, interrupts, and exit signals are not converted to decoder errors; exceptions outside the decoder retain their existing behavior. Source paths and metadata can themselves be sensitive. Only with explicit `--show-raw` are full fields emitted in base64: these can include credentials and bodies; handle output as secrets. Search covers reconstructed request/status lines, URL, headers and raw bodies as separate fields; terms cannot span fields. Start lines use mitmproxy's retained byte components with synthetic separators, and status codes are serialized as decimal; the URL is reconstructed. These are not guaranteed wire-exact, particularly for HTTP/2 and HTTP/3, which do not have HTTP/1 start lines. Search does not reconstruct the entire original wire message. Body search uses stored raw content bytes, not decompressed bodies.
 - **Limitations:** the index is source discovery, not a per-occurrence authority: legacy UIDs collapsed duplicates, lane metadata can have been overwritten, and historical files have no original fingerprint. Every result is therefore `incomplete` as to historical provenance and coverage; a zero match never proves absence. Relative indexed paths and sources shared across program/lane owners (including hardlinks and symlinks) are not searched; malformed indexed paths fail discovery. `--capture <path>` searches an explicitly selected file with unknown provenance and never associates it with the selected program or lane. Missing, truncated, malformed, changed, or unretained content is reported incomplete. Each capture is bounded to its size at open; source identity and metadata are checked, but these checks cannot eliminate all concurrent/adversarial changes or establish original provenance. Offsets/timestamps describe the present file, not an attested historical time. Verify the final summary even after receiving matches. A summary with only the two historical uncertainty reasons retains exit 0 for compatibility; other incomplete conditions exit 2.
-- **Mutation boundary:** never writes captures, original database, WAL or SHM; it opens SQLite only on a private temporary copy, then deletes it. The temporary directory contains potentially sensitive indexed material. No allocator, indexer, replay, network, browser, or service is touched. Run with a compatible installed mitmproxy; if the BBH interpreter lacks it, the command uses the interpreter named by the installed `mitmdump` shebang, with user site disabled.
+- **Mutation boundary:** never writes captures, the database or its WAL contents. The index is not copied; one read-only transaction reads which capture each lane and request came from, so indexing can continue during a search. It has to look at every owner, because a capture that another lane or program also names is ambiguous. No allocator, indexer, replay, network, browser, or service is touched. Run with a compatible installed mitmproxy; if the BBH interpreter lacks it, the command uses the interpreter named by the installed `mitmdump` shebang, with user site disabled.
 - **Verification:** `/usr/bin/python3 -s agents/test_raw_history_search.py -v` with a private pre-import HOME/TMPDIR. Tests use mitmproxy's real reader/writer and the historical index producer; independent review remains required.
 
 ## `proxy_store.py`
@@ -1048,6 +1061,7 @@ Do not use this command to bypass a refusal with a different account/slot.
   directories; it does not move or copy SQLite data. Explicit `--db` remains
   available for another private, non-symlinked store.
 - **Outputs:** Sanitized indexed request metadata and query results.
+  `lease-acquire` exits 2 whenever it granted no lease.
 - **Capture identity:** Descriptor-based indexing records the opened file's
   device and inode alongside the logical path, per lane and per request. Query
   labels this `recorded-not-checked`; packet export verifies an opened capture

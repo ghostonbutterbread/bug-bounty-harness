@@ -107,6 +107,9 @@ and `classify_program(program, targets, scopes_base)`.
 
 ### 3. Filter at ingest by default
 
+- `aggregate` and `aggregate_recon()` were retired in December 2026; the Recon
+  Bus writes the aggregates and filters them by scope. What this section says
+  about them is history.
 - `ingest()` and `aggregate_recon()` default to `scope_filter="auto"`, with
   `repull_scope=None` meaning `scope_filter != "off"`. The CLI
   `--scope-filter` default is now `auto` for `ingest` and `aggregate`

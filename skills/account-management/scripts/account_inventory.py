@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from inventory_paths import inventory_path, program_key
+from inventory_paths import inventory_lock, inventory_path, program_key
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
@@ -285,12 +285,14 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 
 def cmd_show(args: argparse.Namespace) -> int:
+    path = inventory_path(args.program)
+    if not path.exists():
+        raise SystemExit(f"no account inventory at {path}; check the program name, or create it with `init {args.program}`")
     data = load_inventory(args.program)
     if args.json:
         print(json.dumps(data, indent=2, sort_keys=True))
         return 0
 
-    path = inventory_path(args.program)
     print(f"Path: {path}")
     print(f"Accounts: {len(data.get('accounts', []))}")
     profile = data.get("integration_profile")
@@ -407,11 +409,9 @@ def cmd_add_account(args: argparse.Namespace) -> int:
     action = upsert(data["accounts"], values, ("alias",))
     account_by_alias(data, args.alias).setdefault("linked_logins", [])
     account_by_alias(data, args.alias).setdefault("integrations", [])
-    if args.pwnfox_color:
-        upsert(
-            data["pwnfox_lanes"],
-            compact_record({"color": args.pwnfox_color.lower(), "account": args.alias, "source": args.source or values.get("source")}),
-            ("color",),
+    if args.pwnfox_color is not None:
+        assign_pwnfox_color(
+            data, account_by_alias(data, args.alias), args.pwnfox_color, source=args.source or values.get("source")
         )
     path = save_inventory(args.program, data)
     print(f"{action} account {args.alias} in {path}")
@@ -451,6 +451,31 @@ def account_by_alias(data: dict[str, Any], alias: str) -> dict[str, Any]:
                 raise SystemExit("integration profile account must have lifecycle active")
             return account
     raise SystemExit(f"unknown account alias {alias!r}; add the owned account first")
+
+
+def assign_pwnfox_color(data: dict[str, Any], account: dict[str, Any], color: str, **details: Any) -> str:
+    """Give ``color`` to one account and take it from any other; an empty color clears the account's own.
+
+    Readers look at an account's ``pwnfox_color`` before ``pwnfox_lanes`` and a
+    refresh follows its ``pwnfox:`` hint, so all three have to change together.
+    """
+    color = color.strip().lower()
+    alias = account["alias"]
+    if not color:
+        account.pop("pwnfox_color", None)
+        data["pwnfox_lanes"] = [
+            lane for lane in data["pwnfox_lanes"] if str(lane.get("account", "")).lower() != alias.lower()
+        ]
+        return "cleared"
+    for other in data["accounts"]:
+        if other is account:
+            continue
+        if str(other.get("pwnfox_color", "")).lower() == color:
+            other.pop("pwnfox_color")
+        if str(other.get("auth_refresh_hint", "")).lower() == f"pwnfox:{color}":
+            other.pop("auth_refresh_hint")
+    account["pwnfox_color"] = color
+    return upsert(data["pwnfox_lanes"], compact_record({"color": color, "account": alias, **details}), ("color",))
 
 
 def cmd_link_login(args: argparse.Namespace) -> int:
@@ -554,18 +579,21 @@ def cmd_link_pwnfox(args: argparse.Namespace) -> int:
     )
     reject_secretish(values)
     data = load_inventory(args.program)
-    action = upsert(data["pwnfox_lanes"], values, ("color",))
+    account = account_by_alias(data, args.account)
+    action = assign_pwnfox_color(data, account, args.color, source=args.source, notes=args.notes)
     observed = data["proxy_identity"]["pwnfox"].setdefault("observed_values", [])
-    if args.color.lower() not in observed:
-        observed.append(args.color.lower())
+    color = args.color.strip().lower()
+    if color and color not in observed:
+        observed.append(color)
         observed.sort()
     path = save_inventory(args.program, data)
-    print(f"{action} PwnFox lane {args.color.lower()} in {path}")
+    print(f"{action} PwnFox lane {color} in {path}")
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    from agents.cli_parser import AgentParser
+    parser = AgentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
     init = sub.add_parser("init", help="Create or normalize an inventory file.")
@@ -577,7 +605,7 @@ def build_parser() -> argparse.ArgumentParser:
     migrate_lifecycle.add_argument("--dry-run", action="store_true", help="Report recognized lifecycle rewrites without changing the inventory.")
     migrate_lifecycle.set_defaults(func=cmd_migrate_lifecycle)
 
-    show = sub.add_parser("show", help="Show non-secret inventory summary.")
+    show = sub.add_parser("show", aliases=["list"], help="Show non-secret inventory summary.")
     show.add_argument("program")
     show.add_argument("--json", action="store_true")
     show.set_defaults(func=cmd_show)
@@ -640,7 +668,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--auth-host-filter",
         help="Non-secret host substring used to constrain Ryushe-proxy auth lookup, such as canva.com.",
     )
-    account.add_argument("--pwnfox-color")
+    account.add_argument("--pwnfox-color", help="Color this account owns from now on; it is taken from any other account. Pass '' to clear it.")
     account.add_argument("--destructible", choices=("yes", "no", "unknown"), help="unknown when a new account omits it; an update keeps the stored value.")
     account.add_argument("--source", help="manual when a new account omits it; an update keeps the stored value.")
     account.add_argument("--notes")
@@ -702,7 +730,7 @@ def build_parser() -> argparse.ArgumentParser:
     resource.add_argument("--notes")
     resource.set_defaults(func=cmd_add_resource)
 
-    lane = sub.add_parser("link-pwnfox", help="Map a PwnFox color to an owned account alias.")
+    lane = sub.add_parser("link-pwnfox", help="Give a PwnFox color to an owned account; it is taken from any other account.")
     lane.add_argument("program")
     lane.add_argument("--color", required=True)
     lane.add_argument("--account", required=True)
@@ -716,7 +744,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return args.func(args)
+    if args.command == "show":
+        return args.func(args)
+    with inventory_lock():
+        return args.func(args)
 
 
 if __name__ == "__main__":

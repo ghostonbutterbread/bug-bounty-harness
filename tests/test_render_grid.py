@@ -248,11 +248,21 @@ def test_reads_more_than_one_hundred_attempts_and_skips_damaged_lines(tmp_path: 
     assert result.returncode == 0, result.stderr
     data = json.loads(result.stdout)
     assert data["scanned"] == 150
+    assert data["skipped_invalid"] == 3
     assert data["matched"] == 150
     assert data["total"] == 150
     assert data["filled"] == 150
     assert data["values"]["step"] == [str(index) for index in range(150)]
     assert sum(len(cell["attempts"]) for cell in data["cells"]) == 150
+
+
+def test_markdown_says_how_many_rows_it_could_not_read(tmp_path: Path) -> None:
+    stream = _write_stream(tmp_path / "bad.jsonl", [{"attempt_id": "A-1", "outcome": "blocked", "payload_family": "x"}])
+    result = _run(["--path", str(stream)], tmp_path)
+    assert "- **Scanned:** 0\n- **Skipped (invalid):** 1 " in result.stdout
+    assert "append_attempt.py" in result.stdout
+    clean = _write_stream(tmp_path / "good.jsonl", [_event(attempt_id="A-2")])
+    assert "Skipped" not in _run(["--path", str(clean)], tmp_path).stdout
 
 
 def test_program_lane_run_id_resolution_and_missing_stream_errors(tmp_path: Path) -> None:

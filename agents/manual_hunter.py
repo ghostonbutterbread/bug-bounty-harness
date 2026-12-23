@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ingest manual findings into the shared Ghost pipeline."""
+"""Add your own findings: ingest a written finding note, or import a file, into the ledger and reports."""
 
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ from agents.verbosity import clamp_verbosity
 from agents.web_finding_identity import finding_web_route
 
 
-from bounty_core.finding import normalize_severity  # noqa: E402
+from bounty_core.finding import VALID_STATUSES, normalize_severity  # noqa: E402
 from bounty_core.reports import EVIDENCE_ONLY  # noqa: E402
 
 
@@ -74,6 +74,9 @@ EDITABLE_FINDING_FIELDS = {
     "severity_rationale", "program_constraint", "context", "url", "endpoint", "asset",
     "review_tier", "status",
 }
+REVIEW_TIERS = {"CONFIRMED", "DORMANT_ACTIVE", "DORMANT_HYPOTHETICAL"}
+# Core's lifecycle values plus the two that core and ingest use before review.
+EDITABLE_STATUSES = VALID_STATUSES | {"active", "pending-review"}
 KNOWN_CLASSES = {
     "dom-xss",
     "exec-sink-reachability",
@@ -241,15 +244,16 @@ def _append_grouped_surface_section(
     context_parts.append("")
 
 
-def _coordination_briefing(program: str, reports_dir: Path) -> list[str]:
+def _coordination_briefing(program: str, reports_dir: Path, *, family: str, lane: str) -> list[str]:
     ledger_script = (REPO_ROOT / "agents" / "me_ledger.py").resolve(strict=False)
+    target = f"--program {program} --family {family} --lane {lane}"
     return [
         "## Coordination:",
         "Use the findings ledger for candidate/confirmed finding dedupe and reports.",
         "Before adding a finding, check if it already exists:",
-        f"  python3 {ledger_script} check --program {program} --file <file> --class-name <class>",
-        "If it is not a duplicate, add it to the ledger:",
-        f"  python3 {ledger_script} add --program {program} --file <file> --class-name <class> --type \"<type>\" --severity <SEVERITY>",
+        f"  python3 {ledger_script} check {target} --file <file> --class-name <class>",
+        "If it is not a duplicate and a fresh verifier reproduced it, add it to the ledger (refused without --verification):",
+        f"  python3 {ledger_script} add {target} --file <file> --class-name <class> --type \"<type>\" --severity <SEVERITY> --verification attempt:<run-id>:<attempt-id>",
         "For mapped live surfaces and indexed source-file review, load skills/coverage/SKILL.md; a finding or Attempt is not a live coverage assessment.",
         f"Write one markdown report per finding to {_display_path(reports_dir)}/<fid>_<title>.md.",
         "",
@@ -360,7 +364,9 @@ def _build_hunt_context(
                 "",
             ]
         )
-        context_parts.extend(_coordination_briefing(program_slug, resolved_reports_dir))
+        context_parts.extend(
+            _coordination_briefing(program_slug, resolved_reports_dir, family=resolved_family, lane=resolved_lane)
+        )
         return "\n".join(context_parts)
 
     context_parts.append("## Prior findings lookup:")
@@ -400,7 +406,9 @@ def _build_hunt_context(
             _group_surface_entries(unexplored_rows),
         )
 
-    context_parts.extend(_coordination_briefing(program_slug, resolved_reports_dir))
+    context_parts.extend(
+        _coordination_briefing(program_slug, resolved_reports_dir, family=resolved_family, lane=resolved_lane)
+    )
 
     context_parts.extend(
         [
@@ -892,7 +900,7 @@ def _infer_review_tier(parsed: dict[str, Any], *, read_exploitability: bool = Tr
     """
     explicit = _normalize_text(parsed.get("review_tier")).upper()
     if explicit:
-        if explicit not in {"CONFIRMED", "DORMANT_ACTIVE", "DORMANT_HYPOTHETICAL"}:
+        if explicit not in REVIEW_TIERS:
             raise InvalidReviewTierError(
                 "Invalid Review Tier; use CONFIRMED, DORMANT_ACTIVE, or DORMANT_HYPOTHETICAL."
             )
@@ -1080,6 +1088,15 @@ def _require_exploit_fields(parsed: dict[str, Any]) -> None:
         )
 
 
+def _is_proof_text(key: str | None, value: str, parsed: dict[str, str]) -> bool:
+    """Whether a label directly under ``Proof:`` is part of the evidence, such as ``URL:`` or ``Status: 200``."""
+    if key == "review_tier":
+        return _tier_field_value(value).upper() not in REVIEW_TIERS
+    return key in {"title", "type", "file", "url", "endpoint", "line"} and any(
+        _normalize_text(parsed.get(name)) for name in ("file", "url", "endpoint")
+    )
+
+
 def parse_finding_text(
     raw_text: str, *, source_label: str, family: str, lane: str,
     source_path: Path | None = None, class_decision_start: int = 0,
@@ -1132,6 +1149,9 @@ def parse_finding_text(
                 # A URL-valued Asset can declare the web route; the line stays
                 # narrative context because a bare hostname is not an identity.
                 parsed.setdefault("asset", value)
+            elif manual_note and current_key == "poc" and _is_proof_text(key, value, parsed):
+                print(f"warning: kept {line.strip()!r} as Proof text; if it describes the finding, put it above "
+                      "'Proof:' or after a blank line.", file=sys.stderr)
             elif key:
                 if key == "review_tier":
                     value = _tier_field_value(value)
@@ -1141,6 +1161,9 @@ def parse_finding_text(
                         raise ReviewTierDecisionRequired(
                             "Conflicting Review Tier fields; supply one explicit decision."
                         )
+                if manual_note and key in MULTILINE_FIELDS and parsed.get(key):
+                    # 'Impact:' and 'Attacker gets:' share a field; keep what both say.
+                    value = parsed[key] if value in parsed[key] else f"{parsed[key]}\n{value}"
                 parsed[key] = value
                 current_key = key if key in MULTILINE_FIELDS else None
                 continue
@@ -1585,6 +1608,11 @@ class ManualHunter:
         )
         if current is None:
             raise ValueError(f"no finding found for fid {target_fid}")
+        # Bounty Board restores an archived finding to the exact status it had, which can be an older value.
+        restoring = _normalize_text(current.get("status")).lower() in {"archive", "archived"}
+        for key, allowed in (("status", EDITABLE_STATUSES), ("review_tier", REVIEW_TIERS)):
+            if patch.get(key) and patch[key] not in allowed and not (key == "status" and restoring):
+                raise ValueError(f"{key} {patch[key]!r} is not valid; use one of {', '.join(sorted(allowed))}")
         merged = {**current, **patch}
         promotes = _normalize_text(patch.get("review_tier")).upper() == "CONFIRMED"
         blanks = any(key in patch and not _normalize_text(patch[key]) for key, _ in CONFIRMED_GATE_FIELDS)
@@ -2009,6 +2037,10 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("--edit-finding and --patch-file must be used together")
     if (args.dry_run or args.apply) and not (args.repair_report_dirs or args.compact_review_errors):
         parser.error("--dry-run/--apply are only valid with --repair-report-dirs or --compact-review-errors")
+    if not (args.hunt or args.watch or args.add is not None or args.from_file or args.interactive
+            or args.set_submission or args.edit_finding or args.delete_finding or args.repair_report_dirs
+            or args.compact_review_errors):
+        parser.error("choose what to do, for example --from-file NOTE to add a finding, or --hunt to start a Codex hunt")
     if args.delete_finding:
         return delete_finding_cli(args)
     if args.repair_report_dirs:
@@ -2062,9 +2094,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.edit_finding:
         return hunter.edit_finding(args.edit_finding, Path(args.patch_file).expanduser())
-    if args.hunt or not any((args.watch, args.add is not None, args.from_file, args.interactive, args.set_submission,
-                             args.edit_finding, args.delete_finding, args.repair_report_dirs,
-                             args.compact_review_errors)):
+    if args.hunt:
         if verbosity.verbose:
             print(f"[/ledger] verbosity={verbosity.level}")
             print(f"[/ledger] storage_root={hunter.storage.lane_root}")
@@ -2081,7 +2111,7 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (ClassConflictError, MissingNoteFieldError) as exc:
+    except (ClassConflictError, MissingNoteFieldError, ReviewTierDecisionRequired) as exc:
         print(f"[manual_hunter] {exc}", file=sys.stderr)
         raise SystemExit(1)
     except LedgerDeleteError as exc:  # e.g. a corrupt tombstone log blocks ingest fail-closed

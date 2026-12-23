@@ -71,6 +71,13 @@ def _csp_md(data: dict) -> str:
 
 def _packet_md(data: dict) -> str:
     loc = data.get("location", {})
+    totals = data.get("totals") or {}
+
+    def heading(title: str, name: str, cap: int | None = None) -> str:
+        rows = len(data.get(name) or [])
+        shown, total = min(rows, cap or rows), max(rows, totals.get(name, 0))
+        return f"## {title} ({total})" if shown == total else f"## {title} (showing {shown} of {total})"
+
     lines = [
         f"# Surface packet: `{loc.get('location_id')}`",
         "",
@@ -83,30 +90,30 @@ def _packet_md(data: dict) -> str:
         f"- write_capable: `{loc.get('write_capable')}` side_effect: `{loc.get('side_effect')}`",
         f"- confidence: `{loc.get('confidence')}` ({loc.get('confidence_basis')})",
         "",
-        f"## Fields ({len(data.get('fields') or [])})",
+        heading("Fields", "fields"),
     ]
     for f in data.get("fields") or []:
         lines.append(f"- `{f.get('name')}` [{f.get('location_kind')}] shape={f.get('value_shape')} source={f.get('source')} hints={f.get('hints')}")
     if data.get("edges"):
-        lines += ["", f"## Edges ({len(data['edges'])})"]
+        lines += ["", heading("Edges", "edges")]
         for e in data["edges"]:
             lines.append(f"- {e.get('src_kind')}:{e.get('src_id')} --{e.get('relation')}--> {e.get('dst_kind')}:{e.get('dst_id')} ({e.get('confidence')})")
     if data.get("observations"):
-        lines += ["", f"## Observations ({len(data['observations'])})"]
+        lines += ["", heading("Observations", "observations", 20)]
         for o in data["observations"][:20]:
             lines.append(f"- {o.get('timestamp')} {o.get('surface')} {o.get('status')} {o.get('title')} ({o.get('url')})")
     if data.get("coverage_surfaces"):
-        lines += ["", f"## Coverage surfaces ({len(data['coverage_surfaces'])})"]
+        lines += ["", heading("Coverage surfaces", "coverage_surfaces", 20)]
         for s in data["coverage_surfaces"][:20]:
             lines.append(f"- {s.get('surface_id')} {s.get('surface_key')} consumer={s.get('consumer')} assessments={[(a.get('class_name'), a.get('status')) for a in s.get('assessments') or []]}")
     if data.get("behaviors"):
-        lines += ["", f"## Behaviors ({len(data['behaviors'])})"]
+        lines += ["", heading("Behaviors", "behaviors")]
         for b in data["behaviors"]:
             lines.append(f"- `{b.get('behavior_id')}` {b.get('name')} kinds={b.get('kinds')} tags={b.get('tags')}")
             if b.get("raw_control") is not None:
                 lines += ["", "Raw control:", _raw_block(b["raw_control"])]
     if data.get("header_observations"):
-        lines += ["", f"## Header observations ({len(data['header_observations'])})"]
+        lines += ["", heading("Header observations", "header_observations")]
         for h in data["header_observations"]:
             lines.append(
                 f"- `{h.get('url')}` method=`{h.get('method')}` status=`{h.get('status')}`"
@@ -118,7 +125,7 @@ def _packet_md(data: dict) -> str:
             if h.get("raw_csp_report_only") is not None:
                 lines += ["", "Content-Security-Policy-Report-Only:", _raw_block(h["raw_csp_report_only"])]
     if data.get("gaps"):
-        lines += ["", "## Gaps"]
+        lines += ["", heading("Gaps", "gaps", 20)]
         for g in data["gaps"][:20]:
             lines.append(f"- `{g.get('kind')}` ({g.get('source_id')}): {g.get('reason')}")
     return "\n".join(lines)

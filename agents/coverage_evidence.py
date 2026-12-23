@@ -10,6 +10,7 @@ from pathlib import PurePosixPath
 
 from agents.map_store import MapStore
 from agents.storage_resolver import resolve_storage
+from bounty_core.evidence import validate_event
 
 
 def verify_references(program: str, *, family: str, lane: str, root_override: str | None,
@@ -41,7 +42,12 @@ def verify_references(program: str, *, family: str, lane: str, root_override: st
                                 status = "unverified"  # non-object line is an incomplete/corrupt stream
                                 continue
                             if row.get("attempt_id") == parts[2]:
-                                status = "resolved"
+                                try:
+                                    validate_event(row)
+                                except ValueError:
+                                    status = "invalid"  # no reader shows this row, so it cannot back a review
+                                else:
+                                    status = "resolved"
                                 break
         elif ref.startswith("map:"):
             relative = ref[4:]

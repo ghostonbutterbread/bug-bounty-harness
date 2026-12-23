@@ -22,7 +22,9 @@ is selected, the normal published scope and AI Policies gates below still apply.
    methods. Load only the minimum ordered live-testing overlay(s) required for
    the next decision. Before running a bug-bounty script to investigate a
    target, load `/bb-script-rules` alongside the relevant BBH skill; find
-   runnable scripts in that skill and its index. Before assigning or writing
+   runnable scripts in that skill and its index, or search all of them by job
+   with `bbh --find <words>` (it prints each path, purpose, subcommands and
+   owning skill). Before assigning or writing
    a helper, load `/script-manager` and use `SCRIPT_POLICY.md`'s short
    reuse/extend/new decision when assigning a specific script job. For
    exploratory packets without known tooling, have the worker make that
@@ -41,7 +43,10 @@ is selected, the normal published scope and AI Policies gates below still apply.
    admission and cleanup route instead of pre-checking around it.
 2. Authority order is published program rules and scope → AI Policies → BBH
    runtime mechanics. BBH does not override scope, account, rate, or impact
-   decisions.
+   decisions. To check a host or URL, run
+   `bbh agents/scope_validator.py check --program <program> <host-or-url> ...`
+   instead of matching `in-scope.txt` by eye: it applies the exclusions and lists
+   the ones only you can judge.
 3. Begin from the current user goal and a selected current surface. Look at
    the selected URL yourself first; then, before deep testing, run
    `bbh scripts/surface_packet.py --program <program> --lane <lane> --url <url>`

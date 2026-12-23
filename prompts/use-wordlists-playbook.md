@@ -109,13 +109,16 @@ Update fields:
 
 ## Ingest
 
-After each checkpoint or completion, ingest URL-like results:
+After each checkpoint or completion, promote URL-like results through the
+Recon Bus. It filters by saved scope and also fills the URL review index. It
+picks files up by name anywhere in the run folder (`urls.txt`, `params_raw.txt`,
+`jsfiles.txt`, `dirs.txt`), so name them that way; for any other file use
+`bbh scripts/recon_bus.py append <program> --kind url --input <file>`:
 
 ```bash
-bbh agents/url_ingest.py aggregate <program> \
-  --input ~/Shared/web_bounty/<program>/web/recon/fuzz/runs/<run-id>/normalized \
-  --run-id <run-id> \
-  --scope-filter auto
+bbh scripts/recon_bus.py promote-run <program> \
+  --run-root ~/Shared/web_bounty/<program>/web/recon/fuzz/runs/<run-id> \
+  --run-id <run-id>
 ```
 
 ## Exit Checklist

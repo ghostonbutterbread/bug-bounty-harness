@@ -21,6 +21,9 @@ Usage:
   bbh skills/trust-map/scripts/trust_map.py measure --program P --origin URL [...] --out DIR
   bbh skills/trust-map/scripts/trust_map.py from-har --program P --har FILE --out DIR
   bbh skills/trust-map/scripts/trust_map.py selftest
+
+The last line and `status` in trust_map.json say how much was measured. Exit 0: all of
+it, 3: some URLs or CORS probes got no usable answer, 1: nothing was measured.
 """
 from __future__ import annotations
 
@@ -151,7 +154,10 @@ def classify_cors(rows: dict) -> list[str]:
         classes.append("allows_null")
     if any((rows.get(v) or {}).get("acao") == "*" for v in rows):
         classes.append("wildcard")
-    return classes or ["none"]
+    failed = [v for v in rows if (rows[v] or {}).get("error")]
+    if failed and len(failed) == len(rows):
+        return ["not measured"]
+    return (classes or ["none"]) + [f"{v} not measured" for v in failed]
 
 
 # ── Gadget proposals ─────────────────────────────────────────────────────────
@@ -180,8 +186,9 @@ def gadget_candidates(program: str, origins: list[dict], cors: list[dict], notes
                 continue
             lever = [h["host"] for h in csp["script_hosts"] if h["allowed_by_all_enforced"]
                      and {"attacker_hostable", "gtm"} & set(h["classes"])]
-            why = (f"enforced CSP on {page['url']} allows script from {', '.join(lever)}" if lever
-                   else f"enforced CSP on {page['url']} allows inline script" if csp["inline_allowed"] else "")
+            where = page["url"] if _answered_ok(page) else f"{page['url']} (an HTTP {page['status']} page)"
+            why = (f"enforced CSP on {where} allows script from {', '.join(lever)}" if lever
+                   else f"enforced CSP on {where} allows inline script" if csp["inline_allowed"] else "")
             if why and host not in seen:
                 seen.add(host)
                 g = _gadget(program, f"CSP on {host} lets injected markup run script", f"html-injection@{host}",
@@ -225,12 +232,21 @@ def page_record(url: str, final_url: str, status, redirects, headers: dict, set_
             "cookies": [parse_set_cookie(c) for c in set_cookies], "framing": framing(headers, csp)}
 
 
+def _answered_ok(page: dict) -> bool:
+    return bool(page.get("csp")) and 200 <= int(page.get("status") or 0) < 300
+
+
 def summarize(origin: str, pages: list[dict], in_scope) -> dict:
-    measured = [p for p in pages if p.get("csp")]
+    # A 403, 404 or challenge page often drops the app's CSP, so it must not
+    # decide what the app's policy is. It is still listed: a same-origin page
+    # with a weaker policy can be useful.
+    measured = [p for p in pages if _answered_ok(p)]
+    error_pages = {p["url"]: f"HTTP {p.get('status')}: {p['csp']['verdict']}" for p in pages
+                   if p.get("csp") and not _answered_ok(p)}
     verdicts = {p["url"]: p["csp"]["verdict"] for p in measured}
     weakest = min(verdicts.values(), key=VERDICT_ORDER.index) if verdicts else None
     cookies = {}
-    for p in measured:
+    for p in pages:
         for c in p["cookies"]:
             cookies[(c["name"], c["domain"])] = c
     hosts = {}
@@ -248,6 +264,7 @@ def summarize(origin: str, pages: list[dict], in_scope) -> dict:
                           if h.get("needs_review") and h.get("allowed_by_all_enforced", True))
     return {"origin": origin, "in_scope": in_scope, "pages": pages,
             "summary": {"weakest_csp_verdict": weakest, "csp_verdict_by_url": verdicts,
+                        "csp_verdict_on_error_pages": error_pages,
                         "cookies": list(cookies.values()), "script_hosts": list(hosts.values()),
                         "script_hosts_needing_review": review_hosts,
                         "framing": measured[0]["framing"] if measured else None}}
@@ -273,7 +290,7 @@ def _md_escape(s) -> str:
 
 def render_md(doc: dict) -> str:
     lines = [f"# Trust map: {doc['program']}", "", f"Generated {doc['generated_at']}. Seeds for review, "
-             "not verdicts (`coverage.exhaustive: false`).", "",
+             "not verdicts (`coverage.exhaustive: false`).", "", f"Status: {doc['status'] or 'not recorded'}", "",
              "| origin | enforced CSP (weakest route) | notable script hosts | cookies (scope, HttpOnly, SameSite) | framing |",
              "|---|---|---|---|---|"]
     for o in doc["origins"]:
@@ -296,6 +313,12 @@ def render_md(doc: dict) -> str:
         lines.append("| " + " | ".join(_md_escape(x) for x in [
             o["origin"] + scope, s["weakest_csp_verdict"] or "not measured", "; ".join(hosts) or "-",
             "; ".join(cookies) or "-", frame]) + " |")
+    error_lines = [f"- {url}: {verdict}" for o in doc["origins"]
+                   for url, verdict in o["summary"]["csp_verdict_on_error_pages"].items()]
+    error_lines += [f"- {p['url']}: no answer ({p['error']})" for o in doc["origins"]
+                    for p in o["pages"] if p.get("error")]
+    if error_lines:
+        lines += ["", "## Pages that did not answer 2xx (left out of the weakest-CSP column)", ""] + error_lines
     review_lines = []
     for o in doc["origins"]:
         for h in o["summary"]["script_hosts"]:
@@ -306,7 +329,9 @@ def render_md(doc: dict) -> str:
     if doc["cors"]:
         lines += ["", "## CORS", "", "| target | classes | evidence |", "|---|---|---|"]
         for r in doc["cors"]:
-            ev = "; ".join(f"{k}: sent {v.get('origin_sent')} -> ACAO {v.get('acao')}, ACAC {v.get('acac')}"
+            ev = "; ".join(f"{k}: sent {v.get('origin_sent')} -> " + (
+                f"no answer ({v['error']})" if v.get("error") else
+                f"HTTP {v.get('status')}, ACAO {v.get('acao')}, ACAC {v.get('acac')}")
                            for k, v in r["variants"].items())
             lines.append(f"| {_md_escape(r['target'])} | {', '.join(r['classes'])} | {_md_escape(ev)} |")
     if doc["skipped"]:
@@ -333,10 +358,28 @@ def write_outputs(out_dir: Path, doc: dict, gadgets: list[dict], force: bool) ->
     _atomic_write(out_dir / "gadget_candidates.jsonl", "".join(json.dumps(g) + "\n" for g in gadgets))
 
 
-def build_doc(program: str, origins: list[dict], cors: list[dict], skipped: list[dict]) -> tuple[dict, list[dict]]:
+def run_status(origins: list[dict], cors: list[dict], over_cap: int, *, live: bool) -> tuple[str, int]:
+    """What the run measured, and its exit code: 0 all of it, 3 part of it, 1 nothing."""
+    pages = [p for o in origins for p in o["pages"]]
+    ok = sum(_answered_ok(p) for p in pages)
+    answered = sum(r["classes"] != ["not measured"] for r in cors)
+    counts = f"{ok} of {len(pages)} page(s) answered 2xx, {answered} of {len(cors)} CORS target(s) answered"
+    if over_cap:
+        counts += f", {over_cap} page(s) over --max-pages-per-origin left out"
+    if not ok and not answered:
+        return f"NOT MEASURED - {counts}", 1
+    # In a capture an error page is just part of the capture; live, it is a URL
+    # the caller asked about and did not get. A scope refusal is neither.
+    failed = live and (any(not _answered_ok(p) and p.get("error") != "redirect leaves scope" for p in pages)
+                       or any(c.endswith("not measured") for r in cors for c in r["classes"]))
+    return (f"INCOMPLETE - {counts}", 3) if failed or over_cap else (f"complete - {counts}", 0)
+
+
+def build_doc(program: str, origins: list[dict], cors: list[dict], skipped: list[dict],
+              status: str = "") -> tuple[dict, list[dict]]:
     notes: list[str] = []
     gadgets = gadget_candidates(program, origins, cors, notes)
-    doc = {"version": VERSION, "program": program, "generated_at": _now(), "coverage": COVERAGE,
+    doc = {"version": VERSION, "program": program, "generated_at": _now(), "status": status, "coverage": COVERAGE,
            "origins": origins, "cors": cors, "skipped": skipped, "gadget_notes": notes}
     return doc, gadgets
 
@@ -472,10 +515,14 @@ def cmd_measure(args) -> int:
         return 2
     fetcher = Fetcher(args.program, validator, args)
     grouped: OrderedDict[str, list[str]] = OrderedDict()
+    cap, over_cap = args.max_pages_per_origin, 0
     for u in urls:
-        grouped.setdefault(origin_of(u), [])
-        if len(grouped[origin_of(u)]) < args.max_pages_per_origin:
-            grouped[origin_of(u)].append(u)
+        bucket = grouped.setdefault(origin_of(u), [])
+        if cap is None or len(bucket) < cap:
+            bucket.append(u)
+        else:
+            over_cap += 1
+            fetcher.skipped.append({"url": u, "reason": f"over --max-pages-per-origin {cap}; not requested"})
     origins = []
     for origin, page_urls in grouped.items():
         pages = [p for p in (fetcher.page(u) for u in page_urls) if p]
@@ -483,11 +530,12 @@ def cmd_measure(args) -> int:
             origins.append(summarize(origin, pages, True))
     targets = list(args.cors_target or []) + ([o + "/" for o in grouped] if args.cors_self else [])
     cors = [r for r in (fetcher.cors(t, args.sibling_origin) for t in dict.fromkeys(targets)) if r]
-    doc, gadgets = build_doc(args.program, origins, cors, fetcher.skipped)
+    status, rc = run_status(origins, cors, over_cap, live=True)
+    doc, gadgets = build_doc(args.program, origins, cors, fetcher.skipped, status)
     write_outputs(Path(args.out), doc, gadgets, args.force)
     print(f"{len(origins)} origin(s), {len(cors)} CORS target(s), {len(fetcher.skipped)} skipped, "
-          f"{len(gadgets)} gadget candidate(s) -> {args.out}")
-    return 0
+          f"{len(gadgets)} gadget candidate(s) -> {args.out}\nstatus: {status}")
+    return rc
 
 
 # ── from-har ─────────────────────────────────────────────────────────────────
@@ -505,6 +553,7 @@ def cmd_from_har(args) -> int:
     source = f"har:{Path(args.har).name}"
     pages: OrderedDict[str, OrderedDict] = OrderedDict()
     cors: list[dict] = []
+    skipped: OrderedDict[str, dict] = OrderedDict()
     for e in har.get("log", {}).get("entries", []):
         req, resp = e.get("request", {}), e.get("response", {})
         url = req.get("url", "")
@@ -531,16 +580,20 @@ def cmd_from_har(args) -> int:
             rec = page_record(url, url, resp.get("status"), [], rh, rh["set-cookie-list"], body, source,
                               validator if scoped else None, e.get("startedDateTime"))
             bucket = pages.setdefault(origin_of(url), OrderedDict())
-            if url in bucket or len(bucket) < cap:
+            if url in bucket or cap is None or len(bucket) < cap:
                 bucket[url] = rec
+            else:
+                skipped[url] = {"url": url, "reason": f"over --max-pages-per-origin {cap}; not analysed"}
     origins = []
     for origin, bucket in pages.items():
         in_scope = (validator.is_in_scope(origin + "/") or "out of scope") if scoped else "unchecked"
         origins.append(summarize(origin, list(bucket.values()), in_scope))
-    doc, gadgets = build_doc(args.program, origins, cors, [])
+    status, rc = run_status(origins, cors, len(skipped), live=False)
+    doc, gadgets = build_doc(args.program, origins, cors, list(skipped.values()), status)
     write_outputs(Path(args.out), doc, gadgets, args.force)
-    print(f"{len(origins)} origin(s), {len(cors)} CORS row(s), {len(gadgets)} gadget candidate(s) -> {args.out}")
-    return 0
+    print(f"{len(origins)} origin(s), {len(cors)} CORS row(s), {len(gadgets)} gadget candidate(s) -> {args.out}\n"
+          f"status: {status}")
+    return rc
 
 
 # ── selftest ─────────────────────────────────────────────────────────────────
@@ -592,7 +645,7 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--program", required=True)
     m.add_argument("--origin", action="append", help="URL to measure (paths allowed: several per origin = several routes)")
     m.add_argument("--origins-file", help="file of URLs, one per line (# comments)")
-    m.add_argument("--max-pages-per-origin", type=int, default=1)
+    m.add_argument("--max-pages-per-origin", type=int, help="stop after N URLs per origin (default: all given)")
     m.add_argument("--cors-target", action="append", help="API URL to probe with sibling/unrelated/null Origin")
     m.add_argument("--cors-self", action="store_true", help="also probe each origin root for CORS")
     m.add_argument("--sibling-origin", help="override the heuristic sibling origin, e.g. https://x.example.co.uk")
@@ -607,7 +660,7 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--program", required=True)
     h.add_argument("--har", required=True)
     h.add_argument("--origin", action="append", help="only these origins (optional filter)")
-    h.add_argument("--max-pages-per-origin", type=int, default=10)
+    h.add_argument("--max-pages-per-origin", type=int, help="keep the first N pages per origin (default: all)")
     h.add_argument("--out", required=True)
     h.add_argument("--force", action="store_true")
     sub.add_parser("selftest", help="assert the parsers against built-in fixtures")

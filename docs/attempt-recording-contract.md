@@ -142,7 +142,14 @@ example `{"char": "backtick", "context": "title"}`) and keep one
 `payload_family`; `variable_changed` is the fallback. Render the filled and
 missing cells with `bbh scripts/render_grid.py --program <program> --lane <lane>
 --run-id <run-id> --axis char=lt,gt --axis context=attr` (override the declared
-values to match the ladder). Grid output is streamed incrementally, and
+values to match the ladder). Don't put `authorization`, `cookie`, `token`,
+`secret`, `password`, `nonce`, `state`, `csrf` or `api_key` in an axis or field
+name when its value is only a label: the writer stores anything under such a
+name as `REDACTED`, so `absent` and `other-user` end up looking the same. Call it
+`tok`, `jar`, `xsrf` or `auth_as` instead, and never put a real value there. The
+receipt's `redacted` list names every field the writer wiped. Rows the grid
+can't read are counted as `Skipped (invalid)`. Grid output is streamed
+incrementally, and
 oversized Cartesian grids are refused with an error instructing the caller to
 narrow with `--axis` or the filters instead of allocating the full grid.
 
@@ -189,8 +196,9 @@ the card counts its sightings (`skills/map-store/references/control-records.md`)
 
 A run file is the forensic view for one execution. Agents do **not** need to
 know an exact run ID to review a program/lane broadly. In BBH, use
-`read_attempt_bucket(program, where=..., limit=...)` for a bounded newest-first
-query across run files, then use `read_attempts(exact_path, ...)` only when a
+`read_attempt_bucket(program, lane=..., where=..., limit=...)` for a bounded
+newest-first query across that lane's run files (add `family=` outside
+`web_bounty`), then use `read_attempts(exact_path, ...)` only when a
 specific run needs inspection. The bucket is a read-time view of canonical run
 JSONL—not a second writable evidence store.
 

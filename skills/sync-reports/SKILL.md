@@ -29,7 +29,7 @@ bbh agents/sync_reports.py notion --verbose
 1. Scans `~/source/{program}/reports/`, then `report/`, then any `*reports*` directory for markdown report files.
 2. Parses each file for vulnerabilities.
 3. Deduplicates against the ledger.
-4. Imports new findings into the shared pipeline.
+4. Imports new findings into the shared pipeline. A finding without a `File:` or `URL:` is listed under `Not imported` and the command exits 1.
 5. If no reports exist and `--write-reports-from-memory` is set, asks Codex to write reports from memory first.
 
 ## Options

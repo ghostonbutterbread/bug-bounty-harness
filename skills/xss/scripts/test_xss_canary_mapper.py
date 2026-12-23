@@ -10,6 +10,8 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
+
 
 SCRIPT = Path(__file__).with_name("xss_canary_mapper.py")
 
@@ -23,13 +25,9 @@ def load_module():
     return module
 
 
-def run_mapper(*args: str) -> dict:
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT), *args],
-        check=True,
-        text=True,
-        capture_output=True,
-    )
+def run_mapper(*args: str, exit_code: int = 0) -> dict:
+    result = run_mapper_raw(*args)
+    assert result.returncode == exit_code, result.stderr
     return json.loads(result.stdout)
 
 
@@ -342,6 +340,7 @@ def test_fetch_blocked_hosts_count_against_max_requests(tmp_path: Path) -> None:
         "1",
         "--rate-delay",
         "0",
+        exit_code=1,
     )
 
     responses = read_jsonl(out_dir / "responses.jsonl")
@@ -381,11 +380,15 @@ def test_fetch_budget_preserves_unsent_planned_requests(tmp_path: Path) -> None:
         "1",
         "--rate-delay",
         "0",
+        exit_code=1,
     )
 
     # A budget stops the run; it never silently drops the rest of the plan.
     pending = read_jsonl(out_dir / "pending_requests.jsonl")
-    assert [row["source_id"] for row in pending] == ["src1", "src2", "src3"]
+    assert {row["source_id"]: row["pending_reason"] for row in pending} == {
+        "src0": "host_not_allowlisted",
+        **dict.fromkeys(["src1", "src2", "src3"], "--max-requests budget reached"),
+    }
 
 
 def test_fetch_without_budget_sends_every_planned_request(tmp_path: Path) -> None:
@@ -427,11 +430,13 @@ def test_fetch_without_budget_sends_every_planned_request(tmp_path: Path) -> Non
         "allowed.test",
         "--rate-delay",
         "0",
+        exit_code=1,
     )
 
     responses = read_jsonl(out_dir / "responses.jsonl")
     assert len(responses) == 25
-    assert read_jsonl(out_dir / "pending_requests.jsonl") == []
+    # Nothing was held back for a budget; all 25 are left over because the host was refused.
+    assert {row["pending_reason"] for row in read_jsonl(out_dir / "pending_requests.jsonl")} == {"host_not_allowlisted"}
 
 
 def test_rate_delay_reads_saved_program_policy(tmp_path: Path, monkeypatch) -> None:
@@ -490,6 +495,7 @@ def test_sensitive_replay_requires_explicit_flag_but_keeps_private_artifact(tmp_
             "1",
             "--rate-delay",
             "0",
+            exit_code=1,
         )
         blocked = read_jsonl(out_dir / "responses.jsonl")[0]
         assert blocked["blocked_reason"] == "sensitive_replay_requires_explicit_flag"
@@ -611,7 +617,7 @@ def test_fetch_403_is_inconclusive_not_a_negative_reflection(tmp_path: Path) -> 
         source.write_text(f"http://127.0.0.1:{server.server_address[1]}/search?q=seed\n", encoding="utf-8")
         out_dir = tmp_path / "out"
         run_mapper("plan", "--input", str(source), "--out-dir", str(out_dir), "--run-id", "unit")
-        run_mapper("fetch", "--planned", str(out_dir / "planned_requests.jsonl"), "--out-dir", str(out_dir), "--allow-host", "127.0.0.1", "--max-requests", "1", "--rate-delay", "0")
+        run_mapper("fetch", "--planned", str(out_dir / "planned_requests.jsonl"), "--out-dir", str(out_dir), "--allow-host", "127.0.0.1", "--max-requests", "1", "--rate-delay", "0", exit_code=1)
         response = read_jsonl(out_dir / "responses.jsonl")[0]
         assert response["scan_status"] == "inconclusive_waf_or_access_block"
         result = run_mapper("scan", "--sources", str(out_dir / "sources.jsonl"), "--response", str(out_dir / "responses.jsonl"), "--out-dir", str(out_dir))
@@ -645,3 +651,106 @@ def test_allow_host_never_overrides_saved_deny(tmp_path: Path) -> None:
     assert module.allowed_by_live_scope("https://extra.test/x", allow, validator)
     assert module.allowed_by_live_scope("https://www.example.test/public", allow, validator)
     assert not module.allowed_by_live_scope("https://other.test/x", allow, validator)
+
+
+def _plan(tmp_path: Path, port: int, paths: list[str]) -> Path:
+    planned = tmp_path / "planned_requests.jsonl"
+    rows = [
+        {"source_id": f"src{i}", "run_id": "unit", "method": "GET", "url": f"http://127.0.0.1:{port}/{path}?q=x",
+         "mutated_url": f"http://127.0.0.1:{port}/{path}?q=GHOST_XSS_unit_src{i}", "vector": "query", "field": "q",
+         "canary": f"GHOST_XSS_unit_src{i}", "status": "ready"}
+        for i, path in enumerate(paths)
+    ]
+    rows.append({"source_id": "body", "run_id": "unit", "method": "POST", "url": f"http://127.0.0.1:{port}/save",
+                 "mutated_url": None, "vector": "json", "field": "name", "canary": "GHOST_XSS_unit_body",
+                 "status": "needs_custom_submitter"})
+    planned.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+    return planned
+
+
+def _serve():
+    """Echo ?q= back, hang up on /drop, refuse /deny."""
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path.startswith("/drop"):
+                self.close_connection = True
+                return
+            body = parse_qs(urlsplit(self.path).query).get("q", [""])[0].encode()
+            self.send_response(403 if self.path.startswith("/deny") else 200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, _fmt: str, *_args: object) -> None:
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_fetch_survives_a_dropped_connection_and_lists_everything_left_over(tmp_path: Path) -> None:
+    server = _serve()
+    try:
+        planned = _plan(tmp_path, server.server_address[1], ["one", "drop", "two"])
+        out_dir = tmp_path / "out"
+        summary = run_mapper("fetch", "--planned", str(planned), "--out-dir", str(out_dir),
+                             "--allow-host", "127.0.0.1", "--rate-delay", "0", exit_code=3)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert (summary["status"], summary["answered"], summary["pending"]) == ("incomplete", 2, 2)
+    assert [row["status_code"] for row in read_jsonl(out_dir / "responses.jsonl")] == [200, None, 200]
+    pending = {row["source_id"]: row["pending_reason"] for row in read_jsonl(out_dir / "pending_requests.jsonl")}
+    assert pending == {"body": "needs_custom_submitter", "src1": "request failed (RemoteDisconnected)"}
+
+
+def test_fetch_keeps_what_it_has_when_the_run_is_stopped(tmp_path: Path, monkeypatch) -> None:
+    module = load_module()
+    server = _serve()
+    try:
+        planned = _plan(tmp_path, server.server_address[1], ["one", "two", "three"])
+        out_dir = tmp_path / "out"
+        calls = []
+
+        def allowed(url, *_):
+            calls.append(url)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return True
+        monkeypatch.setattr(module, "allowed_by_live_scope", allowed)
+        with pytest.raises(KeyboardInterrupt):
+            module.main(["fetch", "--planned", str(planned), "--out-dir", str(out_dir),
+                         "--allow-host", "127.0.0.1", "--rate-delay", "0"])
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert [row["request_source_id"] for row in read_jsonl(out_dir / "responses.jsonl")] == ["src0"]
+    assert {row["source_id"] for row in read_jsonl(out_dir / "pending_requests.jsonl")} == {"src1", "src2", "body"}
+
+
+def test_offline_fetch_leaves_the_whole_plan_pending(tmp_path: Path) -> None:
+    planned = _plan(tmp_path, 9, ["one"])
+    summary = run_mapper("fetch", "--planned", str(planned), "--out-dir", str(tmp_path / "out"), "--offline")
+    assert summary["pending"] == 2 and summary["status"] == "offline, nothing sent"
+
+
+def test_browser_fetch_survives_a_page_that_will_not_load(tmp_path: Path) -> None:
+    pytest.importorskip("playwright")
+    server = _serve()
+    try:
+        planned = _plan(tmp_path, server.server_address[1], ["one", "drop", "deny"])
+        out_dir = tmp_path / "out"
+        result = run_mapper_raw("browser-fetch", "--planned", str(planned), "--out-dir", str(out_dir),
+                                "--allow-host", "127.0.0.1", "--rate-delay", "0")
+    finally:
+        server.shutdown()
+        server.server_close()
+    if "Executable doesn't exist" in result.stderr:
+        pytest.skip("Chromium is not installed")
+    assert result.returncode == 3, result.stderr
+    summary = json.loads(result.stdout)
+    assert (summary["answered"], summary["refused"], summary["responses"]) == (2, 1, 5)
+    failed = [row for row in read_jsonl(out_dir / "responses.jsonl") if row["status_code"] is None]
+    assert [row["scan_status"] for row in failed] == ["request failed (net::ERR_EMPTY_RESPONSE)"]

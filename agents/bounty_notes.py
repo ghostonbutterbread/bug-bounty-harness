@@ -4,10 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
+import filecmp
 import json
+import os
 import re
 import shutil
 import sys
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
@@ -133,14 +137,27 @@ def index_paths(layout) -> tuple[Path, Path]:
     return index_root, index_root / NOTE_INDEX_JSON
 
 
+@contextmanager
+def notes_lock(layout):
+    """Hold this from reading the index (or a run's artifacts) to writing it, so parallel agents keep each other's."""
+    handle = os.open(layout.notes_root, os.O_RDONLY)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(handle)
+
+
 def read_note_index(layout) -> list[dict]:
     _index_root, index_json = index_paths(layout)
     if not index_json.exists():
         return []
     try:
         data = json.loads(index_json.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return []
+    except ValueError as exc:
+        # Treating this as empty would hide every note and let the next write drop them.
+        raise SystemExit(f"note index is damaged: {index_json} ({exc}); the notes themselves are still in "
+                         f"{layout.notes_root}. Repair that JSON, or move it aside to start a new index") from exc
     entries = data.get("notes", []) if isinstance(data, dict) else []
     return [entry for entry in entries if isinstance(entry, dict)]
 
@@ -148,10 +165,12 @@ def read_note_index(layout) -> list[dict]:
 def write_note_index(layout, entries: list[dict]) -> None:
     index_root, index_json = index_paths(layout)
     entries = sorted(entries, key=lambda item: item.get("updated", ""), reverse=True)
-    index_json.write_text(
+    pending = index_json.with_name(f".{index_json.name}.tmp")
+    pending.write_text(
         json.dumps({"updated": iso_now(), "notes": entries}, indent=2) + "\n",
         encoding="utf-8",
     )
+    pending.replace(index_json)
     render_lookup_indexes(layout, index_root, entries)
 
 
@@ -217,6 +236,9 @@ def note_entry_from_args(layout, args: argparse.Namespace, note_path: Path, *, b
         "links": sorted(set(args.link)),
         "refs": sorted(set(args.refs)),
     }
+    if bucket == "timeline":  # one row covers every entry of the day
+        for key in ("urls", "tags", "reports", "hypotheses", "links", "refs"):
+            entry[key] = sorted({*existing.get(key, []), *entry[key]})
     if reviewers:
         entry[AI_REVIEWED_BY_FIELD] = reviewers
     return entry
@@ -284,10 +306,20 @@ def cmd_note(args: argparse.Namespace) -> int:
         args.run_id = default_run_id(args.agent)
 
     layout = layout_from_args(args)
-    index_path = ensure_note_index(layout)
-    title = args.title.strip()
     body = read_body(args)
+    with notes_lock(layout):
+        return write_note(layout, args, title=args.title.strip(), body=body)
 
+
+def note_run_id(path: Path) -> str | None:
+    """The run that wrote a note, from its header; None when this tool did not write it."""
+    match = re.search(r"^Agent/Run: .* / (.+)$", path.read_text(encoding="utf-8", errors="replace"), re.MULTILINE)
+    return match.group(1).strip() if match else None
+
+
+def write_note(layout, args: argparse.Namespace, *, title: str, body: str) -> int:
+    index_path = ensure_note_index(layout)
+    read_note_index(layout)  # a damaged index stops the write before anything is saved
     if args.bucket == "timeline":
         note_path = layout.notes_root / "timeline" / f"{today_slug()}.md"
         note_path.parent.mkdir(parents=True, exist_ok=True)
@@ -314,6 +346,9 @@ def cmd_note(args: argparse.Namespace) -> int:
     else:
         note_path = layout.notes_root / args.bucket / f"{slugify(args.slug or title)}.md"
         note_path.parent.mkdir(parents=True, exist_ok=True)
+        if note_path.exists() and (owner := note_run_id(note_path)) != args.run_id:
+            hint = f"or pass --run-id {owner} to replace it" if owner else "it was not written by this tool"
+            raise SystemExit(f"another note is already at {note_path}; nothing was saved. Pick another --slug, {hint}")
         note_path.write_text(note_header(layout, args, bucket=args.bucket, title=title) + body, encoding="utf-8")
 
     append_index_link(index_path, label=title, relative_path=note_path.relative_to(layout.notes_root))
@@ -366,18 +401,19 @@ def cmd_link(args: argparse.Namespace) -> int:
         "\n## Linked Context\n\n"
         f"- {args.relationship}: {wikilink_for_note(layout.notes_root, args.target)}\n"
     )
-    text = source.read_text(encoding="utf-8")
-    if backlink.strip() not in text:
-        source.write_text(text.rstrip() + "\n" + backlink, encoding="utf-8")
-    entries = read_note_index(layout)
-    for entry in entries:
-        if entry.get("path") == Path(args.source).as_posix():
-            entry.setdefault("links", [])
-            if args.target not in entry["links"]:
-                entry["links"].append(args.target)
-            entry["updated"] = iso_now()
-            break
-    write_note_index(layout, entries)
+    with notes_lock(layout):
+        entries = read_note_index(layout)
+        text = source.read_text(encoding="utf-8")
+        if backlink.strip() not in text:
+            source.write_text(text.rstrip() + "\n" + backlink, encoding="utf-8")
+        for entry in entries:
+            if entry.get("path") == Path(args.source).as_posix():
+                entry.setdefault("links", [])
+                if args.target not in entry["links"]:
+                    entry["links"].append(args.target)
+                entry["updated"] = iso_now()
+                break
+        write_note_index(layout, entries)
     print(str(source))
     return 0
 
@@ -385,22 +421,31 @@ def cmd_link(args: argparse.Namespace) -> int:
 def cmd_artifact(args: argparse.Namespace) -> int:
     run_id = args.run_id or default_run_id(args.agent)
     layout = layout_from_args(args)
+    with notes_lock(layout):
+        return store_artifacts(layout, args, run_id)
+
+
+def store_artifacts(layout, args: argparse.Namespace, run_id: str) -> int:
     ensure_note_index(layout)
     run_root = layout.working_root / "scratch" / run_id
     artifacts_root = run_root / "artifacts"
     artifacts_root.mkdir(parents=True, exist_ok=True)
 
-    copied: list[str] = []
-    for src_text in args.source:
-        src = Path(src_text).expanduser().resolve()
+    sources = [Path(src_text).expanduser().resolve() for src_text in args.source]
+    names = [src.name for src in sources]
+    for src in sources:
         if not src.exists():
             raise SystemExit(f"Artifact source does not exist: {src}")
         dst = artifacts_root / src.name
+        taken = dst.exists() and (src.is_dir() or dst.is_dir() or not filecmp.cmp(src, dst, shallow=False))
+        if taken or names.count(src.name) > 1:
+            raise SystemExit(f"Destination already exists: {dst}; nothing was copied. Rename {src} to keep both")
+    copied: list[str] = []
+    for src in sources:
+        dst = artifacts_root / src.name
         if src.is_dir():
-            if dst.exists():
-                raise SystemExit(f"Destination already exists: {dst}")
             shutil.copytree(src, dst)
-        else:
+        elif not dst.exists():
             shutil.copy2(src, dst)
         copied.append(str(dst))
 
@@ -423,8 +468,8 @@ def cmd_artifact(args: argparse.Namespace) -> int:
         "agent": args.agent,
         "run_id": run_id,
         "created": iso_now(),
-        "artifact_note": args.note,
-        "artifacts": copied,
+        "artifact_note": args.note or existing_manifest.get("artifact_note", ""),
+        "artifacts": sorted(str(path) for path in artifacts_root.iterdir()),
         "safety": "Do not paste secrets or raw proxy dumps into notes. Keep sensitive material local and referenced only by sanitized summaries.",
     }
     if reviewers:

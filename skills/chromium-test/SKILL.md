@@ -232,9 +232,9 @@ esac
    On `queued`/`queued-timeout`, keep the exact task, account and agent/run.
    Never relax RAM admission, launch `chromium_test.py`, or borrow a headed,
    active, attached, manual, held, in-flight or uncertain browser to evade
-   admission. For `reason: no-capacity`, inspect with provisioner `cleanup` (a
-   dry-run) on the browser node; use `cleanup --apply` only for rows proven
-   terminal, explicitly headless and idle, then retry the **same** request.
+   admission. For `reason: no-capacity`, release any browser of yours that has
+   finished its work (`status --agent-id <agent>` lists them), or wait; then
+   retry the **same** request. `cleanup` rarely has anything it may stop.
    Reconnect with `resume --browser-id <exact-id> --agent-id <agent> --run-id <run>`
    (browser control only; verify a viewer before promising a handoff). Never
    infer authentication from an existing profile; perform the site's

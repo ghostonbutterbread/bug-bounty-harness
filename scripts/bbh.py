@@ -9,6 +9,7 @@ does not read HARNESS_ROOT.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import os
 import subprocess
 import sys
@@ -48,6 +49,27 @@ def sibling_candidates(value: str) -> list[str]:
     return found
 
 
+def load_catalog():
+    """Import the sibling catalog module from this checkout, not from sys.path."""
+    spec = importlib.util.spec_from_file_location("bbh_script_catalog", REPO_ROOT / "scripts" / "script_catalog.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def catalog_candidates(value: str, limit: int = 3) -> list[str]:
+    """Return tools whose own name matches a guessed one (agents/accounts.py)."""
+    try:
+        catalog = load_catalog()
+        guess = catalog.words(Path(value).stem)
+        hits = catalog.find(catalog.build(REPO_ROOT), " ".join(guess))
+    except (OSError, ImportError, AttributeError):
+        return []
+    named = [tool.path for tool in hits if set(guess) & set(catalog.name_words(tool.path))]
+    return named[:limit]
+
+
 def script_path(value: str) -> Path:
     candidate = Path(value)
     if candidate.is_absolute():
@@ -62,10 +84,13 @@ def script_path(value: str) -> Path:
     if not path.is_file():
         message = f"BBH script is missing from this checkout: {value}"
         siblings = sibling_candidates(value)
+        if not siblings and not path.is_dir():  # a folder isn't a misspelled tool
+            siblings = catalog_candidates(value)
         if siblings:
             message += "; did you mean " + " or ".join(f"bbh {sibling}" for sibling in siblings) + "?"
         else:
             message += " (give a repository-relative path such as agents/<tool>.py or scripts/<tool>.py)"
+        message += " Search by job with: bbh --find <words>"
         raise RuntimeError(message)
     return path
 
@@ -344,13 +369,18 @@ QUESTIONS: Final = (
 
 
 def usage() -> str:
-    return "Usage: bbh [--root | --print-command PATH | REPO_RELATIVE_SCRIPT [ARG ...]]"
+    return (
+        "Usage: bbh [--find WORDS... | --list | --root | --print-command PATH | REPO_RELATIVE_SCRIPT [ARG ...]]\n"
+        "  bbh --find record attempt      which script does this job?\n"
+        "  bbh --list                     every script, one line each\n"
+        "  bbh agents/leads.py --help     one script's commands and options"
+    )
 
 
 def questions() -> str:
     lines = [f"  {asked}\n    bbh {command}" for asked, command in QUESTIONS]
     return "\n".join(["Start here (P is the program):", *lines,
-                      "Any tool: bbh <path> --help. How to use them well: the skill of the same name (map-store, ledger, ...)."])
+                      "How to use them well: the skill of the same name (map-store, ledger, ...)."])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -372,6 +402,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"bbh: {exc}", file=sys.stderr)
             return 2
         return 0
+    if args[0] in {"--list", "--find"}:
+        return load_catalog().main(REPO_ROOT, args)
     if args[0].startswith("-"):
         print(f"bbh: unknown option {args[0]!r}", file=sys.stderr)
         print(usage(), file=sys.stderr)
@@ -382,7 +414,7 @@ def main(argv: list[str] | None = None) -> int:
         command = command_for(path, args[1:])
     except (ValueError, RuntimeError) as exc:
         print(f"bbh: {exc}", file=sys.stderr)
-        if not Path(args[0]).suffix and "did you mean" not in str(exc):
+        if not Path(args[0]).suffix and not sibling_candidates(args[0]):
             print(questions(), file=sys.stderr)  # `bbh agents/` or `bbh search`: they're looking for a tool
         return 2
     environment = os.environ.copy()

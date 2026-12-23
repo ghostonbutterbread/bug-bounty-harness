@@ -220,6 +220,7 @@ def _acquire_start_once(args: argparse.Namespace) -> dict[str, Any]:
             "lease-acquire",
             *value_args(
                 {
+                    "lane": args.lane,
                     "agent_id": args.agent_id,
                     "run_id": args.run_id,
                     "program": args.program,
@@ -271,7 +272,18 @@ def _acquire_start_once(args: argparse.Namespace) -> dict[str, Any]:
             ),
         ],
     )
-    if start.get("status") not in {"running", "already-running"}:
+    # A lane that was already running elsewhere is not on the port just leased.
+    already = start.get("status") == "already-running"
+    if (start.get("status") != "running" and not already) or (already and start.get("port") not in (None, port)):
+        result = {"status": "start-failed", "lease": lease, "start": start}
+        if not already and (start.get("pid") or start.get("status") in {None, "local-failed", "ssh-failed"}):
+            # This start may have left mitmdump running. Stop it while its lease
+            # still holds the port, and keep the lease if it cannot be stopped.
+            result["stop"] = stop = run_remote_legacy(
+                args, ["bbh", "skills/chromium-test/scripts/mitm_lane.py", "--json", "--lane", lane, "stop"])
+            if stop.get("status") not in {"stopped", "not-found"}:
+                return {**result, "detail": "the lane may still be running, so its lease was kept; "
+                                            "run index-stop-release for this lane once it can be stopped"}
         run_remote_legacy(
             args,
             [
@@ -283,7 +295,7 @@ def _acquire_start_once(args: argparse.Namespace) -> dict[str, Any]:
                 lane,
             ],
         )
-        return {"status": "start-failed", "lease": lease, "start": start}
+        return result
     return {
         "status": "running",
         "lease": lease_row,
@@ -671,7 +683,9 @@ def sync_lane_ca(args: argparse.Namespace, state: dict[str, Any]) -> dict[str, A
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Manage Hoster mitmproxy lanes through SSH.")
+    sys.path.append(str(Path(__file__).resolve().parents[3]))
+    from agents.cli_parser import AgentParser, options_anywhere
+    parser = AgentParser(description="Manage Hoster mitmproxy lanes through SSH.")
     parser.add_argument("--ssh-host", default=DEFAULT_HOST)
     parser.add_argument("--ssh-user", default=DEFAULT_USER)
     parser.add_argument("--ssh-key", default=str(DEFAULT_KEY))
@@ -735,6 +749,7 @@ def parse_args() -> argparse.Namespace:
     default.set_defaults(func=ensure_default)
 
     parser.add_argument("--json", action="store_true")
+    options_anywhere(parser)
     return parser.parse_args()
 
 
@@ -779,19 +794,27 @@ def local_bbh_command_legacy(argv: list[str]) -> list[str]:
     return [sys.executable, str(root / "scripts" / "bbh.py"), *argv[1:]]
 
 
+def no_answer_legacy(status: str, args: argparse.Namespace) -> dict[str, Any]:
+    return {"status": status, "detail": f"no answer within {args.timeout}s (--timeout); the command may still "
+                                        "have run, so check the lane and its lease before retrying"}
+
+
 def run_remote_legacy(args: argparse.Namespace, argv: list[str]) -> dict[str, Any]:
     if running_on_requested_hoster_legacy(args):
         command = local_bbh_command_legacy(argv)
         if args.dry_run:
             return {"status": "dry-run", "local_command": command}
-        proc = subprocess.run(
-            command,
-            check=False,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=args.timeout,
-        )
+        try:
+            proc = subprocess.run(
+                command,
+                check=False,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=args.timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return no_answer_legacy("local-failed", args)
         try:
             parsed: dict[str, Any] = json.loads(proc.stdout) if proc.stdout.strip() else {}
         except json.JSONDecodeError:
@@ -803,14 +826,17 @@ def run_remote_legacy(args: argparse.Namespace, argv: list[str]) -> dict[str, An
     command = ssh_base_legacy(args) + [remote_command_legacy(args, argv)]
     if args.dry_run:
         return {"status": "dry-run", "ssh_command": command}
-    proc = subprocess.run(
-        command,
-        check=False,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        timeout=args.timeout,
-    )
+    try:
+        proc = subprocess.run(
+            command,
+            check=False,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=args.timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return no_answer_legacy("ssh-failed", args)
     parsed: dict[str, Any]
     try:
         parsed = json.loads(proc.stdout) if proc.stdout.strip() else {}
@@ -835,7 +861,7 @@ def main() -> int:
             print(json.dumps(result, indent=2, sort_keys=True))
         else:
             print(f"{result.get('status')}: {result.get('proxy_server', '')}")
-        return 0 if result.get("status") not in {"lease-failed", "start-failed", "release-failed", "ssh-failed", "local-failed"} else 2
+        return 0 if result.get("status") not in {"lease-failed", "start-failed", "stop-failed", "index-failed", "release-failed", "ssh-failed", "local-failed"} else 2
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -395,3 +396,86 @@ def test_add_account_create_defaults_lifecycle_unknown(tmp_path, monkeypatch):
     assert account["destructible"] == "unknown"
     assert account["source"] == "manual"
     assert account["auth_check"] == {"method": "GET"}
+
+
+@pytest.mark.parametrize("move", [
+    ["link-pwnfox", "demo", "--color", "blue", "--account", "attacker"],
+    ["add-account", "demo", "--alias", "attacker", "--pwnfox-color", "Blue"],
+])
+def test_moving_a_pwnfox_color_changes_the_owner_every_reader_sees(tmp_path, monkeypatch, move):
+    module = load_inventory_module()
+    scripts = Path(__file__).resolve().parents[1] / "skills"
+    resolver = load_module("resolver_color_move", scripts / "account-management" / "scripts" / "auth_resolver.py")
+    lease = load_module("lease_color_move", scripts / "chromium-test" / "scripts" / "browser_profile_lease.py")
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    assert module.main(["add-account", "demo", "--alias", "victim", "--pwnfox-color", "blue",
+                        "--auth-refresh-hint", "pwnfox:blue"]) == 0
+    assert module.main(["add-account", "demo", "--alias", "attacker"]) == 0
+
+    assert module.main(move) == 0
+
+    data = module.load_inventory("demo")
+    victim = next(account for account in data["accounts"] if account["alias"] == "victim")
+    assert [(lane["color"], lane["account"]) for lane in data["pwnfox_lanes"]] == [("blue", "attacker")]
+    assert "pwnfox_color" not in victim and "auth_refresh_hint" not in victim
+    assert resolver.resolve_account(data, "blue", "demo")["account"]["alias"] == "attacker"
+    assert lease.resolve_account("demo", "blue")[0]["alias"] == "attacker"
+
+
+def test_link_pwnfox_refuses_an_unknown_account_and_empty_color_clears_it(tmp_path, monkeypatch):
+    module = load_inventory_module()
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    assert module.main(["add-account", "demo", "--alias", "victim", "--pwnfox-color", "blue"]) == 0
+
+    with pytest.raises(SystemExit, match="unknown account alias 'typo'"):
+        module.main(["link-pwnfox", "demo", "--color", "blue", "--account", "typo"])
+    assert module.load_inventory("demo")["pwnfox_lanes"][0]["account"] == "victim"
+
+    assert module.main(["add-account", "demo", "--alias", "victim", "--role", "member"]) == 0
+    assert module.load_inventory("demo")["accounts"][0]["pwnfox_color"] == "blue"
+    assert module.main(["add-account", "demo", "--alias", "victim", "--pwnfox-color", ""]) == 0
+    data = module.load_inventory("demo")
+    assert "pwnfox_color" not in data["accounts"][0] and data["pwnfox_lanes"] == []
+
+
+@pytest.mark.parametrize("writer", ["account_inventory", "auth_resolver"])
+def test_a_write_that_overlaps_another_keeps_both_changes(tmp_path, monkeypatch, writer):
+    module = load_inventory_module()
+    script = Path(module.__file__)
+    resolver = load_module("resolver_overlap", script.with_name("auth_resolver.py"))
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    assert module.main(["add-account", "demo", "--alias", "blue"]) == 0
+    started = []
+
+    def overlap():
+        """Start a second writer after the first one loaded, and give it time to finish if nothing stops it."""
+        started.append(subprocess.Popen([sys.executable, str(script), "add-account", "demo", "--alias", "green"],
+                                        stdout=subprocess.DEVNULL))
+        try:
+            started[0].wait(timeout=1.5)
+        except subprocess.TimeoutExpired:
+            pass
+
+    if writer == "account_inventory":
+        save = module.save_inventory
+        monkeypatch.setattr(module, "save_inventory", lambda *args: (overlap(), save(*args))[1])
+        assert module.main(["add-account", "demo", "--alias", "blue", "--role", "owner"]) == 0
+    else:
+        assert resolver.update_account_record("demo", "blue", lambda row: (overlap(), row.update(role="owner"))[0] is None)
+
+    assert started[0].wait(timeout=30) == 0
+    accounts = {row["alias"]: row for row in module.load_inventory("demo")["accounts"]}
+    assert set(accounts) == {"blue", "green"} and accounts["blue"]["role"] == "owner"
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_show_says_when_there_is_no_inventory(tmp_path, monkeypatch, capsys, flags):
+    module = load_inventory_module()
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    with pytest.raises(SystemExit, match="no account inventory at .*/demo-typo/credentials/"):
+        module.main(["show", "demo-typo", *flags])
+    assert capsys.readouterr().out == ""
+    assert not (tmp_path / "shared").exists()
+
+    assert module.main(["init", "demo"]) == 0
+    assert module.main(["show", "demo", *flags]) == 0

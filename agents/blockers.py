@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""BBH CLI for known external blockers and end-of-run blocker briefs."""
+"""Record a known external blocker (account, login, access), check for one before retrying, and brief what is still open."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -14,16 +15,19 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from bounty_core import BlockerStore  # noqa: E402
+from bounty_core.evidence import redact_event_value  # noqa: E402
+
+from agents.cli_parser import AgentParser, accept_json, run_cli  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = AgentParser(description=__doc__)
     parser.add_argument("--root", help="Shared storage base override (test/local use)")
     parser.add_argument("--family", default="web_bounty")
     parser.add_argument("--lane", default="web")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    record = subparsers.add_parser("record", help="Record an external blocker the agent cannot solve")
+    record = subparsers.add_parser("record", aliases=["add"], help="Record an external blocker the agent cannot solve")
     record.add_argument("--program", required=True)
     record.add_argument("--producer", required=True)
     record.add_argument("--model-id", help="Optional model identifier for AI-review attribution")
@@ -61,6 +65,18 @@ def build_parser() -> argparse.ArgumentParser:
     query.add_argument("--test-scope")
     query.add_argument("--blocker-key")
     query.add_argument("--limit", type=int, default=100)
+
+    listing = subparsers.add_parser("list", aliases=["show", "get"], help="Every open blocker for the program")
+    listing.add_argument("--program", required=True)
+    listing.add_argument("--text", "--query", dest="text", default="", help="Only blockers mentioning every one of these words")
+    listing.add_argument("--blocker-id", "--id", dest="blocker_id", help="Only this blocker")
+
+    for command in (record, check, brief, query, listing):
+        # Agents put these on either side of the subcommand; SUPPRESS keeps a value given before it.
+        command.add_argument("--family", default=argparse.SUPPRESS)
+        command.add_argument("--lane", default=argparse.SUPPRESS)
+        command.add_argument("--root", default=argparse.SUPPRESS)
+        accept_json(command)
     return parser
 
 
@@ -74,8 +90,70 @@ def _details(value: str) -> dict[str, Any]:
     return parsed
 
 
+GENERIC_WORDS = frozenset("and any api app are com for from has have https http into its login net not off org page the "
+                          "this via web with www you redacted".split())
+
+
+def _words(*values: Any) -> set[str]:
+    """Distinctive words: hosts and route parts split up, short and generic ones dropped."""
+    found = re.findall(r"[a-z0-9]+", " ".join(str(value or "") for value in values).casefold())
+    return {word for word in found if len(word) > 2 and word not in GENERIC_WORDS and not word.isdigit()}
+
+
+def related_blockers(rows: list[dict[str, Any]], *, program: str, subject: str, test_scope: str) -> list[dict[str, Any]]:
+    """Open blockers for the same subject or the same scope, then those sharing at least two distinctive words.
+
+    Subject and scope are free text written by different agents, so equality of
+    both almost never holds; the caller reads these and decides whether one applies.
+    """
+    ignored = _words(program)
+    wanted = _words(subject, test_scope) - ignored
+    scored = []
+    for row in rows:
+        shared = wanted & (_words(row["subject"], row["test_scope"], row["blocker_key"]) - ignored)
+        same = row["subject"] == subject or row["test_scope"] == test_scope
+        if same or (shared and len(shared) >= min(2, len(wanted))):
+            scored.append((not same, -len(shared), row["blocker_key"], row, sorted(shared)))
+    scored.sort(key=lambda item: item[:3])
+    return [{**_brief_item(row), "shared_words": shared} for *_, row, shared in scored]
+
+
 def _store(args: argparse.Namespace) -> BlockerStore:
     return BlockerStore(args.program, family=args.family, lane=args.lane, root_override=args.root)
+
+
+def _as_stored(**values: str | None) -> dict[str, str]:
+    """The given values as `record` stores them, so a subject that gets redacted still matches itself."""
+    return redact_event_value({field: value.strip() for field, value in values.items() if value is not None})
+
+
+def _open_rows(store: BlockerStore, *, run_id: str | None = None) -> list[dict[str, Any]]:
+    """Every subject and scope still waiting on a blocker key; every read of open blockers goes through here.
+
+    The key names the prerequisite, so resolving it frees everything that waited
+    on it. A superseded event retires only the subject and scope it names. With
+    ``run_id``, the rows are that run's own, even if a later run recorded the same blocker again.
+    """
+    waiting: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
+    for row in store.query(limit=sys.maxsize):
+        places, place = waiting.setdefault(row["blocker_key"], {}), (row["subject"], row["test_scope"])
+        if row["lifecycle"] == "resolved":
+            places.clear()
+        elif row["lifecycle"] == "superseded":
+            places.pop(place, None)
+        elif run_id is None or row.get("run_id") == run_id:
+            places[place] = row
+    return [row for places in waiting.values() for row in places.values()]
+
+
+def _matching(rows: list[dict[str, Any]], where: dict[str, str]) -> list[dict[str, Any]]:
+    return [row for row in rows if all(row[field] == value for field, value in where.items())]
+
+
+def _limit(args: argparse.Namespace) -> int:
+    if args.limit < 0:
+        raise ValueError("limit must be non-negative")
+    return args.limit
 
 
 def _brief_item(row: dict[str, Any]) -> dict[str, Any]:
@@ -102,37 +180,60 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             details=details, model_id=args.model_id,
         )
     if args.command == "check":
-        blockers = store.active(subject=args.subject, test_scope=args.test_scope, limit=100)
+        open_rows = _open_rows(store)
+        place = _as_stored(subject=args.subject, test_scope=args.test_scope)
         if args.blocker_key:
-            blockers = [row for row in blockers if row["blocker_key"] == args.blocker_key]
+            blockers, related = _matching(open_rows, _as_stored(blocker_key=args.blocker_key)), []
+        else:
+            blockers = _matching(open_rows, place)
+            related = related_blockers([row for row in open_rows if row not in blockers], program=args.program, **place)
+        if blockers:
+            next_action = ("If the prerequisite remains outside this agent's authority after that assessment, do not repeat "
+                           "the already-failed dead end; preserve the stated unblock condition and continue other runnable work.")
+        elif related:
+            next_action = (f"No blocker has this exact subject and scope, but {len(related)} open one(s) share its subject, "
+                           "its scope or words with it. "
+                           "Read related_blockers: if one names the same prerequisite, treat it as known; otherwise continue normal work.")
+        else:
+            next_action = ("No known external blocker matches this scope. Continue normal work; record one only after feasible "
+                           "authorized remediation is exhausted and the remaining action is outside the agent's authority.")
         return {
             "known_blocker": bool(blockers),
             "blockers": [_brief_item(row) for row in blockers],
+            "related_blockers": related,
+            "open_blockers_total": len(open_rows),
             "remediation_first": (
                 "First determine whether this agent can now clear the prerequisite through normal authorized work, "
                 "including permitted signup/free-trial enrollment, owned-account or fixture creation, feature setup, "
                 "or bounded login recovery. If it can, perform that work and freshly verify the flow; a known blocker is not permission to stop."
             ),
-            "next_action": (
-                "If the prerequisite remains outside this agent's authority after that assessment, do not repeat the already-failed dead end; preserve the stated unblock condition and continue other runnable work."
-                if blockers else "No known external blocker matches this scope. Continue normal work; record one only after feasible authorized remediation is exhausted and the remaining action is outside the agent's authority."
-            ),
+            "next_action": next_action,
         }
+    if args.command == "list":
+        rows = _open_rows(store)
+        wanted = args.text.casefold().split()
+        rows = [row for row in rows
+                if (not args.blocker_id or row["blocker_id"] == args.blocker_id)
+                and all(word in json.dumps(row, ensure_ascii=False).casefold() for word in wanted)]
+        return {"open_blocker_count": len(rows), "open_blockers": [{**_brief_item(row), "run_id": row.get("run_id"),
+                                                                    "timestamp": row["timestamp"]} for row in rows]}
     if args.command == "brief":
-        result = store.brief(run_id=args.run_id, limit=args.limit)
-        blockers = [_brief_item(row) for row in result.pop("open_blockers")]
-        result["open_blockers"] = blockers
+        run_id = _as_stored(run_id=args.run_id)["run_id"]
+        if not run_id:
+            raise ValueError("run_id is required")
+        rows = _open_rows(store, run_id=run_id)
+        blockers = [_brief_item(row) for row in rows[:_limit(args)]]
+        result = {"run_id": run_id, "open_blocker_count": len(rows), "open_blockers": blockers}
         result["what_happened"] = (
             "The run completed with no externally blocked work."
-            if not blockers else f"The run completed with {len(blockers)} external blocker(s) left open."
+            if not rows else f"The run completed with {len(rows)} external blocker(s) left open."
+            + (f" Showing {len(blockers)}; raise --limit for the rest." if len(blockers) < len(rows) else "")
         )
         result["next_to_push"] = [row["unblock_condition"] for row in blockers]
         return result
+    where = _as_stored(subject=args.subject, test_scope=args.test_scope, blocker_key=args.blocker_key)
     if args.intent == "active":
-        return {"events": store.active(subject=args.subject, test_scope=args.test_scope, limit=args.limit)}
-    where = {key: value for key, value in {
-        "subject": args.subject, "test_scope": args.test_scope, "blocker_key": args.blocker_key,
-    }.items() if value is not None}
+        return {"events": _matching(_open_rows(store), where)[:_limit(args)]}
     return {"events": store.query(where=where, limit=args.limit)}
 
 
@@ -146,4 +247,4 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_cli(main)

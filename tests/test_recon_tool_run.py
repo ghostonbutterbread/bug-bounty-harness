@@ -148,6 +148,31 @@ class ReconToolRunTests(unittest.TestCase):
             ["https://example.com/from-tool"],
         )
 
+    def test_a_refused_promotion_is_recorded_and_keeps_the_tool_exit_code(self):
+        write = "from pathlib import Path; Path('hosts.txt').write_text('app.example.com\\n')"
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            result = self.invoke(["noscope", "--shared-base", str(self.shared_base), "--run-id", "r1", "--no-index",
+                                  "--tool", "producer", "--", sys.executable, "-c", write])
+        self.assertEqual(result, 0)
+        manifest = json.loads((self.run_dir("noscope", "producer", "r1") / "manifest.json").read_text(encoding="utf-8"))
+        self.assertIs(manifest["promoted"], False)
+        self.assertEqual(manifest["promotion"]["status"], "failed")
+        self.assertIn("no in-scope entries", manifest["promotion"]["error"])
+        self.assertIn("NOT promoted: no in-scope entries", stderr.getvalue())
+
+    def test_stdout_only_run_is_not_called_promoted(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            result = self.invoke(["flourish", "--shared-base", str(self.shared_base), "--run-id", "so", "--tool", "gau",
+                                  "--", sys.executable, "-c", "print('https://app.example.com/a?x=1')"])
+        self.assertEqual(result, 0)
+        run_dir = self.run_dir("flourish", "gau", "so")
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertIs(manifest["promoted"], False)
+        self.assertNotIn("promoted_at", manifest)
+        self.assertIn(f"append flourish --kind <kind> --input {run_dir / 'stdout.txt'}", stderr.getvalue())
+
     def test_help_does_not_require_command_separator(self):
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
@@ -247,6 +272,8 @@ class ReconToolRunTests(unittest.TestCase):
              "--shared-base", str(self.shared_base), "--tool", "scanner", "--run-id", run_id,
              "--no-promote", *extra, "--", *scanner],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            # A suite started with `&` inherits an ignored SIGINT, and so would tool-run.
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
         )
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
         deadline = time.monotonic() + 30

@@ -183,6 +183,10 @@ def test_registrable_heuristic():
       "unrelated": {"origin_sent": "https://x.invalid", "acao": None}}, ["allows_sibling"]),
     ({"unrelated": {"origin_sent": "https://x.invalid", "acao": "https://x.invalid"}}, ["reflects_any"]),
     ({"unrelated": {"origin_sent": "https://x.invalid"}}, ["none"]),
+    ({"unrelated": {"origin_sent": "https://x.invalid", "error": "ConnectionError"},
+      "null": {"origin_sent": "null", "error": "ConnectionError"}}, ["not measured"]),
+    ({"unrelated": {"origin_sent": "https://x.invalid", "acao": None},
+      "sibling": {"origin_sent": "https://p.example.com", "error": "ReadTimeout"}}, ["none", "sibling not measured"]),
 ])
 def test_cors_classes(rows, expected):
     assert tm.classify_cors(rows) == expected
@@ -261,7 +265,45 @@ def test_out_dir_must_be_empty(tmp_path, scope_dir):
     (out / "old.txt").write_text("x")
     with pytest.raises(SystemExit):
         tm.main(["from-har", "--program", "synthetic", "--har", str(har), "--out", str(out)])
-    assert tm.main(["from-har", "--program", "synthetic", "--har", str(har), "--out", str(out), "--force"]) == 0
+    assert tm.main(["from-har", "--program", "synthetic", "--har", str(har), "--out", str(out), "--force"]) == 1
+    doc = json.loads((out / "trust_map.json").read_text())
+    assert doc["status"].startswith("NOT MEASURED")  # an empty capture is not a clean map
+
+
+def _doc_entry(url, csp, status=200):
+    headers = [{"name": "Content-Security-Policy", "value": csp}] if csp else []
+    return {"startedDateTime": "2026-12-10T10:00:00Z", "_resourceType": "document",
+            "request": {"url": url, "headers": []},
+            "response": {"status": status, "headers": headers, "content": {"mimeType": "text/html"}}}
+
+
+def test_har_pages_are_not_capped_unless_asked(tmp_path, scope_dir):
+    entries = [_doc_entry(f"https://app.example.com/p{i}", "script-src 'self'") for i in range(14)]
+    entries.append(_doc_entry("https://app.example.com/legacy", "script-src 'unsafe-inline'"))
+    har = tmp_path / "cap.har"
+    har.write_text(json.dumps(_har(entries)))
+    base = ["from-har", "--program", "synthetic", "--har", str(har), "--out"]
+    assert tm.main([*base, str(tmp_path / "all")]) == 0
+    doc = json.loads((tmp_path / "all/trust_map.json").read_text())
+    assert len(doc["origins"][0]["pages"]) == 15 and not doc["skipped"]
+    assert doc["origins"][0]["summary"]["weakest_csp_verdict"] == "weak: inline allowed"
+    assert tm.main([*base, str(tmp_path / "cut"), "--max-pages-per-origin", "10"]) == 3
+    doc = json.loads((tmp_path / "cut/trust_map.json").read_text())
+    assert len(doc["skipped"]) == 5 and doc["skipped"][-1]["url"].endswith("/legacy")
+    assert doc["status"].startswith("INCOMPLETE")
+
+
+def test_error_page_does_not_set_the_weakest_policy(tmp_path, scope_dir):
+    har = tmp_path / "cap.har"
+    har.write_text(json.dumps(_har([
+        _doc_entry("https://app.example.com/", "script-src 'self'"),
+        _doc_entry("https://app.example.com/gone", "", status=404)])))
+    out = tmp_path / "out"
+    assert tm.main(["from-har", "--program", "synthetic", "--har", str(har), "--out", str(out)]) == 0
+    summary = json.loads((out / "trust_map.json").read_text())["origins"][0]["summary"]
+    assert summary["weakest_csp_verdict"] == "host-allowlist"
+    assert summary["csp_verdict_on_error_pages"]["https://app.example.com/gone"].startswith("HTTP 404")
+    assert "https://app.example.com/gone: HTTP 404" in (out / "trust_map.md").read_text()
 
 
 # ── measure against a local server ───────────────────────────────────────────
@@ -359,6 +401,21 @@ def test_measure_local(tmp_path, scope_dir, server, monkeypatch):
     blob = "".join(p.read_text() for p in out.iterdir())
     for secret in ("COOKIEFILESECRET", "SERVERSESSIONVALUE", "SERVERPREFVALUE"):
         assert secret not in blob
+
+
+def test_measure_says_when_nothing_or_only_part_was_measured(tmp_path, scope_dir, server, capsys):
+    (scope_dir / "in-scope.txt").write_text("127.0.0.1\n")
+    closed = "http://127.0.0.1:9/api"
+    assert tm.main(["measure", "--program", "synthetic", "--origin", closed, "--cors-target", closed,
+                    "--out", str(tmp_path / "none")]) == 1
+    assert "status: NOT MEASURED" in capsys.readouterr().out
+    doc = json.loads((tmp_path / "none/trust_map.json").read_text())
+    assert doc["cors"][0]["classes"] == ["not measured"]
+    assert tm.main(["measure", "--program", "synthetic", "--origin", server + "/home", "--origin", server + "/404",
+                    "--out", str(tmp_path / "part")]) == 3
+    assert "1 of 2 page(s) answered 2xx" in capsys.readouterr().out
+    pages = json.loads((tmp_path / "part/trust_map.json").read_text())["origins"][0]["pages"]
+    assert len(pages) == 2  # both given URLs were requested
 
 
 def test_measure_refuses_without_scope(tmp_path, scope_dir, capsys):

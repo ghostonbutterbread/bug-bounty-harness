@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BBH CLI for Bounty Core's owned public-artifact registry."""
+"""Record public test artifacts we own (posts, pages, files, repos) so they can be reused and cleaned up."""
 
 from __future__ import annotations
 
@@ -15,11 +15,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from agents.cli_parser import AgentParser, accept_json, options_anywhere  # noqa: E402
 from bounty_core import PublicArtifactStore  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = AgentParser(description=__doc__)
     parser.add_argument("--root", help="Shared storage base override (test/local use)")
     parser.add_argument("--family", default="web_bounty")
     parser.add_argument("--lane", default="web")
@@ -48,7 +49,9 @@ def build_parser() -> argparse.ArgumentParser:
     current = subparsers.add_parser("current", help="List currently reusable owned artifacts")
     current.add_argument("--program", required=True)
     current.add_argument("--include-cleaned", action="store_true")
-    current.add_argument("--limit", type=int, default=100)
+    current.add_argument("--limit", type=int, default=100, help="Keep the most recently updated N; older_not_shown counts the rest.")
+    options_anywhere(parser)
+    accept_json(parser)
     return parser
 
 
@@ -139,8 +142,12 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             **moved,
         )
     if args.command == "current":
-        artifacts = store.current(include_cleaned=args.include_cleaned, limit=args.limit)
-        return {"artifacts": artifacts, "returned_count": len(artifacts)}
+        if args.limit < 0:
+            raise ValueError("--limit must be non-negative")
+        rows = store.current(include_cleaned=args.include_cleaned, limit=sys.maxsize)
+        rows.sort(key=lambda row: row["timestamp"])
+        older = max(0, len(rows) - args.limit)
+        return {"artifacts": rows[older:], "returned_count": len(rows) - older, "older_not_shown": older}
     raise ValueError(f"unsupported command: {args.command}")
 
 

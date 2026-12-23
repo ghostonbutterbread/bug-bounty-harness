@@ -66,6 +66,19 @@ class ClosureAuditTests(unittest.TestCase):
                          boundary=boundary, axes=axes or [], agent="tester", run_id="review-1",
                          reopen_when="a new build", reviewed_version=reviewed_version)
 
+    def test_stale_closure_is_open_again_and_class_filter_takes_aliases(self) -> None:
+        for path in ("/kept", "/changed"):
+            self._row(self.alpha, host="a.example", surface_key=path, class_name="dom-xss", status="bounded_review",
+                      boundary="encoder", reason="encoded", axes=["quote"])
+        self.alpha.discover(kind="route", host="a.example", surface_key="/changed", input_key="q", consumer="html",
+                            class_name="dom-xss", source_ref="map/routes.jsonl", run_id="map-2", fingerprint="v2")
+        self.assertEqual(self.alpha.brief()["counts"], {"bounded_review": 1, "stale": 1})
+        for classes in (None, ["xss"], ["dom_xss"]):
+            result = audit(root=self.root, programs=["alpha"], classes=classes)
+            self.assertEqual(result["summary"]["closed"], 1)
+            self.assertEqual([row["surface_key"] for row in result["candidates"]], ["/kept"])
+        self.assertEqual(audit(root=self.root, programs=["alpha"], classes=["sqli"])["summary"]["closed"], 0)
+
     def test_classification_categories_and_precedence(self) -> None:
         self.assertEqual(classify_closure("parser", "payload can never arrive in this context"), "reasoning")
         self.assertEqual(classify_closure("route", "returns 403"), "enforcer")

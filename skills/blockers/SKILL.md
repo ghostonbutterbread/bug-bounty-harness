@@ -51,8 +51,8 @@ bbh agents/blockers.py record --program {program} --producer <agent-or-skill> \
 ```
 
 An open record is rejected unless it includes a sanitized `--remediation-evidence`
-reference or attestation. Never record secrets, raw requests, or speculative
-workarounds.
+reference or attestation. Never record secrets, raw requests, or speculative workarounds. Use one key
+per prerequisite: recording it with `--state resolved` closes it for every subject that was waiting on it.
 
 ## Completion brief
 

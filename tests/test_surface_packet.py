@@ -181,6 +181,15 @@ def test_limit_and_run_id_and_markdown_counts(lane: dict) -> None:
     assert "Composer preview" in markdown
 
 
+def test_another_port_is_another_host(lane: dict) -> None:
+    for selector in ({"host": "app.example.com:8443"}, {"url": "https://app.example.com:8443/comments/new"}):
+        packet = build_packet(program="demo", root=str(lane["shared"]), **selector)
+        assert packet["selector"]["host_match"] == "app.example.com:8443"
+        assert packet["coverage"]["total"] == 0 and packet["leads"]["total"] == 0
+    default = build_packet(program="demo", root=str(lane["shared"]), url="https://app.example.com:443/comments/new")
+    assert default["selector"]["host_match"] == "app.example.com" and default["coverage"]["total"] == 1
+
+
 def test_missing_stores_yield_zero_counts(tmp_path: Path) -> None:
     packet = build_packet(program="ghost", root=str(tmp_path), host="none.example")
     assert packet["behaviors"]["total"] == 0 and packet["behaviors"]["items"] == []

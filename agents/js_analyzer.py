@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic JavaScript inventory and chunk packet builder.
+"""Download a page's JavaScript bundles and source maps, extract endpoints, sources and sinks, and cut review packets.
 
 This helper handles deterministic high-volume work for the /js skill:
 collecting JS URLs from pages or files, downloading bodies, hashing/deduping,
@@ -435,8 +435,8 @@ def utc_stamp() -> str:
 
 
 def read_lines(path: Path) -> list[str]:
-    if not path.exists():
-        return []
+    if not path.is_file():
+        raise SystemExit(f"--input file not found: {path}")
     return [
         line.strip()
         for line in path.read_text(encoding="utf-8", errors="ignore").splitlines()
@@ -854,7 +854,9 @@ def collect_from_page(page_url: str, page_context: str, scope_hosts: list[str]) 
         return [], [{"page_url": page_url, "page_context": page_context,
                      "status": status, "page_scan_reason": "bundle_memory"}], {}
     if not body or status is None or not 200 <= status < 300:
-        return [], [], {}
+        reason = "transport" if status is None else f"http_{status}" if not 200 <= status < 300 else "empty_body"
+        return [], [{"page_url": page_url, "page_context": page_context,
+                     "status": status, "page_scan_reason": reason}], {}
     text = body.decode("utf-8", errors="ignore")
     parser = ScriptSrcParser()
     parser.feed(text)
@@ -1064,7 +1066,7 @@ def extract_signals(
         except SourceMapScanError as exc:
             source_map_scan_reason = exc.reason
 
-    secret_hints = sorted(set(m.group(1).lower() for m in SECRET_HINT_RE.finditer(text)))[:50]
+    secret_hints = sorted(set(m.group(1).lower() for m in SECRET_HINT_RE.finditer(text)))
     sources = sorted(name for name, pattern in SOURCE_KEYWORDS.items() if pattern.search(text))
     site_scan = scan_sink_sites(text, max_hits=sink_max_hits, per_rule=sink_per_rule,
                                 region_size=sink_region_size)
@@ -1078,15 +1080,15 @@ def extract_signals(
     interesting_keys.update(OUTBOUND_FIELD_RE.findall(text))
     interesting_keys.update(site["name"] for site in source_site_scan["hits"]
                             if site["family"] in {"url_param", "route_param", "form_field", "cookie", "web_storage", "dom_data"})
-    graphql_operations = sorted(set(GRAPHQL_RE.findall(text)))[:100]
+    graphql_operations = sorted(set(GRAPHQL_RE.findall(text)))
     route_hints = sorted(
         hint for hint in set(ROUTE_RE.findall(text))
         if hint.startswith(("/", "http", "api", "v1", "v2", "graphql", "gql"))
-    )[:200]
-    hidden_state_hints = sorted(set(match.group(0) for match in HIDDEN_STATE_RE.finditer(text)))[:100]
+    )
+    hidden_state_hints = sorted(set(match.group(0) for match in HIDDEN_STATE_RE.finditer(text)))
     for route in route_hints:
         interesting_keys.update(PATH_PARAM_RE.findall(route))
-    imports = sorted(set(IMPORT_RE.findall(text)))[:100]
+    imports = sorted(set(IMPORT_RE.findall(text)))
 
     sorted_endpoints = sorted(endpoints)
     if scope_hosts:
@@ -1120,7 +1122,7 @@ def extract_signals(
             source_truncated=source_site_scan["truncated"],
             sink_truncated=site_scan["truncated"]),
         "flow_hints": flow_hints,
-        "interesting_keys": sorted(interesting_keys)[:300],
+        "interesting_keys": sorted(interesting_keys),
         "graphql_operations": graphql_operations,
         "route_hints": route_hints,
         "hidden_state_hints": hidden_state_hints,
@@ -1608,11 +1610,15 @@ def append_jsonl(path: Path, rows: Iterable[dict]) -> None:
         handle.flush()
 
 
-def published_run_urls(path: Path, run_id: str, field: str) -> set[str]:
+def metadata_identity(row: dict) -> tuple[str, ...]:
+    return tuple(str(row.get(key) or "") for key in ("url", "sha256", "source_map_status", "source_map_packet_count"))
+
+
+def published_metadata_rows(path: Path, run_id: str) -> set[tuple[str, ...]]:
     # An append may have succeeded before a checkpoint crash. The sink is
     # authoritative; the checkpoint's published_urls hint is not transactional.
-    return {row[field] for row in iter_jsonl(path)
-            if row.get("run_id") == run_id and isinstance(row.get(field), str)} if path.exists() else set()
+    return {metadata_identity(row) for row in iter_jsonl(path)
+            if row.get("run_id") == run_id} if path.exists() else set()
 
 
 def provenance_identity(row: dict) -> tuple[str, ...]:
@@ -1970,8 +1976,9 @@ def build_provenance_rows(
     page_url: str,
     target_host: str,
     hints: list[dict],
+    observed_at: str = "",
 ) -> list[JsProvenance]:
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    now = observed_at or datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     if not hints:
         return [JsProvenance(
             js_url=record.url,
@@ -2588,10 +2595,12 @@ def update_ledger_source_map(
     byte_count: int,
     status: int | None,
     content_type: str,
+    bundle_sha256: str,
 ) -> None:
     source_maps = ledger.setdefault("source_maps", {})
     source_maps[url] = {
         "sha256": sha256,
+        "bundle_sha256": bundle_sha256,
         "artifact_path": str(artifact_path),
         "byte_count": byte_count,
         "status": status,
@@ -2713,6 +2722,17 @@ def rank_source_sink_artifacts(records: list[JsRecord], limit: int = 25) -> list
     return ranked[:limit]
 
 
+def sample_line(values: list[str], limit: int) -> str:
+    """A comma-separated sample that says how much of the list it shows."""
+    shown = ", ".join(values[:limit]) or "none detected"
+    return f"{shown} (showing {limit} of {len(values)}; all in metadata.jsonl)" if len(values) > limit else shown
+
+
+def sample_bullets(values: list[str], limit: int) -> list[str]:
+    lines = [f"- {value}" for value in values[:limit]]
+    return lines + [f"- showing {limit} of {len(values)}; all in metadata.jsonl"] if len(values) > limit else lines
+
+
 def build_packet(record: JsRecord, chunk_index: int, start: int, end: int, chunk: str) -> str:
     nearby_sites = [site for site in record.sink_sites if start <= site["start"] < end]
     nearby_sources = [site for site in record.source_sites if start <= site["start"] < end]
@@ -2746,10 +2766,10 @@ def build_packet(record: JsRecord, chunk_index: int, start: int, end: int, chunk
         f"- Named input sites in this chunk: {len(nearby_sources)} (capped bundle scan: {record.source_sites_truncated})",
         f"- Individual sink sites in this chunk: {len(nearby_sites)} (capped bundle scan: {record.sink_sites_truncated})",
         f"- Flow hints: {', '.join(record.flow_hints) or 'none detected'}",
-        f"- Interesting keys: {', '.join(record.interesting_keys[:40]) or 'none detected'}",
-        f"- GraphQL operations: {', '.join(record.graphql_operations[:20]) or 'none detected'}",
-        f"- Hidden/bootstrap state hints: {', '.join(record.hidden_state_hints[:30]) or 'none detected'}",
-        f"- Params: {', '.join(record.params[:40]) or 'none detected'}",
+        f"- Interesting keys: {sample_line(record.interesting_keys, 40)}",
+        f"- GraphQL operations: {sample_line(record.graphql_operations, 20)}",
+        f"- Hidden/bootstrap state hints: {sample_line(record.hidden_state_hints, 30)}",
+        f"- Params: {sample_line(record.params, 40)}",
         "",
         "## Review Goals",
         "",
@@ -2775,7 +2795,7 @@ def build_packet(record: JsRecord, chunk_index: int, start: int, end: int, chunk
         "## Nearby In-Scope Extracted Endpoints",
         "",
     ]
-    lines.extend(f"- {endpoint}" for endpoint in record.in_scope_endpoints[:80])
+    lines.extend(sample_bullets(record.in_scope_endpoints, 80))
     if nearby_sources:
         lines.extend(["", "## Named Input Review Sites", "",
                       "Character offsets refer to the complete downloaded bundle. These are candidate inputs, not proven controllable values or source-to-sink flows."])
@@ -2824,10 +2844,10 @@ def build_packet(record: JsRecord, chunk_index: int, start: int, end: int, chunk
             "Read-only context only: agents may open public pages to understand purpose, title, description, and parameters. Do not fuzz, mutate, replay, authenticate, or probe these hosts unless scope explicitly includes them.",
             "",
         ])
-        lines.extend(f"- {endpoint}" for endpoint in record.external_endpoints[:80])
+        lines.extend(sample_bullets(record.external_endpoints, 80))
     if record.route_hints:
         lines.extend(["", "## Route Hints", ""])
-        lines.extend(f"- {route}" for route in record.route_hints[:80])
+        lines.extend(sample_bullets(record.route_hints, 80))
     lines.extend([
         "",
         "## Chunk",
@@ -2929,15 +2949,20 @@ def _command_inventory(args: argparse.Namespace) -> int:
     normalized_urls = []
     vendor_script_urls: dict[str, str] = {}  # vendor script URL -> in-scope executing document
     excluded_off_scope: dict[str, int] = {}  # host -> input URLs dropped as off-scope context
+    not_a_url = 0
+    not_script = 0  # in-scope input with a non-JS suffix and no browser evidence it is a script
     for url in urls:
         normalized = normalize_url(url)
         if not normalized:
+            not_a_url += 1
             continue
         hints = provenance_hints.get(normalized, [])
         if in_scope_url(normalized, scope_hosts):
             if (url in page_urls or Path(urllib.parse.urlparse(normalized).path).suffix.lower() in JS_URL_SUFFIXES
                     or (target_host and has_browser_script_provenance(hints))):
                 normalized_urls.append(normalized)
+            else:
+                not_script += 1
         elif public_vendor_host(normalized) and (
                 document := args.page if url in page_urls else (
                     scoped_execution_document(hints, scope_hosts) if target_host else "")):
@@ -2956,6 +2981,9 @@ def _command_inventory(args: argparse.Namespace) -> int:
             f"scope hosts {scope_hosts} (repeat --target-host to add hosts): {top}",
             file=sys.stderr,
         )
+    if not_a_url or not_script:
+        print(f"[js_analyzer] skipped {not_a_url} input line(s) that are not HTTP URLs and {not_script} in-scope "
+              "URL(s) with a non-JS suffix and no --provenance-input row showing a browser ran them", file=sys.stderr)
     normalized_urls = dedupe(normalized_urls)
     normalized_urls.extend(inline_bodies)
     # Vendor admission depends on scope, so a resume must keep it; runs without
@@ -3011,6 +3039,8 @@ def _command_inventory(args: argparse.Namespace) -> int:
     OUTPUT_FLOOR.set(int(args.disk_free_floor_gib * 1024 ** 3))
     if not checkpoint:
         save_checkpoint()
+    indexed_shas = ({str(row.get("sha256") or "") for row in iter_jsonl(library_metadata_path)}
+                    if args.skip_cached_processing and library_metadata_path.exists() else set())
     reused_downloads = 0
     reused_chunk_sets = 0
     skipped_cached_urls = 0
@@ -3023,13 +3053,11 @@ def _command_inventory(args: argparse.Namespace) -> int:
             continue
         if (retryable_failed.get(url) == "module_budget" and checkpoint
                 and checkpoint.get("packet_limits") == packet_limits):
-            paused_reason = "module_budget"
-            break
+            continue  # still parked; the rest of the list goes on
         if (retryable_failed.get(url) == "source_map_too_large"
                 or (retryable_failed.get(url) == "source_map_scan_failed" and args.source_map_parse_max_bytes)):
             if checkpoint and checkpoint.get("map_limits") == map_limits:
-                paused_reason = "map_limit"
-                break
+                continue
         if args.limit and attempted_this_run >= args.limit:
             paused_reason = "url_limit"
             break
@@ -3075,7 +3103,8 @@ def _command_inventory(args: argparse.Namespace) -> int:
             fresh_cache = not args.refresh and url not in inline_bodies and cache_is_fresh(ledger, url)
             if args.skip_cached_processing and fresh_cache:
                 cached_artifact = cached_artifact_from_ledger(ledger, url=url, downloads_dir=downloads_dir)
-                if cached_artifact:
+                # A stored bundle the library never indexed still needs processing.
+                if cached_artifact and cached_artifact[0] in indexed_shas:
                     skipped_cached_urls += 1
                     succeeded.append(url)
                     save_checkpoint()
@@ -3113,9 +3142,8 @@ def _command_inventory(args: argparse.Namespace) -> int:
                     map_header = getattr(response, "map_header", ("", ""))
                 if getattr(response, "reason", "") == "bundle_memory":
                     retryable_failed[url] = "bundle_memory"
-                    paused_reason = "bundle_memory"
                     save_checkpoint()
-                    break
+                    continue
                 if not body and (args.source_map_wayback == "off" or args.source_maps == "off"):
                     retryable_failed[url] = "bundle_unavailable"
                     save_checkpoint()
@@ -3211,7 +3239,10 @@ def _command_inventory(args: argparse.Namespace) -> int:
                     source_map_status = "external_not_fetched"
                     source_map_reason = "out_of_scope"
                 else:
-                    cached_source_map = None if args.refresh else load_source_map_from_ledger(
+                    # A map describes one build. Reuse it only for the bundle it was fetched for;
+                    # entries from before this was recorded are fetched once more.
+                    same_bundle = bool(digest) and previous_source_map.get("bundle_sha256") == digest
+                    cached_source_map = None if args.refresh or not same_bundle else load_source_map_from_ledger(
                         ledger,
                         url=signals["source_map"],
                         source_maps_dir=source_maps_dir,
@@ -3261,6 +3292,7 @@ def _command_inventory(args: argparse.Namespace) -> int:
                                 byte_count=len(source_map_body),
                                 status=source_map_status_code,
                                 content_type=_source_map_content_type,
+                                bundle_sha256=digest,
                             )
                             source_map_status = "downloaded"
                             source_maps_downloaded += 1
@@ -3421,6 +3453,9 @@ def _command_inventory(args: argparse.Namespace) -> int:
                         "source": record.source,
                     })
             records.append(record)
+            # A retry keeps the first attempt's time, so its provenance is not appended twice.
+            observed_at = str(retry_base.get("observed_at") or "") or datetime.now(
+                timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
             record_provenance_rows = build_provenance_rows(
                 record=record,
                 run_id=run_id,
@@ -3428,6 +3463,7 @@ def _command_inventory(args: argparse.Namespace) -> int:
                 page_url=args.page or "",
                 target_host=target_host or "",
                 hints=provenance_hints.get(url, []),
+                observed_at=observed_at,
             )
             provenance_rows.extend(record_provenance_rows)
             provenance_rows_by_url.setdefault(url, []).extend(asdict(row) for row in record_provenance_rows)
@@ -3494,11 +3530,8 @@ def _command_inventory(args: argparse.Namespace) -> int:
                 print(f"[{index}/{len(normalized_urls)}] {url} -> current unavailable ({status}), historical={record.source_map_history.get('status', 'off')}", file=sys.stderr)
             if source_map_status in {"scan_failed", "fetch_failed", "too_large", "invalid"}:
                 retryable_failed[url] = f"source_map_{source_map_status}"
-                if source_map_status == "too_large":
-                    paused_reason = "map_limit"
             elif any(row["packet_status"] == "truncated_by_budget" for row in source_map_module_rows if row["bundle_url"] == url):
                 retryable_failed[url] = "module_budget"
-                paused_reason = "module_budget"
             elif not current_available and record.source_map_history.get("status") not in {"recovered", "cached"}:
                 retryable_failed[url] = "bundle_unavailable"
             else:
@@ -3510,13 +3543,12 @@ def _command_inventory(args: argparse.Namespace) -> int:
                     "source_map_url": signals["source_map"],
                     "source_map_sha256": previous_source_map_sha,
                     "source_map_byte_count": previous_source_map_byte_count,
+                    "observed_at": observed_at,
                 }
             else:
                 diff_baseline.pop(url, None)
             save_ledger(ledger_path, ledger)
             save_checkpoint()
-            if paused_reason:
-                break
         except DiskFloorPause:
             paused_reason = "disk_floor"
             # Roll back in-memory additions too: the last durable checkpoint
@@ -3539,6 +3571,18 @@ def _command_inventory(args: argparse.Namespace) -> int:
             retryable_failed.clear()
             retryable_failed.update(committed["retryable_failed"])
             break
+
+    if not paused_reason:
+        # Bundles over a per-bundle limit are parked, not a reason to stop the run;
+        # name the limit so the action below says which one to raise.
+        parked = set(retryable_failed.values())
+        if "module_budget" in parked:
+            paused_reason = "module_budget"
+        elif "source_map_too_large" in parked or (
+                "source_map_scan_failed" in parked and args.source_map_parse_max_bytes):
+            paused_reason = "map_limit"
+        elif "bundle_memory" in parked:
+            paused_reason = "bundle_memory"
 
     # Publication remains resumable from the URL checkpoint; never waive the floor
     # for projections, shared evidence, SQLite, or the final manifest.
@@ -3582,10 +3626,14 @@ def _command_inventory(args: argparse.Namespace) -> int:
     write_jsonl(root / "external_integrations.jsonl", (asdict(row) for row in external_integration_rows))
     write_jsonl(root / "diff.jsonl", diff_rows)
     write_jsonl(root / "evidence_ledger.jsonl", evidence_ledger_rows)
-    existing_metadata = published_run_urls(library_metadata_path, run_id, "url")
+    # A bundle whose bytes are stored belongs in the library even while its source map
+    # is still pending; a later resume adds a row once the map outcome changes.
+    stored = {record.url for record in records if record.artifact_path or record.url in succeeded}
+    existing_metadata = published_metadata_rows(library_metadata_path, run_id)
     existing_provenance = published_provenance_rows(library_provenance_path, run_id)
-    new_metadata = [row for row in metadata_rows if row["url"] in succeeded and row["url"] not in existing_metadata]
-    new_provenance = [row for row in provenance_rows if row.js_url in succeeded
+    new_metadata = [row for row in metadata_rows if row["url"] in stored
+                    and metadata_identity(row) not in existing_metadata]
+    new_provenance = [row for row in provenance_rows if row.js_url in stored
                       and provenance_identity(asdict(row)) not in existing_provenance]
     if new_metadata:
         append_jsonl(library_metadata_path, new_metadata)
@@ -3603,13 +3651,14 @@ def _command_inventory(args: argparse.Namespace) -> int:
         write_observations_table(js_info_db_path, iter_jsonl(library_observations_path))
         check_output_space(js_info_db_path, 0)
     integration_outputs = write_external_integration_index(integration_index_root, external_integration_rows)
-    published_urls.extend(row["url"] for row in new_metadata if row["url"] in succeeded and row["url"] not in published_urls)
+    published_urls.extend(row["url"] for row in new_metadata if row["url"] not in published_urls)
     save_checkpoint()
     pending_urls = [url for url in normalized_urls if url not in succeeded]
     pending_path = root / "pending_urls.txt"
     write_text_atomic(pending_path, "".join(f"{url}\n" for url in pending_urls))
     limitations = {
         "pages_oversized": sum(row.get("page_scan_reason") == "bundle_memory" for row in page_records),
+        "pages_unavailable": sum(row.get("page_scan_reason") not in (None, "bundle_memory") for row in page_records),
         "inline_scripts_truncated": sum(row.get("inline_scripts_truncated", 0) for row in page_records),
         "source_maps_too_large": sum(record.source_map_status == "too_large" for record in records),
         "source_map_modules_unpacketized": sum(row["packet_status"] == "truncated_by_budget" for row in source_map_module_rows),
@@ -3617,9 +3666,14 @@ def _command_inventory(args: argparse.Namespace) -> int:
         "sink_sites_capped": sum(record.sink_sites_truncated for record in records),
         "source_sites_capped": sum(record.source_sites_truncated for record in records),
     }
+    ranked_artifacts = rank_source_sink_artifacts(records, limit=max(1, len(records)))
+    collected = sum(bool(record.artifact_path) for record in records) + skipped_cached_urls
+    status = ("incomplete" if pending_urls or any(limitations.values()) else
+              "complete" if normalized_urls else "empty")
     manifest = {
         "coverage_state": {
-            "status": "complete" if not pending_urls and not any(limitations.values()) else "incomplete",
+            "status": status,
+            "collected_count": collected,
             "partial_seed_counts": limitations,
             "pending_artifacts": [record.url for record in records if record.source_map_status in {"too_large", "scan_failed"}],
             "pending_pages": [row["page_url"] for row in page_records if row.get("page_scan_reason")],
@@ -3652,6 +3706,7 @@ def _command_inventory(args: argparse.Namespace) -> int:
         "page": args.page,
         "target_host": target_host,
         "scope_hosts": scope_hosts,
+        "skipped_input": {"not_a_url": not_a_url, "not_script": not_script},
         "excluded_off_scope": {"total": sum(excluded_off_scope.values()), "by_host": excluded_off_scope},
         "config": config_summary,
         "root": str(root),
@@ -3685,7 +3740,8 @@ def _command_inventory(args: argparse.Namespace) -> int:
         # Which artifacts to open first. Ranked by attacker reach of the input
         # times consequence of the sink, NOT by hit count: a frequency ranking
         # puts library internals on top. Co-occurrence only, never a flow.
-        "top_source_sink_artifacts": rank_source_sink_artifacts(records),
+        "top_source_sink_artifacts": ranked_artifacts[:25],
+        "source_sink_artifacts_total": len(ranked_artifacts),
         "xss_census_is_not_a_surface_map": {
             "basis": "co-occurrence of two literal scans; NOT a data-flow edge",
             "blind_spots": [
@@ -3734,7 +3790,12 @@ def _command_inventory(args: argparse.Namespace) -> int:
     }
     write_text_atomic(root / "manifest.json", json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     print(json.dumps(manifest, indent=2, sort_keys=True))
-    return 0
+    print(f"[js_analyzer] {status}: {collected} of {len(normalized_urls)} script(s) collected, {len(pending_urls)} pending"
+          + (f" (limit: {paused_reason})" if paused_reason else "")
+          + "".join(f"; page not read: {row['page_url']} ({row['page_scan_reason']})"
+                    for row in page_records if row.get("page_scan_reason"))
+          + ("" if collected or packet_rows else "; nothing was collected, so this is not a result"), file=sys.stderr)
+    return 0 if collected or packet_rows else 1  # an archived source map counts as a result
 
 
 def _command_observe(args: argparse.Namespace) -> int:
@@ -3848,7 +3909,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     inv.add_argument("--timeout", type=int, default=20)
     inv.add_argument("--bundle-max-bytes", type=int, default=64 * 1024 * 1024,
-                     help="Per-bundle in-memory read limit; exceeding it pauses with pending URL, raise after resource review")
+                     help="Per-bundle in-memory read limit; a larger bundle stays pending while the rest go on, raise after resource review")
     inv.add_argument("--delay", type=float, default=0.0, help="Delay between JS downloads")
     inv.add_argument(
         "--source-maps",

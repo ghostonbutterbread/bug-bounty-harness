@@ -6,9 +6,11 @@ import argparse
 import os
 import io
 import json
+import re
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import patch
 
@@ -296,7 +298,8 @@ class MeLedgerCliAdapterTests(unittest.TestCase):
     @patch("agents.me_ledger.ledger_list", return_value=[])
     def test_prior_work_miss_is_not_claimed_as_global_novelty(self, mock_list) -> None:
         args = me_ledger.build_parser().parse_args([
-            "prior-work", "--program", "demo", "--file", "src/flow.js", "--class-name", "idor",
+            "prior-work", "--program", "demo", "--family", "web_bounty", "--lane", "web",
+            "--file", "src/flow.js", "--class-name", "idor",
         ])
         stdout = io.StringIO()
         with redirect_stdout(stdout):
@@ -600,9 +603,85 @@ class MeLedgerCliAdapterTests(unittest.TestCase):
         self.assertEqual(result["examined_count"], 1)
         self.assertEqual(result["unexplored"], ["src/error.js"])
 
+    def test_cover_counts_a_non_git_target_and_refuses_a_file_it_cannot_store(self) -> None:
+        from agents.shared_brain import build_index
+        from agents.storage_resolver import resolve_storage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            shared, target = Path(tmp) / "shared", Path(tmp) / "target"
+            (target / "src").mkdir(parents=True)
+            for name in ("a", "b"):
+                (target / "src" / f"{name}.js").write_text("el.innerHTML = location.hash;", encoding="utf-8")
+            layout = resolve_storage("demo", family="web_bounty", lane="web", root_override=shared, create=True)
+            index = asdict(build_index(target, "demo"))
+            self.assertFalse(index["git_head"])
+            for record in index["files"].values():
+                record["signals"] = {"class_scores": {"dom-xss": 1}}
+            brain = layout.ledgers_root / "shared_brain"
+            brain.mkdir(parents=True, exist_ok=True)
+            (brain / "index.json").write_text(json.dumps(index), encoding="utf-8")
+            common = ["--program", "demo", "--family", "web_bounty", "--lane", "web", "--root", str(shared)]
+
+            def run(*command: str) -> dict:
+                args = me_ledger.build_parser().parse_args([command[0], *common, *command[1:]])
+                with redirect_stdout(io.StringIO()) as stdout:
+                    self.assertEqual(args.func(args), 0)
+                return json.loads(stdout.getvalue())
+
+            covered = run("cover", "--file", "src/a.js", "--class", "dom-xss", "--agent", "t")
+            self.assertEqual((covered["covered"], covered["remaining_unexplored"]), (True, 1))
+            self.assertEqual(run("unexplored", "--class", "dom-xss")["classes"]["dom-xss"]["unexplored"], ["src/b.js"])
+            for wrong in ("src/typo.js", "https://app.example/src/a.js"):
+                with self.subTest(file=wrong), self.assertRaisesRegex(ValueError, "nothing recorded"):
+                    run("cover", "--file", wrong, "--class", "dom-xss", "--agent", "t")
+
+    def test_every_command_needs_a_family_and_lane(self) -> None:
+        """A default lane read an empty ledger and said a recorded finding did not exist."""
+        options = {
+            "check": ["--file", "/a", "--class-name", "idor"], "get": ["--fid", "D01"], "list": [], "unexplored": [],
+            "prior-work": ["--file", "/a", "--class-name", "idor"], "cover": ["--file", "a.js", "--class-name", "xss"],
+            "add": ["--file", "/a", "--class-name", "idor", "--type", "t", "--severity", "LOW"],
+        }
+        parser = me_ledger.build_parser()
+        for command, extra in options.items():
+            for given, missing in ((["--lane", "web"], "--family"), (["--family", "web_bounty"], "--lane")):
+                with self.subTest(command=command, missing=missing), redirect_stderr(io.StringIO()) as err:
+                    with self.assertRaises(SystemExit) as raised:
+                        parser.parse_args([command, "--program", "demo", *given, *extra])
+                    self.assertEqual(raised.exception.code, 2)
+                    self.assertIn(f"required: {missing}", err.getvalue())
+            parser.parse_args([command, "--program", "demo", "--family", "web_bounty", "--lane", "web", *extra])
+
+    def test_every_documented_command_names_its_family_and_lane(self) -> None:
+        from agents.manual_hunter import _coordination_briefing
+
+        root = Path(me_ledger.__file__).resolve().parents[1]
+        texts = {"manual_hunter briefing": "\n".join(
+            _coordination_briefing("demo", Path("/tmp/reports"), family="web_bounty", lane="web"))}
+        for folder in ("skills", "docs", "prompts"):
+            texts.update({str(path): path.read_text(encoding="utf-8") for path in (root / folder).rglob("*.md")})
+        found = 0
+        for name, text in texts.items():
+            for match in re.finditer(r"me_ledger\.py\s+[\w<>-]+[\s\\]+--program.{0,140}", text, re.S):
+                found += 1
+                with self.subTest(source=name, command=match.group(0)[:60]):
+                    self.assertIn("--family", match.group(0))
+                    self.assertIn("--lane", match.group(0))
+        self.assertGreaterEqual(found, 10)
+
+    def test_unexplored_on_a_wrong_program_creates_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            args = me_ledger.build_parser().parse_args([
+                "unexplored", "--program", "typo", "--family", "web_bounty", "--lane", "web", "--root", tmp])
+            with redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(args.func(args), 0)
+            self.assertIn("shared_brain index not found", stdout.getvalue())
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
     def test_unexplored_cli_parses_version_and_root_for_handler(self) -> None:
         args = me_ledger.build_parser().parse_args(
-            ["unexplored", "--program", "demo", "--class", "dom-xss", "--version", "v1", "--root", "/tmp/me-ledger-test"]
+            ["unexplored", "--program", "demo", "--family", "binaries", "--lane", "apk", "--class", "dom-xss",
+             "--version", "v1", "--root", "/tmp/me-ledger-test"]
         )
         stdout = io.StringIO()
         with patch("agents.me_ledger._load_shared_brain_candidates", return_value={"dom-xss": []}), \
@@ -621,6 +700,10 @@ class MeLedgerCliAdapterTests(unittest.TestCase):
                 "cover",
                 "--program",
                 "notion",
+                "--family",
+                "binaries",
+                "--lane",
+                "exe",
                 "--file",
                 "src/preload.js",
                 "--class-name",
@@ -638,6 +721,10 @@ class MeLedgerCliAdapterTests(unittest.TestCase):
                 "add",
                 "--program",
                 "notion",
+                "--family",
+                "binaries",
+                "--lane",
+                "exe",
                 "--file",
                 "src/preload.js",
                 "--class-name",

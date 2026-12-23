@@ -349,6 +349,76 @@ def test_acquire_start_releases_lease_when_remote_start_fails(monkeypatch):
     assert release[:2] == ["bbh", "skills/chromium-test/scripts/proxy_store.py"]
 
 
+@pytest.mark.parametrize("start,stop,kept", [
+    ({"status": "start-timeout", "pid": 41}, {"status": "stopped"}, False),
+    ({"status": "local-failed", "detail": "no answer"}, {"status": "not-found"}, False),
+    ({"status": "start-timeout", "pid": 41}, {"status": "stop-failed", "alive": True}, True),
+])
+def test_acquire_start_stops_the_lane_it_may_have_started(monkeypatch, start, stop, kept):
+    module = load_hoster_lane()
+    calls = []
+
+    def fake_run_remote(args, argv):
+        calls.append(argv)
+        if "lease-acquire" in argv:
+            return {"status": "leased", "lease": {"lane": "lane-a", "proxy_port": 8081}}
+        return start if "start" in argv else stop if "stop" in argv else {"status": "released", "count": 1}
+
+    monkeypatch.setattr(module, "run_remote_legacy", fake_run_remote)
+    result = module.acquire_start(base_args())
+
+    assert result["status"] == "start-failed" and result["stop"] == stop
+    assert "stop" in calls[2] and "lane-a" in calls[2]
+    assert any("lease-release" in call for call in calls) is not kept
+
+
+def test_acquire_start_leases_the_requested_lane_and_leaves_a_running_one_alone(monkeypatch):
+    module = load_hoster_lane()
+    calls = []
+
+    def fake_run_remote(args, argv):
+        calls.append(argv)
+        if "lease-acquire" in argv:
+            return {"status": "leased", "lease": {"lane": argv[argv.index("--lane") + 1], "proxy_port": 8082}}
+        if "start" in argv:
+            return {"status": "already-running", "pid": 41, "port": 8081}
+        return {"status": "released", "count": 1}
+
+    monkeypatch.setattr(module, "run_remote_legacy", fake_run_remote)
+    result = module.acquire_start(base_args(lane="wanted"))
+
+    assert result["status"] == "start-failed" and result["lease"]["lease"]["lane"] == "wanted"
+    assert not any("stop" in call for call in calls)
+    assert "lease-release" in calls[-1] and "wanted" in calls[-1]
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_dispatch_timeout_is_a_result_not_a_crash(monkeypatch, local):
+    module = load_hoster_lane()
+    monkeypatch.setattr(module, "running_on_requested_hoster_legacy", lambda _args: local)
+
+    def timed_out(command, **kwargs):
+        raise module.subprocess.TimeoutExpired(command, kwargs["timeout"])
+    monkeypatch.setattr(module.subprocess, "run", timed_out)
+    result = module.run_remote_legacy(base_args(), ["bbh", "script.py"])
+    assert result["status"] == ("local-failed" if local else "ssh-failed")
+    assert "30s" in result["detail"]
+
+
+@pytest.mark.parametrize("stop,index,status", [
+    ({"status": "not-found"}, None, "stop-failed"),
+    ({"status": "stopped", "alive": False}, {"status": "index-failed"}, "index-failed"),
+    ({"status": "stopped", "alive": False}, {"status": "indexed"}, "released"),
+])
+def test_index_stop_release_exit_code_matches_its_status(monkeypatch, capsys, stop, index, status):
+    module = load_hoster_lane()
+    monkeypatch.setattr(module, "run_remote_legacy", lambda _args, argv: (
+        stop if "stop" in argv else index if "index-store" in argv else {"status": "released", "count": 1}))
+    monkeypatch.setattr("sys.argv", ["hoster_mitm_lane.py", "--json", "index-stop-release", "--lane", "lane-a"])
+    assert module.main() == (0 if status == "released" else 2)
+    assert f'"status": "{status}"' in capsys.readouterr().out
+
+
 def test_index_stop_release_orders_remote_cleanup(monkeypatch):
     module = load_hoster_lane()
     calls = []

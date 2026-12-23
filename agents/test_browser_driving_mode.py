@@ -196,7 +196,7 @@ def test_real_ordinary_driving_contract(local_display):  # noqa: F811
         policy("multiple")
         stale = request("first")
         assert stale["status"] == "started" and stale["instance_key"] != first["instance_key"]
-        assert command("touch", "--lease-id", lid, "--agent-id", "fixture", expect=2)["status"] == "not-owner"
+        assert command("touch", "--lease-id", lid, "--agent-id", "fixture", expect=2)["status"] == "already-stopped"
         for lease in (second, stale):
             released = command("release", "--lease-id", lease["lease_id"], "--agent-id", "fixture",
                                "--disposition", "completed", "--profile-health", "healthy")

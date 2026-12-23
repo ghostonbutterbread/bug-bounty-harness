@@ -37,13 +37,13 @@ public projection.
 Use the BBH wrapper rather than hand-writing MapStore bodies:
 
 ```bash
-bbh agents/leads.py create --program <program> --class <vuln-class> --surface <surface> \\
-  --title "<concise lead>" --observed-basis "<fact>" --candidate-chain "<chain>" \\
-  --exact-unknown "<one question>" --next-discriminator "<safe check>" \\
+bbh agents/leads.py create --program <program> --class <vuln-class> --surface <surface> \
+  --title "<concise lead>" --observed-basis "<fact>" --candidate-chain "<chain>" \
+  --exact-unknown "<one question>" --next-discriminator "<safe check>" \
   --evidence-ref "<sanitized pointer>" [--impact <high|medium|low>] --relative-id
 bbh agents/leads.py search --program <program> --rank [--class <vuln-class>]
 bbh agents/leads.py summary --program <program> [--class <vuln-class>]
-bbh agents/leads.py update-status --program <program> --path <MapStore-relative-or-legacy-absolute-path> \\
+bbh agents/leads.py update-status --program <program> --path <MapStore-relative-or-legacy-absolute-path> \
   --status needs_recheck --reason "<evidence-backed blocker>"
 ```
 
@@ -70,8 +70,8 @@ bbh agents/map_store.py query --program <program> --family web_bounty --lane web
   --status active,candidate,needs_recheck
 ```
 
-`--class` is optional: a lead is class-neutral and may concern XSS, IDOR, SSRF,
-authz, CSRF, race, upload, AI, or another scoped class. Use only concrete
+`--class` is optional: a lead is class-neutral and may concern XSS, IDOR, SSRF, authz, CSRF, race,
+upload, AI, or another scoped class. It takes in the class's aliases (`xss` finds `stored-xss`). Use only concrete
 surface, class, URL, role, feature, or blocker filters; do not preload a broad
 historical queue at the start of a new live hunt. Goal and campaign starts are
 the exception: `goal_router.py plan` carries the ranked backlog (ten at most)

@@ -50,6 +50,9 @@ CLOAK_MAX_SESSIONS = 1
 CLOAK_EXIT_REASONS = {76: "cloak-session-limit", 77: "cloak-license-invalid",
                       78: "cloak-license-unverified", 79: "cloak-local-config"}
 REPO_ROOT = ROOT.parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.append(str(REPO_ROOT))
+from agents.cli_parser import AgentParser, accept_json  # noqa: E402 - stdlib only, so cleanup paths stay importable
 # Imported by the provisioner (activity/control client) and by the launcher's
 # pipe adapter; a caller interpreter without them fails deep inside a unit.
 RUNTIME_MODULES = ("aiohttp", "httpx")
@@ -2089,11 +2092,21 @@ def start_proxy(c, args):
     row = proxy_row(c, args)
     if row:
         c.commit()
-        if (not proxy_program_matches(row, args.program)
-                or (row["account"], row["purpose"]) != (slug(args.account), args.purpose)
-                or not proxy_owner_matches(row, owner)
-                or row["state"] != "running" or not proxy_ready(row)):
-            emit({"status": "proxy-conflict", "detail": "task listener unavailable or belongs to another request"}, 2)
+        # Name the field only: the other request's values are not this caller's to read.
+        differs = [name for name, same in (
+            ("program", proxy_program_matches(row, args.program)),
+            ("account", row["account"] == slug(args.account)),
+            ("purpose", row["purpose"] == args.purpose),
+            ("owner-process", proxy_owner_matches(row, owner))) if not same]
+        if differs:
+            emit({"status": "proxy-conflict", "differs": differs,
+                  "detail": "this agent/run already has a task listener for a request with a different "
+                            + ", ".join(differs) + ". Repeat the first request's purpose to share it; "
+                            "use a separate --run-id for another program, account or owner process"}, 2)
+        if row["state"] != "running" or not proxy_ready(row):
+            emit({"status": "proxy-conflict", "reason": "listener-unavailable",
+                  "detail": "this agent/run's task listener is not running or its capture cannot be verified; "
+                            "see task-proxy-status, then finish or recover it"}, 2)
         return row, False
     # Standalone mitm lanes lease from proxy_store's registry; honour its active
     # leases too, so neither allocator hands out the other's port.
@@ -3723,10 +3736,15 @@ def audit(args):
     """Read-only cross-run view of manager rows, units, canonical leases and ports.
 
     It never stops, releases, freezes or renews anything and never prints a CDP
-    URL. Flags state facts for an operator; they are not reap decisions.
+    URL or a run ID, which with the agent ID proves ownership to control-url and
+    release-run. Flags state facts for an operator; they are not reap decisions.
     """
     stamp = now()
     units = audit_units()
+    wanted = {key: value for key in ("agent_id", "run_id", "program") if (value := getattr(args, key, None))}
+
+    def selected(row, **override):
+        return all({**dict(row), **override}.get(key) == value for key, value in wanted.items())
 
     def unit_state(unit):
         name = service_unit_name(unit)
@@ -3753,7 +3771,7 @@ def audit(args):
         for row in browser_rows:
             recorded_units.add(service_unit_name(row["unit"]))
             recorded_units.add(service_unit_name(monitor_unit(row["browser_id"])))
-            if row["state"] not in ("running", "starting"):
+            if row["state"] not in ("running", "starting") or not selected(row):
                 continue
             info = record_info(row)
             meta = (json.loads(c.execute("select metadata from lifecycle where lease_id=?",
@@ -3799,6 +3817,8 @@ def audit(args):
         for row in map(dict, proxy_rows):  # tolerate a store not yet migrated by a writer
             recorded_units.add(service_unit_name(row["unit"]))
             task_ports.add(row["port"])
+            if not selected(row, program=row.get("exact_program") or row["program"]):
+                continue
             listener = port_open(row["port"])
             dead = unit_state(row["unit"]) in ("inactive", "failed", "not-loaded")
             owner_json = row.get("owner") or row.get("lifecycle_owner")
@@ -3841,6 +3861,8 @@ def audit(args):
     pool = range(DEFAULT_AGENT_PORT_MIN, TASK_PROXY_OVERFLOW_PORT_MAX + 1)
     standalone_ports = {lease["port"] for lease in standalone or ()
                         if lease["status"] == "active" and not lease["expired"]}
+    if wanted:  # a caller asking about its own browsers does not need the node-wide sections
+        emit({"status": "ok", "mode": "read-only", "filters": sorted(wanted), "browsers": browsers, "task_proxies": proxies})
     emit({"status": "ok", "mode": "read-only",
           "browsers": browsers, "task_proxies": proxies, "orphan_units": orphans,
           "standalone_leases": standalone,
@@ -4573,7 +4595,7 @@ def start(args):
                 "retry_after_seconds": 30,
                 "admission": adm,
                 "retryable": not retired,
-                "next": "run browser_provisioner.py cleanup (dry-run), then cleanup --apply only for proven terminal idle owners; retry this exact request without changing agent/run/account",
+                "next": "release any browser of your own that has finished (status --agent-id lists them), or wait; then retry this exact request without changing agent/run/account",
             },
             2,
         )
@@ -5148,14 +5170,38 @@ def start(args):
     )
 
 
+def other_run(args, row):
+    """Whether the caller named a run that this browser does not belong to."""
+    wanted = getattr(args, "run_id", None)
+    return bool(wanted) and row["run_id"] != wanted
+
+
+def require_own_running(args, row):
+    """Refuse a browser that is not the caller's, or that is the caller's but has stopped."""
+    if not row or row["agent_id"] != args.agent_id or other_run(args, row):
+        emit({"status": "not-owner"}, 2)
+    if row["state"] == "stopped":
+        try:
+            with contextlib.closing(sqlite3.connect(
+                    f"file:{STATE.parent / 'browser_profile_leases.sqlite'}?mode=ro", uri=True)) as leases:
+                released = leases.execute("SELECT release_disposition FROM browser_profile_leases WHERE lease_id=?",
+                                          (row["lease_id"],)).fetchone()
+        except sqlite3.Error:
+            released = None
+        emit({"status": "already-stopped", "browser_id": row["browser_id"], "lease_id": row["lease_id"],
+              "disposition": released[0] if released else None,
+              "detail": "your browser has already stopped; request or resume it if you still need it"}, 2)
+    if row["state"] != "running":
+        emit({"status": "not-owner"}, 2)
+
+
 @serialized
 def touch(args):
     c = db()
     r = c.execute(
         "select * from browsers where lease_id=?", (args.lease_id,)
     ).fetchone()
-    if not r or r["agent_id"] != args.agent_id or r["state"] != "running":
-        emit({"status": "not-owner"}, 2)
+    require_own_running(args, r)
     if lifecycle_state(c, r) in ("terminal", "expired-awaiting-input"):
         emit({"status": "owner-terminal"}, 2)
     if (
@@ -5220,8 +5266,7 @@ def status(args):
     r = c.execute(
         "select * from browsers where lease_id=?", (args.lease_id,)
     ).fetchone()
-    if not r or r["agent_id"] != args.agent_id or r["state"] != "running":
-        emit({"status": "not-owner"}, 2)
+    require_own_running(args, r)
     running = r["state"] == "running" and unit_active(r["unit"])
     emit(
         {
@@ -5254,9 +5299,9 @@ def control_url(args):
     with node_lock(STATE):
         c = db()
         r = c.execute("select * from browsers where lease_id=?", (args.lease_id,)).fetchone()
-        if (not r or r["agent_id"] != args.agent_id or r["run_id"] != args.run_id
-                or r["state"] != "running"):
+        if r and r["run_id"] != args.run_id:  # required here, so an empty one is refused too
             emit({"status": "not-owner"}, 2)
+        require_own_running(args, r)
         meta = metadata(c, r)
         if (c.execute('SELECT 1 FROM team_grants WHERE lease_id=?', (r['lease_id'],)).fetchone()
                 or _team_pending(c, r['lease_id']) or meta.get("pending_transfer")):
@@ -5414,8 +5459,7 @@ def release(args):
     r = c.execute(
         "select * from browsers where lease_id=?", (args.lease_id,)
     ).fetchone()
-    if not r or r["agent_id"] != args.agent_id or r["state"] != "running":
-        emit({"status": "not-owner"}, 2)
+    require_own_running(args, r)
     if not fenced_stop_release(c, args.lease_id, args.agent_id,
                                disposition=args.disposition, health=args.profile_health):
         info = record_info(r)
@@ -6114,7 +6158,7 @@ ADAPTER_CLIENT_COMMANDS = frozenset({"start", "request", "resume", "watch"})
 
 
 def main():
-    p = argparse.ArgumentParser()
+    p = AgentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("admission")
     a.add_argument("--min-ram-available-mib", type=int, default=DEFAULT_RAM_MIB)
@@ -6185,13 +6229,15 @@ def main():
     t = sub.add_parser("touch")
     t.add_argument("--lease-id", required=True)
     t.add_argument("--agent-id", required=True)
+    t.add_argument("--run-id", help="Optional; refused when the browser belongs to another run")
     t.add_argument("--ttl-seconds", type=int, default=1800)
     t.add_argument(
         "--work-state", choices=("active", "awaiting-input"), default="active"
     )
-    q = sub.add_parser("status")
-    q.add_argument("--lease-id", required=True)
+    q = sub.add_parser("status", help="Show one browser; without --lease-id, list the agent's browsers and their leases")
+    q.add_argument("--lease-id")
     q.add_argument("--agent-id", required=True)
+    q.add_argument("--run-id", help="Optional; refused when the browser belongs to another run")
     cu = sub.add_parser("control-url", help="Print your own running browser's full CDP control URL (owner-only secret)")
     cu.add_argument("--lease-id", required=True)
     cu.add_argument("--agent-id", required=True)
@@ -6212,8 +6258,11 @@ def main():
         worker.add_argument('--reference', required=True)
         worker.add_argument('--worker-agent-id', required=True)
         worker.add_argument('--worker-run-id', required=True)
-    sub.add_parser("audit", help="Read-only cross-run view: manager rows, <unit>.service state, canonical lease, "
+    view = sub.add_parser("audit", aliases=["list"], help="Read-only cross-run view: manager rows, <unit>.service state, canonical lease, "
                                  "owner, idle age, task proxies, standalone leases, orphan units; changes nothing")
+    view.add_argument("--agent-id", help="Only browsers and task proxies of this agent")
+    view.add_argument("--run-id", help="Only browsers and task proxies of this run")
+    view.add_argument("--program", help="Only browsers and task proxies of this program")
     clean = sub.add_parser("cleanup", help="Inspect capacity and eligible terminal idle browsers; dry-run unless --apply")
     clean.add_argument("--apply", action="store_true")
     res = sub.add_parser("resume", help="Reconnect the exact healthy running browser ID or safely reprovision a verified stopped ID")
@@ -6231,6 +6280,7 @@ def main():
     x = sub.add_parser("release")
     x.add_argument("--lease-id", required=True)
     x.add_argument("--agent-id", required=True)
+    x.add_argument("--run-id", help="Optional; refused when the browser belongs to another run")
     x.add_argument(
         "--disposition", choices=("completed", "handoff", "cancelled"), required=True
     )
@@ -6242,9 +6292,9 @@ def main():
     rr = sub.add_parser("release-run", help="Release every running browser recorded for one exact agent/run; dry-run unless --apply")
     rr.add_argument("--agent-id", required=True)
     rr.add_argument("--run-id", required=True)
-    rr.add_argument("--disposition", choices=("completed", "handoff", "cancelled"), required=True)
+    rr.add_argument("--disposition", choices=("completed", "handoff", "cancelled"), help="Required with --apply")
     rr.add_argument("--profile-health", choices=("healthy", "needs-refresh", "needs-cleanup", "unknown"),
-                    required=True)
+                    help="Required with --apply")
     rr.add_argument("--apply", action="store_true")
     for name in ("task-proxy-status", "task-proxy-finish", "task-proxy-recover"):
         parser = sub.add_parser(name)
@@ -6286,7 +6336,11 @@ def main():
                        help="retire a provably dead browser whose lease lapsed this long ago")
     watcher = sub.add_parser("watch")
     watcher.add_argument("--browser-id", required=True)
+    accept_json(p)
     args = p.parse_args()
+    if args.cmd == "release-run" and args.apply and not (args.disposition and args.profile_health):
+        rr.error("--apply needs --disposition (completed, handoff, cancelled) and "
+                 "--profile-health (healthy, needs-refresh, needs-cleanup, unknown)")
     if args.cmd in ADAPTER_CLIENT_COMMANDS and (missing := missing_runtime_modules()):
         # Before any lease or unit work: name the module instead of failing deep in a unit.
         emit({"status": "dependency-missing", "module": missing[0], "missing": missing,
@@ -6334,7 +6388,7 @@ def main():
     if args.cmd == "touch":
         touch(args)
     if args.cmd == "status":
-        status(args)
+        status(args) if args.lease_id else audit(args)
     if args.cmd == "control-url":
         control_url(args)
     if args.cmd == 'team-status':

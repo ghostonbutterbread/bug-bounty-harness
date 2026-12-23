@@ -173,14 +173,15 @@ def test_observations_and_leads_link_back_to_the_card(controls: ControlStore, st
     assert [entry["title"] for entry in links["leads"]] == ["Break the widgets callback validator"]
 
 
-def test_lead_control_link_refuses_a_plain_behavior(controls: ControlStore, store: MapStore, root: Path):
+def test_lead_control_link_refuses_a_plain_behavior(controls: ControlStore, store: MapStore, root: Path, capsys):
     store.write_behavior(name="Plain renderer", kinds=["renderer"], observation_paths=[_observation(store)],
                          body="renders text\n")
-    with pytest.raises(ValueError, match="not a control"):
-        leads_cli.main([
-            "create", "--program", "testprog", "--root", str(root), "--class", "xss", "--surface", "xss",
-            "--title", "x", "--observed-basis", "x", "--candidate-chain", "x", "--exact-unknown", "x",
-            "--next-discriminator", "x", "--evidence-ref", "x", "--control", "plain-renderer"])
+    assert leads_cli.main([
+        "create", "--program", "testprog", "--root", str(root), "--class", "xss", "--surface", "xss",
+        "--title", "x", "--observed-basis", "x", "--candidate-chain", "x", "--exact-unknown", "x",
+        "--next-discriminator", "x", "--evidence-ref", "x", "--control", "plain-renderer"]) == 2
+    assert "not a control" in capsys.readouterr().err
+    assert not store.query(tags=["lead"])
 
 
 def test_queue_ranks_payoff_then_visibility_then_customness(controls: ControlStore, store: MapStore):
@@ -829,6 +830,20 @@ def test_add_joins_the_existing_card_and_only_fills_what_is_empty(controls: Cont
     assert len(list(controls._cards(include_closed=True))) == 1
 
 
+def test_joining_from_another_host_or_run_puts_the_card_on_that_board(controls: ControlStore, store: MapStore):
+    _add(controls, run_id="run-1")
+    other = _add(controls, url="https://shop.example.com/search", stops="onerror in the answer html", run_id="run-2")
+    assert not other["filed"] and other["kept"] == {}
+    for filters in ({"run_ids": ["run-2"]}, {"host": "shop.example.com"}, {"run_ids": ["run-1"]}):
+        assert [row["id"] for row in controls.board(**filters)["rows"]] == ["help-answer-sanitizer"]
+    evidence = controls.require("help-answer-sanitizer")["observation_paths"]
+    assert len(evidence) == 2 and "onerror in the answer html" in (store.read_obs(evidence[1]) or "")
+    # Every canary of a batch joins this way; one observation per run and URL is enough.
+    again = _add(controls, url="https://shop.example.com/search", stops="onload in the answer html", run_id="run-2")
+    assert controls.require("help-answer-sanitizer")["observation_paths"] == evidence
+    assert "no new observation was written" in controls_cli.add_text(controls, again)
+
+
 def test_add_joins_only_by_name_and_lists_lookalikes_on_the_same_host(controls: ControlStore):
     _add(controls, layer="sanitizer")
     lookalike = _add(controls, name="answer sanitizer on help", stops="strips script tags from answer html")
@@ -939,6 +954,18 @@ def test_board_tiers_split_single_and_multi_and_count_only_remaining_edges(contr
     assert "one-left" not in single and "one-left" not in multi
     assert "multi-mid" not in multi and "multi-last" not in multi
     assert board["suggested"]["id"] == "one-left"  # first remaining hop, never the bypassed chain head
+
+
+def test_a_first_hop_that_buys_nothing_alone_keeps_its_chain(controls: ControlStore, store: MapStore):
+    obs = _observation(store)
+    _card(controls, obs, "Inner sanitizer", gives="xss", severity="high")
+    _card(controls, obs, "Outer filter", gives="xss", severity="high", behind="sanitized", next_control="inner-sanitizer")
+    _card(controls, obs, "Lone filter", gives="xss", severity="high", behind="sanitized")
+    _card(controls, obs, "Inner encoder", gives="xss", severity="high", behind="encoded")
+    _card(controls, obs, "Outer rule", gives="xss", severity="high", behind="sanitized", next_control="inner-encoder")
+    tiers = controls.board()["tiers"]
+    assert tiers["single"] == [], "a second hop is never one edge away while the first still stands"
+    assert [(entry["id"], entry["remaining_edges"]) for entry in tiers["multi"]] == [("outer-filter", 2)]
 
 
 def test_board_tiers_rank_multi_by_payoff_then_remaining_edges_and_keep_all_entries(controls: ControlStore,

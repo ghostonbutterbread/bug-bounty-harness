@@ -1,8 +1,12 @@
-"""Main XSS harness implementation."""
+"""Scan one URL's parameters for reflected XSS with payloads chosen for each context.
+
+Exit codes: 0 candidates found, 1 none, 2 the target never answered so nothing was measured.
+"""
 
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import html
@@ -121,6 +125,10 @@ class XSSHunter:
         self.context: InjectionContext | None = None
         self.sinks: list[Sink] = []
         self.findings: list[XSSFinding] = []
+        # What the scan asked for and did not get, so a thin result can say so.
+        self.payloads_sent = 0
+        self.refused: Counter[int] = Counter()  # 4xx/5xx answers that echoed nothing, by status
+        self.errors: list[dict] = []
 
         self.context_detector = ContextDetector()
         self.framework_fingerprinter = FrameworkFingerprinter()
@@ -142,31 +150,67 @@ class XSSHunter:
 
     def scan(self, mode: str = "standard") -> list[XSSFinding]:
         """Run the XSS scan."""
-        self.findings = []
+        self.findings, self.payloads_sent, self.refused, self.errors = [], 0, Counter(), []
         self._baseline_response = self._make_request(self._base_params)
+        self._baseline_response.raise_for_status()  # no page to compare against: nothing can be measured
         self.framework = self.framework_fingerprinter.fingerprint(self._baseline_response)
         self.sinks = self._collect_sinks(self._baseline_response)
 
-        if mode == "deep":
-            findings = self._deep_scan()
-        else:
-            findings = self._standard_scan()
+        try:
+            findings = self._deep_scan() if mode == "deep" else self._standard_scan()
+        except BaseException as exc:
+            self.errors.append({"stage": "scan stopped early", "error": f"{type(exc).__name__}: {exc}"})
+            self._save_outputs(self.findings, mode)
+            raise
 
         self._save_outputs(findings, mode)
         return findings
 
+    def status(self) -> str:
+        """How much of the scan got an answer; `not measured` when none of it did."""
+        lost = sum(self.refused.values()) + sum("payload" in e for e in self.errors)
+        if not self.payloads_sent or lost >= self.payloads_sent:
+            return "not measured"
+        return f"incomplete ({self.payloads_sent - lost} of {self.payloads_sent} payloads answered)" if lost or self.errors else "complete"
+
+    def _baseline_for(self, param: str) -> tuple[httpx.Response, InjectionContext] | None:
+        """A fresh baseline and the marker context for one parameter, or None when it cannot be probed."""
+        try:
+            baseline = self._make_request(self._base_params)
+            if baseline.is_error:
+                baseline = self._baseline_response
+            return baseline, self._probe_param(param, baseline)
+        except httpx.HTTPError as exc:
+            self.errors.append({"stage": "probe", "param": param, "error": f"{type(exc).__name__}: {exc}"})
+            return None
+
+    def _try_payload(self, param: str, payload: str, baseline: httpx.Response) -> ScanResult | None:
+        """One payload that fails must not end the scan."""
+        self.payloads_sent += 1
+        try:
+            result = self._submit_payload_for_param(param, payload, baseline)
+        except httpx.HTTPError as exc:
+            self.errors.append({"stage": "payload", "param": param, "payload": payload,
+                                "error": f"{type(exc).__name__}: {exc}"})
+            return None
+        if result.status_code >= 400 and not result.reflected:
+            self.refused[result.status_code] += 1
+        return result
+
     def _standard_scan(self) -> list[XSSFinding]:
         """Standard scan: probe reflection and apply context payload sets."""
-        findings: list[XSSFinding] = []
+        findings = self.findings
         for param in self._scan_params():
-            baseline = self._make_request(self._base_params)
-            context = self._probe_param(param, baseline)
+            probed = self._baseline_for(param)
+            if probed is None:
+                continue
+            baseline, context = probed
             self.context = context
 
             payloads = get_payloads_for_context(context.type)
             for payload in payloads:
-                result = self._submit_payload_for_param(param, payload, baseline)
-                if self._is_finding(result):
+                result = self._try_payload(param, payload, baseline)
+                if result is not None and self._is_finding(result):
                     findings.append(self._build_finding(result))
 
         self.findings = self._dedupe_findings(findings)
@@ -174,16 +218,20 @@ class XSSHunter:
 
     def _deep_scan(self) -> list[XSSFinding]:
         """Deep scan: AI-driven contextual analysis."""
-        findings: list[XSSFinding] = []
+        findings = self.findings
         for param in self._scan_params():
-            baseline = self._make_request(self._base_params)
-            context = self._probe_param(param, baseline)
+            probed = self._baseline_for(param)
+            if probed is None:
+                continue
+            baseline, context = probed
             self.context = context
 
             attempts: list[Attempt] = []
             standard_payloads = get_payloads_for_context(context.type)
             for payload in standard_payloads:
-                result = self._submit_payload_for_param(param, payload, baseline)
+                result = self._try_payload(param, payload, baseline)
+                if result is None:
+                    continue
                 attempts.append(self._attempt_from_result(result))
                 if self._is_finding(result):
                     findings.append(self._build_finding(result))
@@ -240,7 +288,9 @@ class XSSHunter:
                 pass
 
             for payload in bypass_payload.payloads:
-                result = self._submit_payload_for_param(param, payload, baseline)
+                result = self._try_payload(param, payload, baseline)
+                if result is None:
+                    continue
                 attempts.append(self._attempt_from_result(result))
                 if self._is_finding(result):
                     findings.append(self._build_finding(result, finding_type="dom" if self._dom_style_sink(result.sink) else "reflected"))
@@ -269,6 +319,7 @@ class XSSHunter:
         baseline: httpx.Response,
         context_hint: str | None = None,
     ) -> ScanResult:
+        # A 400 or 500 page that echoes the payload is as much a reflection as a 200.
         response = self._make_request(self._params_with(param, payload))
         context = self.context_detector.detect(baseline, response, payload)
         if context_hint and context.type == ContextType.NO_REFLECTION:
@@ -319,7 +370,6 @@ class XSSHunter:
         self._pace()
         response = self.session.get(self._base_url(), params=params)
         self._observe(response)
-        response.raise_for_status()
         try:
             output_bytes = len(response.text.encode("utf-8", errors="replace"))
             if self.log is not None:
@@ -349,7 +399,8 @@ class XSSHunter:
                 js_response = self.session.get(script_url)
                 self._observe(js_response)
                 js_response.raise_for_status()
-            except Exception:
+            except Exception as exc:
+                self.errors.append({"stage": "script", "url": script_url, "error": f"{type(exc).__name__}: {exc}"})
                 continue
             try:
                 output_bytes = len(js_response.text.encode("utf-8", errors="replace"))
@@ -576,6 +627,10 @@ class XSSHunter:
             "target_url": self.target_url,
             "program": self.program,
             "mode": mode,
+            "status": self.status(),
+            "payloads_sent": self.payloads_sent,
+            "refused_by_status": {str(code): count for code, count in self.refused.items()},
+            "errors": self.errors,
             "framework": asdict(self.framework) if self.framework else None,
             "context": asdict(self.context) if self.context else None,
             "sinks": [asdict(sink) for sink in self.sinks],
@@ -589,7 +644,8 @@ class XSSHunter:
             "",
             f"- Mode: {mode}",
             f"- Framework: {(self.framework.name if self.framework else 'unknown')}",
-            f"- Findings: {len(findings)}",
+            f"- Status: {self.status()}",
+            f"- Findings: {len(findings)}" + (" (first 10 below, all in the JSON)" if len(findings) > 10 else ""),
             "",
         ]
         for finding in findings[:10]:
@@ -671,7 +727,14 @@ def main():
         
         findings = harness.scan(mode="deep" if args.depth == "deep" else "standard")
         
-        print(f"\n[+] Scan complete! Found {len(findings)} XSS candidates")
+        status = harness.status()
+        print(f"\n[+] Scan finished, {status}. Found {len(findings)} XSS candidates")
+        for code, count in sorted(harness.refused.items()):
+            print(f"    {count} payload(s) answered HTTP {code} without an echo")
+        for error in harness.errors[:5]:
+            print(f"    {error['stage']}: {error['error']}")
+        if len(harness.errors) > 5:
+            print(f"    showing 5 of {len(harness.errors)} errors; all are in the saved report")
         
         for f in findings:
             print(f"  - {f.url} | {f.param} | {f.context}")
@@ -693,6 +756,8 @@ def main():
                 json.dump(output_data, out, indent=2)
             print(f"[+] Results saved to: {args.output}")
         
+        if not findings and status == "not measured":
+            return 2
         return 0 if findings else 1
         
     except Exception as e:
@@ -700,7 +765,7 @@ def main():
         if args.verbose:
             import traceback
             traceback.print_exc()
-        return 1
+        return 2
 
 
 if __name__ == "__main__":

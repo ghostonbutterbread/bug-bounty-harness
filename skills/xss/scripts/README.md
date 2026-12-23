@@ -94,8 +94,9 @@ Rules:
   isolated repository worktree.
 - **Owner/scope:** JS analyzer runtime; XSS named-read review seeds, not a
   standalone live entry point.
-- **Last verified:** 2026-10-21.
-- **Coverage:** Non-exhaustive, per-rule/asset capped static seeds. Some request
+- **Last verified:** 2026-12-22: the variable rule found 343 of 350 parser-confirmed
+  query reads in three minified corpora, with no false ones; before it, none.
+- **Coverage:** Non-exhaustive static seeds. Some request
   body fields, dynamic keys, and backend writers require `/parameter-mining`
   and manual trace rather than this scanner.
 
@@ -137,7 +138,7 @@ Rules:
   `.js` bodies. Requires `@babel/parser`, `traverse` and `generator`; webcrack's
   `node_modules` satisfies it.
 - **Outputs:** one row per listener (file, target class, gate verdict, handler location)
-  plus counters `files`, `parse_fail`, `notjs_css`, `listen_literal`, `listen_var`,
+  plus counters `files`, `parse_fail`, `unreadable`, `notjs_css`, `listen_literal`, `listen_var`,
   `onmessage`. CSS batches misnamed `.js` are reported as `notjs_css`, never as parse
   failures. Handlers that are member expressions or wrapper-built resolve as
   `unresolved` and must be read by hand.
@@ -218,26 +219,31 @@ secret-looking query parameters.
   http://127.0.0.1:8080] [--limit N] --out findings.json`.
 - **Hooks:** property setters (`innerHTML`, `outerHTML`, `srcdoc`, `src`, `href`, `action`,
   `formAction`, `srcset`, `text`, `data`), `setAttribute`/`setAttributeNS` **with the
-  attribute name plus a danger flag**, `location.assign`/`replace`, `eval`, `Function()`
+  attribute name plus a danger flag**, `eval`, `Function()`
   and `new Function()` (via Proxy, so both call forms), `insertAdjacentHTML`,
   `document.write`/`writeln`, `DOMParser.parseFromString`,
   `createContextualFragment`, `setHTMLUnsafe`, string-form `setTimeout`/`setInterval`,
   `Worker`/`SharedWorker`, `URL.createObjectURL`, and late-arriving `jQuery.fn.html`.
+  `location.href`/`assign`/`replace` can't be patched, so it watches the navigation they
+  start: `location navigation`, `location #fragment` or `location javascript: URL`. Hits
+  inside iframes, and on a page that then navigates away, are kept.
 - **Sources seeded:** URL fragment, fragment path, four query params
   (`q`, `next`, `returnUrl`, `redirect_uri`), `window.name`, `localStorage`,
   `sessionStorage`, and two delayed `postMessage` shapes.
-- **Outputs:** JSON with `canary`, `pages_ok`, `pages_err`, `by_sink`, and `findings[]`
-  carrying sink, truncated value, value length, stack, page URL and seeded URL.
+- **Outputs:** JSON with `canary`, `status`, `pages_ok`, `pages_err`, `by_sink`, and `findings[]`
+  carrying sink, truncated value, value length, stack, page URL and seeded URL. Exits 0 when
+  every navigation was traced, 3 when some weren't, 1 when none were.
 - **Mutates:** Nothing server-side. It loads pages and writes browser-local storage keys in
   its own ephemeral context. Page loads are live traffic: keep within program rate and
   scope, and use `browser-session-policy` / `chromium-test` for an owned-account session.
-- **Verification:** `domtaint.py selftest` — requires 7 source-to-sink flows, requires a
-  decoy constant NOT be attributed to the canary, and deliberately includes a flow that
+- **Verification:** `domtaint.py selftest` — requires 7 source-to-sink flows, five
+  `location` forms and an iframe, requires decoys (a constant write, a constant navigation,
+  `history.replaceState`) NOT be attributed to the canary, and deliberately includes a flow that
   hashes the canary so the known blind spot is demonstrated rather than assumed. **Run it
   before recording any zero.**
 - **Owner/scope:** XSS DOM lane. Not a reflected-XSS tool; pair with
   `xss_canary_mapper.py`.
-- **Last verified:** 2026-12-08 (selftest pass; 4 public routes of a live target, 16 page
+- **Last verified:** 2026-12-22 (selftest pass) and 2026-12-08 (4 public routes of a live target, 16 page
   loads, 1 benign flow: `?q=` -> `setAttribute[id]`, stack in React DOM internals).
 - **Coverage:** String-canary matching only, so transformed values are invisible. A miss is
   "not observed", never "no flow". Unauthenticated runs mostly observe login redirects —
@@ -340,13 +346,23 @@ bbh skills/xss/scripts/xss_canary_mapper.py fetch \
 
 `fetch` sends every ready planned request; `--rate-delay` (or the program's
 saved policy) is what bounds the volume. `--max-requests` is an optional budget
-and defaults to `0`, meaning no budget. When a budget stops a run, the requests
-it did not send are written to `pending_requests.jsonl` in the out-dir so a
-later run can finish the plan; that file is always written, empty when the run
-sent everything.
+and defaults to `0`, meaning no budget.
 
-Use `--offline` to make `fetch` write an empty `responses.jsonl` without sending
-requests.
+Responses are saved as they arrive, so a run you stop keeps what it already has.
+Everything the run did not get an answer for goes in `pending_requests.jsonl`
+with a `pending_reason`: the budget ran out, the host is out of scope, the
+request failed, the URL needs `--allow-sensitive-replay`, or the input isn't a
+plain GET query (`needs_custom_submitter`, which you have to send yourself).
+Feed that file back in as `--planned` with a new `--out-dir` to finish the plan.
+The file is empty only when the whole plan was answered.
+
+The JSON line it prints says `complete`, `incomplete` or `not measured`. Exit 0
+means the plan, or the budget you set, was read. Exit 3 means part of it failed
+or was refused (403/429). Exit 1 means nothing was read, so it proves nothing
+about reflections. `browser-fetch` works the same way.
+
+Use `--offline` to write an empty `responses.jsonl` without sending requests;
+the whole plan is then listed as pending.
 
 Browser collection uses Playwright when installed. This is useful for pages that
 need JavaScript rendering or browser storage inspection:
@@ -389,9 +405,11 @@ listener is same-origin by construction and is not a bug — on one measured bui
 node msglisteners.js <dir-of-js-files>
 ```
 
-Reports `unresolved` honestly (member-expression handlers like `this.onMessage`, wrapper
-registrations); does **not** match `.onmessage=` or `addEventListener(<var>,…)`. Treat
-those as instrument gaps, never as zeros.
+It also matches `.onmessage=` and `addEventListener(<var>,…)` when the variable is the
+constant `"message"`. Handlers it can't follow (`this.onMessage`, wrapper registrations)
+come out as `unresolved`: read those by hand, never count them as zeros. It reads only
+the `.js` files directly in the directory. Exit 1 and `NOT MEASURED` means it read none;
+exit 3 and `INCOMPLETE` means some would not parse.
 
 ## `enforcer_harness.py`
 
@@ -411,8 +429,10 @@ those as instrument gaps, never as zeros.
   Check `<lane-root>/xss/harnesses/README.md` first; record the harness/README
   row after runs that change its conclusion.
 - **Outputs:** `results.jsonl` (per candidate: payload, output snippet, fired, structural,
-  css, error, blocked requests) and `summary.json` (counts, top hits, sandbox state,
+  css, error, blocked requests) and `summary.json` (status, counts, top hits, sandbox state,
   blocked-request count, code-load errors, coverage with `exhaustive: false`).
+  `INVALID RUN` with exit 1 means every candidate errored (usually a wrong `--call`), so
+  nothing was tested.
 - **Mutates:** Local output directory only. The extract is copied into a fresh temp
   directory and runs in a non-persistent Chromium context with `offline=True` and every
   non-`data:`/`about:` request aborted and recorded. No live traffic.

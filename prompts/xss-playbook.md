@@ -43,7 +43,7 @@ Minimum artifact expectation for these runs:
 If a worker cannot write these artifacts, the XSS lane is incomplete even when
 the raw log contains useful observations.
 
-Use `read_attempt_bucket(program, where=..., limit=...)` for bounded cross-run
+Use `read_attempt_bucket(program, lane=..., where=..., limit=...)` for bounded cross-run
 discovery. Once a run is known, use `read_attempts(exact_path, ...)` for its
 forensic record.
 

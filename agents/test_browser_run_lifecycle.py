@@ -419,7 +419,8 @@ def test_release_run_real_fence_never_stops_a_kept_unit(monkeypatch, tmp_path, c
 
 def test_release_run_cli_requires_explicit_terminal_disposition(monkeypatch, tmp_path, capsys):
     m = provisioner(monkeypatch, tmp_path)
-    monkeypatch.setattr(sys, "argv", ["browser_provisioner.py", "release-run", "--agent-id", "a", "--run-id", "r"])
+    monkeypatch.setattr(sys, "argv", ["browser_provisioner.py", "release-run", "--agent-id", "a", "--run-id", "r",
+                                      "--apply"])
     with pytest.raises(SystemExit) as exit_info:
         m.main()
     assert exit_info.value.code == 2 and "--disposition" in capsys.readouterr().err

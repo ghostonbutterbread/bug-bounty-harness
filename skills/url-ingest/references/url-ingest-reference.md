@@ -69,6 +69,12 @@ status directories inside the supplied run root. Only the scope/metadata names
 listed above are excluded from that exception as well; normal status results
 are unchanged. This repair does not migrate existing stores.
 
+Query-less URLs found in `params_raw.txt` are stored in `urls.txt` only
+(`param_urls_without_query` counts them). Values outside saved scope never reach
+an aggregate: they go to `recon/quarantine/out_of_scope_<kind>.txt`, the rest is
+stored, and the result's `quarantined` gives the count and file for each kind. If
+everything in a run is out of scope, the run is not promoted.
+
 ## Status Semantics
 
 Statuses are per vulnerability lane:
@@ -83,8 +89,9 @@ Statuses are per vulnerability lane:
 
 ## Scoped Ingest
 
-`ingest` and `aggregate` scope-filter by default (`--scope-filter auto`); the
-flag below is explicit but optional:
+`ingest` scope-filters by default (`--scope-filter auto`); the flag below is
+explicit but optional. `aggregate` is retired and only prints the recon-bus
+command to use instead:
 
 ```bash
 bbh agents/url_ingest.py ingest <program> --source urls.txt --run-id <run-id> --scope-filter auto
@@ -108,7 +115,9 @@ pull), use `bbh agents/scope_validator.py classify <program> --json` with
 ## Marking Coverage
 
 Before a technique run, call `next` with `--skill` and `--test-family`; include
-`--param` or `--param-preset` for parameter queues. After testing, call `mark`
+`--param` or `--param-preset` for parameter queues. With those set, `next` hides
+only what that technique or parameter already covered, plus anything dismissed as
+a whole; when `--limit` cuts the list it says `showing N of M`. After testing, call `mark`
 with the lane, status, skill, test family, technique, parameter when relevant,
 notes, evidence path, agent ID, and run ID.
 

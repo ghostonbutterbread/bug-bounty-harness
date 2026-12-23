@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lane-local durable queue for live evidence needs.
+"""Queue a question that needs a live browser or request, for another agent to claim and answer.
 
 Agents file a need when a static/offline pass is blocked on missing live
 evidence (a source or writer, a DOM state/control, a route trigger, a chunk
@@ -805,9 +805,11 @@ class LiveNeedStore:
                 old_refs = _load_json(existing["evidence_refs_json"], [])
                 merged_refs = _merge_unique(old_refs, refs)
                 added_refs = [ref for ref in refs if ref not in old_refs]
+                # VALID_PRIORITIES runs high to low: a repeat can raise a need, never lower it.
+                merged_priority = min(existing["priority"], priority_clean, key=VALID_PRIORITIES.index)
                 conn.execute(
-                    "UPDATE needs SET evidence_refs_json = ?, updated_at = ? WHERE need_id = ?",
-                    (_canonical_json(merged_refs), now, need_id),
+                    "UPDATE needs SET evidence_refs_json = ?, priority = ?, updated_at = ? WHERE need_id = ?",
+                    (_canonical_json(merged_refs), merged_priority, now, need_id),
                 )
                 self._upsert_requester(conn, need_id, created_by_clean, run_id_clean, refs, now)
                 self._append_event(
@@ -825,11 +827,19 @@ class LiveNeedStore:
                         "clues": clues_obj,
                         "evidence_refs": merged_refs,
                         "added_evidence_refs": added_refs,
+                        "priority": merged_priority,
+                        **({"clues": clues_obj} if clues_obj else {}),
+                        **({"wake_when": wake_clean} if wake_clean else {}),
                     },
                 )
                 updated = self._fetch(conn, need_id)
                 result = self._need_dict(updated, now)
                 result["deduplicated"] = True
+                if existing["status"] not in (STATUS_QUEUED, STATUS_CLAIMED):
+                    result["note"] = (
+                        f"this need already exists and is {existing['status']}, so nobody will pick it up; "
+                        "read it with show, then reopen it if you still need the answer"
+                    )
                 return result
 
             need_id = _new_need_id()

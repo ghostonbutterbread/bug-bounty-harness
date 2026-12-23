@@ -89,7 +89,7 @@ contract remain with `/map-store` and `prompts/live-map-playbook.md`.
 3. Initialize or load the program's runtime map; `bbh agents/live_map.py init
    <program>` prints the resolved root (`web/recon/maps/_app` under
    `$HARNESS_SHARED_BASE`). Do not hardcode a second location.
-4. Capture or ingest one small exploration slice at a time (DOM surfaces/live needs: [dom-surface-capture](references/dom-surface-capture.md)).
+4. Capture or ingest one small exploration slice at a time. `bbh agents/dom_surface.py capture` records the page's controls, frames and loaded chunks from the task browser; [dom-surface-capture](references/dom-surface-capture.md) covers it and live needs.
 5. Build bounded handoff packets before spawning child agents.
 
 ## Commands
@@ -100,6 +100,7 @@ bbh agents/live_map.py add-route <program> --url https://target.example/my-accou
 bbh agents/live_map.py add-route <program> --url https://target.example/admin --source browser --blind-mode
 bbh agents/live_map.py ingest <program> --input observations.jsonl --source proxy
 bbh agents/live_map.py ingest <program> --input observations.jsonl --source browser --blind-mode
+bbh agents/dom_surface.py capture --program <program> --cdp-url-file <file> --url <page> --name "People settings" --kind route-root --state-key root --auth-state user-a
 bbh agents/live_map.py build-handoffs <program> --skill access-control
 bbh agents/live_map.py build-handoffs <program> --skill access-control --blind-mode
 bbh agents/live_map.py summary <program>
@@ -112,8 +113,7 @@ bbh agents/live_map.py summary <program>
 `recon/maps/_app`). `--shared-base` overrides `$HARNESS_SHARED_BASE`.
 
 Primary artifacts:
-- `routes.jsonl`
-- `flows.jsonl`
+- `routes.jsonl`, `flows.jsonl`
 - `objects.jsonl`
 - `auth-boundaries.jsonl`
 - `state-actions.jsonl`

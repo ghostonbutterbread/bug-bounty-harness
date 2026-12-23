@@ -15,8 +15,13 @@ and maintenance.
 
 Before a coordinator assigns tooling or a worker creates it, load `script-manager`
 and name the job's input, output, program boundary, and whether it is a command
-or a component of an existing runner. Start with [`scripts/README.md`](scripts/README.md),
-then inspect the nearest skill-owned `scripts/README.md`, established `agents/`
+or a component of an existing runner. Search every BBH script by job first:
+`bbh --find <words>` (for example `bbh --find diff json snapshots`) prints the
+path, what it does, its subcommands and the skill that owns it; `bbh --list`
+prints them all. It is generated from the checkout, so it includes the
+`agents/` command-line tools that have no index of their own. Then read the
+owner's record in [`scripts/README.md`](scripts/README.md) or
+inspect the nearest skill-owned `scripts/README.md`, established `agents/`
 modules, and the resolved program lane's `scripts/README.md` when present.
 Select an existing owner before proposing a new path. If an indexed script does
 the job, run it with program-specific inputs; do not copy it into the program.
@@ -178,15 +183,15 @@ of 300 JS files reports success in the same words as one that scanned all 300.
 - Bound request volume with pace. Any high-volume request loop must be paced
   through `agents/rate_limiter.py`, not a bare `sleep`, so the loop carries
   429/`Retry-After` backoff and a per-host bucket. `DEFAULT_TARGET_RPS` (15)
-  carries the `bounty-tools` ceiling of `min(program_rate_limit, 15 rps)` per
-  host or app area for reading a target -- per host means per host: a limiter's
-  per-host bucket carries the whole configured rate, and its global bucket
-  bounds the total across hosts. `DEFAULT_PAYLOAD_RPS` (3) is for
-  payload-bearing, state-changing and authenticated flows, which `bounty-tools`
-  keeps at 1-3 rps whatever the host ceiling is. A published program limit
-  always wins over both. Pacing a loop is not optional once its cap is removed,
-  and a third-party API is paced by its own published quota
-  (`create_api_limiter`), not by the target pace.
+  carries the `bounty-tools` ceiling for a program that publishes no limit, per
+  host or app area -- per host means per host: a limiter's per-host bucket
+  carries the whole configured rate, and its global bucket bounds the total
+  across hosts. `DEFAULT_PAYLOAD_RPS` is also 15: a stable payload loop may use
+  the ceiling. Authenticated, state-changing and fragile flows pass a lower
+  rate, starting at 1-3 rps, and ramp up while responses stay stable. A
+  published program limit always wins over both. Pacing a loop is not optional
+  once its cap is removed, and a third-party API is paced by its own published
+  quota (`create_api_limiter`), not by the target pace.
 - These are not item caps and remain correct: a byte or character cap on one
   response body or stored field, a concurrency cap, a timeout, a loud refusal
   for an input too large to process, and a documented crawl stop condition for

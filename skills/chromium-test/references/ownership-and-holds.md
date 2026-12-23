@@ -50,6 +50,11 @@ full generation-path control URL (`control-url`, from the private launch
 record); a bare port is not a usable replacement. Fencing is an operational
 boundary, not isolation against hostile same-UID processes.
 
+`touch`, `status`, `release` and `control-url` answer `already-stopped`, with
+the recorded `disposition`, when the browser is yours but has stopped.
+`cancelled` there usually means the watcher closed it, for example because the
+owner process exited. `not-owner` means the agent or run ID does not match.
+
 ## Awaiting-input holds
 
 Use provisioner `touch --work-state awaiting-input --awaiting-seconds N` for a
@@ -74,12 +79,14 @@ already covers a swap shortfall with available RAM when memory PSI is healthy
 never bypasses RAM admission). Otherwise prepare without a browser, retry with
 backoff, and never relax RAM or launch `chromium_test.py` to evade admission.
 
-For `reason: no-capacity`, run provisioner `cleanup` on the browser node to
-inspect admission and per-browser refusal reasons. It is a dry-run; use
-`cleanup --apply` only for rows proven terminal, explicitly headless and idle,
-then retry the **same** request arguments and agent/run identity. Headed/native
-displays (including KasmVNC), active, attached, manual, held, in-flight and
-uncertain owners are never capacity to borrow.
+For `reason: no-capacity`, release your own browsers that have finished their
+work: `status --agent-id <agent>` lists them, and `release` or `release-run`
+closes them. If you have none to give up, wait. Then retry the **same** request
+arguments and agent/run identity. Do not expect `cleanup` to make room: it stops
+only headless browsers whose owner has exited and that sat idle for two hours,
+and the watcher normally closes those first. Headed/native displays (including
+KasmVNC), active, attached, manual, held, in-flight and uncertain owners are
+never capacity to borrow.
 
 To reconnect, use
 `resume --browser-id <exact-id> --agent-id <agent> --run-id <run>`; healthy

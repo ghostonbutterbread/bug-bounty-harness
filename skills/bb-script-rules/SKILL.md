@@ -6,7 +6,14 @@ description: Use when running or adapting a BBH script for target testing.
 # BBH Script Rules
 
 Load `/bb-script-rules` alongside the relevant BBH skill before running a
-bug-bounty script to investigate a target. Run the documented script as a
+bug-bounty script to investigate a target.
+
+**Find the script first:** `bbh --find <words>` searches every BBH script by the
+job it does and names the skill that owns it; load that skill before you run it.
+`bbh <path> <subcommand> --help` lists the real flags, so don't guess them. No
+match? Try another word before you write your own.
+
+Run the documented script as a
 baseline, and independently inspect the application's actual stack and flows.
 While it runs (or after a short run), run deterministic, stack-specific checks
 for behavior its generic patterns miss; write a task-local script when useful.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Playwright-powered XSS lab solver.
+Old, unmaintained: tries XSS payloads on lab pages in a browser (hash, postMessage, inputs); try skills/xss/scripts/domtaint.py first.
 
 Differentiated from xss_browser_hunter.py by:
   - React/SPA-aware navigation (waits for hydration, handles pushState routing)

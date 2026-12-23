@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from agents.csp_headers import analyze_csp_headers
+from agents.scope_validator import ScopeValidator
 from agents.storage_resolver import default_scopes_base
 
 from . import schema
@@ -38,7 +39,6 @@ from .sources import load_all
 
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 READ_METHODS = {"GET", "HEAD", "OPTIONS"}
-_SCOPE_WILDCARD = re.compile(r"^\*\.(.+)$")
 _SURFACE_NODE_ID_RE = re.compile(r"^SN-[0-9a-f]{12}$", re.I)
 _DOM_CONTROL_ID_RE = re.compile(r"^DC-[0-9a-f]{12}$", re.I)
 _SENSITIVE_KEY_RE = re.compile(
@@ -49,11 +49,6 @@ _CONTROL_CONSTRAINT_KEYS = (
     "required", "readonly", "disabled", "maxlength", "pattern",
     "autocomplete", "inputmode", "min", "max", "step",
 )
-
-
-def _valid_scope_line(line: str) -> bool:
-    s = line.strip()
-    return bool(s and not s.startswith("#") and not s.startswith("//"))
 
 
 def _safe_json_list(value):
@@ -258,10 +253,9 @@ class SurfaceBuilder:
     def __init__(self, root: Path, program: str | None = None):
         self.root = Path(root).resolve()
         self.program = program or self._read_program()
-        self.scope_suffixes: set[str] = set()
-        self.scope_hosts: set[str] = set()
+        self.scope: ScopeValidator | None = None
+        self._scope_verdicts: dict[str, bool] = {}
         self.scope_file: str | None = None
-        self._load_scope()
         self.locations: dict[str, dict] = {}
         self.fields: dict[str, dict] = {}
         self.urls: list[dict] = []
@@ -289,7 +283,7 @@ class SurfaceBuilder:
         self.dom_skipped = 0
         self.dom_scope_skipped = 0
         self.url_skipped = 0
-        self.scope_skipped = 0
+        self.scope_skipped: Counter = Counter()  # rows not indexed, by out-of-scope host
         self.header_skipped_invalid = 0
         self.header_skipped_scope = 0
         self.js_chunk_skipped = 0
@@ -306,6 +300,7 @@ class SurfaceBuilder:
         self.unlinked_map_rows = 0
         self.api_probe_skipped = 0
         self.warnings: list[str] = []
+        self._load_scope()
 
     def _read_program(self) -> str:
         p = self.root / "context/target_profile.json"
@@ -326,42 +321,40 @@ class SurfaceBuilder:
         if not scope_path:
             return
         self.scope_file = str(scope_path)
-        try:
-            lines = scope_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
+        # Allow rules only: the index sends nothing, and exclusions stay with the
+        # live gate. The constructor would also read the program's own scope
+        # directory, so it is pointed at none and given this one file.
+        scope = ScopeValidator(self.program, scopes_base=self.root / ".no-scopes", include_legacy=False)
+        scope.load_from_file(str(scope_path))
+        unusable = [line for _kind, line in scope.skipped_scope_lines]
+        unusable += [entry.source for entry in scope._entries if entry.has_invalid_authority()]
+        if unusable:
+            self.add_gap(
+                "scope_lines_unusable",
+                "scope file lines that name no usable host, wildcard, URL or CIDR rule; rows they were meant to cover are not indexed",
+                source_id="context.in_scope",
+                details={"file": self.scope_file, "count": len(unusable), "lines": unusable[:20]},
+            )
+        if scope.is_empty():
+            self.add_gap(
+                "scope_file_without_rules",
+                "the scope file has no usable rule, so rows on every host were indexed",
+                source_id="context.in_scope", details={"file": self.scope_file},
+            )
             return
-        for line in lines:
-            if not _valid_scope_line(line):
-                continue
-            raw = line.strip()
-            if raw.startswith("http://") or raw.startswith("https://") or raw.startswith("wss://"):
-                host = url_parts(raw).get("host")
-                if host and host.startswith("*."):
-                    suffix = clean_host(host[2:])
-                    if suffix:
-                        self.scope_suffixes.add(suffix)
-                elif host:
-                    self.scope_hosts.add(host)
-                continue
-            m = _SCOPE_WILDCARD.match(raw)
-            if m:
-                suffix = clean_host(m.group(1))
-                if suffix:
-                    self.scope_suffixes.add(suffix)
-                continue
-            host = clean_host(raw.split("/", 1)[0])
-            if host and valid_host(host):
-                self.scope_hosts.add(host)
+        self.scope = scope
 
     def in_scope_host(self, host: str | None) -> bool:
-        if not self.scope_hosts and not self.scope_suffixes:
+        if self.scope is None:
             return True
         if not valid_host(host):
             return False
         h = clean_host(host)
-        if h in self.scope_hosts:
-            return True
-        return any(h == s or h.endswith("." + s) for s in self.scope_suffixes)
+        if h not in self._scope_verdicts:
+            # "partial" is a host granted for some paths only: index it, as the
+            # live gate decides the exact URL.
+            self._scope_verdicts[h] = self.scope.classify_target(h)[0] != "out"
+        return self._scope_verdicts[h]
 
     @staticmethod
     def _new_rpc_record():
@@ -569,7 +562,10 @@ class SurfaceBuilder:
     ) -> tuple[str | None, dict | None]:
         host = clean_host(host)
         p = str(path or "")
-        if not host or not p or not valid_host(host) or not self.in_scope_host(host):
+        if not host or not p or not valid_host(host):
+            return None, None
+        if not self.in_scope_host(host):
+            self.scope_skipped[host] += 1
             return None, None
         if not p.startswith("/") or any(ch.isspace() for ch in p):
             return None, None
@@ -616,7 +612,7 @@ class SurfaceBuilder:
             url = row.get("url") or row.get("mutated_url")
             parts = url_parts(url)
             host = clean_host(parts.get("host"))
-            if not host or not self.in_scope_host(host):
+            if not host:
                 continue
             loc_id, _ = self._ensure_route_location(
                 host, "GET", parts.get("path") or "/", "url_index.live_param_triage",
@@ -1337,7 +1333,7 @@ class SurfaceBuilder:
             loc_id, _ = self._ensure_route_location(
                 parts["host"], method, row.get("path") or parts["path"] or "/", "app.routes",
                 confidence="high", confidence_basis="runtime route map",
-                freshness=row.get("observed_at"),
+                freshness=row.get("last_observed_at") or row.get("observed_at"),
                 details={k: row.get(k) for k in ("id", "title", "status", "auth_state", "source", "notes", "tags", "observed_at", "query_keys")},
             )
             if loc_id:
@@ -2101,6 +2097,14 @@ class SurfaceBuilder:
                 "invalid, whitespace, or static-asset URL rows remain in urls table but were not promoted to route locations",
                 source_id="url_index",
                 details={"skipped": self.url_skipped},
+            )
+        if self.scope_skipped:
+            self.add_gap(
+                "rows_out_of_scope",
+                "source rows on hosts the scope file does not cover were not promoted to locations",
+                source_id="context.in_scope",
+                details={"rows": sum(self.scope_skipped.values()), "hosts": len(self.scope_skipped),
+                         "top_hosts": dict(self.scope_skipped.most_common(20)), "file": self.scope_file},
             )
         if self.dom_skipped:
             self.add_gap(

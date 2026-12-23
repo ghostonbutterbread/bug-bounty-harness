@@ -56,7 +56,7 @@ The recorder copies the raw file, extracts URL/host-shaped lines when the artifa
 
 Scope behavior:
 
-- `ingest` and `aggregate` default to `--scope-filter auto`.
+- `ingest` defaults to `--scope-filter auto`. (`aggregate` is retired: `bbh scripts/recon_bus.py` writes the aggregates.)
 - If saved scope exists, `url-ingest` writes accepted/rejected temp files under `/tmp` and ingests only accepted URLs.
 - If no saved scope exists under `auto`, it tries the existing `agents/scope_puller.py` against public HackerOne, Bugcrowd, and Intigriti before fallback.
 - If no scope can be found after repull, passive parsing is allowed and the import is labeled `scope_mode=no_scope_after_pull`. Agents must notify Ryushe before live testing because no authoritative scope was established.

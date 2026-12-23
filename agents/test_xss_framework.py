@@ -491,3 +491,45 @@ def test_adaptive_bypass_does_not_promote_comment_only_variant(tmp_path: Path, m
         assert framework._adaptive_bypass(screen) == []
     finally:
         framework.close()
+
+
+def test_cloudflare_or_blocked_in_a_normal_page_is_not_a_block() -> None:
+    from agents.xss_framework import _is_blocked
+
+    page = ("<html><title>Search</title><script src='https://cdnjs.cloudflare.com/x.js'></script>"
+            "<p>Blocked users: 0. Access denied errors are listed under Reference #4.</p></html>")
+    assert not _is_blocked(200, page)
+    assert _is_blocked(403, page)
+    for block_page in (
+        "<title>Attention Required! | Cloudflare</title>",
+        "<html><head><title>Request Rejected</title></head>The requested URL was rejected.",
+        "<TITLE>Access Denied</TITLE> Reference #18.2f",
+        "Incapsula incident ID: 443-12",
+    ):
+        assert _is_blocked(200, block_page), block_page
+
+
+def _dom_run(tmp_path: Path, monkeypatch, status_code: int, body: str, argv_target="https://example.test/"):
+    import agents.xss_framework as module
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("agents.xss_framework.time.sleep", lambda _: None)
+    real = module.httpx.Client
+    transport = module.httpx.MockTransport(lambda request: module.httpx.Response(status_code, text=body))
+    monkeypatch.setattr(module.httpx, "Client", lambda **kw: real(transport=transport, **kw))
+    monkeypatch.setattr("sys.argv", ["xss_framework.py", "--target", argv_target, "--mode", "dom", "--skip-scope"])
+    rc = module.main()
+    (report,) = (tmp_path / "Shared").rglob("xss_framework_*.json")
+    return rc, json.loads(report.read_text())
+
+
+def test_dom_mode_says_when_the_page_could_not_be_read(tmp_path: Path, monkeypatch, capsys) -> None:
+    rc, report = _dom_run(tmp_path, monkeypatch, 403, "denied")
+    assert rc == 2 and report["status"] == "not measured"
+    assert report["partial_sources"] == ["dom:page (HTTP 403)"]
+    assert "NOT MEASURED" in capsys.readouterr().out
+
+
+def test_dom_mode_with_a_readable_page_and_no_findings_is_complete(tmp_path: Path, monkeypatch) -> None:
+    rc, report = _dom_run(tmp_path, monkeypatch, 200, "<html>nothing here</html>")
+    assert rc == 1 and report["status"] == "complete" and report["partial_sources"] == []

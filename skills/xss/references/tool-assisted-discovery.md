@@ -180,7 +180,9 @@ for `xss_hunter.py` output) on every in-scope candidate the harness emits before
 the run pivots; when the browser slot is unavailable, record each one as
 `Likely` with the rendered check owed. A harness lead still needs the selected
 lane's source-to-consumer and browser proof. Don't run a broad harness just to
-put off a vector that's already warm.
+put off a vector that's already warm. Read the status line first: exit 2 with
+`not measured` means the target never answered, so zero candidates says nothing,
+and `incomplete` names what was refused or could not be read.
 
 ## Agent rules
 

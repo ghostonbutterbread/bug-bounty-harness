@@ -96,7 +96,7 @@ For a stateful/browser-backed capability, use the mapping evidence checklist in
    class/stack tags.
 10. Link relevant Attempts artifacts when the observation came from a deliberate
     probe or mutation family. For broad, bounded discovery use
-    `read_attempt_bucket(program, where=..., limit=...)`; for forensic review
+    `read_attempt_bucket(program, lane=..., where=..., limit=...)`; for forensic review
     of one known run, resolve its path and use `read_attempts(exact_path, ...)`.
 11. If the observation changes hunt direction, add the narrative/handoff to
     `/bounty-notes` too.
@@ -131,8 +131,8 @@ If a component anchor occurs on multiple hosts, location-only lookup refuses
 to mix them; add the exact `--url` for the current host/route. Existing behavior
 updates that omit `--anchor` and `--summary` retain those fields; supply new
 values explicitly when the mapping changes.
-Lifecycle status is not a coverage verdict. If results are truncated, narrow
-the location/kind/URL or deliberately raise the limit.
+Lifecycle status is not a coverage verdict. A cut list says `showing N of M`;
+narrow the location/kind/URL or deliberately raise the limit.
 
 ## Class-Derivation Decisions
 
@@ -275,9 +275,9 @@ Use intent modes to keep MapStore as lazy retrieval instead of prompt baggage.
 - `app-facts`: "What is true about this app/URL/surface?" Use for technology
   stack, JavaScript/app behavior, auth/session model, defenses, framework
   quirks, consumers, and trust boundaries.
-- `dedupe`: "Have we tested this, and what did we test it for?" Return bounded
-  tested-state, tested-for labels, status counts, and pointers instead of
-  full historical writeups.
+- `dedupe`: "Have we tested this, and what did we test it for?" Returns the tested-state, tested-for
+  labels, status counts and pointers, closed (archived) entries included. `no test recorded` means all
+  we have is an open lead or a recon fact, so it still needs testing.
 - `coverage`: "What is thin or already covered for this chosen surface?" Use
   after the agent selected a current surface or route cluster.
 - `gadget`: "What confirmed gadgets and observed residuals could compose?" Use
@@ -609,7 +609,7 @@ virtual environment, including the installed Bounty Core dependency.
 
 ```bash
 bbh agents/map_store.py init --program <program> --family web_bounty --lane web
-bbh agents/map_store.py query --program <program> --family web_bounty --lane web --url "https://app.example/path" --surface xss
+bbh agents/map_store.py query --program <program> --family web_bounty --lane web --host app.example --surface xss  # whole host; --url is one exact URL
 bbh agents/map_store.py query --program <program> --family web_bounty --lane web --agent-id <current-agent> --run-id <current-run> --limit 20
 bbh agents/map_store.py query --program <program> --family web_bounty --lane web --tags gadget,confirmed
 bbh agents/map_store.py query --program <program> --family web_bounty --lane web --tags gadget --status active,candidate

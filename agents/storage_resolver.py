@@ -1,6 +1,6 @@
-"""Compatibility facade over :mod:`bounty_core.storage`.
+"""Print where a program's files live: the resolved lane, recon, ledger and report paths.
 
-This module also owns BBH's side of the ``HARNESS_SHARED_BASE`` contract.
+A compatibility facade over :mod:`bounty_core.storage`. This module also owns BBH's side of the ``HARNESS_SHARED_BASE`` contract.
 ``bounty_core`` is a pinned library that takes an explicit root and reads no
 environment; the variable is documented in this repository's README, so the
 root is resolved here and passed down. Without that, ``resolve_storage()`` and

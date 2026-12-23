@@ -1,5 +1,7 @@
 """
-Subdomain Enumeration Agent — Multi-source aggregation with takeover detection.
+Old subdomain enumerator that probes without a rate limit; use recon-ry, subfinder or assetfinder via bounty-tools.
+
+Multi-source aggregation with takeover detection.
 
 Phases:
   1. COLLECT  — passive APIs, brute-force wordlist, JS/HTML extraction, local files

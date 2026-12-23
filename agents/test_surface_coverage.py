@@ -9,15 +9,21 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 from agents.surface_coverage import SurfaceCoverageStore, _evidence_ref, _plain
 from agents import me_ledger
+
+
+ATTEMPT = {"timestamp": "2026-10-14T00:00:00Z", "tool": "probe", "target": "https://shop.example/",
+           "outcome": "inert", "stop_reason": "encoded"}
 
 
 class SurfaceCoverageTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        (Path(self.tmp.name) / "web_bounty/sample/web").mkdir(parents=True)
         self.store = SurfaceCoverageStore("sample", family="web_bounty", lane="web", root_override=Path(self.tmp.name))
 
     def discover(self, *, class_name="xss", fingerprint="bundle-v1", input_key="state") -> str:
@@ -54,6 +60,56 @@ class SurfaceCoverageTests(unittest.TestCase):
         stale = self.store.brief(class_name="xss")["items"][0]
         self.assertEqual((stale["status"], stale["prior_status"]), ("stale", "bounded_review"))
         self.assertEqual(self.store.history(surface_id, class_name="xss")[0]["status"], "bounded_review")
+
+    def test_class_filters_match_every_spelling_and_alias_without_rewriting_rows(self) -> None:
+        self.discover(class_name="access_control", input_key="a")
+        self.discover(class_name="dom-xss", input_key="b")
+        for asked, stored in (("access-control", "access_control"), ("bfla", "access_control"),
+                              ("xss", "dom-xss"), ("DOM XSS", "dom-xss")):
+            with self.subTest(asked=asked):
+                brief = self.store.brief(class_name=asked)
+                self.assertEqual([item["class_name"] for item in brief["items"]], [stored])
+        self.assertEqual(self.store.brief(class_name="sqli")["total"], 0)
+
+    def test_assess_takes_another_spelling_but_not_another_class(self) -> None:
+        surface_id = self.discover(class_name="access_control")
+        self.assess(surface_id, class_name="access-control", status="in_progress", evidence_refs=["A-1"], reason="open")
+        self.assertEqual([row["class_name"] for row in self.store.history(surface_id, class_name="access control")],
+                         ["access_control"])
+        # A role review must not close the access-control question as a whole, though it is an alias of it.
+        with self.assertRaisesRegex(ValueError, "class questions are: access_control"):
+            self.assess(surface_id, class_name="bfla", status="in_progress", evidence_refs=["A-1"], reason="open")
+
+    def test_host_with_a_scheme_is_the_same_surface(self) -> None:
+        surface = dict(kind="route", surface_key="GET /search", source_ref="map.jsonl", run_id="m1", class_name="xss")
+        bare = self.store.discover(host="app.example", **surface)
+        self.assertEqual(self.store.discover(host="https://APP.example/", **surface), bare)
+        self.assertNotEqual(self.store.discover(host="app.example:8443", **surface), bare)
+        for host in ("app.example", "https://app.example", "http://app.example/"):
+            self.assertEqual(self.store.brief(host=host)["total"], 1, host)
+
+    def test_surface_stored_with_a_scheme_keeps_its_id_and_review(self) -> None:
+        with patch("agents.surface_coverage._bare_host", str.lower):  # how rows were written before
+            old = self.store.discover(kind="route", host="https://app.example", surface_key="GET /search",
+                                      source_ref="map.jsonl", run_id="m1", class_name="xss", fingerprint="v1")
+        self.assess(old, class_name="xss", status="in_progress", evidence_refs=["A-1"], reason="open",
+                    expected_fingerprint="v1")
+        again = self.store.discover(kind="route", host="app.example", surface_key="GET /search",
+                                    source_ref="map.jsonl", run_id="m1", class_name="xss", fingerprint="v1")
+        self.assertEqual(again, old)
+        brief = self.store.brief(host="app.example")
+        self.assertEqual((brief["counts"], brief["items"][0]["host"]), ({"in_progress": 1}, "https://app.example"))
+
+    def test_unclassified_lists_the_surfaces_brief_only_counts(self) -> None:
+        self.discover()
+        bare = [self.store.discover(kind="route", host="shop.example", surface_key=f"GET /{number}",
+                                    source_ref="map.jsonl", run_id="m1") for number in range(3)]
+        page = self.store.unclassified(limit=2)
+        self.assertEqual((page["unclassified_surfaces"], page["next_offset"]), (3, 2))
+        rest = self.store.unclassified(limit=2, offset=2)
+        self.assertEqual([row["surface_id"] for row in page["items"] + rest["items"]], bare)
+        self.assertIsNone(rest["next_offset"])
+        self.assertEqual(self.store.unclassified(host="other.example")["items"], [])
 
     def test_new_discovery_and_review_write_canonical_statuses(self) -> None:
         surface_id = self.discover()
@@ -129,7 +185,7 @@ class SurfaceCoverageTests(unittest.TestCase):
         surface_id = self.discover()
         stream = Path(self.tmp.name) / "web_bounty/sample/web/attempts/_runs/probe-1/attempts.jsonl"
         stream.parent.mkdir(parents=True)
-        stream.write_text(json.dumps({"attempt_id": "A-actual", "media": "other-id"}) + "\n")
+        stream.write_text(json.dumps({**ATTEMPT, "attempt_id": "A-actual", "media": "other-id"}) + "\n")
         for ref in ("attempt:probe-1:other-id", "attempt:wrong-stream:A-actual", "attempt:probe-1:",
                     "map:missing.jsonl"):
             with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, "evidence reference"):
@@ -390,7 +446,7 @@ class SurfaceCoverageTests(unittest.TestCase):
         run_id = "goal-media-accesstoken-original-h25"
         stream = Path(self.tmp.name) / f"web_bounty/sample/web/attempts/_runs/{run_id}/attempts.jsonl"
         stream.parent.mkdir(parents=True)
-        stream.write_text(json.dumps({"attempt_id": "A-1"}) + "\n", encoding="utf-8")
+        stream.write_text(json.dumps({**ATTEMPT, "attempt_id": "A-1"}) + "\n", encoding="utf-8")
         result = self.assess(surface_id, class_name="xss", status="in_progress",
                              evidence_refs=[f"attempt:{run_id}:A-1"], reason="token parameter consumer open")
         self.assertEqual(result["evidence_refs"], [f"attempt:{run_id}:A-1"])
@@ -443,7 +499,7 @@ class SurfaceCoverageTests(unittest.TestCase):
                                         source_ref=f"recon/xss/source-{number}.jsonl", run_id=f"map-{number}")
             stream = Path(self.tmp.name) / f"web_bounty/sample/web/attempts/_runs/probe-{number}/attempts.jsonl"
             stream.parent.mkdir(parents=True)
-            stream.write_text(json.dumps({"attempt_id": f"A-{number}"}) + "\n")
+            stream.write_text(json.dumps({**ATTEMPT, "attempt_id": f"A-{number}"}) + "\n")
             store.assess(surface_id, class_name="xss", status="in_progress",
                          expected_fingerprint="", evidence_refs=[f"attempt:probe-{number}:A-{number}"],
                          reason=f"consumer {number} remains open", run_id=f"probe-{number}")

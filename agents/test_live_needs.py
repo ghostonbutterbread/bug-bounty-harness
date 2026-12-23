@@ -214,6 +214,19 @@ def test_create_dedupes_active_need_and_attaches_requesters_and_evidence(tmp_pat
     assert explicit_two["deduplicated"] is True
 
 
+def test_repeat_raises_priority_and_says_when_the_need_is_not_queued(tmp_path):
+    first = create_need(tmp_path)
+    run_cli(tmp_path, "block", "--program", PROGRAM, "--need-id", first["need_id"],
+            "--reason", "no account", "--actor", "agent-a")
+    repeat = create_need(tmp_path, priority="high", clues=["chunk 42"], created_by="agent-b", run_id="run-2")
+    assert (repeat["need_id"], repeat["priority"], repeat["status"]) == (first["need_id"], "high", "blocked")
+    assert "reopen" in repeat["note"]
+    shown = run_cli(tmp_path, "show", "--program", PROGRAM, "--need-id", first["need_id"])
+    assert shown["events"][-1]["payload"]["clues"] == ["chunk 42"]
+    lower = create_need(tmp_path, priority="low", created_by="agent-c", run_id="run-3")
+    assert lower["priority"] == "high"
+
+
 def test_claim_conflict_expiry_takeover_and_stale_token_rejection(tmp_path):
     need = create_need(tmp_path)
     need_id = need["need_id"]

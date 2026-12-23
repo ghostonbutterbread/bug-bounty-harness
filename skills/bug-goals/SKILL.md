@@ -174,9 +174,9 @@ no ledger; `empty` means no registered class questions; `no_matching_questions`
 means the ledger has other questions but none for this class/host filter.
 Negative `bounded-stop` cannot filter away another host, or a class in a broad
 goal; omit `--class` for a broad-goal bounded stop. Follow `next_offset` with
-Coverage `brief` before claiming the mapped frontier was reconciled. Name the
-source inventory checked; a source pointer is not proof that every row was
-reviewed. `bounded-stop` is a **paused, evidence-bounded run**, never success
+Coverage `brief` before claiming the mapped frontier was reconciled. A mapped surface with no class
+question is still open: `brief --unclassified` lists them, and a bounded stop says in `--remaining` why they
+stay. Name the source inventory checked; a source pointer is not proof that every row was reviewed. `bounded-stop` is a **paused, evidence-bounded run**, never success
 for a “find vulnerability” objective. Only independently verified fulfillment of
 the stated objective merits goal completion. This BBH helper does not intercept
 the external goal runner; for goal wording that admits a bounded stop, and for
@@ -253,9 +253,9 @@ Everything else is a bounded stop carrying its residual and wake condition. Do
 not reopen a locally exhausted lane without a new wake condition.
 
 The goal router's completion contract carries this question for broad, focused,
-and continuation hunts. Technology-review and revalidation goals do not get it:
-a technology question stays on the observed component, and a retest stays on the
-prior issue.
+and continuation hunts. Technology-review and revalidation goals do not get it: a technology question
+stays on the observed component, and a retest stays on the prior issue. A goal that asks for a vulnerability
+is still a hunt when it names a library or says to skip old work, so it keeps the gate and the backlog.
 
 ## Goal modes
 

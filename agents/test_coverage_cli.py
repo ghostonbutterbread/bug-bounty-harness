@@ -23,6 +23,7 @@ class _CoverageCliBase(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.common = ["--program", "sample", "--family", "web_bounty", "--lane", "web",
                        "--root", self.tmp.name]
+        (Path(self.tmp.name) / "web_bounty/sample/web").mkdir(parents=True)  # discover needs an existing lane
         # assess requires an attributed agent; subprocesses inherit this identity.
         environment = mock.patch.dict(os.environ, {"ME_AGENT": "coverage-test"})
         environment.start()
@@ -183,11 +184,34 @@ class CoverageCliTests(_CoverageCliBase):
         path = resolve_attempts_path("sample", family="web_bounty", lane="web",
                                      root_override=self.tmp.name, run_id="probe-1")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('{"attempt_id":"A-present"}\n[]\n', encoding="utf-8")
+        row = {"attempt_id": "A-present", "timestamp": "2026-10-14T00:00:00Z", "tool": "probe",
+               "target": "https://shop.example/", "outcome": "inert", "stop_reason": "encoded"}
+        path.write_text(json.dumps(row) + "\n[]\n", encoding="utf-8")
         refs = ["attempt:probe-1:A-present", "attempt:probe-1:A-absent"]
         self.assertEqual([row["status"] for row in verify_references(
             "sample", family="web_bounty", lane="web", root_override=self.tmp.name, refs=refs)],
             ["resolved", "unverified"])
+
+    def test_attempt_row_no_reader_can_see_does_not_back_a_review(self) -> None:
+        from agents.attempts import read_attempts, resolve_attempts_path
+
+        path = resolve_attempts_path("sample", family="web_bounty", lane="web",
+                                     root_override=self.tmp.name, run_id="probe-1")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"attempt_id":"A-partial","outcome":"blocked","payload_family":"x"}\n', encoding="utf-8")
+        self.assertEqual(read_attempts(path), [])
+        surface_id = self.invoke("coverage.py", "discover", "--kind", "route", "--host", "shop.example",
+                                 "--surface-key", "GET /search", "--class-name", "xss",
+                                 "--source-ref", "map/routes.jsonl", "--run-id", "map-1")["surface_ids"][0]
+        rejected = subprocess.run([sys.executable, str(REPO_ROOT / "agents/coverage.py"), "assess",
+                                   *self.common, "--surface-id", surface_id, "--class-name", "xss",
+                                   "--status", "bounded_review", "--expected-fingerprint", "", "--reason", "encoded",
+                                   "--boundary", "search text renderer", "--axis", "encoding",
+                                   "--reopen-when", "a new build", "--evidence-ref", "attempt:probe-1:A-partial"],
+                                  cwd=REPO_ROOT, capture_output=True, text=True)
+        self.assertEqual(rejected.returncode, 2)
+        self.assertIn("scripts/append_attempt.py", rejected.stderr)
+        self.assertEqual(self.invoke("coverage.py", "brief")["counts"], {"no_assessment": 1})
 
     def test_verify_and_brief_do_not_migrate_older_coverage_database(self) -> None:
         discovered = self.invoke("coverage.py", "discover", "--kind", "route", "--host", "shop.example",
@@ -488,6 +512,24 @@ class CoverageCliContractTests(_CoverageCliBase):
                          ("web_bounty", "api", False, 0))
         self.assertEqual(other.stderr, "")  # Stays parseable under `2>&1 | jq`.
         self.assertTrue(self.invoke("coverage.py", "brief")["ledger_exists"])
+
+    def test_discover_refuses_a_program_or_lane_that_does_not_exist(self) -> None:
+        for program, lane in (("smaple", "web"), ("sample", "wbe")):
+            result = self.run_cli("discover", "--kind", "route", "--host", "shop.example", "--surface-key", "GET /",
+                                  "--source-ref", "map.jsonl", "--run-id", "m1",
+                                  common=["--program", program, "--family", "web_bounty", "--lane", lane,
+                                          "--root", self.tmp.name])
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn("program lane not found", json.loads(result.stdout)["error"])
+            self.assertFalse((Path(self.tmp.name) / "web_bounty" / program / lane).exists())
+
+    def test_brief_unclassified_lists_surfaces_and_refuses_a_class(self) -> None:
+        self.discover_one()
+        self.invoke("coverage.py", "discover", "--kind", "route", "--host", "shop.example",
+                    "--surface-key", "GET /help", "--source-ref", "map/routes.jsonl", "--run-id", "map-1")
+        listed = self.invoke("coverage.py", "brief", "--unclassified")
+        self.assertEqual([row["surface_key"] for row in listed["items"]], ["GET /help"])
+        self.assertEqual(self.run_cli("brief", "--unclassified", "--class-name", "xss").returncode, 2)
 
     def test_repeated_class_name_registers_every_class(self) -> None:
         surface_id = self.discover_one("--class-name", "upload")

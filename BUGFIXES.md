@@ -151,21 +151,6 @@ the old behavior. An interrupted startup may leave no receipt for the caller.
 consider a separately coordinated breaking change to require it. An operator
 must establish ownership independently before recovering an unreceipted startup.
 
-## Same-run second browser cannot reuse its own task proxy under a new purpose
-
-**Location:** `skills/chromium-test/scripts/browser_provisioner.py`
-`start_proxy` (reuse check comparing `(account, purpose)`).
-**Evidence:** Hoster 2026-11-24, run `bunny-pinterest-runtime-20261124T030000Z`:
-after releasing browser 1, a `request --task-owned --recover-profile` for the
-same agent/run but a different `--purpose` returned `proxy-conflict` "task
-listener unavailable or belongs to another request"; the still-running lane
-had the first request's purpose. The agent had to `task-proxy-finish` and
-re-request, losing the shared capture continuity.
-**Impact:** the fixed detail does not say *which* field differs, and an exact
-purpose string is an unexpectedly strict ownership key within one agent/run.
-Decide in the proxy-lifecycle owner's task whether purpose should be part of
-the reuse key; at minimum report a fixed `reason` category.
-
 ## Stack-to-program script index and upload assertion drift
 
 **Location:** `skills/stack-to-program/scripts/README.md:11`, its script record,
@@ -446,7 +431,11 @@ for a wildcard-only target that ScopeValidator accepts (same on beta `3f72ed81`)
 **Impact:** fails closed (lost fuzz coverage, not a scope escape). Decide
 whether `*.` entries should grant subdomains before changing it.
 
-## Asset-intelligence URL-path exclusions are bypassed by path spellings
+## Asset-intelligence URL-path exclusions are bypassed by path spellings — resolved
+
+**Resolved 2026-12-22:** `classify_scope` uses ScopeValidator's exclusion
+matching, and every URL spelling below is labelled `out-of-scope`. Only the bare
+`user@admin.x.test` form still labels `unknown`, which grants nothing.
 
 **Location:** `agents/recon/asset_intelligence.py` `scope_matches` (URL-pattern
 branch), used by `classify_scope`.
@@ -614,15 +603,13 @@ to satisfy it.
 
 ## MapStore consumers do not follow supersede chains
 
-**Location:** `agents/hypothesis_ledger.py` `_public_lead`; Application Behavior
-`observation_paths` in `agents/map_store.py` (`write_behavior`, `query_behaviors`).
+**Location:** Application Behavior `observation_paths` in `agents/map_store.py`
+(`write_behavior`, `query_behaviors`).
 **Evidence:** found in review of `fix/mapstore-update-in-place`. A titled MapStore
-re-write archives the prior entry with `superseded_by`. `_public_lead` resolves an
-exact lead path including archived entries and returns the superseded card
-without its successor. Behavior records keep the archived path in
+re-write archives the prior entry with `superseded_by`. Behavior records keep the archived path in
 `observation_paths`; only `behavior show` displays the forward link.
-**Impact:** a follow-up or behavior lookup can start from superseded evidence.
-In a separate task, decide whether these consumers should resolve or surface
+**Impact:** a behavior lookup can start from superseded evidence.
+In a separate task, decide whether it should resolve or surface
 `superseded_by` (for example a warning naming the current path), without
 rewriting stored IDs implicitly.
 
@@ -666,6 +653,22 @@ host's mount) still writes program state into the real shared tree. Fix in Bount
 Core's resolver (honor the variable when no `root_override` is given) or correct
 the skills to name `--root`; pick one owner.
 
+## Most stores ignore program aliases, so one program's data sits in two trees
+
+**Location:** every caller of `resolve_storage()` directly (`map_store`, `leads`,
+`controls`, `coverage`, `blockers`, `me_ledger` and others).
+`agents/storage_resolver.py` has `canonical_program()`, which follows a
+`scopes/<alias>` symlink, but only `resolve()` applies it.
+
+**Evidence:** `scopes/anduril` links to `anduril_industries` and
+`scopes/livenation` to `live_nation`. `~/Shared/web_bounty/` has separate
+`anduril` and `anduril_industries` trees, and Live Nation's data is under the
+alias `livenation` (checked 2026-12-22).
+
+**Impact:** an agent that uses the other spelling sees none of the program's
+leads, controls or coverage. Merge the split trees first: turning the alias on
+before that would hide whatever is in the tree it stops reading.
+
 ## JS deep-review packets name Canva as the in-scope owner for every program
 
 **Location:** `agents/js_analyzer.py`, `build_packet` Review Goals ("Keep scope
@@ -678,7 +681,9 @@ vendor-script packet header (fix/js-vendor-scripts-on-scoped-origin, 2026-12-03)
 **Impact:** low but misleading scope wording in every non-Canva packet. Fix: say
 "in-scope endpoints" (or the program's scope hosts) instead of a program name.
 
-## skills/pullscope/SKILL.md exceeds its recorded size budget
+## skills/pullscope/SKILL.md exceeds its recorded size budget — resolved
+
+**Resolved:** the skill is back at its 60-line budget (checked 2026-12-22).
 
 `tests/test_skill_hygiene.py::test_skill_size_does_not_regress` fails on the beta
 tip (`pullscope: 74 lines, budget 60`), independent of any pending change.
@@ -794,7 +799,9 @@ evidence of absence, and the four directive-text rules make the catalog look
 broader than it behaves. Fix each as its own task; sequence the Svelte 5 and
 `createHTMLDocument` additions first, since both are cheap and corpus-bounded.
 
-## test_proxy_reconcile_regressions: 3 failures on the beta tip
+## test_proxy_reconcile_regressions: 3 failures on the beta tip — resolved
+
+**Resolved:** the whole file passes (checked 2026-12-22).
 
 `agents/test_proxy_reconcile_regressions.py` fails 3 of 4 cases on the beta tip
 (`465c55dd`), independent of any pending change:
@@ -1044,3 +1051,116 @@ into an unrelated change.
 
 **Fix:** the preflight, `js-hunt` and `js-pull` are back under their unchanged budgets.
 Measurements and the queue SQL moved to references; `bug-goals` was already under.
+
+## Bounty Core evidence writer and reader: three defects BBH works around
+
+**Location:** `bounty_core` `redact_event_value`, `read_events` and
+`append_event` (pinned library; needs a Core change and a pin bump).
+
+**Evidence (2026-12-22):**
+- `redact_event_value` wipes a value by its key name whatever it says, so an
+  Attempt axis such as `token=missing` is stored as redacted and the grid loses
+  the label. `append_attempt.py` now names the wiped fields and suggests a
+  spelling that survives.
+- `read_events(limit=N)` returns the oldest N matches. `read_attempt_bucket`
+  reads them all and keeps the newest.
+- `append_event` doesn't end a last line that lacks its newline, so a
+  hand-written row swallows the next one. `append_attempt` ends it first.
+
+**Impact:** callers that use Core directly still lose labels, get old rows, or
+hide a row.
+
+## Attempts path and findings-ledger reads still guess or create a lane
+
+**Location:** `agents/attempts.py` `resolve_attempts_path` (default lane
+`recon`); `agents/me_ledger.py` reads through the ledger adapter.
+
+**Evidence (2026-12-22):** a caller that omits the lane writes to `recon`. An
+`me_ledger.py` read with a wrong family or lane creates
+`<lane>/ledgers/ledger.lock`.
+
+**Impact:** attempts filed in the wrong lane, and stray lane directories after a
+typo.
+
+## Port promotion writes `ports.txt` without a scope check
+
+**Location:** `agents/recon/promote_run.py` `promote_ports`.
+
+**Evidence (2026-12-22):** URLs, hosts, params and JS go through the Recon Bus,
+which quarantines out-of-scope values. Ports are appended straight to
+`services/ports.*` and `aggregated/ports.*`.
+
+**Impact:** a port scan that wandered out of scope puts those hosts in the
+stores later runs read. Live tools still check scope before sending.
+
+## Scope inventory doesn't show every enforced exclusion as enforced
+
+**Location:** `agents/scope_inventory.py` `_candidates`.
+
+**Evidence (2026-12-22):** `scope_puller.py` now splits comma lists and reads
+paths without a scheme when it saves exclusions. `_candidates` doesn't build
+those forms, so the inventory can call such an exclusion unenforced.
+
+**Impact:** a false warning in the inventory. The saved scope is right.
+
+## Dead browser rows keep their port and account
+
+**Location:** the provisioner's manager DB; `browser_manager_row_repair.py`.
+
+**Evidence (2026-12-22):** four rows still say `running` or `starting` though
+their browser is gone: `2b2c5762` (vimeo primary, port 8088), `ac65a71d` (sumsub
+blue, port 8083), `18de97e5` (canva blue) and `435398d7`. The repair script only
+takes the old shifted-column damage and `idle-stopped` rows with no tabs, so it
+refuses all four.
+
+**Impact:** those ports and account slots look taken. Clearing them needs the
+same decision as the released-lease entry above.
+
+## A capture stops matching its record when the drive is mounted again
+
+**Location:** `capture_dev` in `browser_provisioner.py`, `mitm_lane.py`,
+`proxy_store.py` and `raw_history_search.py`.
+
+**Evidence (2026-12-22):** a capture is identified by device number and inode.
+The device number can change on a remount or reboot, and the file is then refused
+as a different one.
+
+**Impact:** older proxy history can't be searched after a remount. New captures
+could record the filesystem UUID instead. Old records hold only the device
+number, so they need a one-time migration that a person confirms; accepting any
+device would also accept a replaced file.
+
+## Surface index leaves out hosts with a port, and ignores exclusions
+
+**Location:** `agents/surface_index/build.py`, `agents/surface_index/query.py`.
+
+**Evidence (2026-12-22):**
+- Rows whose host carries a port are skipped and only counted as a gap: about
+  16,600 for epicgames and 806 for anduril.
+- The index reads allow rules only. For epicgames, 280 rows on 17 excluded hosts
+  are listed like any other.
+- Editing the scope file alone doesn't mark an index stale.
+
+**Impact:** surfaces on other ports are missing from every view, and an excluded
+host can be suggested as a surface. The live scope gate still refuses it.
+
+## domtaint has no pacing or scope check
+
+**Location:** `skills/xss/scripts/domtaint.py`.
+
+**Evidence (2026-12-22):** it opens every route it is given, as fast as pages
+load, and never reads the program's saved scope or rate limit.
+
+**Impact:** a long route list can exceed a program's limit or leave its scope.
+Direction: add `--program`, pace each navigation through
+`agents/rate_limiter.py`, skip routes `ScopeValidator` puts out and count them in
+the status line; without `--program`, allow loopback only.
+
+## js_analyzer exits 0 when only part of the scripts were collected
+
+**Location:** `agents/js_analyzer.py` `inventory`.
+
+**Evidence (2026-12-22):** the manifest and the last line say `incomplete`, but
+the exit code is 0. The other measuring scripts use 3. 54 existing tests expect 0.
+
+**Impact:** a caller that reads only the exit code takes a partial run as whole.

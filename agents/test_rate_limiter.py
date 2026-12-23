@@ -124,6 +124,22 @@ def test_adaptation_can_still_lower_the_rate() -> None:
     assert limiter._host_bucket("target.example").rate == 16.0
 
 
+def test_retry_after_on_a_503_sets_the_cooldown() -> None:
+    import time
+    from email.utils import formatdate
+
+    for headers, low, high in (
+        ({"Retry-After": "40"}, 38, 40),
+        ({"Retry-After": "40", "Server": "cloudflare"}, 38, 40),
+        ({"Retry-After": formatdate(time.time() + 40, usegmt=True)}, 37, 40),
+        ({"Server": "cloudflare"}, 13, 15),
+        ({}, 0, 0),
+    ):
+        limiter = RateLimiter(requests_per_second=10, burst=20)
+        limiter.adapt_to_response(_Headers(503, headers))
+        assert low <= limiter.cooldown_remaining() <= high, headers
+
+
 def test_host_burst_stays_narrower_than_the_global_burst() -> None:
     """An opening burst of the full global size can trip a per-second limit."""
     limiter = RateLimiter(requests_per_second=15, burst=30)

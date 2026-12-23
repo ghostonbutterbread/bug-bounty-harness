@@ -8,9 +8,9 @@ from dataclasses import dataclass, field
 import httpx
 
 try:
-    from agents.untested import UntestedLog
+    from agents.own_payload import PayloadTester, live_count, raw_count, with_param
 except ModuleNotFoundError:  # run with agents/ itself on the path
-    from untested import UntestedLog
+    from own_payload import PayloadTester, live_count, raw_count, with_param
 
 
 # Payloads keyed by sanitizer. Each exploits a known parser differential.
@@ -75,6 +75,10 @@ SANITIZER_SIGNATURES: list[tuple[str, str]] = [
 ]
 
 
+def _survivors(page: str, payload: str) -> int:
+    return live_count(page, payload) + (raw_count(page, payload) if payload.startswith("<") else 0)
+
+
 @dataclass
 class SanitizerInfo:
     name: str  # dompurify | angular | vue | sanitize-html | generic | unknown
@@ -96,7 +100,7 @@ class MutationFinding:
     evidence: str = ""
 
 
-class MutationXSS(UntestedLog):
+class MutationXSS(PayloadTester):
     """Detects mutation XSS via sanitizer fingerprinting and parser differentials."""
 
     def __init__(self, target_url: str, session: httpx.Client | None = None):
@@ -109,8 +113,11 @@ class MutationXSS(UntestedLog):
 
     def scan(self, params: dict[str, str] | None = None) -> list[MutationFinding]:
         """Detect sanitizer then test relevant mutation payloads."""
+        url = self.target_url
+        for name, value in (params or {}).items():
+            url = with_param(url, name, value)
         try:
-            resp = self.session.get(self.target_url, params=params or {})
+            resp = self.paced("get", url)
             resp.raise_for_status()
         except Exception as exc:
             self.not_tested(self.target_url, exc)
@@ -122,7 +129,7 @@ class MutationXSS(UntestedLog):
 
         for param in (params or {"q": ""}).keys():
             for payload in payloads:
-                result = self._probe(param, payload, sanitizer)
+                result = self._probe(url, param, payload, sanitizer)
                 if result:
                     findings.append(result)
 
@@ -151,20 +158,23 @@ class MutationXSS(UntestedLog):
         combined = specific + [p for p in generic if p not in specific]
         return combined
 
-    def detect_parser_differential(self, payload: str, sanitized_output: str) -> bool:
-        """Check if sanitized output still contains executable fragments."""
-        executable_tokens = ["onerror=", "onload=", "ontoggle=", "onfocus=", "javascript:", "alert("]
-        return any(token in sanitized_output.lower() for token in executable_tokens)
+    def detect_parser_differential(self, payload: str, sanitized_output: str, baseline: str = "") -> bool:
+        """Check if this payload came through live, or whole and as markup, where ``baseline`` has fewer of it.
 
-    def _probe(self, param: str, payload: str, sanitizer: SanitizerInfo) -> MutationFinding | None:
+        A payload that relies on a browser re-reading the markup does not look live to this
+        parser, so coming back unchanged in a place where tags are read counts as well.
+        """
+        return _survivors(sanitized_output, payload) > _survivors(baseline, payload)
+
+    def _probe(self, url: str, param: str, payload: str, sanitizer: SanitizerInfo) -> MutationFinding | None:
         try:
-            resp = self.session.get(self.target_url, params={param: payload})
+            resp = self.ask(url, param, payload)
             resp.raise_for_status()
         except Exception as exc:
             self.not_tested(f"{sanitizer.name} payload on {param}: {payload[:60]}", exc)
             return None
 
-        if self.detect_parser_differential(payload, resp.text):
+        if self.own_payload(url, param, payload, resp, _survivors):
             evidence = self._snippet(resp.text, payload)
             return MutationFinding(
                 url=str(resp.url),
@@ -172,7 +182,7 @@ class MutationXSS(UntestedLog):
                 payload=payload,
                 sanitizer=sanitizer.name,
                 differential=f"Parser survived sanitizer: {sanitizer.name}",
-                poc=f"{self.target_url}?{param}={payload}",
+                poc=with_param(url, param, payload),
                 severity="P1",
                 evidence=evidence,
             )

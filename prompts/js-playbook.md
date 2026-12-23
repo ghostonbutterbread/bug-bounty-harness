@@ -191,7 +191,7 @@ bbh agents/js_analyzer.py inventory <program> \
 Record those fields from the authorized browser's Network/proxy evidence,
 not from a guessed URL. `initiator` may also be `parser`; the row needs a
 saved request ID and loading page URL, a 2xx status, and a JavaScript MIME
-type. `--target-host` is required for non-JS-suffix inputs. A matching row
+type. `--target-host` is required with `--input`. A matching row
 alone is not enough: a fresh or cached response must
 also be 2xx with JavaScript MIME before inventory. If the refetch instead
 returns HTML (for example an auth page), keep the browser observation as a
@@ -661,7 +661,7 @@ Review goals per packet:
   server-side fetch hints worth routing to `/ssrf`?
 - Are there search/filter/sort/report/export inputs worth routing to `/sqli`,
   `/xss`, `/ssti`, or `/request-exploration`?
-- Are referenced third-party integrations evidence of a Canva-owned connect,
+- Are referenced third-party integrations evidence of a target-owned connect,
   callback, import, or app-install flow? Treat third-party URLs as context, not
   test targets, unless the program scope explicitly includes them.
 - If a suspicious function is only partly visible in one chunk, inspect related
@@ -706,7 +706,7 @@ Scope rule:
 - Extracted URLs inside scoped JavaScript can include third-party integrations.
   Keep those as integration/context evidence only. Do not test the third party
   unless the bounty scope explicitly includes it.
-- Prefer finding the Canva-owned route, callback, request builder, app-install
+- Prefer finding the target-owned route, callback, request builder, app-install
   endpoint, or proxy-observed request that uses the integration fields.
 
 External URL triage:
@@ -727,8 +727,8 @@ External URL triage:
   explicitly approves a separate target.
 - If a referenced external URL contains what looks like a token, API key,
   signed URL, private file, or exposed data, preserve only sanitized evidence in
-  notes and pivot back to the scoped program question: did Canva leak it, embed
-  it, proxy it, or expose a Canva-owned endpoint that uses it?
+  notes and pivot back to the scoped program question: did the target leak it, embed
+  it, proxy it, or expose its own endpoint that uses it?
 - If the external URL implies a useful integration, route the next step toward
   the scoped endpoint that creates, connects, imports, redirects, or callbacks
   through that integration.

@@ -34,24 +34,27 @@ import urllib.request
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Iterable, Iterator
 
 if __package__:
     from .artifact_root import preflight_artifact_paths, resolve_artifact_root
     from .js_literal_forms import NOT_QUOTE, QUOTE, object_key
     from .js_profiles import build_profile, detect_chunked_signals, merge_signals, read_profile
+    from .rate_limiter import RateLimiter, create_http_limiter
     from .xss_sink_sites import (
         DEFAULT_SINK_MAX_HITS, DEFAULT_SINK_PER_RULE, DEFAULT_SINK_REGION, scan_sink_sites)
-    from .xss_source_sites import scan_source_sites
-    from .xss_source_sink_join import join_source_sink_sites, top_pair_lines
+    from .xss_source_sites import SERVER_DATA_NOT_COVERED, scan_source_sites
+    from .xss_source_sink_join import SINK_WEIGHTS, join_source_sink_sites, top_pair_lines
 else:
     from artifact_root import preflight_artifact_paths, resolve_artifact_root
     from js_literal_forms import NOT_QUOTE, QUOTE, object_key
     from js_profiles import build_profile, detect_chunked_signals, merge_signals, read_profile
+    from rate_limiter import RateLimiter, create_http_limiter
     from xss_sink_sites import (
         DEFAULT_SINK_MAX_HITS, DEFAULT_SINK_PER_RULE, DEFAULT_SINK_REGION, scan_sink_sites)
-    from xss_source_sites import scan_source_sites
-    from xss_source_sink_join import join_source_sink_sites, top_pair_lines
+    from xss_source_sites import SERVER_DATA_NOT_COVERED, scan_source_sites
+    from xss_source_sink_join import SINK_WEIGHTS, join_source_sink_sites, top_pair_lines
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG_PATHS = (
     REPO_ROOT / "config" / "js_analyzer.json",
@@ -275,6 +278,15 @@ def deterministic_signal_coverage() -> dict[str, object]:
     }
 
 
+# What a zero from the two site scans does not rule out. Printed in every packet and manifest.
+XSS_CENSUS_BLIND_SPOTS = (
+    "sinks: v-html, x-html, set:html and {@html exist only in source, never in a built bundle; "
+    "Svelte 5's compiled $.html() loses its name when minified; a write through a computed name "
+    "(e[key] = value) is not seen",
+    f"sources: {SERVER_DATA_NOT_COVERED}, so a sink fed any other way reports source_sites: 0 and is not ranked",
+    "an offset is not code: it cannot separate .innerHTML = \"literal\" from .innerHTML = untrusted, nor "
+    "show an extra argument such as $.parseHTML(x, document, !0) enabling keepScripts",
+)
 EXECUTABLE_SCRIPT_TYPES = frozenset((
     "", "module", "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript",
 ))
@@ -631,12 +643,15 @@ class HttpResult(tuple):
     map_header: tuple[str, str]
     reason: str
     bytes_read: int | None
+    headers: dict
 
-    def __new__(cls, values: tuple, *, map_header: tuple[str, str] = ("", ""), reason: str = "", bytes_read: int | None = None):
+    def __new__(cls, values: tuple, *, map_header: tuple[str, str] = ("", ""), reason: str = "", bytes_read: int | None = None,
+                headers=None):
         result = super().__new__(cls, values)
         result.map_header = map_header
         result.reason = reason
         result.bytes_read = bytes_read
+        result.headers = dict(headers or {})
         return result
 
 
@@ -664,10 +679,10 @@ def http_get(url: str, timeout: int = 20, *, include_program_headers: bool = Tru
                 body.extend(chunk)
                 if len(body) > limit:
                     return HttpResult((b"", int(getattr(resp, "status", 0) or 0), resp.headers.get("content-type", "")), reason="bundle_memory")
-            return HttpResult((bytes(body), int(getattr(resp, "status", 0) or 0), resp.headers.get("content-type", "")), map_header=source_map_header(resp.headers))
+            return HttpResult((bytes(body), int(getattr(resp, "status", 0) or 0), resp.headers.get("content-type", "")), map_header=source_map_header(resp.headers), headers=resp.headers)
     except urllib.error.HTTPError as exc:
         exc.close()
-        return b"", exc.code, exc.headers.get("content-type", "") if exc.headers else ""
+        return HttpResult((b"", exc.code, exc.headers.get("content-type", "") if exc.headers else ""), headers=exc.headers)
     except Exception:
         return b"", None, ""
 
@@ -721,7 +736,7 @@ def http_get_limited(url: str, *, timeout: int, max_bytes: int, include_program_
             return HttpResult((data[:max_bytes], int(getattr(resp, "status", 0) or 0), content_type, len(data) > max_bytes), map_header=source_map_header(resp.headers), bytes_read=len(data))
     except urllib.error.HTTPError as exc:
         exc.close()
-        return HttpResult((b"", exc.code, "", False), reason=f"http_{exc.code}", bytes_read=0)
+        return HttpResult((b"", exc.code, "", False), reason=f"http_{exc.code}", bytes_read=0, headers=exc.headers)
     except (OSError, urllib.error.URLError, http.client.HTTPException) as exc:
         cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
         reason = "tls" if isinstance(cause, ssl.SSLError) else "timeout" if isinstance(cause, TimeoutError) else "transport"
@@ -1362,11 +1377,8 @@ def build_source_map_packet(*, record: JsRecord, source_map_sha256: str, module:
         "- Deterministic seed coverage: non-exhaustive starting points for agent review",
         "- Coverage limit: Zero hits do not mean the bundle or technology was fully searched",
         "- This census lists call sites; it does not map the surface, and running it again will "
-        "not. Three measured blind spots: the sink vocabulary is 226 rules but only 8 are Angular, "
-        "2 Vue, 1 React, 1 Svelte; there is NO source family for a value arriving in a server "
-        "response, so an API-fed sink reports source_sites: 0 and ranks nowhere; and an offset is "
-        "not code, so it cannot separate .innerHTML = \"literal\" from .innerHTML = untrusted, nor "
-        "show an extra argument such as $.parseHTML(x, document, !0) enabling keepScripts.",
+        "not. Blind spots:",
+        *(f"  - {spot}" for spot in XSS_CENSUS_BLIND_SPOTS),
         "- Run the ten deterministic steps alongside this census, and use their "
         "definition-of-done before recording any zero: skills/xss/references/deterministic-surface-pass.md",
         f"- Bundle SHA256: {record.sha256}",
@@ -1707,10 +1719,12 @@ def load_ledger(path: Path) -> dict:
         return {"schema_version": 1, "urls": {}, "files": {}}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {"schema_version": 1, "urls": {}, "files": {}}
+    except (OSError, ValueError) as exc:
+        data = exc
     if not isinstance(data, dict):
-        return {"schema_version": 1, "urls": {}, "files": {}}
+        # Starting over here would save an empty ledger on top of every earlier download.
+        raise SystemExit(f"cannot read the download ledger {path} ({data if isinstance(data, Exception) else 'not an object'}); "
+                         "restore it, or move it away to start a new one")
     data.setdefault("schema_version", 1)
     data.setdefault("urls", {})
     data.setdefault("files", {})
@@ -2722,6 +2736,23 @@ def rank_source_sink_artifacts(records: list[JsRecord], limit: int = 25) -> list
     return ranked[:limit]
 
 
+def sinks_without_named_input(records: list[JsRecord]) -> list[dict]:
+    """The artifacts the ranking above has no place for, most dangerous sinks first."""
+    rows = []
+    for record in records:
+        if record.source_sites or not record.sink_sites:
+            continue
+        weights = Counter()
+        for site in record.sink_sites:
+            weights[site["signature"]] = SINK_WEIGHTS.get(site["family"], 1)
+        strongest, weight = weights.most_common(1)[0]
+        if weight:
+            rows.append({"url": record.url, "sha256": record.sha256, "strongest_sink": strongest,
+                         "strongest_sink_weight": weight, "sink_sites": len(record.sink_sites)})
+    rows.sort(key=lambda row: (-row["strongest_sink_weight"], -row["sink_sites"], row["url"]))
+    return rows
+
+
 def sample_line(values: list[str], limit: int) -> str:
     """A comma-separated sample that says how much of the list it shows."""
     shown = ", ".join(values[:limit]) or "none detected"
@@ -2746,11 +2777,8 @@ def build_packet(record: JsRecord, chunk_index: int, start: int, end: int, chunk
         "- Deterministic seed coverage: non-exhaustive starting points for agent review",
         "- Coverage limit: Zero hits do not mean the bundle or technology was fully searched",
         "- This census lists call sites; it does not map the surface, and running it again will "
-        "not. Three measured blind spots: the sink vocabulary is 226 rules but only 8 are Angular, "
-        "2 Vue, 1 React, 1 Svelte; there is NO source family for a value arriving in a server "
-        "response, so an API-fed sink reports source_sites: 0 and ranks nowhere; and an offset is "
-        "not code, so it cannot separate .innerHTML = \"literal\" from .innerHTML = untrusted, nor "
-        "show an extra argument such as $.parseHTML(x, document, !0) enabling keepScripts.",
+        "not. Blind spots:",
+        *(f"  - {spot}" for spot in XSS_CENSUS_BLIND_SPOTS),
         "- Run the ten deterministic steps alongside this census, and use their "
         "definition-of-done before recording any zero: skills/xss/references/deterministic-surface-pass.md",
         f"- Page context: {record.page_context or 'unknown'}",
@@ -2780,7 +2808,7 @@ def build_packet(record: JsRecord, chunk_index: int, start: int, end: int, chunk
         "- Check hidden page state: hidden inputs, data-* attributes, non-rendered JSON/script blobs, hydration/bootstrap globals, feature flags, and DOM nodes read by this chunk but not visible in the page UI.",
         "- If a function looks important, inspect nearby callers/callees in adjacent chunks from the same chunk set before deciding confidence.",
         "- Treat regex hits as hints, not findings. Verify impact before promotion.",
-        "- Keep scope boundaries explicit: Canva-owned endpoints can become test targets; external integration/reference endpoints are read-only context/evidence only unless program scope explicitly includes them.",
+        "- Keep scope boundaries explicit: endpoints on this program's in-scope hosts can become test targets; external integration/reference endpoints are read-only context/evidence only unless program scope explicitly includes them.",
         "- Produce structured notes: endpoints, params, interesting keys, flows, sources, sinks, high-value key signals, confidence, and next tests.",
         "",
         "## Expected Review Output",
@@ -2808,12 +2836,9 @@ def build_packet(record: JsRecord, chunk_index: int, start: int, end: int, chunk
         lines.extend([
             "", "## Sinks Here, No Named Input: UNMEASURED, NOT CLEAN", "",
             "This chunk has sink sites and zero named input sites. That is a limit of "
-            "the source vocabulary, not evidence the sinks are unreachable: the eight "
-            "source families are all named BROWSER inputs (url_param, url_fragment, "
-            "route_param, form_field, cookie, web_storage, dom_data, postmessage), and "
-            "none represents a value arriving in a server response and rendered by the "
-            "client. On an API-driven SPA that is the usual shape of the highest-value "
-            "XSS, and such an artifact scores nothing in the ranked join below.",
+            "the source vocabulary, not evidence the sinks are unreachable: "
+            f"{SERVER_DATA_NOT_COVERED}. On an API-driven SPA such a value is the usual "
+            "shape of the highest-value XSS, and this chunk is in no ranked list.",
             "Read this chunk by hand: find what fills the sink from the response, store, "
             "selector, hydration blob, or template parameter, and trace it back to the "
             "request that produced it.",
@@ -2905,6 +2930,14 @@ def _validate_inventory_args(args: argparse.Namespace) -> None:
         raise SystemExit(f"invalid --header: {exc}")
 
 
+def paced_fetch(limiter: RateLimiter, fetch, url: str, **options) -> tuple:
+    """One request to a target host at the run's pace; a 429 or Retry-After holds back the next one."""
+    limiter.wait_for_host(url_host(url))
+    response = fetch(url, **options)
+    limiter.adapt_to_response(SimpleNamespace(status_code=response[1], headers=getattr(response, "headers", {})))
+    return response
+
+
 def _command_inventory(args: argparse.Namespace) -> int:
     run_id = args._inventory_run_id
     root, library_root, integration_index_root, config_summary = args._inventory_paths
@@ -2934,6 +2967,7 @@ def _command_inventory(args: argparse.Namespace) -> int:
     wayback = WaybackRecovery(args, scope_hosts, ledger, source_maps_dir)
     if args.page and (not normalize_url(args.page) or not in_scope_url(args.page, scope_hosts)):
         raise SystemExit("--page is outside --target-host scope or is not an HTTP URL")
+    limiter = RateLimiter(1 / args.delay, burst=1) if args.delay else create_http_limiter(args.program)
 
     urls: list[str] = []
     page_urls: list[str] = []
@@ -2941,6 +2975,8 @@ def _command_inventory(args: argparse.Namespace) -> int:
     inline_bodies: dict[str, bytes] = {}
     if args.input:
         urls.extend(read_lines(Path(args.input).expanduser()))
+        if urls and not scope_hosts:
+            raise SystemExit("--input needs --target-host: without a scope host every URL in the file would be fetched")
     if args.page:
         page_urls, page_rows, inline_bodies = collect_from_page(args.page, args.page_context or "", scope_hosts)
         urls.extend(page_urls)
@@ -3130,14 +3166,12 @@ def _command_inventory(args: argparse.Namespace) -> int:
                     map_header = (cached_response.get("source_map_header", ""), cached_response.get("source_map_header_name", ""))
                 reused_download = True
             else:
-                if args.delay and url not in inline_bodies:
-                    time.sleep(args.delay)
                 response = None
                 if url in inline_bodies:
                     body, status, content_type = inline_bodies[url], None, "application/javascript"
                 else:
-                    response = (http_get(url, timeout=args.timeout, include_program_headers=False)
-                                if url in vendor_script_urls else http_get(url, timeout=args.timeout))
+                    options = {"include_program_headers": False} if url in vendor_script_urls else {}
+                    response = paced_fetch(limiter, http_get, url, timeout=args.timeout, **options)
                     body, status, content_type = response
                     map_header = getattr(response, "map_header", ("", ""))
                 if getattr(response, "reason", "") == "bundle_memory":
@@ -3261,10 +3295,8 @@ def _command_inventory(args: argparse.Namespace) -> int:
                             source_map_reason = "ok"
                             source_maps_reused += 1
                     else:
-                        if args.delay:
-                            time.sleep(args.delay)
-                        map_response = http_get_limited(
-                            signals["source_map"],
+                        map_response = paced_fetch(
+                            limiter, http_get_limited, signals["source_map"],
                             timeout=args.timeout,
                             max_bytes=args.source_map_max_bytes,
                         )
@@ -3667,6 +3699,7 @@ def _command_inventory(args: argparse.Namespace) -> int:
         "source_sites_capped": sum(record.source_sites_truncated for record in records),
     }
     ranked_artifacts = rank_source_sink_artifacts(records, limit=max(1, len(records)))
+    unranked = sinks_without_named_input(records)
     collected = sum(bool(record.artifact_path) for record in records) + skipped_cached_urls
     status = ("incomplete" if pending_urls or any(limitations.values()) else
               "complete" if normalized_urls else "empty")
@@ -3742,15 +3775,12 @@ def _command_inventory(args: argparse.Namespace) -> int:
         # puts library internals on top. Co-occurrence only, never a flow.
         "top_source_sink_artifacts": ranked_artifacts[:25],
         "source_sink_artifacts_total": len(ranked_artifacts),
+        # What that list leaves out: these have sinks and no named input, so read them by hand.
+        "sinks_without_named_input": unranked[:25],
+        "sinks_without_named_input_total": len(unranked),
         "xss_census_is_not_a_surface_map": {
             "basis": "co-occurrence of two literal scans; NOT a data-flow edge",
-            "blind_spots": [
-                "vocabulary: 226 sink rules, of which 8 Angular, 2 Vue, 1 React, 1 Svelte",
-                "no source family for a server-response field, so an API-fed sink"
-                " reports source_sites: 0 and ranks nowhere",
-                "an offset is not code: literal vs variable argument, and extra"
-                " arguments such as keepScripts, are invisible in a site record",
-            ],
+            "blind_spots": list(XSS_CENSUS_BLIND_SPOTS),
             "run_alongside": "skills/xss/references/deterministic-surface-pass.md",
             "before_recording_a_zero": "that reference's definition-of-done",
         },
@@ -3791,11 +3821,14 @@ def _command_inventory(args: argparse.Namespace) -> int:
     write_text_atomic(root / "manifest.json", json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     print(json.dumps(manifest, indent=2, sort_keys=True))
     print(f"[js_analyzer] {status}: {collected} of {len(normalized_urls)} script(s) collected, {len(pending_urls)} pending"
+          + "".join(f"; {count} {reason}" for reason, count in sorted(Counter(retryable_failed.values()).items()))
           + (f" (limit: {paused_reason})" if paused_reason else "")
           + "".join(f"; page not read: {row['page_url']} ({row['page_scan_reason']})"
                     for row in page_records if row.get("page_scan_reason"))
           + ("" if collected or packet_rows else "; nothing was collected, so this is not a result"), file=sys.stderr)
-    return 0 if collected or packet_rows else 1  # an archived source map counts as a result
+    if not (collected or packet_rows):  # an archived source map counts as a result
+        return 1
+    return 3 if status == "incomplete" else 0
 
 
 def _command_observe(args: argparse.Namespace) -> int:
@@ -3910,7 +3943,7 @@ def build_parser() -> argparse.ArgumentParser:
     inv.add_argument("--timeout", type=int, default=20)
     inv.add_argument("--bundle-max-bytes", type=int, default=64 * 1024 * 1024,
                      help="Per-bundle in-memory read limit; a larger bundle stays pending while the rest go on, raise after resource review")
-    inv.add_argument("--delay", type=float, default=0.0, help="Delay between JS downloads")
+    inv.add_argument("--delay", type=float, default=0.0, help="Seconds between requests to a host (default: the shared 15 per second); a 429 or Retry-After waits longer")
     inv.add_argument(
         "--source-maps",
         choices=("auto", "off"),

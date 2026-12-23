@@ -432,7 +432,7 @@ def test_source_map_packet_rows_carry_individual_sites(tmp_path: Path):
     assert json.loads(json.dumps(rows))[0]["module_path"].endswith(".js")
 
 
-def _run_offline_inventory(tmp_path: Path, body: bytes, *extra: str) -> dict:
+def _run_offline_inventory(tmp_path: Path, body: bytes, *extra: str, expected: int = 0) -> dict:
     url = "https://app.example.com/static/app.js"
     tmp_path.mkdir(parents=True, exist_ok=True)
     js_list = tmp_path / "jsfiles.txt"
@@ -443,7 +443,7 @@ def _run_offline_inventory(tmp_path: Path, body: bytes, *extra: str) -> dict:
             "--target-host", "example.com", "--output-root", str(tmp_path / "out"),
             "--library-root", str(tmp_path / "library"), "--run-id", "site-cap",
             "--chunk-size", "200", "--chunk-overlap", "0", *extra,
-        ]) == 0
+        ]) == expected
     return json.loads((tmp_path / "out" / "metadata.jsonl").read_text().splitlines()[0])
 
 
@@ -456,11 +456,11 @@ def test_inventory_sink_site_limits_are_tunable_from_the_cli(tmp_path: Path):
     assert len([s for s in default["sink_sites"] if s["signature"] == "Element.innerHTML"]) == 6
     assert default["sink_sites_truncated"] is False
 
-    tightened = _run_offline_inventory(tmp_path / "tight", body, "--sink-per-rule", "2")
+    tightened = _run_offline_inventory(tmp_path / "tight", body, "--sink-per-rule", "2", expected=3)
     assert len([s for s in tightened["sink_sites"] if s["signature"] == "Element.innerHTML"]) == 2
     assert tightened["sink_sites_truncated"] is True
 
-    capped = _run_offline_inventory(tmp_path / "capped", body, "--sink-max-hits", "1")
+    capped = _run_offline_inventory(tmp_path / "capped", body, "--sink-max-hits", "1", expected=3)
     assert len(capped["sink_sites"]) == 1
     assert capped["sink_sites_truncated"] is True
 
@@ -564,3 +564,47 @@ def test_sink_defaults_are_uncapped():
     scan = scan_sink_sites(text)
     assert scan["truncated"] is False
     assert sum(h["signature"] == "Element.innerHTML" for h in scan["hits"]) == 500
+
+
+@pytest.mark.parametrize("snippet", [
+    "var $ = jQuery; t.serverErrorEl.html(t.serverError);",
+    "var e = jQuery; e('#x').addClass('y').find('p').html(z);",
+    "var $ = jQuery; (a.length ? a : b).html(r.price);",
+    "var $j = jQuery.noConflict(); $j(name).html($j('.tpl').html());",
+    "$j('#keyword').html(response);",
+])
+def test_html_write_is_seen_on_any_jquery_receiver(snippet: str):
+    sites = [site["signature"] for site in scan_sink_sites(snippet)["hits"]]
+    assert len(sites) == 1 and sites[0].startswith("jQuery.html")
+
+
+@pytest.mark.parametrize("snippet", [
+    "$('#q'); n += this.renderer.html(token); r = this.tokenizer.html(src);",
+    "$('#q'); return o.wrap(function(e){for(;;)switch(e.prev=e.next){case 0:}});",
+    "$('#q'); return regeneratorRuntime.wrap((function(e){for(;;)switch(e.prev=e.next){case 0:}}));",
+    # `e$(` is a minified name, so nothing here says the file has jQuery
+    "e$(1); t.html(a);",
+])
+def test_lookalikes_of_jquery_writes_are_not_sites(snippet: str):
+    assert not [site for site in scan_sink_sites(snippet)["hits"] if site["signature"].startswith("jQuery.")]
+
+
+@pytest.mark.parametrize(("snippet", "site"), [
+    ('e.\u0275\u0275property("innerHTML",e.\u0275\u0275pipeBind2(3,3,i.label,"html"),e.\u0275\u0275sanitizeHtml)', "Angular.compiledBinding(innerHTML)"),
+    ("Nm$2(`innerHTML`,e.headline,CI$3)", "Angular.compiledBinding(innerHTML)"),
+    ('a("id",i.id)("innerHTML",i.name,s)', "Angular.compiledBinding(innerHTML)"),
+    ("e.setProperty(r, 'innerHTML', css)", "Angular.Renderer2.setProperty(innerHTML)"),
+    ("$.html(node, () => value)", "Svelte5.$.html"),
+    ("frame.contentDocument.write(page)", "contentDocument.write"),
+    ("document.implementation.createHTMLDocument('')", "Document.createHTMLDocument"),
+])
+def test_framework_writes_are_seen_after_the_build(snippet: str, site: str):
+    assert site in {hit["signature"] for hit in scan_sink_sites(snippet)["hits"]}
+
+
+@pytest.mark.parametrize("snippet", [
+    'x.attr("innerHTML", y)', 'x.setAttribute("innerHTML", y)', 'p(createSimpleExpression(`innerHTML`, !0, l))',
+    'style.setProperty("--x", "innerHTML")',
+])
+def test_other_calls_naming_innerhtml_are_not_bindings(snippet: str):
+    assert scan_sink_sites(snippet)["hits"] == []

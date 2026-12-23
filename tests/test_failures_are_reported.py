@@ -49,13 +49,10 @@ def test_ssrf_with_no_response_is_not_measured(attempt, ssrf_config, monkeypatch
 
 
 def test_ssrf_with_some_responses_names_what_failed(ssrf_config, monkeypatch):
-    replies = iter([httpx.Response(404), httpx.ReadTimeout("x"), httpx.Response(404), httpx.Response(404)])
-
-    def get(*_args, **_kwargs):
-        reply = next(replies)
-        if isinstance(reply, Exception):
-            raise reply
-        return reply
+    def get(url, **_kwargs):
+        if "instance%2Fname" in url:
+            raise httpx.ReadTimeout("x")
+        return httpx.Response(404)
     monkeypatch.setattr(ssrf_escalation.httpx, "get", get)
     path = ssrf_escalation.try_gcp_metadata(ssrf_config)
     assert path.outcome == "not confirmed" and path.errors == ["instance/name: ReadTimeout"]

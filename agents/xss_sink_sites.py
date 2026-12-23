@@ -34,7 +34,7 @@ _ARG = r"\s*\(\s*(?=[^\s)])"
 # allowlist (find|filter|eq|first|last|closest|parent|children|end|addBack) missed
 # every other chainable: `$(".send-email-btn").empty().html(payload)` in one real
 # storefront bundle reported nothing because `empty` was not on the list.
-_JQ = (r"(?:\bjQuery|(?<![\w$])\$)\s*\([^)]{0,120}\)\s*\.\s*"
+_JQ = (r"(?:\bjQuery|(?<![\w$])\$j?)\s*\([^)]{0,120}\)\s*\.\s*"
        r"(?:[A-Za-z_$][\w$]*\s*\([^()]{0,120}\)\s*\.\s*){0,3}")
 # A jQuery object held in a VARIABLE. Minified code nearly always does this, so an
 # inline-`$(...)`-only pattern is near-blind: on one 1,621-body corpus 106 files had
@@ -45,6 +45,12 @@ _JQ = (r"(?:\bjQuery|(?<![\w$])\$)\s*\([^)]{0,120}\)\s*\.\s*"
 # be preceded by `.` or `$(`-style heads already covered by _JQ above.
 _JQ_BARE = (r"(?<![\w$.)\]])[A-Za-z_$][\w$]*\s*\.\s*"
             r"(?:[A-Za-z_$][\w$]*\s*\([^()]{0,120}\)\s*\.\s*){0,2}")
+# `.html(value)` is jQuery on any receiver, so it is also taken after a property or a
+# call the two patterns above can't start from: `t.errorEl.html(x)`, `e(sel).html(x)`,
+# `(a?b:c).html(x)`. Those were 41 of 362 writes on that corpus.
+# marked's renderer.html()/tokenizer.html() are the one lookalike seen.
+_JQ_ANY = (rf"(?:{_JQ_BARE}|(?<![\w$.])[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)+\s*\.\s*"
+           r"|(?<=[)\]])\s*\.\s*)(?<!renderer\.)(?<!tokenizer\.)")
 _EVENT_NAMES = (
     "abort", "animationend", "animationstart", "beforeinput", "blur", "change",
     "click", "contextmenu", "dblclick", "drag", "drop", "error", "focus",
@@ -72,7 +78,8 @@ _JQ_BARE_HTML_METHODS = ("html", "wrap", "wrapAll", "wrapInner", "replaceWith")
 # Families whose rules are meaningless unless the artifact actually ships jQuery.
 # Checked with `any`, which the per-rule `needles` (an `all` check) cannot express.
 _JQUERY_PRESENCE_FAMILIES = frozenset({"jquery_html_bare_receiver"})
-_JQUERY_MARKERS = ("jQuery", "$(")
+# The `$(` has to be a call of its own: a minified `e$(` says nothing about jQuery.
+_JQUERY_MARKER = re.compile(r"jQuery|(?<![\w$])\$j?\s*\(")
 
 
 def _sites() -> tuple[SiteRule, ...]:
@@ -81,6 +88,8 @@ def _sites() -> tuple[SiteRule, ...]:
              rf"\bdocument\s*(?:\.\s*{method}|\[\s*{QUOTE}{method}{QUOTE}\s*\])\s*\(", "document", method)
         for method in ("write", "writeln")
     ]
+    rules.append(rule("contentDocument.write", "dom_write", "html",
+                      r"\bcontentDocument\s*\.\s*write(?:ln)?\s*\(", "contentDocument", "write"))
     for name in _HTML_PROPS:
         rules.append(rule(f"Element.{name}", "dom_write", "html",
                           rf"(?:\.\s*{name}\b|\[\s*{QUOTE}{name}{QUOTE}\s*\]){_ASSIGN}", name))
@@ -90,11 +99,18 @@ def _sites() -> tuple[SiteRule, ...]:
         # a bundler-built app. This is the same write, one compile step later.
         rules.append(rule(f"CompiledVNode.{name}", "framework_raw_html", "html",
                           object_key(name), name))
+        # Angular compiles `[innerHTML]="x"` to `property("innerHTML", x, sanitizer)`, with the
+        # function renamed. Angular cleans x unless it came from bypassSecurityTrustHtml.
+        rules.append(rule(f"Angular.compiledBinding({name})", "framework_template_candidate", "candidate",
+                          rf"(?:(?<![\w$])(?!(?:setAttribute|attr|prop|createSimpleExpression)\b)[\w$\u0275]+|\))"
+                          rf"\s*\(\s*{QUOTE}{name}{QUOTE}\s*,", name))
     rules.extend([
         rule("CompiledVNode.srcdoc", "iframe_srcdoc", "html", object_key("srcdoc"), "srcdoc"),
         rule("Element.insertAdjacentHTML", "dom_write", "html", rf"(?:\.\s*insertAdjacentHTML|\[\s*{QUOTE}insertAdjacentHTML{QUOTE}\s*\])\s*\(", "insertAdjacentHTML"),
         rule("Document.execCommand(insertHTML)", "html_parse", "html", rf"\bdocument\s*\.\s*execCommand\s*\(\s*{QUOTE}insertHTML{QUOTE}\s*,", "document", "execCommand", "insertHTML"),
         rule("DOMParser.parseFromString(text/html)", "html_parse", "candidate", rf"\.\s*parseFromString\s*\(\s*[^,)]{{1,160}},\s*{QUOTE}text/html{QUOTE}", "parseFromString", "text/html"),
+        # Mostly a sanitizer or jQuery itself, so listed as a pointer and not ranked.
+        rule("Document.createHTMLDocument", "inert_parse_candidate", "candidate", r"\.\s*createHTMLDocument\s*\(", "createHTMLDocument"),
         rule("Document.parseHTMLUnsafe", "html_parse", "candidate", r"\b(?:document|Document)\s*\.\s*parseHTMLUnsafe\s*\(", "parseHTMLUnsafe"),
         rule("Element.setHTMLUnsafe", "html_parse", "html", r"\.\s*setHTMLUnsafe\s*\(", "setHTMLUnsafe"),
         rule("Range.createContextualFragment", "html_parse", "candidate", r"\.\s*createContextualFragment\s*\(", "createContextualFragment"),
@@ -153,8 +169,10 @@ def _sites() -> tuple[SiteRule, ...]:
         rule("Vue.compile", "framework_template_candidate", "candidate", r"\bVue\s*\.\s*compile\s*\(\s*(?!['\"`)]|null\b)(?:/\*[\s\S]{0,100}?\*/\s*)?[A-Za-z_$][\w$]*", "Vue", "compile"),
         rule("Alpine.x-html", "framework_raw_html", "html", r"\bx-html\s*=", "x-html"),
         rule("Svelte.@html", "framework_raw_html", "html", r"\{@html\s+", "@html"),
+        # Svelte 5 before a minifier renames `$`; after that the call has no name to match.
+        rule("Svelte5.$.html", "framework_raw_html", "html", r"(?<![\w$.])\$\.html\s*\(\s*[A-Za-z_$][\w$]*\s*,", "$.html"),
         rule("Astro.set:html", "framework_raw_html", "html", r"\bset:html\s*=", "set:html"),
-        rule("Angular.Renderer2.setProperty(innerHTML)", "framework_raw_html", "html", rf"\b(?:renderer|renderer2)\.setProperty\s*\(\s*[^,()]{{1,100}},\s*{QUOTE}innerHTML{QUOTE}\s*,", "setProperty", "innerHTML"),
+        rule("Angular.Renderer2.setProperty(innerHTML)", "framework_raw_html", "html", rf"\.\s*setProperty\s*\(\s*[^,()]{{1,100}},\s*{QUOTE}innerHTML{QUOTE}\s*,", "setProperty", "innerHTML"),
         rule("AngularJS.$sce.trustAsHtml", "framework_trust_bypass", "candidate", r"\$sce\s*\.\s*trustAsHtml\s*\(", "$sce", "trustAsHtml"),
         rule("Object.assign(innerHTML,candidate)", "dom_write", "candidate", r"\bObject\.assign\s*\(\s*(?:el|element|node|iframe|script|document\.querySelector\([^)]{1,80}\))\s*,\s*\{\s*innerHTML\s*:\s*", "Object.assign", "innerHTML"),
         rule("Object.assign(location,href)", "navigation", "url", r"\bObject\.assign\s*\(\s*(?:window\s*\.\s*)?location\s*,\s*\{\s*href\s*:\s*", "Object.assign", "location", "href"),
@@ -181,8 +199,10 @@ def _sites() -> tuple[SiteRule, ...]:
     for name in _JQ_BARE_HTML_METHODS:
         # Needle is `.name(` rather than the bare name: selective enough to anchor
         # on, and it is what the pattern actually requires.
+        # `x.wrap(function` and `x.wrap((function` are the regenerator runtime, in every async bundle.
+        receiver, reject = (_JQ_ANY, "") if name == "html" else (_JQ_BARE, r"(?!\(?\s*function\b)")
         rules.append(rule(f"jQuery.{name}(receiver)", "jquery_html_bare_receiver",
-                          "candidate", _JQ_BARE + rf"{name}{_ARG}", f".{name}("))
+                          "candidate", receiver + rf"{name}{_ARG}{reject}", f".{name}("))
     for name in _HTML_PROPS:
         rules.append(rule(f"jQuery.prop({name})", "jquery_html_property", "html",
                           _JQ + rf"prop\s*\(\s*{QUOTE}{name}{QUOTE}\s*,", "prop", name))
@@ -514,6 +534,7 @@ def scan_sink_sites(text: str, *, max_hits: int = DEFAULT_SINK_MAX_HITS,
         raise ValueError("sink-site limits must be positive")
     hits: list[dict] = []
     truncated = False
+    has_jquery = bool(_JQUERY_MARKER.search(text))
     for item in SITE_RULES:
         if item.signature == "jQuery.constructor(candidate)":
             anchors = ("$(", "jQuery(")
@@ -522,10 +543,12 @@ def scan_sink_sites(text: str, *, max_hits: int = DEFAULT_SINK_MAX_HITS,
         else:
             if not all(needle in text for needle in item.needles):
                 continue
-            if (item.family in _JQUERY_PRESENCE_FAMILIES
-                    and not any(marker in text for marker in _JQUERY_MARKERS)):
+            if item.family in _JQUERY_PRESENCE_FAMILIES and not has_jquery:
                 continue
             anchors = (max(item.needles, key=len),)
+        # A write already reported from its `$(...)` head is not reported again.
+        reported = ({hit["end"] for hit in hits if hit["family"] == "jquery_html"}
+                    if item.family in _JQUERY_PRESENCE_FAMILIES else ())
         candidates: list[dict] = []
         spans: set[tuple[int, int]] = set()
         windows = 0
@@ -540,7 +563,7 @@ def scan_sink_sites(text: str, *, max_hits: int = DEFAULT_SINK_MAX_HITS,
                 fragment = text[begin:min(len(text), position + 400)]
                 for match in item.pattern.finditer(fragment):
                     start, end = begin + match.start(), begin + match.end()
-                    if not (start <= position < end) or (start, end) in spans:
+                    if not (start <= position < end) or (start, end) in spans or end in reported:
                         continue
                     spans.add((start, end))
                     candidates.append({"signature": item.signature, "family": item.family, "tier": item.tier,

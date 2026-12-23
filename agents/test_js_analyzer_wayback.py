@@ -42,12 +42,14 @@ class Response:
 def inventory(tmp_path, *extra, run='out', urls=None):
     source = tmp_path / 'urls.txt'
     source.write_text('\n'.join(urls or [BUNDLE]) + '\n')
-    assert J.main(['inventory', 'demo', '--input', str(source), '--target-host', 'example.com',
+    code = J.main(['inventory', 'demo', '--input', str(source), '--target-host', 'example.com',
                    '--output-root', str(tmp_path / run), '--run-id', run,
                    '--library-root', str(tmp_path / 'lib'),
-                   '--integration-index-root', str(tmp_path / 'integrations'), *extra]) == 0
-    return (J.read_jsonl(tmp_path / run / 'metadata.jsonl'),
-            json.loads((tmp_path / run / 'manifest.json').read_text()))
+                   '--integration-index-root', str(tmp_path / 'integrations'), *extra])
+    manifest = json.loads((tmp_path / run / 'manifest.json').read_text())
+    # Exit 3 whenever something is still pending, such as a map only the archive had.
+    assert code == {'complete': 0, 'incomplete': 3}[manifest['coverage_state']['status']]
+    return J.read_jsonl(tmp_path / run / 'metadata.jsonl'), manifest
 
 
 @pytest.mark.parametrize(('headers', 'expected', 'origin'), [
@@ -626,8 +628,10 @@ def test_archive_honors_timeout_delay_and_expanded_source_cap(tmp_path):
          patch.object(J.time, 'sleep') as sleep:
         rows, manifest = inventory(tmp_path, '--source-map-wayback', 'auto', '--timeout', '7', '--delay', '0.25',
                                    '--source-map-max-expanded-bytes', '1')
-    assert sleep.call_count == len(calls) == 4
-    assert all(call.args == (0.25,) for call in sleep.call_args_list)
+    assert len(calls) == 4
+    # Two archive requests wait the delay itself; the map waits in the shared limiter.
+    waits = [call.args[0] for call in sleep.call_args_list]
+    assert waits.count(0.25) == 2 and len(waits) > 2
     assert rows[0]['source_map_history']['status'] == 'recovered'
     assert manifest['historical_source_map_packets'] == 0
     modules = J.read_jsonl(tmp_path / 'out' / 'source_map_modules.jsonl')

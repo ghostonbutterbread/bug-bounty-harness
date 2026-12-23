@@ -21,17 +21,15 @@ the program's own lane and MapStore, never in this repository.
 
 Three failure shapes, all silent:
 
-1. **Vocabulary.** The sink vocabulary is 226 rules: **156 plain DOM, 39 jQuery,
-   8 Angular, 2 Vue, 1 React, 1 Svelte.** On an Angular app it caught the
-   `bypassSecurityTrustHtml` *definition* and has no rule for a compiled
-   template consuming a pipe, which is where reachability lived. The strongest
-   chain in that corpus was found by hand, not by the scanner.
-2. **No source family for server data.** The eight source families are all
-   named *browser* inputs. An artifact whose sink is fed by an API response
-   reports `source_sites: 0`, scores nothing in the ranked join, and reads as
-   "no sources" instead of "not covered". The two files holding the best chain
-   reported **5 sinks / 0 sources** and **2 sinks / 0 sources**. See
-   `BUGFIXES.md`.
+1. **Vocabulary.** Most sink rules are plain DOM and jQuery. Angular's compiled
+   `[innerHTML]` binding has a rule since 2026-12-23 (it showed 309 sites in 500
+   bundles of one storefront that had read as nothing). Still unseen: Svelte 5's
+   `$.html()` once minified, and a write through a computed name (`e[key] = x`).
+2. **Most server data has no source rule.** Only jQuery response callbacks do.
+   A sink fed by `fetch().json()`, axios, Angular HttpClient, a store or
+   hydration JSON reports `source_sites: 0` and gets no rank. The manifest lists
+   those files under `sinks_without_named_input`. The two files holding the best
+   chain in that corpus were **5 sinks / 0 sources** and **2 sinks / 0 sources**.
 3. **Offsets are not code.** A site record is `{signature, family, tier, start,
    end}`. It can't tell `.innerHTML = "<b>ok</b>"` from `.innerHTML = untrusted`
    (**125 literal vs 176 variable** in that corpus), and it can't show an extra
@@ -69,7 +67,8 @@ artifacts, not the whole corpus.
 **5. Read every sink-bearing artifact that reports zero sources.** That's
 failure shape 2. Find what fills the sink from the response, store, selector,
 hydration blob, or template parameter, and trace it back to the request. The
-review packet flags these as `UNMEASURED, NOT CLEAN`.
+manifest lists them (`sinks_without_named_input`) and the review packet flags
+them as `UNMEASURED, NOT CLEAN`.
 
 **6. Diff the rule vocabulary against the observed stack.** Fingerprint the
 framework first, then ask how many rules target it. On Angular, Vue, or Svelte

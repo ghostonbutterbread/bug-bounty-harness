@@ -23,9 +23,9 @@ Canonical home for deterministic helper scripts that support the XSS skill.
 Run them in that order; each narrows the input to the next. The join is what turns two
 unordered lists into a review order: nothing joined them until 2026-12-09, so the only
 inherited ranking was frequency — which is anti-correlated with exploitability.
-**It ranks only what the source vocabulary can see.** There is no server-response-field
-family, so an artifact whose sink is fed by an API response scores nothing and reads as
-`source_sites: 0`. Treat that as unmeasured and read it by hand; see `BUGFIXES.md`.
+**It ranks only what the source vocabulary can see.** Of server data that is only jQuery
+response callbacks, so a sink fed by `fetch`, axios, HttpClient or a store reads as
+`source_sites: 0`. The manifest lists those files as `sinks_without_named_input`: read them by hand.
 
 The two static passes under
 `agents/` are per-signature *seeds* — they are not a census, and by their own
@@ -135,8 +135,8 @@ Rules:
   and need no gate. On one measured corpus a regex pass reported "124 un-gated" where the
   true answer was zero, and 35 of 37 remaining "un-gated" hits were `BroadcastChannel`.
 - **Inputs:** `node msglisteners.js <dir-of-js-files>` — a directory of already-pulled
-  `.js` bodies. Requires `@babel/parser`, `traverse` and `generator`; webcrack's
-  `node_modules` satisfies it.
+  `.js` bodies. Requires `@babel/parser`, `traverse` and `generator`; a global
+  `npm install -g webcrack` has them. Without them it exits 1 and says so.
 - **Outputs:** one row per listener (file, target class, gate verdict, handler location)
   plus counters `files`, `parse_fail`, `unreadable`, `notjs_css`, `listen_literal`, `listen_var`,
   `onmessage`. CSS batches misnamed `.js` are reported as `notjs_css`, never as parse
@@ -212,11 +212,11 @@ secret-looking query parameters.
   naming the chunk and line. Covers the gap `agents/xss_sink_sites.py` names in its own
   coverage note ("dynamic property names, unpacketized modules and runtime-only consumers
   require ... browser review").
-- **Inputs:** `--url <url>` or `--routes <file>` with `--base <origin>`; optional
-  `--proxy`, `--limit`. No target artifact is read from disk; it drives a live page.
+- **Inputs:** `--url <url>` or `--routes <file>` with `--base <origin>`, and `--program
+  <program>` for anything not on this machine; optional `--proxy`, `--limit`. No target artifact is read from disk; it drives a live page.
 - **Runner:** `python3 -P skills/xss/scripts/domtaint.py selftest` then
-  `... domtaint.py scan --url <url> [--routes routes.txt --base <origin>] [--proxy
-  http://127.0.0.1:8080] [--limit N] --out findings.json`.
+  `... domtaint.py scan --program <program> --url <url> [--routes routes.txt --base <origin>]
+  [--proxy http://127.0.0.1:8080] [--limit N] --out findings.json`.
 - **Hooks:** property setters (`innerHTML`, `outerHTML`, `srcdoc`, `src`, `href`, `action`,
   `formAction`, `srcset`, `text`, `data`), `setAttribute`/`setAttributeNS` **with the
   attribute name plus a danger flag**, `eval`, `Function()`
@@ -232,11 +232,12 @@ secret-looking query parameters.
   `sessionStorage`, and two delayed `postMessage` shapes.
 - **Outputs:** JSON with `canary`, `status`, `pages_ok`, `pages_err`, `by_sink`, and `findings[]`
   carrying sink, truncated value, value length, stack, page URL and seeded URL. Exits 0 when
-  every navigation was traced, 3 when some weren't, 1 when none were.
+  every navigation was traced, 3 when some weren't (or `--limit` left some out), 1 when none
+  were. URLs outside the saved scope are not opened; `status` counts them.
 - **Mutates:** Nothing server-side. It loads pages and writes browser-local storage keys in
-  its own ephemeral context. Page loads are live traffic: keep within program rate and
-  scope, and use `browser-session-policy` / `chromium-test` for an owned-account session.
-- **Verification:** `domtaint.py selftest` — requires 7 source-to-sink flows, five
+  its own ephemeral context. Navigations are paced per host, but one page load sends many
+  requests. A redirect out of scope loads once, as in any browser, and is not traced. Use `browser-session-policy` / `chromium-test` for an owned-account session.
+- **Verification:** `domtaint.py selftest` — requires 8 source-to-sink flows, five
   `location` forms and an iframe, requires decoys (a constant write, a constant navigation,
   `history.replaceState`) NOT be attributed to the canary, and deliberately includes a flow that
   hashes the canary so the known blind spot is demonstrated rather than assumed. **Run it
@@ -344,8 +345,8 @@ bbh skills/xss/scripts/xss_canary_mapper.py fetch \
   --rate-delay 0.067
 ```
 
-`fetch` sends every ready planned request; `--rate-delay` (or the program's
-saved policy) is what bounds the volume. `--max-requests` is an optional budget
+`fetch` sends every ready planned request; `--rate-delay` is what bounds the
+volume, and a 429 or `Retry-After` makes it wait. `--max-requests` is an optional budget
 and defaults to `0`, meaning no budget.
 
 Responses are saved as they arrive, so a run you stop keeps what it already has.
@@ -359,7 +360,10 @@ The file is empty only when the whole plan was answered.
 The JSON line it prints says `complete`, `incomplete` or `not measured`. Exit 0
 means the plan, or the budget you set, was read. Exit 3 means part of it failed
 or was refused (403/429). Exit 1 means nothing was read, so it proves nothing
-about reflections. `browser-fetch` works the same way.
+about reflections. `browser-fetch` works the same way; a page it was redirected to
+out of scope is not read and stays pending. `scan` and `map` use the same three:
+exit 3 when some responses were excluded (blocked, or a canary they can't place),
+1 when none could be searched.
 
 Use `--offline` to write an empty `responses.jsonl` without sending requests;
 the whole plan is then listed as pending.
@@ -383,8 +387,9 @@ Safety rules enforced by the script:
 
 - Live modes require saved `--program` scope or one or more `--allow-host` values. `--allow-host` only adds hosts the saved scope does not list; a saved exclusion always wins.
 - `--program` loads saved scope from `~/Shared/scopes/<program>/` with legacy
-  bounty recon fallback; `--rate-delay` defaults to normalized policy fields
-  when present, otherwise `1/15` second (the `bounty-tools` pace ceiling).
+  bounty recon fallback; `--rate-delay` defaults to a rate field in the saved
+  rules, otherwise `1/15` second (the `bounty-tools` pace ceiling). Saved rules
+  mostly state a limit in prose only, so read them and pass the number yourself.
 - Secret-looking query parameters are redacted in artifacts.
 - Private replay URLs are stored only in `private_replay_requests.jsonl` with
   owner-only file permissions.
@@ -432,7 +437,7 @@ exit 3 and `INCOMPLETE` means some would not parse.
   css, error, blocked requests) and `summary.json` (status, counts, top hits, sandbox state,
   blocked-request count, code-load errors, coverage with `exhaustive: false`).
   `INVALID RUN` with exit 1 means every candidate errored (usually a wrong `--call`), so
-  nothing was tested.
+  nothing was tested. Exit 3 means some candidates errored or `--max` cut them.
 - **Mutates:** Local output directory only. The extract is copied into a fresh temp
   directory and runs in a non-persistent Chromium context with `offline=True` and every
   non-`data:`/`about:` request aborted and recorded. No live traffic.
@@ -445,7 +450,7 @@ exit 3 and `INCOMPLETE` means some would not parse.
   Sandbox: on Ubuntu, Chromium's sandbox needs an AppArmor profile granting `userns` to
   `~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell`
   (Playwright's current layout; the older `chrome-linux/headless_shell` path no longer
-  matches). Without it the run exits 3 and suggests `--no-sandbox`. Other limits: no
+  matches). Without it the run exits 1 and suggests `--no-sandbox`. Other limits: no
   per-call timeout, so an extract that loops forever hangs the run; interaction-only
   events are structural only; `--sink none` origin checks need target-specific
   `--candidates`.

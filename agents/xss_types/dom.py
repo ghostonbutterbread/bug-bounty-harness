@@ -9,9 +9,9 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import httpx
 
 try:
-    from agents.untested import UntestedLog
+    from agents.own_payload import PayloadTester, with_param
 except ModuleNotFoundError:  # run with agents/ itself on the path
-    from untested import UntestedLog
+    from own_payload import PayloadTester, with_param
 
 try:
     from bs4 import BeautifulSoup
@@ -77,6 +77,14 @@ SOURCE_PATTERNS = [
 ]
 
 
+# A sink this many characters from a source is called fed by it. Lines are no use for
+# this: a minified bundle is one line, which would tie every source to every sink.
+NEAR_CHARS = 400
+
+HASH_SOURCES = ("location.hash", "location.href")
+SEARCH_SOURCES = ("location.search", "location.href", "URLSearchParams", "url.searchParams")
+
+
 @dataclass
 class DOMSink:
     name: str
@@ -97,8 +105,8 @@ class DOMFinding:
     evidence: str = ""
 
 
-class DOMXSS(UntestedLog):
-    """DOM XSS scanner via static JS analysis + URL fuzzing."""
+class DOMXSS(PayloadTester):
+    """DOM XSS candidates from static JS analysis: a URL source close to a sink. No payload is sent."""
 
     def __init__(self, target_url: str, session: httpx.Client | None = None):
         self.target_url = target_url
@@ -111,7 +119,7 @@ class DOMXSS(UntestedLog):
     def scan(self) -> list[DOMFinding]:
         """Collect sinks, trace sources, return findings."""
         try:
-            resp = self.session.get(self.target_url)
+            resp = self.paced("get", self.target_url)
             resp.raise_for_status()
         except Exception as exc:
             self.not_tested(self.target_url, exc)
@@ -120,7 +128,7 @@ class DOMXSS(UntestedLog):
         sinks = self.collect_sinks(resp)
         findings: list[DOMFinding] = []
 
-        hash_sinks = [s for s in sinks if "hash" in s.source or s.name in ("innerHTML", "document.write", "eval")]
+        hash_sinks = [s for s in sinks if s.source in HASH_SOURCES]
         if hash_sinks:
             for payload in DOM_PAYLOADS["hash"]:
                 poc = self._build_poc(payload, source="hash")
@@ -131,12 +139,12 @@ class DOMXSS(UntestedLog):
                     payload=payload,
                     poc=poc,
                     severity="P2",
-                    evidence=hash_sinks[0].snippet[:200],
+                    evidence=f"static candidate, not sent: {hash_sinks[0].snippet}",
                 ))
 
-        search_sinks = [s for s in sinks if "search" in s.source or s.name in ("innerHTML", "document.write")]
+        search_sinks = [s for s in sinks if s.source in SEARCH_SOURCES]
         if search_sinks:
-            for payload in DOM_PAYLOADS["search"][:3]:
+            for payload in DOM_PAYLOADS["search"]:
                 poc = self._build_poc(payload, source="search")
                 findings.append(DOMFinding(
                     url=self.target_url,
@@ -145,7 +153,7 @@ class DOMXSS(UntestedLog):
                     payload=payload,
                     poc=poc,
                     severity="P2",
-                    evidence=search_sinks[0].snippet[:200],
+                    evidence=f"static candidate, not sent: {search_sinks[0].snippet}",
                 ))
 
         return self._dedupe(findings)
@@ -157,7 +165,7 @@ class DOMXSS(UntestedLog):
         scripts = self._inline_scripts(resp.text)
         for script_url in self._script_urls(resp.text):
             try:
-                js_resp = self.session.get(script_url)
+                js_resp = self.paced("get", script_url)
                 js_resp.raise_for_status()
                 scripts.append(js_resp.text)
             except Exception as exc:
@@ -165,6 +173,7 @@ class DOMXSS(UntestedLog):
         if self.unread_scripts:
             print(f"[dom] {len(self.unread_scripts)} script(s) could not be read, so their sinks are unknown: "
                   + "; ".join(self.unread_scripts))
+            self.untested.extend(self.unread_scripts)
 
         for js in scripts:
             sinks.extend(self._find_sinks(js))
@@ -172,29 +181,16 @@ class DOMXSS(UntestedLog):
 
     def _find_sinks(self, js: str) -> list[DOMSink]:
         found: list[DOMSink] = []
-        lines = js.splitlines()
-        # Identify sources first for tracing
-        source_lines: dict[int, str] = {}
-        for i, line in enumerate(lines):
-            for pattern, src_name in SOURCE_PATTERNS:
-                if re.search(pattern, line):
-                    source_lines[i] = src_name
-
-        for i, line in enumerate(lines):
-            for pattern, sink_name in SINK_PATTERNS:
-                if re.search(pattern, line):
-                    # Check nearby lines for source
-                    nearby_source = ""
-                    for offset in range(-5, 6):
-                        if i + offset in source_lines:
-                            nearby_source = source_lines[i + offset]
-                            break
-                    found.append(DOMSink(
-                        name=sink_name,
-                        snippet=line.strip()[:120],
-                        line=i + 1,
-                        source=nearby_source,
-                    ))
+        sources = [(m.start(), name) for pattern, name in SOURCE_PATTERNS for m in re.finditer(pattern, js)]
+        for pattern, sink_name in SINK_PATTERNS:
+            for m in re.finditer(pattern, js):
+                near = min(((abs(at - m.start()), name) for at, name in sources), default=(NEAR_CHARS + 1, ""))
+                found.append(DOMSink(
+                    name=sink_name,
+                    snippet=js[max(0, m.start() - 40): m.end() + 80].strip(),
+                    line=js.count("\n", 0, m.start()) + 1,
+                    source=near[1] if near[0] <= NEAR_CHARS else "",
+                ))
         return found
 
     def _inline_scripts(self, html_text: str) -> list[str]:
@@ -206,17 +202,17 @@ class DOMXSS(UntestedLog):
     def _script_urls(self, html_text: str) -> list[str]:
         if BeautifulSoup:
             soup = BeautifulSoup(html_text, "html.parser")
-            return [urljoin(self.target_url, s["src"]) for s in soup.find_all("script", src=True)][:8]
+            return [urljoin(self.target_url, s["src"]) for s in soup.find_all("script", src=True)]
         return [
             urljoin(self.target_url, m.group(1))
             for m in re.finditer(r'<script[^>]+src=["\']([^"\']+)["\']', html_text, re.IGNORECASE)
-        ][:8]
+        ]
 
     def _build_poc(self, payload: str, source: str) -> str:
         split = urlsplit(self.target_url)
         if source == "hash":
             return urlunsplit((split.scheme, split.netloc, split.path, split.query, payload.lstrip("#")))
-        return f"{self.target_url}?q={payload}"
+        return with_param(self.target_url, "q", payload)  # q is a guess: use the parameter the page reads
 
     def _dedupe(self, findings: list[DOMFinding]) -> list[DOMFinding]:
         seen: set[tuple[str, str, str]] = set()

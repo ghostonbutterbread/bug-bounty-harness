@@ -32,7 +32,8 @@ A proxied run needs a browser that trusts the MITM's CA: attach to the provision
 --cdp rather than reaching for --ignore-certificate-errors to paper over it.
 
 Exit status: 0 every navigation was traced, 1 none was (so there is no result), 3 some were
-not. Only 0 covers every URL you asked about.
+not (a failed page, a page that left the scope, or URLs over --limit), 2 usage. URLs outside
+the program's saved scope are never opened; the status line counts them.
 
 Record misses as "not observed", never as "no flow". Use --selftest to prove the
 instrument fires before believing any zero (see the artifact-decomposition-preflight
@@ -40,17 +41,28 @@ skill: an absence claim is a claim about your instrument until a control fires).
 
 Usage:
   domtaint.py selftest
-  domtaint.py scan --url https://example.com/path [--url ...] [--out findings.json]
-  domtaint.py scan --routes routes.txt --base https://example.com --out findings.json
+  domtaint.py scan --program acme --url https://example.com/path [--url ...] [--out findings.json]
+  domtaint.py scan --program acme --routes routes.txt --base https://example.com --out findings.json
+  domtaint.py scan --url http://127.0.0.1:8000/      # this machine and file: URLs need no --program
 """
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import sys
 import tempfile
-import time
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from agents.rate_limiter import create_http_limiter  # noqa: E402
+from agents.scope_validator import ScopeValidator  # noqa: E402
 
 CANARY = "zqxj9canary"
 
@@ -188,9 +200,15 @@ HOOK_JS = r"""
       window[c] = new Proxy(Orig, { construct(t, a) { record(label, a[0]); return Reflect.construct(t, a); } });
     } catch (e) {}
   }
+  // A blob's text can't be read back in time, so remember what each one was made from.
   try {
-    const coU = URL.createObjectURL;
-    URL.createObjectURL = function (b) { record("createObjectURL", (b && b.type) || "blob"); return coU.call(this, b); };
+    const made = new WeakMap(), coU = URL.createObjectURL;
+    window.Blob = new Proxy(window.Blob, { construct(t, a, n) {
+      const b = Reflect.construct(t, a, n);
+      try { made.set(b, Array.from(a[0] || []).filter(p => typeof p === "string").join("")); } catch (e) {}
+      return b;
+    } });
+    URL.createObjectURL = function (b) { record("createObjectURL", made.get(b) || ""); return coU.call(this, b); };
   } catch (e) {}
 
   // jQuery-style .html() if a library shows up later
@@ -228,6 +246,17 @@ HOOK_JS = r"""
 # searchParams.get("...")) and pass them with --params.
 PARAMS: list[str] = []
 PARAM_BATCH = 6
+
+
+def on_this_machine(url: str) -> bool:
+    """A file or a loopback address, which no program's scope or rate limit covers."""
+    parts = urlsplit(url)
+    if parts.scheme == "file" or parts.hostname == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(parts.hostname or "").is_loopback
+    except ValueError:
+        return False
 
 
 def seeded_urls(url: str) -> list[str]:
@@ -273,12 +302,14 @@ class Tracer:
 
 
 def run(urls: list[str], out: str | None, headless: bool, wait: float,
-        proxy: str | None, cdp: str | None = None, over_limit: int = 0) -> int:
+        proxy: str | None, cdp: str | None = None, over_limit: int = 0,
+        validator: ScopeValidator | None = None, refused: list[str] | None = None) -> int:
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
         sys.exit("playwright not importable; run with the venv that has it")
 
+    limiter = create_http_limiter(validator.program if validator else "default")
     findings: list[dict] = []
     pages_ok = pages_err = 0
     # Per-page audit trail. A zero is only meaningful if the intended documents
@@ -318,6 +349,7 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
             for seeded in seeded_urls(u):
                 hits: list[dict] = []
                 tracer.take()
+                limiter.wait_for_host(urlsplit(seeded).hostname or "")
                 try:
                     resp = page.goto(seeded, wait_until="domcontentloaded", timeout=25000)
                     arrived = page.url or ""   # before the page can send itself elsewhere
@@ -342,6 +374,7 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
                         hdrs = {k.lower(): v for k, v in (resp.headers or {}).items()} if resp is not None else {}
                     except Exception:
                         hdrs = {}
+                    limiter.adapt_to_response(SimpleNamespace(status_code=status, headers=hdrs))
                     try:
                         ttl = page.title() or ""
                     except Exception:
@@ -355,6 +388,8 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
                         elif ttl.strip().lower() in ("just a moment...", "just a moment\u2026",
                                                      "attention required! | cloudflare"):
                             blocked_reason = "challenge-title"
+                        elif not on_this_machine(arrived) and not (validator and validator.is_in_scope(arrived)):
+                            blocked_reason = "left-scope:%s" % (urlsplit(arrived).hostname or "?")
                     rec = {"url": seeded, "status": status, "landed": landed[:200],
                            "n_scripts": nscripts, "title": ttl[:80],
                            "verified": (not bad) and blocked_reason is None,
@@ -365,7 +400,7 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
                         pages_err += 1
                         findings.append({"url": seeded,
                                          "error": "NAVIGATION BLOCKED (%s, status=%s, scripts=%d, "
-                                                  "title=%r) - challenge/error document, NOT the "
+                                                  "title=%r) - challenge, error or out-of-scope document, NOT the "
                                                   "application; this page was NOT traced"
                                                   % (blocked_reason, status, nscripts, ttl[:60])})
                         print("  [X] BLOCKED (%s) %s" % (blocked_reason, seeded), file=sys.stderr)
@@ -413,7 +448,10 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
              f"INCOMPLETE - {pages_err} of {total} navigations were not traced" if pages_err else
              "complete")
     if over_limit:
+        state = state.replace("complete", "INCOMPLETE", 1) if state == "complete" else state
         state += f"; --limit left out {over_limit} URLs"
+    if refused:
+        state += f"; {len(refused)} URLs out of scope, not opened"
     print(f"\n[*] {state}", file=sys.stderr)
     print(f"[*] pages loaded ok: {pages_ok}, errors: {pages_err}", file=sys.stderr)
     print(f"[*] canary->sink observations: {len(real)}", file=sys.stderr)
@@ -421,7 +459,7 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
         print(f"      {k:<34} {v}", file=sys.stderr)
     if blocked:
         print(f"[!!] {blocked} of {blocked + unverified + pages_ok} navigations were BLOCKED "
-              "(challenge or HTTP>=400 document). Those pages were NEVER traced and a zero "
+              "(challenge, HTTP>=400 or out-of-scope document). Those pages were NEVER traced and a zero "
               "says NOTHING about them - they are statements about an interstitial, not the "
               "app. Check traced[].blocked. Use a browser/egress that reaches the route, or "
               "record the coverage gap instead of a negative.", file=sys.stderr)
@@ -443,10 +481,10 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
         with open(out, "w") as fh:
             json.dump({"canary": CANARY, "status": state, "pages_ok": pages_ok, "pages_err": pages_err,
                        "pages_unverified": unverified, "pages_blocked": blocked,
-                       "traced": traced,
+                       "traced": traced, "out_of_scope": refused or [],
                        "by_sink": bysink, "findings": findings}, fh, indent=1)
         print(f"[*] written: {out}", file=sys.stderr)
-    return 1 if not pages_ok else 3 if pages_err else 0
+    return 1 if not pages_ok else 3 if pages_err or over_limit else 0
 
 
 SELFTEST_PAGE = """<!doctype html><html><body>
@@ -469,6 +507,9 @@ if (q) { try { setTimeout('var _y="' + q + '"', 5000); } catch(e){} }
 try { document.getElementById('fm').action = '/post?n=' + window.name; } catch(e){}
 // 8 DECOY: constant into innerHTML (must NOT be attributed to the canary)
 document.getElementById('a').insertAdjacentHTML('beforeend', '<i>static-decoy</i>');
+URL.createObjectURL(new Blob(['static-decoy']));
+// 10 query -> blob: URL        (MUST be caught)
+if (q) URL.createObjectURL(new Blob(['var _z="' + q + '"'], {type: 'text/javascript'}));
 // 9 DECOY: hashed source (canary transformed away) - documents the known blind spot
 if (q) { var h=0; for (var i=0;i<q.length;i++) h=(h*31+q.charCodeAt(i))|0;
          document.getElementById('a').setAttribute('data-h', String(h)); }
@@ -515,6 +556,7 @@ def selftest() -> int:
 
     from playwright.sync_api import sync_playwright
     observed: dict[str, int] = {}
+    decoy = 0
     navigation_hits: dict[str, list[str]] = {}
     with sync_playwright() as p:
         b = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
@@ -527,6 +569,7 @@ def selftest() -> int:
                 pg.wait_for_timeout(2200)
                 for h in tracer.take():
                     observed[h["sink"]] = observed.get(h["sink"], 0) + 1
+                    decoy += "static-decoy" in h["value"]
             except Exception as exc:
                 print(f"  goto failed: {exc}", file=sys.stderr)
         pg.route("**/*", _selftest_route)
@@ -543,7 +586,7 @@ def selftest() -> int:
 
     must = ["Element.innerHTML", "eval", "HTMLIFrameElement.srcdoc",
             "HTMLAnchorElement.href", "Function()", "setTimeout(string)",
-            "HTMLFormElement.action"]
+            "HTMLFormElement.action", "createObjectURL"]
     print("\n--- observed sinks ---", file=sys.stderr)
     for k, v in sorted(observed.items(), key=lambda kv: -kv[1]):
         print(f"  {k:<34} {v}", file=sys.stderr)
@@ -563,9 +606,8 @@ def selftest() -> int:
         bad += not ok
 
     # the decoy must never be attributed to the canary
-    decoy = [k for k in observed if "static-decoy" in k]
     print(f"  {'OK ' if not decoy else 'BAD'} decoy not attributed to canary", file=sys.stderr)
-    bad += len(decoy)
+    bad += bool(decoy)
 
     print("\n[*] KNOWN BLIND SPOT, by design: flow 9 hashes the canary before the sink, so "
           "it is invisible here. String-canary tracing finds flows; it cannot prove "
@@ -583,6 +625,8 @@ def main() -> int:
     s.set_defaults(func=lambda a: selftest())
 
     s = sub.add_parser("scan", help="trace canary source->sink over URLs")
+    s.add_argument("--program", help="program whose saved scope and pace apply; needed for any URL "
+                                     "that isn't on this machine")
     s.add_argument("--url", action="append", default=[])
     s.add_argument("--routes", help="file of route paths, one per line (used with --base)")
     s.add_argument("--base", help="origin to join routes onto")
@@ -619,9 +663,20 @@ def main() -> int:
                         urls.append(a.base.rstrip("/") + "/" + r.lstrip("/"))
         if not urls:
             sys.exit("no URLs")
+        validator = ScopeValidator(a.program, strict=True) if a.program else None
+        refused = [u for u in urls if not on_this_machine(u) and not (validator and validator.is_in_scope(u))]
+        if refused and (validator is None or validator.is_empty()):
+            print(f"[!] {refused[0]} is not on this machine: " + (
+                f"no saved scope for program {a.program!r}, load the pullscope skill and save it first"
+                if a.program else "give --program, so its scope and pace apply"), file=sys.stderr)
+            return 2
+        urls = [u for u in urls if u not in refused]
+        if not urls:
+            print(f"[*] NOT MEASURED - all {len(refused)} URLs are out of scope, none was opened", file=sys.stderr)
+            return 1
         chosen = urls[:a.limit] if a.limit else urls
         return run(chosen, a.out, not a.headed, a.wait, a.proxy, a.cdp,
-                   over_limit=len(urls) - len(chosen))
+                   over_limit=len(urls) - len(chosen), validator=validator, refused=refused)
 
     s.set_defaults(func=_scan)
     args = ap.parse_args()

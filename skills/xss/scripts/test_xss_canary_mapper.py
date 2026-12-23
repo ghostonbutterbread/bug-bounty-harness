@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 import importlib.util
 import argparse
 from pathlib import Path
@@ -552,7 +553,7 @@ def test_scan_rejects_unbound_multi_marker_query_echo(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    result = run_mapper("scan", "--sources", str(out_dir / "sources.jsonl"), "--response", str(response), "--out-dir", str(out_dir))
+    result = run_mapper("scan", "--sources", str(out_dir / "sources.jsonl"), "--response", str(response), "--out-dir", str(out_dir), exit_code=1)
 
     assert result["sinks"] == 0
     assert result["exclusions"] == 1
@@ -576,7 +577,7 @@ def test_scan_rejects_response_marker_not_belonging_to_recorded_request(tmp_path
         encoding="utf-8",
     )
 
-    result = run_mapper("scan", "--sources", str(out_dir / "sources.jsonl"), "--response", str(response), "--out-dir", str(out_dir))
+    result = run_mapper("scan", "--sources", str(out_dir / "sources.jsonl"), "--response", str(response), "--out-dir", str(out_dir), exit_code=1)
 
     assert result["sinks"] == 0
     assert read_jsonl(out_dir / "scan_exclusions.jsonl")[0]["reason"] == "request_response_marker_mismatch"
@@ -594,7 +595,7 @@ def test_scan_marks_imported_403_response_inconclusive(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    result = run_mapper("scan", "--sources", str(out_dir / "sources.jsonl"), "--response", str(response), "--out-dir", str(out_dir))
+    result = run_mapper("scan", "--sources", str(out_dir / "sources.jsonl"), "--response", str(response), "--out-dir", str(out_dir), exit_code=1)
 
     assert result["sinks"] == 0
     assert read_jsonl(out_dir / "scan_exclusions.jsonl")[0]["reason"] == "inconclusive_waf_or_access_block"
@@ -620,8 +621,8 @@ def test_fetch_403_is_inconclusive_not_a_negative_reflection(tmp_path: Path) -> 
         run_mapper("fetch", "--planned", str(out_dir / "planned_requests.jsonl"), "--out-dir", str(out_dir), "--allow-host", "127.0.0.1", "--max-requests", "1", "--rate-delay", "0", exit_code=1)
         response = read_jsonl(out_dir / "responses.jsonl")[0]
         assert response["scan_status"] == "inconclusive_waf_or_access_block"
-        result = run_mapper("scan", "--sources", str(out_dir / "sources.jsonl"), "--response", str(out_dir / "responses.jsonl"), "--out-dir", str(out_dir))
-        assert result["sinks"] == 0
+        result = run_mapper("scan", "--sources", str(out_dir / "sources.jsonl"), "--response", str(out_dir / "responses.jsonl"), "--out-dir", str(out_dir), exit_code=1)
+        assert result["sinks"] == 0 and result["status"] == "not measured"
         assert read_jsonl(out_dir / "scan_exclusions.jsonl")[0]["reason"] == "inconclusive_waf_or_access_block"
     finally:
         server.shutdown()
@@ -668,12 +669,20 @@ def _plan(tmp_path: Path, port: int, paths: list[str]) -> Path:
     return planned
 
 
-def _serve():
-    """Echo ?q= back, hang up on /drop, refuse /deny."""
+def _serve(redirect_host: str = "", retry_after: str = ""):
+    """Echo ?q= back, hang up on /drop, refuse /deny, send /away to another host, answer /slow with 429."""
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             if self.path.startswith("/drop"):
                 self.close_connection = True
+                return
+            self.server.seen.append(time.monotonic())
+            if self.path.startswith(("/away", "/slow")):
+                self.send_response(302 if self.path.startswith("/away") else 429)
+                self.send_header("Location", f"http://{redirect_host}:{self.server.server_address[1]}/one?{urlsplit(self.path).query}")
+                self.send_header("Retry-After", retry_after)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
                 return
             body = parse_qs(urlsplit(self.path).query).get("q", [""])[0].encode()
             self.send_response(403 if self.path.startswith("/deny") else 200)
@@ -686,6 +695,7 @@ def _serve():
             return
 
     server = HTTPServer(("127.0.0.1", 0), Handler)
+    server.seen = []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -754,3 +764,67 @@ def test_browser_fetch_survives_a_page_that_will_not_load(tmp_path: Path) -> Non
     assert (summary["answered"], summary["refused"], summary["responses"]) == (2, 1, 5)
     failed = [row for row in read_jsonl(out_dir / "responses.jsonl") if row["status_code"] is None]
     assert [row["scan_status"] for row in failed] == ["request failed (net::ERR_EMPTY_RESPONSE)"]
+
+
+def test_browser_fetch_does_not_read_a_page_it_was_redirected_to_out_of_scope(tmp_path: Path) -> None:
+    pytest.importorskip("playwright")
+    server = _serve(redirect_host="localhost")
+    try:
+        planned = _plan(tmp_path, server.server_address[1], ["away", "one"])
+        out_dir = tmp_path / "out"
+        result = run_mapper_raw("browser-fetch", "--planned", str(planned), "--out-dir", str(out_dir),
+                                "--allow-host", "127.0.0.1", "--rate-delay", "0")
+    finally:
+        server.shutdown()
+        server.server_close()
+    if "Executable doesn't exist" in result.stderr:
+        pytest.skip("Chromium is not installed")
+    assert result.returncode == 3, result.stderr
+    away, one, _storage = read_jsonl(out_dir / "responses.jsonl")
+    assert away["body"] == "" and away["scan_status"] == "redirected out of scope to localhost"
+    assert "GHOST_XSS_unit_src1" in one["body"]
+    assert read_jsonl(out_dir / "pending_requests.jsonl")[-1]["pending_reason"] == "redirected out of scope to localhost"
+
+
+def test_fetch_waits_when_the_target_says_so(tmp_path: Path) -> None:
+    server = _serve(retry_after="1")
+    try:
+        planned = _plan(tmp_path, server.server_address[1], ["slow", "one"])
+        started = time.monotonic()
+        summary = run_mapper("fetch", "--planned", str(planned), "--out-dir", str(tmp_path / "out"),
+                             "--allow-host", "127.0.0.1", "--rate-delay", "0", exit_code=3)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert summary["refused"] == 1 and server.seen[1] - server.seen[0] >= 0.95
+    assert time.monotonic() - started < 30
+
+
+def test_unreadable_program_rules_stop_the_run(tmp_path: Path, monkeypatch) -> None:
+    module = load_module()
+    rules = tmp_path / "Shared" / "scopes" / "demo" / "rules-of-engagement.json"
+    rules.parent.mkdir(parents=True)
+    rules.write_text('{"rate_delay_seconds": 1')
+    monkeypatch.setattr(module.Path, "home", lambda: tmp_path)
+    with pytest.raises(SystemExit, match="rate is unknown"):
+        module.effective_rate_delay(argparse.Namespace(rate_delay=None, program="demo"))
+
+
+def test_scan_tells_a_negative_from_a_page_it_never_searched(tmp_path: Path) -> None:
+    source = tmp_path / "urls.txt"
+    source.write_text("https://example.test/search?q=seed&sort=asc\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    run_mapper("plan", "--input", str(source), "--out-dir", str(out_dir), "--run-id", "unit")
+    first, second = read_jsonl(out_dir / "sources.jsonl")
+    response = tmp_path / "responses.jsonl"
+    clean = {"url": "https://example.test/search", "body": "nothing here", "request_source_id": first["source_id"], "status_code": 200}
+    blocked = {**clean, "request_source_id": second["source_id"], "status_code": 429}
+    scan = ("scan", "--sources", str(out_dir / "sources.jsonl"), "--response", str(response), "--out-dir", str(out_dir))
+
+    response.write_text(json.dumps(clean) + "\n")
+    assert run_mapper(*scan)["status"] == "complete"
+    assert read_jsonl(out_dir / "scan_exclusions.jsonl") == []
+    response.write_text(json.dumps(clean) + "\n" + json.dumps(blocked) + "\n")
+    assert run_mapper(*scan, exit_code=3)["status"] == "incomplete"
+    response.write_text("")
+    assert run_mapper(*scan, exit_code=1)["status"] == "not measured"

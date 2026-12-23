@@ -11,9 +11,9 @@ from uuid import uuid4
 import httpx
 
 try:
-    from agents.untested import UntestedLog
+    from agents.own_payload import PayloadTester, live_count, mark, marked_call, renders
 except ModuleNotFoundError:  # run with agents/ itself on the path
-    from untested import UntestedLog
+    from own_payload import PayloadTester, live_count, mark, marked_call, renders
 
 try:
     from bs4 import BeautifulSoup
@@ -86,10 +86,10 @@ class WebhookEndpoint:
 @dataclass
 class DeliveryTrace:
     """Result of checking if webhook payload reached a notification view."""
-    delivered: bool
+    delivered: bool  # this payload is in the view
     notification_url: str
     evidence: str
-    executed: bool
+    live: bool  # and a browser would run it there
 
 
 @dataclass
@@ -106,7 +106,7 @@ class WebhookFinding:
     note: str = ""  # e.g., "Third-party delivery — verify in-scope notification view"
 
 
-class WebhookXSS(UntestedLog):
+class WebhookXSS(PayloadTester):
     """Tests XSS via webhook payload injection and notification delivery tracing."""
 
     def __init__(
@@ -158,13 +158,16 @@ class WebhookXSS(UntestedLog):
 
         findings: list[WebhookFinding] = []
         for endpoint in endpoints:
-            for payload in WEBHOOK_PAYLOADS:
+            for payload in map(mark, WEBHOOK_PAYLOADS):
                 inject_ok = self._inject(endpoint, payload)
                 if not inject_ok:
                     continue
                 trace = self._trace_delivery(endpoint, payload)
-                severity = "P1" if trace.executed else "P2"
-                note = "" if trace.delivered else "Webhook may deliver to third-party — verify in-scope notification view"
+                if not trace.live:
+                    if not trace.delivered:
+                        self.not_tested(f"where {endpoint.url} shows {payload[:60]}",
+                                        f"accepted, but not in {trace.notification_url}")
+                    continue
                 findings.append(WebhookFinding(
                     inject_url=endpoint.url,
                     notification_url=trace.notification_url or endpoint.notification_url,
@@ -172,9 +175,8 @@ class WebhookXSS(UntestedLog):
                     payload=payload,
                     field=list(endpoint.fields.keys())[0] if endpoint.fields else "body",
                     poc=self._build_poc(endpoint, payload),
-                    severity=severity,
+                    severity="P1",
                     evidence=trace.evidence,
-                    note=note,
                 ))
         return self._dedupe(findings)
 
@@ -287,17 +289,15 @@ class WebhookXSS(UntestedLog):
         try:
             resp = self.session.get(notification_url)
             resp.raise_for_status()
-        except Exception:
-            return DeliveryTrace(delivered=False, notification_url=notification_url, evidence="", executed=False)
+        except Exception as exc:
+            self.not_tested(f"notification view {notification_url}", exc)
+            return DeliveryTrace(delivered=False, notification_url=notification_url, evidence="", live=False)
 
-        found = payload in resp.text or any(
-            token in resp.text.lower() for token in ["onerror=", "onload=", "alert("]
-        )
-        executed = found and any(
-            token in payload.lower() for token in ("onerror", "onload", "javascript:")
-        )
-        evidence = self._snippet(resp.text, payload) if found else ""
-        return DeliveryTrace(delivered=found, notification_url=notification_url, evidence=evidence, executed=executed)
+        live = renders(resp) and live_count(resp.text, payload) > 0
+        own = marked_call(payload)
+        found = live or payload in resp.text or bool(own) and own in resp.text
+        evidence = self._snippet(resp.text, own or payload) if found else ""
+        return DeliveryTrace(delivered=found, notification_url=notification_url, evidence=evidence, live=live)
 
     def _detect_service(self, html_text: str) -> str:
         for pattern, service in WEBHOOK_SERVICE_SIGNATURES:

@@ -361,7 +361,7 @@ resolve with `bbh --print-command <path>`.
   side only: it **cannot see a `location.hash` flow**.
 - `python3 -P skills/xss/scripts/domtaint.py`: hooks DOM sinks over CDP before
   page scripts run, seeds hash, query, `window.name`, storage and `postMessage`,
-  and reports canary → sink with a stack. Run `domtaint.py selftest` before
+  and reports canary → sink with a stack. `scan` takes `--program`. Run `domtaint.py selftest` before
   recording any zero. Both match string canaries: a hit is evidence of a flow; a
   miss isn't evidence of none.
 - `bbh skills/xss/scripts/enforcer_harness.py`: offline fuzzing of an extracted

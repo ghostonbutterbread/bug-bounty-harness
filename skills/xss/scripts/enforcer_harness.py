@@ -525,7 +525,7 @@ def cmd_run(args) -> int:
         print(f"Chromium refused to start with its sandbox ({exc}).\nThis OS blocks the sandbox "
               "(on Ubuntu: unprivileged user namespaces are restricted). Re-run with --no-sandbox; "
               "the network stays disabled.", file=sys.stderr)
-        return 3
+        return 1
     with (out / "results.jsonl").open("w", encoding="utf-8") as fh:
         for r in rows:
             fh.write(json.dumps(r) + "\n")
@@ -570,7 +570,7 @@ def cmd_run(args) -> int:
         why = "FIRED" if r["fired"] else ("accepted" if r.get("accepted") else ",".join(r["structural"] or r["css"]))
         print(f"  #{r['id']:<5} {why:<28} {r['family']:<34} {r['payload'][:90]!r}")
     print(f"results: {out / 'results.jsonl'}\nAn offline hit is a candidate: confirm once live through the app's real sink.")
-    return 0
+    return 0 if status == "complete" else 3
 
 
 def cmd_hints(args) -> int:
@@ -608,7 +608,7 @@ def cmd_selftest(args) -> int:
         rows, _ = fuzz(SELFTEST_NAIVE, "clean(input)", "innerHTML", _selftest_cands(400), sandbox, 150)
     except SandboxUnavailable as exc:
         print(f"FAIL sandbox: Chromium refused its sandbox ({exc}); re-run: selftest --no-sandbox")
-        return 3
+        return 1
     fired = [r for r in rows if r["fired"]]
     print(f"{'PASS' if fired else 'FAIL'} naive enforcer: {len(fired)} candidates fired "
           f"(e.g. {fired[0]['family'] if fired else '-'})")
@@ -637,7 +637,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--sink", choices=SINKS, default="innerHTML", help="where the app puts the output (default innerHTML)")
     r.add_argument("--candidates", help="extra candidates, one per line (JSON string lines allowed); __HX__ = marker call")
     r.add_argument("--no-generate", action="store_true", help="only run --candidates")
-    r.add_argument("--max", type=int, default=3000, help="cap on candidates (default 3000)")
+    r.add_argument("--max", type=int, default=None, help="stop after this many candidates (default: all of them)")
     r.add_argument("--timeout-ms", type=int, default=150, help="settle time per batch for async events (default 150)")
     r.add_argument("--no-sandbox", action="store_true", help="run Chromium without its sandbox (network stays off)")
     r.add_argument("--out", required=True, help="output directory (must be empty unless --force)")

@@ -163,7 +163,7 @@ def test_incidental_short_receiver_tokens_do_not_hide_later_named_input():
 def test_rule_table_shape():
     assert SOURCE_RULES, "rule table must not be empty"
     for item in SOURCE_RULES:
-        assert item.tier in ("url", "cookie", "storage", "dom-data", "form", "route", "postmessage")
+        assert item.tier in ("url", "cookie", "storage", "dom-data", "form", "route", "postmessage", "response")
         assert isinstance(item.needles, tuple)
 
 
@@ -236,3 +236,28 @@ def test_capitalised_query_helper_is_found_without_another_get():
 def test_literal_matching_rules_accept_every_string_delimiter():
     """Guard against a new rule re-introducing the quote-only class."""
     assert [item.signature for item in SOURCE_RULES if "['\\\"]" in item.pattern.pattern] == []
+
+
+@pytest.mark.parametrize(("snippet", "signature"), [
+    ('$.ajax({url:u,dataType:"json",success:function(e){$(".tot").html(e.html)}})', "ajax-success(response)"),
+    ("$.ajax({url, success(data) { render(data) }})", "ajax-success(response)"),
+    ("$.ajax({url, success: (data, status) => render(data)})", "ajax-success(response)"),
+    ("$.ajax({url:e}).done(function(t){$('.cards').append(t)})", "ajax-done(response)"),
+    ("$.get(e,function(e){$('.popover').append(e)})", "jQuery.get(callback)"),
+    ("jQuery.getJSON('/x', {a:1}, r => show(r))", "jQuery.getJSON(callback)"),
+    ("error:function(e){show(e.responseJSON.errorMessage)}", "jqXHR.responseJSON-read"),
+])
+def test_jquery_response_callbacks_are_a_source(snippet: str, signature: str):
+    hits = [hit for hit in scan_source_sites(snippet)["hits"] if hit["family"] == "server_response"]
+    assert [hit["signature"] for hit in hits] == [signature]
+
+
+@pytest.mark.parametrize("snippet", [
+    "const r = await fetch(u); const d = await r.json();",  # most are not near a sink, see the rule
+    "x.responseJSON = y;",
+    "$.get('/ping'); map.get(key); q.done();",
+    "opts.success = true; notify({success: 'Saved'}); if (success(1)) go();",
+    "$.ajax({url, success: function(){ location.reload() }})",
+])
+def test_calls_that_carry_no_response_are_not_a_source(snippet: str):
+    assert not [hit for hit in scan_source_sites(snippet)["hits"] if hit["family"] == "server_response"]

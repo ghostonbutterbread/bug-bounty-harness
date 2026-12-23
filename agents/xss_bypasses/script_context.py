@@ -8,9 +8,9 @@ from dataclasses import dataclass
 import httpx
 
 try:
-    from agents.untested import UntestedLog
+    from agents.own_payload import PayloadTester
 except ModuleNotFoundError:  # run with agents/ itself on the path
-    from untested import UntestedLog
+    from own_payload import PayloadTester
 
 
 # Break out of single-quoted JS string  var x = 'USER_INPUT';
@@ -107,7 +107,7 @@ class ScriptFinding:
     severity: str = "P1"
 
 
-class ScriptContext(UntestedLog):
+class ScriptContext(PayloadTester):
     """Identifies JS context and tests targeted escape payloads."""
 
     def __init__(self, session: httpx.Client | None = None):
@@ -115,7 +115,7 @@ class ScriptContext(UntestedLog):
 
     def scan(self, url: str, param: str) -> list[ScriptFinding]:
         context = self._detect(url, param)
-        payloads = {
+        best = {
             "single_quote": SINGLE_QUOTE_ESCAPE,
             "double_quote": DOUBLE_QUOTE_ESCAPE,
             "template_literal": TEMPLATE_LITERAL_ESCAPE,
@@ -123,7 +123,9 @@ class ScriptContext(UntestedLog):
             "block_comment": COMMENT_ESCAPE,
             "regex": REGEX_ESCAPE,
             "script_tag": SCRIPT_TAG_BREAK,
-        }.get(context, ALL_SCRIPT_CONTEXT_PAYLOADS)
+        }.get(context, [])
+        # The context is a guess from the first echo, so the others still run after the best fit.
+        payloads = [*best, *(p for p in ALL_SCRIPT_CONTEXT_PAYLOADS if p not in best)]
 
         findings: list[ScriptFinding] = []
         for payload in payloads:
@@ -134,7 +136,7 @@ class ScriptContext(UntestedLog):
 
     def _detect(self, url: str, param: str) -> str:
         try:
-            resp = self.session.get(url, params={param: "XSSCTXPROBE"})
+            resp = self.ask(url, param, "XSSCTXPROBE")
             return detect_js_context(resp.text)
         except Exception as exc:
             self.not_tested(f"context probe on {param}", exc)
@@ -142,14 +144,11 @@ class ScriptContext(UntestedLog):
 
     def _test(self, url: str, param: str, payload: str, context: str) -> ScriptFinding | None:
         try:
-            resp = self.session.get(url, params={param: payload})
+            resp = self.ask(url, param, payload)
         except Exception as exc:
             self.not_tested(f"{context} payload on {param}: {payload[:60]}", exc)
             return None
-        body = resp.text
-        triggered = any(t in body for t in ["alert(", "onerror=", "onload=", "<script"])
-        if not triggered:
+        if not self.own_payload(url, param, payload, resp):
             return None
-        idx = body.find(payload[:15]) if payload[:15] in body else 0
-        evidence = body[max(0, idx - 50): idx + 120].replace("\n", "\\n")
-        return ScriptFinding(url=url, param=param, payload=payload, js_context=context, evidence=evidence)
+        return ScriptFinding(url=url, param=param, payload=payload, js_context=context,
+                             evidence=self.snippet(resp.text, payload))

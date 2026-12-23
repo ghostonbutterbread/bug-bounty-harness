@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -9,6 +10,7 @@ from agents.recon.asset_intelligence import (
     AssetIntelligenceConfig,
     AssetIntelligenceGraph,
     EvidenceSource,
+    IngestStats,
     default_input_paths,
     ingest_local_path,
     record_from_value,
@@ -80,7 +82,7 @@ def test_local_artifact_parsing_text_json_and_jsonl(tmp_path: Path) -> None:
 
     graph = AssetIntelligenceGraph("demo", "example.com")
     graph.add_scope_pattern("*.example.com", in_scope=True)
-    stats = type("Stats", (), {"files_seen": 0, "files_parsed": 0, "files_skipped": 0, "local_records_seen": 0})()
+    stats = IngestStats()
     ingest_local_path(root, graph, stats)
     records = {record.normalized_value: record for record in graph.sorted_records()}
 
@@ -135,21 +137,139 @@ def test_large_line_files_are_read_and_large_json_is_named(tmp_path: Path, capsy
     records, manifest = run_records(tmp_path, root)
 
     assert {"https://api.example.com/last", "https://api.example.com/jsonl"} <= set(records)
-    assert manifest["counts"]["files_skipped"] == 1
+    assert manifest["files_not_read"] == [f"{root / 'tool.json'} (over 1000000 bytes)"]
     assert str(root / "tool.json") in capsys.readouterr().err
 
 
-def test_a_full_graph_stops_and_says_which_file_was_cut(tmp_path: Path, capsys, monkeypatch) -> None:
+def test_batches_give_the_same_graph_as_one_pass(tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "input"
     root.mkdir()
-    (root / "hosts.txt").write_text("".join(f"h{number}.example.com\n" for number in range(9)), encoding="utf-8")
-    monkeypatch.setattr("agents.recon.asset_intelligence.MAX_RECORDS", 4)
+    urls = [f"https://h{number % 7}.example.com/{number}" for number in range(40)]
+    (root / "alive.txt").write_text("\n".join(urls[::3]) + "\n", encoding="utf-8")
+    (root / "records.jsonl").write_text(
+        "".join(json.dumps({"url": url, "ip": f"203.0.113.{at % 5}"}) + "\n" for at, url in enumerate(urls[::2])), encoding="utf-8")
+    (root / "urls.txt").write_text("\n".join(urls + urls[:5]) + "\n", encoding="utf-8")
+    monkeypatch.setattr("agents.recon.asset_intelligence.utc_now", lambda: "now")
+
+    whole, manifest = run_records(tmp_path, root)
+    monkeypatch.setattr("agents.recon.record_store.BATCH_RECORDS", 4)
+    batched, batched_manifest = run_records(tmp_path, root)
+
+    assert batched == whole and list(batched) == list(whole)
+    assert len(whole) == 40 + 7 + 5
+    assert batched_manifest["counts"] == manifest["counts"]
+    assert manifest["counts"]["asset_graph_records"] == 52
+    twice = whole["https://h0.example.com/0"]
+    assert [source["name"] for source in twice["sources"]] == ["alive.txt", "records.jsonl", "urls.txt"]
+    assert [edge["target_id"] for edge in twice["edges"]] == ["domain:h0.example.com"]
+
+
+def test_no_more_than_one_batch_stays_in_memory(monkeypatch) -> None:
+    monkeypatch.setattr("agents.recon.record_store.BATCH_RECORDS", 10)
+    monkeypatch.setattr("agents.recon.asset_intelligence.BATCH_RECORDS", 10)
+    graph = AssetIntelligenceGraph("demo", "example.com")
+    for number in range(200):
+        graph.add_value(f"https://h{number}.example.com/", source=EvidenceSource(name="urls.txt"))
+        assert len(graph.records._batch) <= 10 and len(graph._hosts_added) <= 10
+
+    assert sum(1 for _record in graph.iter_records()) == 400
+    assert sum(1 for _record in graph.iter_records()) == 400  # read twice: once per output file
+
+
+def test_host_record_does_not_collect_every_url(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    (root / "urls.txt").write_text("".join(f"https://a.example.com/{n}\n" for n in range(50)), encoding="utf-8")
+
+    records, _manifest = run_records(tmp_path, root)
+
+    host = records["a.example.com"]
+    assert host["labels"] == ["derived-from-url"]
+    assert len(json.dumps(host)) < 1000
+
+
+def test_a_broken_line_is_counted_and_the_rest_is_read(tmp_path: Path, capsys) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    (root / "urls.txt").write_text(
+        "http://[broken/x\nHTTPS://App.Example.com/ok\nnot a host\n", encoding="utf-8")
+    (root / "records.jsonl").write_text('{"url": "http://[broken/y"}\n{"url": \n{"url": "https://b.example.com/"}\n', encoding="utf-8")
+    (root / "tool.json").write_text("{", encoding="utf-8")
 
     records, manifest = run_records(tmp_path, root)
 
-    assert len(records) == 4
-    assert manifest["counts"]["files_cut"] == 1
-    assert f"1 file(s) not fully read, first {root / 'hosts.txt'}" in capsys.readouterr().err
+    assert set(records) == {"https://app.example.com/ok", "app.example.com", "https://b.example.com/", "b.example.com"}
+    assert manifest["counts"]["lines_not_read"] == 3
+    assert manifest["files_not_read"] == [f"{root / 'tool.json'} (not valid JSON)"]
+    assert "3 line(s)" in capsys.readouterr().err
+
+
+def test_a_line_without_end_is_passed_over_and_counted(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    monkeypatch.setattr("agents.recon.asset_intelligence.MAX_LINE_CHARS", 40)
+    (root / "urls.txt").write_text(f"https://a.example.com/{'x' * 200}\nhttps://b.example.com/\n", encoding="utf-8")
+
+    records, manifest = run_records(tmp_path, root)
+
+    assert set(records) == {"https://b.example.com/", "b.example.com"}
+    assert manifest["counts"]["lines_not_read"] == 1
+
+
+def test_an_exclusion_found_later_holds_for_earlier_records(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    saved = tmp_path / "shared" / "scopes" / "demo"
+    saved.mkdir(parents=True)
+    (saved / "in-scope.txt").write_text("*.example.com\nold.example.com\n", encoding="utf-8")
+    (saved / "out-of-scope.txt").write_text("old.example.com\n", encoding="utf-8")
+    (root / "alive.txt").write_text("https://dev.example.com/a\nhttps://app.example.com/a\n", encoding="utf-8")
+    (root / "out-of-scope.txt").write_text("dev.example.com\n", encoding="utf-8")
+
+    records, _manifest = run_records(tmp_path, root)
+
+    assert {value: row["scope_status"] for value, row in records.items()} == {
+        "https://dev.example.com/a": "out-of-scope", "dev.example.com": "out-of-scope",
+        "https://app.example.com/a": "in-scope", "app.example.com": "in-scope",
+        "old.example.com": "out-of-scope", "example.com": "in-scope",
+    }
+
+
+def test_a_path_that_is_missing_or_a_pipe_is_named(tmp_path: Path, capsys) -> None:
+    os.mkfifo(tmp_path / "pipe")
+    _records, manifest = run_records(tmp_path, tmp_path / "pipe")
+    assert manifest["files_not_read"] == [f"{tmp_path / 'pipe'} (Not a directory)"]
+
+    _records, manifest = run_records(tmp_path, tmp_path / "typo")
+    assert manifest["files_not_read"] == [f"{tmp_path / 'typo'} (No such file or directory)"]
+    assert "typo" in capsys.readouterr().err
+
+
+def test_a_folder_that_cannot_be_opened_is_named(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    closed = root / "closed"
+    closed.mkdir(parents=True)
+    (root / "urls.txt").write_text("https://a.example.com/\n", encoding="utf-8")
+    closed.chmod(0)
+    try:
+        records, manifest = run_records(tmp_path, root)
+    finally:
+        closed.chmod(0o700)
+
+    assert "a.example.com" in records
+    assert manifest["files_not_read"] == [f"{closed} (Permission denied)"]
+
+
+def test_an_earlier_runs_output_is_not_evidence(tmp_path: Path) -> None:
+    recon = tmp_path / "shared/web_bounty/demo/web/recon"
+    old = recon / "asset-intel/example.com/runs/2026-01-01/old"
+    old.mkdir(parents=True)
+    (old / "asset_graph.jsonl").write_text(json.dumps({"kind": "domain", "value": "gone.example.com"}) + "\n", encoding="utf-8")
+    (recon / "hosts.txt").write_text("app.example.com\n", encoding="utf-8")
+
+    records, _manifest = run_records(tmp_path, recon)
+
+    assert set(records) == {"app.example.com"}
 
 
 def test_discovered_domains_file_does_not_promote_scope(tmp_path: Path) -> None:
@@ -158,7 +278,7 @@ def test_discovered_domains_file_does_not_promote_scope(tmp_path: Path) -> None:
     (root / "domains.txt").write_text("related.example.com\n", encoding="utf-8")
 
     graph = AssetIntelligenceGraph("demo", "example.com")
-    stats = type("Stats", (), {"files_seen": 0, "files_parsed": 0, "files_skipped": 0, "local_records_seen": 0})()
+    stats = IngestStats()
     ingest_local_path(root, graph, stats)
     records = {record.normalized_value: record for record in graph.sorted_records()}
 

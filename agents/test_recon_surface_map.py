@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -9,6 +10,7 @@ from agents.recon.surface_map import (
     EvidenceSource,
     ReconSurfaceMap,
     SurfaceMapConfig,
+    SurfaceMapStats,
     default_input_paths,
     ingest_asset_graph,
     ingest_asset_graph_record,
@@ -43,11 +45,7 @@ def test_asset_graph_ingestion_preserves_scope_and_full_url(tmp_path: Path) -> N
         encoding="utf-8",
     )
     surface_map = ReconSurfaceMap("demo", "example.com")
-    stats = type(
-        "Stats",
-        (),
-        {"files_seen": 0, "files_parsed": 0, "files_skipped": 0, "asset_graph_records_seen": 0},
-    )()
+    stats = SurfaceMapStats()
 
     ingest_asset_graph(asset_graph, surface_map, stats)
     records = surface_map.sorted_records()
@@ -185,11 +183,7 @@ def test_local_text_json_and_output_artifacts(tmp_path: Path) -> None:
     )
 
     surface_map = ReconSurfaceMap("demo", "example.com")
-    stats = type(
-        "Stats",
-        (),
-        {"files_seen": 0, "files_parsed": 0, "files_skipped": 0, "local_records_seen": 0},
-    )()
+    stats = SurfaceMapStats()
     ingest_local_path(input_dir, surface_map, stats)
     families = {record.family for record in surface_map.sorted_records()}
 
@@ -285,3 +279,62 @@ def test_large_line_files_and_asset_graphs_are_read(tmp_path: Path) -> None:
     vectors = {row["entry_vector"] for row in read_jsonl(Path(manifest["next_builder_contract"]["jsonl"]))}
     assert {"https://api.example.com/last", "https://api.example.com/graph"} <= vectors
     assert manifest["counts"]["files_skipped"] == 0
+
+
+def surface_run(tmp_path: Path, **config) -> tuple[list[dict], dict]:
+    manifest = json.loads(run_surface_map(SurfaceMapConfig(
+        program="demo", target="example.com", root=tmp_path / "shared", run_id="r", **config)).read_text(encoding="utf-8"))
+    return read_jsonl(Path(manifest["next_builder_contract"]["jsonl"])), manifest
+
+
+def test_batches_give_the_same_map_as_one_pass(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    urls = [f"https://h{number % 7}.example.com/{'api' if number % 2 else 'login'}/{number}" for number in range(40)]
+    (root / "alive.txt").write_text("\n".join(urls[::3]) + "\n", encoding="utf-8")
+    (root / "urls.txt").write_text("\n".join(urls + urls[:5]) + "\n", encoding="utf-8")
+    monkeypatch.setattr("agents.recon.surface_map.utc_now", lambda: "now")
+
+    whole, manifest = surface_run(tmp_path, input_paths=[root])
+    monkeypatch.setattr("agents.recon.record_store.BATCH_RECORDS", 4)
+    batched, batched_manifest = surface_run(tmp_path, input_paths=[root])
+
+    assert batched == whole and len(whole) == 40
+    assert batched_manifest["counts"] == manifest["counts"]
+
+
+def test_broken_lines_are_counted_and_the_rest_is_read(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    (root / "urls.txt").write_text("http://[broken/x\nhttps:///nohost\nhttps://app.example.com/ok\n", encoding="utf-8")
+    (root / "routes.jsonl").write_text('{"path": \n{"method": "GET", "path": "/ok"}\n', encoding="utf-8")
+
+    rows, manifest = surface_run(tmp_path, input_paths=[root])
+
+    assert {row["entry_vector"] for row in rows} == {"https://app.example.com/ok", "https://example.com/ok"}
+    assert manifest["counts"]["lines_not_read"] == 3
+
+
+def test_only_the_newest_asset_graph_of_a_target_is_used(tmp_path: Path) -> None:
+    recon = tmp_path / "shared/web_bounty/demo/web/recon"
+    for day, status in (("2026-01-01", "in-scope"), ("2026-02-01", "unknown")):
+        run = recon / "asset-intel/example.com/runs" / day / "r"
+        run.mkdir(parents=True)
+        (run / "asset_graph.jsonl").write_text(json.dumps(
+            {"kind": "domain", "normalized_value": "app.example.com", "scope_status": status}) + "\n", encoding="utf-8")
+        os.utime(run / "asset_graph.jsonl", (int(day[5:7]), int(day[5:7])))
+
+    rows, manifest = surface_run(tmp_path)
+
+    assert [(row["entry_vector"], row["scope_status"]) for row in rows] == [("app.example.com", "unknown")]
+    assert len(manifest["asset_graph_inputs"]) == 1
+
+
+def test_a_folder_given_as_asset_graph_is_named(tmp_path: Path) -> None:
+    urls = tmp_path / "urls.txt"
+    urls.write_text("https://app.example.com/a\n", encoding="utf-8")
+
+    rows, manifest = surface_run(tmp_path, input_paths=[urls], asset_graph_paths=[tmp_path])
+
+    assert len(rows) == 1
+    assert manifest["files_not_read"] == [f"{tmp_path} (no such file)"]

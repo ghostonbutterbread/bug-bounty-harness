@@ -467,6 +467,42 @@ def test_queue_dry_run_uses_one_exact_url_at_a_time(tmp_path: Path, capsys) -> N
     assert "while IFS= read -r target_url" in output
 
 
+def test_queue_worker_reaches_every_host_after_failures_and_stdin_readers(tmp_path: Path, capsys) -> None:
+    """Run the generated worker against stub tools: one drains stdin, one host fails, one promotion fails."""
+    urls = tmp_path / "queue.txt"
+    urls.write_text("".join(f"https://{name}.example.test/\n" for name in ("a", "b", "c", "d")))
+    args = recon_ry.build_parser().parse_args([
+        "queue", "synthetic", "--url-file", str(urls), "--allow-unscoped", "--dry-run",
+        "--remote-project", str(tmp_path / "queue-root"),
+    ])
+    recon_ry.queue_remote(args)
+    command = capsys.readouterr().out
+    home = tmp_path / "remote-home"
+    (home / "bin").mkdir(parents=True)
+    calls = home / "calls"
+    stubs = {
+        "recon-ry": f'cat >/dev/null; echo "recon $*" >> {calls}; case "$*" in *https://b.*) exit 4;; esac',
+        "bbh": f'cat >/dev/null; echo "bbh $*" >> {calls}; case "$*" in *promote-run*https-c.*) exit 1;; esac',
+    }
+    for name, body in stubs.items():
+        (home / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
+        (home / "bin" / name).chmod(0o755)
+    # The launcher backgrounds the worker; wait for it so the log is complete.
+    launch = command.replace("printf 'pid=%s", "wait; printf 'pid=%s", 1)
+    subprocess.run(["bash", "-c", launch], check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+                   env={"HOME": str(home), "PATH": f"{home / 'bin'}:/usr/bin:/bin"})
+    log = next((home / "recon-ry-logs").glob("synthetic-exact-url-queue-*.log")).read_text()
+    lines = [line.split(" log=")[0] for line in log.splitlines()]
+    assert lines == [
+        "completed target=https://a.example.test/",
+        "failed target=https://b.example.test/ step=recon exit=4",
+        "failed target=https://c.example.test/ step=promotion exit=1",
+        "completed target=https://d.example.test/",
+        "queue finished: 2 of 4 completed, failed: https://b.example.test/ https://c.example.test/",
+    ]
+    assert calls.read_text().count("recon recon") == 4
+
+
 @pytest.mark.parametrize("auth_args", [
     ["--header", "Authorization: Bearer synthetic"],
     ["--auth-header", "X-Test-Identity: synthetic"],

@@ -218,26 +218,31 @@ secret-looking query parameters.
   http://127.0.0.1:8080] [--limit N] --out findings.json`.
 - **Hooks:** property setters (`innerHTML`, `outerHTML`, `srcdoc`, `src`, `href`, `action`,
   `formAction`, `srcset`, `text`, `data`), `setAttribute`/`setAttributeNS` **with the
-  attribute name plus a danger flag**, `location.assign`/`replace`, `eval`, `Function()`
+  attribute name plus a danger flag**, `eval`, `Function()`
   and `new Function()` (via Proxy, so both call forms), `insertAdjacentHTML`,
   `document.write`/`writeln`, `DOMParser.parseFromString`,
   `createContextualFragment`, `setHTMLUnsafe`, string-form `setTimeout`/`setInterval`,
   `Worker`/`SharedWorker`, `URL.createObjectURL`, and late-arriving `jQuery.fn.html`.
+  `location.href`/`assign`/`replace` can't be patched, so it watches the navigation they
+  start: `location navigation`, `location #fragment` or `location javascript: URL`. Hits
+  inside iframes, and on a page that then navigates away, are kept.
 - **Sources seeded:** URL fragment, fragment path, four query params
   (`q`, `next`, `returnUrl`, `redirect_uri`), `window.name`, `localStorage`,
   `sessionStorage`, and two delayed `postMessage` shapes.
-- **Outputs:** JSON with `canary`, `pages_ok`, `pages_err`, `by_sink`, and `findings[]`
-  carrying sink, truncated value, value length, stack, page URL and seeded URL.
+- **Outputs:** JSON with `canary`, `status`, `pages_ok`, `pages_err`, `by_sink`, and `findings[]`
+  carrying sink, truncated value, value length, stack, page URL and seeded URL. Exits 0 when
+  every navigation was traced, 3 when some weren't, 1 when none were.
 - **Mutates:** Nothing server-side. It loads pages and writes browser-local storage keys in
   its own ephemeral context. Page loads are live traffic: keep within program rate and
   scope, and use `browser-session-policy` / `chromium-test` for an owned-account session.
-- **Verification:** `domtaint.py selftest` — requires 7 source-to-sink flows, requires a
-  decoy constant NOT be attributed to the canary, and deliberately includes a flow that
+- **Verification:** `domtaint.py selftest` — requires 7 source-to-sink flows, five
+  `location` forms and an iframe, requires decoys (a constant write, a constant navigation,
+  `history.replaceState`) NOT be attributed to the canary, and deliberately includes a flow that
   hashes the canary so the known blind spot is demonstrated rather than assumed. **Run it
   before recording any zero.**
 - **Owner/scope:** XSS DOM lane. Not a reflected-XSS tool; pair with
   `xss_canary_mapper.py`.
-- **Last verified:** 2026-12-08 (selftest pass; 4 public routes of a live target, 16 page
+- **Last verified:** 2026-12-22 (selftest pass) and 2026-12-08 (4 public routes of a live target, 16 page
   loads, 1 benign flow: `?q=` -> `setAttribute[id]`, stack in React DOM internals).
 - **Coverage:** String-canary matching only, so transformed values are invisible. A miss is
   "not observed", never "no flow". Unauthenticated runs mostly observe login redirects —

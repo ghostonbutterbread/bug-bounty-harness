@@ -28,10 +28,11 @@ not about:/chrome-error:) and recorded per page in the output's traced[] with it
 script count; unverified pages are counted as errors and loudly flagged, never traced.
 So: CHECK pages_unverified AND traced[] BEFORE BELIEVING A ZERO.
 
-Known gap: there is no --cdp option, so this launches its own browser and cannot reuse a
-provisioner browser whose profile already trusts the task-MITM CA. Until that exists, a
-proxied run needs the CA in the launched profile; do not reach for --ignore-certificate-errors
-to paper over it.
+A proxied run needs a browser that trusts the MITM's CA: attach to the provisioner's with
+--cdp rather than reaching for --ignore-certificate-errors to paper over it.
+
+Exit status: 0 every navigation was traced, 1 none was (so there is no result), 3 some were
+not. Only 0 covers every URL you asked about.
 
 Record misses as "not observed", never as "no flow". Use --selftest to prove the
 instrument fires before believing any zero (see the artifact-decomposition-preflight
@@ -57,8 +58,7 @@ CANARY = "zqxj9canary"
 HOOK_JS = r"""
 (() => {
   const CANARY = "__CANARY__";
-  const hits = [];
-  window.__domtaint = { hits, canary: CANARY };
+  window.__domtaint = { canary: CANARY };
 
   const seen = new Set();
   function record(sink, value, extra) {
@@ -72,7 +72,8 @@ HOOK_JS = r"""
     const key = sink + "|" + s.slice(0, 120) + "|" + stack.split("\n")[0];
     if (seen.has(key)) return;                      // dedup identical call sites
     seen.add(key);
-    hits.push({
+    // Sent out as it happens: the page may navigate away, or be an iframe.
+    window.__domtaintReport({
       sink, value: s.slice(0, 400), value_len: s.length,
       stack, url: location.href, extra: extra || null, t: Date.now()
     });
@@ -105,12 +106,17 @@ HOOK_JS = r"""
     } catch (e) {}
   }
 
-  // location.href / location.assign / location.replace
-  try {
-    const la = Location.prototype.assign, lr = Location.prototype.replace;
-    Location.prototype.assign  = function (u) { record("location.assign", u);  return la.call(this, u); };
-    Location.prototype.replace = function (u) { record("location.replace", u); return lr.call(this, u); };
-  } catch (e) {}
+  // location.href= / location= / assign / replace. These live on the location object
+  // itself and cannot be patched, so watch the navigation they start. The full URL
+  // still carries the seeded query, so a fragment change counts only its new fragment,
+  // and history.pushState/replaceState (same document, no hash change) does not count.
+  // javascript: URLs never reach this event; Tracer picks those up over CDP.
+  if (window.navigation) navigation.addEventListener("navigate", (e) => {
+    if (e.navigationType !== "push" && e.navigationType !== "replace") return;
+    const to = e.destination.url;
+    if (e.hashChange) record("location #fragment", to.slice(to.indexOf("#")));
+    else if (!e.destination.sameDocument) record("location navigation", to);
+  });
 
   // ---- function sinks ----------------------------------------------------------
   function wrapFn(owner, name, label, argIdx) {
@@ -241,8 +247,33 @@ def seeded_urls(url: str) -> list[str]:
     return out
 
 
+class Tracer:
+    """Hooks one page and collects its hits, including from iframes and pages it leaves."""
+
+    def __init__(self, page) -> None:
+        self.hits: list[dict] = []
+        self._page = page
+        page.expose_binding("__domtaintReport", lambda _source, hit: self.hits.append(hit))
+        page.add_init_script(HOOK_JS)          # == Page.addScriptToEvaluateOnNewDocument
+        self._cdp = page.context.new_cdp_session(page)
+        self._cdp.on("Page.frameScheduledNavigation", self._scheduled)
+        self._cdp.send("Page.enable")
+
+    def _scheduled(self, event: dict) -> None:
+        url = event.get("url", "")
+        if url.lower().startswith("javascript:") and CANARY in url:
+            self.hits.append({"sink": "location javascript: URL", "value": url[:400],
+                              "value_len": len(url), "stack": "", "url": self._page.url,
+                              "extra": {"reason": event.get("reason")}})
+
+    def take(self) -> list[dict]:
+        """Hits since the last call."""
+        taken, self.hits = self.hits, []
+        return taken
+
+
 def run(urls: list[str], out: str | None, headless: bool, wait: float,
-        proxy: str | None, cdp: str | None = None) -> int:
+        proxy: str | None, cdp: str | None = None, over_limit: int = 0) -> int:
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -262,8 +293,8 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
             # provisioner's, whose profile already trusts the task-MITM CA and whose
             # traffic is already captured on that lane. Preferred over --proxy: it
             # avoids the untrusted-CA false clean entirely, and does not require
-            # weakening TLS verification. The hooks still land before page scripts,
-            # because add_init_script is Page.addScriptToEvaluateOnNewDocument.
+            # weakening TLS verification. The hooks still land before page scripts, and
+            # only in our own page: the other tabs belong to someone else.
             if proxy:
                 sys.exit("--cdp and --proxy are mutually exclusive: the attached "
                          "browser already has its own routing")
@@ -277,16 +308,19 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
                 launch["proxy"] = {"server": proxy}
             browser = p.chromium.launch(**launch)
             ctx = browser.new_context(ignore_https_errors=True)
-        ctx.add_init_script(HOOK_JS)          # == Page.addScriptToEvaluateOnNewDocument
         page = ctx.new_page()
+        tracer = Tracer(page)
         console: list[str] = []
         page.on("console", lambda m: console.append(m.text[:200]))
         page.on("pageerror", lambda e: console.append("PAGEERROR " + str(e)[:200]))
 
         for u in urls:
             for seeded in seeded_urls(u):
+                hits: list[dict] = []
+                tracer.take()
                 try:
                     resp = page.goto(seeded, wait_until="domcontentloaded", timeout=25000)
+                    arrived = page.url or ""   # before the page can send itself elsewhere
                     page.wait_for_timeout(int(wait * 1000))
                     # ignore_https_errors=True means a proxy/MITM TLS failure does NOT
                     # raise here: goto resolves on an error document and the old code
@@ -296,7 +330,7 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
                     landed = page.url or ""
                     nscripts = len(page.query_selector_all("script"))
                     bad = (resp is None
-                           or landed.startswith(("about:", "chrome-error://", "data:"))
+                           or arrived.startswith(("about:", "chrome-error://", "data:"))
                            or (status is None))
                     # A challenge/error DOCUMENT is not a transport failure: goto
                     # resolves normally with a real status and a real URL, so the
@@ -341,17 +375,19 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
                         pages_err += 1
                         findings.append({"url": seeded,
                                          "error": "NAVIGATION NOT VERIFIED "
-                                                  f"(status={status}, landed={landed[:120]!r}) "
+                                                  f"(status={status}, landed={arrived[:120]!r}) "
                                                   "- transport/TLS/proxy failure; this page was NOT traced"})
                         print(f"  [X] NOT VERIFIED (status={status}) {seeded}", file=sys.stderr)
                         continue
-                    hits = page.evaluate("() => (window.__domtaint && window.__domtaint.hits) || []")
+                    hits = tracer.take()
                     pages_ok += 1
                 except Exception as exc:
                     pages_err += 1
                     traced.append({"url": seeded, "error": str(exc)[:160], "verified": False})
                     findings.append({"url": seeded, "error": str(exc)[:200]})
-                    continue
+                    hits = tracer.take()       # a flow seen before the failure still counts
+                    if not hits:
+                        continue
                 for h in hits:
                     h["seeded_url"] = seeded
                     findings.append(h)
@@ -372,7 +408,14 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
     for f in real:
         bysink[f["sink"]] = bysink.get(f["sink"], 0) + 1
 
-    print(f"\n[*] pages loaded ok: {pages_ok}, errors: {pages_err}", file=sys.stderr)
+    total = pages_ok + pages_err
+    state = ("NOT MEASURED - no page was traced" if not pages_ok else
+             f"INCOMPLETE - {pages_err} of {total} navigations were not traced" if pages_err else
+             "complete")
+    if over_limit:
+        state += f"; --limit left out {over_limit} URLs"
+    print(f"\n[*] {state}", file=sys.stderr)
+    print(f"[*] pages loaded ok: {pages_ok}, errors: {pages_err}", file=sys.stderr)
     print(f"[*] canary->sink observations: {len(real)}", file=sys.stderr)
     for k, v in sorted(bysink.items(), key=lambda kv: -kv[1]):
         print(f"      {k:<34} {v}", file=sys.stderr)
@@ -398,12 +441,12 @@ def run(urls: list[str], out: str | None, headless: bool, wait: float,
 
     if out:
         with open(out, "w") as fh:
-            json.dump({"canary": CANARY, "pages_ok": pages_ok, "pages_err": pages_err,
+            json.dump({"canary": CANARY, "status": state, "pages_ok": pages_ok, "pages_err": pages_err,
                        "pages_unverified": unverified, "pages_blocked": blocked,
                        "traced": traced,
                        "by_sink": bysink, "findings": findings}, fh, indent=1)
         print(f"[*] written: {out}", file=sys.stderr)
-    return 0
+    return 1 if not pages_ok else 3 if pages_err else 0
 
 
 SELFTEST_PAGE = """<!doctype html><html><body>
@@ -431,6 +474,36 @@ if (q) { var h=0; for (var i=0;i<q.length;i++) h=(h*31+q.charCodeAt(i))|0;
          document.getElementById('a').setAttribute('data-h', String(h)); }
 </script></body></html>"""
 
+# Pages that leave, or run in an iframe. Each needs its own load, since a navigation ends
+# the page. name -> (script given the query value as `q`, sink that must be reported).
+SELFTEST_ORIGIN = "https://domtaint.test"      # answered by route(); nothing is sent
+SELFTEST_NAVIGATIONS = {
+    "location.href": ("location.href = '/go?u=' + q", "location navigation"),
+    "location.assign": ("location.assign('/go?u=' + q)", "location navigation"),
+    "location.replace": ("location.replace('/go?u=' + q)", "location navigation"),
+    "location.assign(javascript:)": ("location.assign('javascript:void(\"' + q + '\")')",
+                                     "location javascript: URL"),
+    "location.replace(#fragment)": ("location.replace('#' + q)", "location #fragment"),
+    "same-origin iframe innerHTML": (
+        "var f = document.createElement('iframe'); f.src = '/inner?q=' + q;"
+        " document.body.appendChild(f)", "Element.innerHTML"),
+    # Decoys: the canary is only in the address already, so nothing may be reported.
+    "decoy: constant navigation": ("location.href = '/static'", None),
+    "decoy: history.replaceState": ("history.replaceState(null, '', location.href + '&tab=1')", None),
+    "decoy: constant fragment": ("location.hash = 'top'", None),
+}
+
+
+def _selftest_route(route) -> None:
+    path, _, _query = route.request.url[len(SELFTEST_ORIGIN) + 1:].partition("?")
+    names = list(SELFTEST_NAVIGATIONS)
+    script = ("document.body.innerHTML = q" if path == "inner"
+              else SELFTEST_NAVIGATIONS[names[int(path)]][0] if path.isdigit() else "")
+    route.fulfill(status=200, content_type="text/html", body=(
+        "<!doctype html><html><body><script>"
+        "var q = new URLSearchParams(location.search).get('q');"
+        f"if (q) {{ {script} }}</script></body></html>"))
+
 
 def selftest() -> int:
     d = tempfile.mkdtemp(prefix="domtaint-selftest-")
@@ -442,19 +515,30 @@ def selftest() -> int:
 
     from playwright.sync_api import sync_playwright
     observed: dict[str, int] = {}
+    navigation_hits: dict[str, list[str]] = {}
     with sync_playwright() as p:
         b = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
         c = b.new_context()
-        c.add_init_script(HOOK_JS)
         pg = c.new_page()
+        tracer = Tracer(pg)
         for seeded in seeded_urls(url):
             try:
                 pg.goto(seeded, wait_until="domcontentloaded", timeout=20000)
                 pg.wait_for_timeout(2200)
-                for h in pg.evaluate("() => (window.__domtaint && window.__domtaint.hits) || []"):
+                for h in tracer.take():
                     observed[h["sink"]] = observed.get(h["sink"], 0) + 1
             except Exception as exc:
                 print(f"  goto failed: {exc}", file=sys.stderr)
+        pg.route("**/*", _selftest_route)
+        for number, name in enumerate(SELFTEST_NAVIGATIONS):
+            tracer.take()
+            try:
+                pg.goto(f"{SELFTEST_ORIGIN}/{number}?q={CANARY}", wait_until="domcontentloaded",
+                        timeout=20000)
+                pg.wait_for_timeout(500)
+            except Exception as exc:
+                print(f"  {name}: goto failed: {exc}", file=sys.stderr)
+            navigation_hits[name] = [h["sink"] for h in tracer.take()]
         b.close()
 
     must = ["Element.innerHTML", "eval", "HTMLIFrameElement.srcdoc",
@@ -471,6 +555,12 @@ def selftest() -> int:
         print(f"  {'OK ' if ok else 'BAD'} {m}", file=sys.stderr)
         if not ok:
             bad += 1
+
+    for name, (_script, sink) in SELFTEST_NAVIGATIONS.items():
+        got = navigation_hits.get(name, [])
+        ok = sink in got if sink else not got
+        print(f"  {'OK ' if ok else 'BAD'} {name}: {', '.join(got) or 'nothing reported'}", file=sys.stderr)
+        bad += not ok
 
     # the decoy must never be attributed to the canary
     decoy = [k for k in observed if "static-decoy" in k]
@@ -529,9 +619,9 @@ def main() -> int:
                         urls.append(a.base.rstrip("/") + "/" + r.lstrip("/"))
         if not urls:
             sys.exit("no URLs")
-        if a.limit:
-            urls = urls[:a.limit]
-        return run(urls, a.out, not a.headed, a.wait, a.proxy, a.cdp)
+        chosen = urls[:a.limit] if a.limit else urls
+        return run(chosen, a.out, not a.headed, a.wait, a.proxy, a.cdp,
+                   over_limit=len(urls) - len(chosen))
 
     s.set_defaults(func=_scan)
     args = ap.parse_args()

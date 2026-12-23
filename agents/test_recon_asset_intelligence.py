@@ -124,6 +124,34 @@ def test_only_the_saved_scope_grants(tmp_path: Path) -> None:
     assert records["other.test"]["scope_status"] == "unknown"
 
 
+def test_large_line_files_are_read_and_large_json_is_named(tmp_path: Path, capsys) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    filler = "#" + "x" * 1_100_000 + "\n"
+    (root / "urls.txt").write_text(filler + "https://api.example.com/last\n", encoding="utf-8")
+    (root / "records.jsonl").write_text(filler + '{"url": "https://api.example.com/jsonl"}\n', encoding="utf-8")
+    (root / "tool.json").write_text(json.dumps({"url": "https://x.test/", "pad": "x" * 1_100_000}), encoding="utf-8")
+
+    records, manifest = run_records(tmp_path, root)
+
+    assert {"https://api.example.com/last", "https://api.example.com/jsonl"} <= set(records)
+    assert manifest["counts"]["files_skipped"] == 1
+    assert str(root / "tool.json") in capsys.readouterr().err
+
+
+def test_a_full_graph_stops_and_says_which_file_was_cut(tmp_path: Path, capsys, monkeypatch) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    (root / "hosts.txt").write_text("".join(f"h{number}.example.com\n" for number in range(9)), encoding="utf-8")
+    monkeypatch.setattr("agents.recon.asset_intelligence.MAX_RECORDS", 4)
+
+    records, manifest = run_records(tmp_path, root)
+
+    assert len(records) == 4
+    assert manifest["counts"]["files_cut"] == 1
+    assert f"1 file(s) not fully read, first {root / 'hosts.txt'}" in capsys.readouterr().err
+
+
 def test_discovered_domains_file_does_not_promote_scope(tmp_path: Path) -> None:
     root = tmp_path / "input"
     root.mkdir()

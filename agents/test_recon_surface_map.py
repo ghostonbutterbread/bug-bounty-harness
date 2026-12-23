@@ -268,3 +268,20 @@ def test_cli_wrapper_json_output_with_asset_graph(tmp_path: Path) -> None:
     records = read_jsonl(Path(manifest["run_dir"], "surface_map.jsonl"))
     assert records[0]["family"] == "search-filter-query"
     assert records[0]["entry_vector"] == "https://app.example.com/api/search?q=a"
+
+
+def test_large_line_files_and_asset_graphs_are_read(tmp_path: Path) -> None:
+    filler = "#" + "x" * 1_100_000 + "\n"
+    urls = tmp_path / "urls.txt"
+    urls.write_text(filler + "https://api.example.com/last\n", encoding="utf-8")
+    graph = tmp_path / "asset_graph.jsonl"
+    graph.write_text(filler + json.dumps({"kind": "url", "value": "https://api.example.com/graph"}) + "\n", encoding="utf-8")
+
+    manifest = json.loads(run_surface_map(SurfaceMapConfig(
+        program="demo", target="example.com", root=tmp_path / "shared", run_id="r",
+        input_paths=[urls], asset_graph_paths=[graph],
+    )).read_text(encoding="utf-8"))
+
+    vectors = {row["entry_vector"] for row in read_jsonl(Path(manifest["next_builder_contract"]["jsonl"]))}
+    assert {"https://api.example.com/last", "https://api.example.com/graph"} <= vectors
+    assert manifest["counts"]["files_skipped"] == 0

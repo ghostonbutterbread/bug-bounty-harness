@@ -29,7 +29,7 @@ Examples:
 
 ## Workflow Position
 ```
-zero_day_team/MapStore gadgets → retard_collaboration → chainer
+zero_day_team/MapStore gadgets → retard_collaboration → chains to test
 ```
 
 Run zero_day_team first to get findings, or use the MapStore gadget adapter for

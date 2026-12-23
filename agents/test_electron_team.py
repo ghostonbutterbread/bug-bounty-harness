@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -203,3 +204,20 @@ def test_electron_team_cli_has_no_hypothesis_pipeline_handoff_flags(capsys: pyte
 
     with pytest.raises(SystemExit):
         electron_team.parse_args(["--pipeline-plan", "pipeline_plan.json"])
+
+
+@pytest.mark.parametrize(
+    "results, code",
+    [({"a": ""}, 0), ({"a": "", "b": "exit code 7"}, 3), ({"a": "exit code 7"}, 1), ({}, 1)],
+)
+def test_a_run_with_failed_agents_does_not_exit_clean(tmp_path, monkeypatch, capsys, results, code) -> None:
+    def orchestrate(self, **_options):
+        self.agent_results = dict(results)
+        return [], [], []
+
+    monkeypatch.setattr(electron_team.ElectronTeam, "orchestrate", orchestrate)
+    assert electron_team.main(["demo", str(_target(tmp_path)), "--output-dir", str(tmp_path / "out")]) == code
+    output = capsys.readouterr()
+    assert json.loads(output.out)["agents_failed"] == {key: why for key, why in results.items() if why}
+    assert ("INCOMPLETE" in output.err) == bool(code)
+    assert electron_team.ElectronTeam.asks_for_empty_result, "its prompts ask for {} when there is no finding"

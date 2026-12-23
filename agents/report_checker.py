@@ -1645,14 +1645,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     _write_json(json_path, json_payload)
 
+    chainer_exit = 0
     if args.run_chainer and chain_candidates and source_root is not None:
         chainer_input = _write_chainer_input(
             artifact_dir / f"chain_candidates_{_today_iso()}.json",
             chain_candidates,
         )
         chainer_exit = _run_chainer(program, source_root, chainer_input, args.hunt_type)
-        if verbosity.verbose:
-            print(f"[report_checker] chainer exit={chainer_exit}")
+        if chainer_exit:
+            print(
+                f"[report_checker] INCOMPLETE: chainer.py exited {chainer_exit}, so some or all of the "
+                f"{len(chain_candidates)} chain candidate(s) in {chainer_input} were not analysed",
+                file=sys.stderr,
+            )
 
     if verbosity.verbose:
         print(f"[report_checker] markdown report: {markdown_path}")
@@ -1664,7 +1669,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"needs_work={summary['validated_needs_work']} "
             f"chain_candidates={summary['chain_candidates']}"
         )
-    return 1 if unchecked else 0
+    return 1 if unchecked or chainer_exit else 0
 
 
 if __name__ == "__main__":

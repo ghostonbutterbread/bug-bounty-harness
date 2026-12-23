@@ -1138,8 +1138,6 @@ Workflow: zero_day_team/MapStore gadgets -> retard_collaboration -> chainer
         logger.result(f"Output: {output_path}")
         logger.finish(success=True, summary=f"Collaborative chains → {output_path}")
 
-    print(f"\n[*] Feed to chainer: bbh agents/chainer.py {program} --source {output_dir.parent}")
-
 
 if __name__ == "__main__":
     main()

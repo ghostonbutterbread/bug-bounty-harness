@@ -17,6 +17,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from agents.base_team import AgentSpec, BaseTeam  # noqa: E402
+from agents.base_team_core import report_team_run  # noqa: E402
 from agents.electron_profiles import BUILTIN_PROFILES, PROFILE_BY_KEY, ElectronHuntProfile  # noqa: E402
 from agents.hunting_policy import resolve_policy_selection  # noqa: E402
 
@@ -168,6 +169,8 @@ def _normalize_profile_keys(profile_keys: Sequence[str] | None) -> list[str]:
 
 class ElectronTeam(BaseTeam):
     """Electron beta profiles running through BaseTeam storage, review, and ledger flow."""
+
+    asks_for_empty_result = True
 
     def __init__(
         self,
@@ -553,10 +556,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "ledger_path": str(team.ledger_path),
         "findings_path": str(team.findings_path),
     }
-    if team.hunting_policy.enabled:
-        output["hunting_policy"] = team.hunting_policy.to_dict()
-    print(json.dumps(output, indent=2, sort_keys=True))
-    return 0
+    return report_team_run(team, output, [*confirmed, *dormant, *novel], label="electron_team")
 
 
 if __name__ == "__main__":

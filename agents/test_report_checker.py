@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stderr
@@ -717,6 +718,19 @@ class ReportCheckerRootTests(unittest.TestCase):
         changed = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
         self.assertEqual(changed, {"line", "status", "raw_validation_artifact"})
         self.assertEqual(after["status"], "validated-confirmed")
+
+    def test_a_chainer_that_failed_is_reported_and_fails_the_run(self) -> None:
+        payload = {"finding_id": "D01", "confidence": "HIGH", "suggested_finding_updates": {"chain_status": "ready-for-chainer"},
+                   "validation": {"performed": True, "function_name_correct": True, "flow_correct": True,
+                                  "severity_justified": True, "blocked_reason_accurate": True}}
+        for chainer_exit, expected in ((0, 0), (3, 1)):
+            root, _ = self._ledger_only_finding()
+            with patch.object(report_checker, "_run_chainer", return_value=chainer_exit):
+                rc = self._check(root, "--run-chainer", "--source-root", str(self.tmp),
+                                 return_value=(payload, root / "codex-output.txt"))
+            self.assertEqual(rc, expected)
+            self.assertEqual("chainer.py exited 3" in self.stderr, bool(chainer_exit))
+            shutil.rmtree(root)
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -1258,26 +1258,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         "dormant": len(dormant),
         "novel": len(novel),
         "ledger_path": str(team.ledger_path),
-        "agents_failed": {key: reason for key, reason in team.agent_results.items() if reason},
     }
-    answered = len(team.agent_results) - len(output["agents_failed"])
-    incomplete = [f"{key}: {reason}" for key, reason in output["agents_failed"].items()]
-    if not team.agent_results:
-        incomplete.append("no agent was selected, so nothing was analysed")
-    if not_reviewed := sum(bool(finding.get("review_error")) for finding in [*confirmed, *dormant, *novel]):
-        incomplete.append(f"{not_reviewed} finding(s) were not reviewed because the reviewer failed")
+    not_available = []
     if args.hunter_memory and (reason := hunter_memory_unavailable()):
-        incomplete.append(f"--hunter-memory was asked for but is off: {reason}")
-    output["incomplete"] = incomplete
+        not_available.append(f"--hunter-memory was asked for but is off: {reason}")
+    return report_team_run(team, output, [*confirmed, *dormant, *novel], label="base_team", incomplete=not_available)
+
+
+def report_team_run(
+    team: BaseTeam, output: dict[str, Any], findings: Sequence[Mapping[str, Any]], *, label: str, incomplete: Sequence[str] = ()
+) -> int:
+    """Print a team run's result with what is missing from it, and return the exit code that says so."""
+    output["agents_failed"] = {key: reason for key, reason in team.agent_results.items() if reason}
+    answered = len(team.agent_results) - len(output["agents_failed"])
+    missing = [f"{key}: {reason}" for key, reason in output["agents_failed"].items()]
+    if not team.agent_results:
+        missing.append("no agent was selected, so nothing was analysed")
+    if not_reviewed := sum(bool(finding.get("review_error")) for finding in findings):
+        missing.append(f"{not_reviewed} finding(s) were not reviewed because the reviewer failed")
+    missing.extend(incomplete)
+    output["incomplete"] = missing
     if team.hunting_policy.enabled:
         output["hunting_policy"] = team.hunting_policy.to_dict()
     print(json.dumps(output, indent=2, sort_keys=True))
-    for item in incomplete:
-        print(f"[base_team] INCOMPLETE: {item}", file=sys.stderr, flush=True)
-    if not answered and not (confirmed or dormant or novel):
-        print(f"[base_team] agent logs: {team.agents_dir}", file=sys.stderr, flush=True)
+    for item in missing:
+        print(f"[{label}] INCOMPLETE: {item}", file=sys.stderr, flush=True)
+    if not answered and not findings:
+        print(f"[{label}] agent logs: {team.agents_dir}", file=sys.stderr, flush=True)
         return EXIT_FAILED
-    return EXIT_PARTIAL if incomplete else 0
+    return EXIT_PARTIAL if missing else 0
 
 
 if __name__ == "__main__":

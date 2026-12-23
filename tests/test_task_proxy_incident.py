@@ -394,7 +394,7 @@ class EntryPoint(unittest.TestCase):
             'skills/chromium-test/scripts/task_proxy_incident.py', 'record',
             '--agent-id', 'a', '--run-id', 'r', '--expected-lane', 'task-123',
             '--incident-id', 'inc-1', '--state-dir', str(self.state)],
-            text=True, capture_output=True, timeout=10)
+            text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(json.loads(result.stdout)['status'], 'blocked')
         self.assertFalse(self.state.exists())

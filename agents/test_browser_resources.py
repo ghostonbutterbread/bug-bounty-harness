@@ -446,7 +446,9 @@ def test_untracked_native_control_never_transfers_live(monkeypatch, tmp_path, ca
     with pytest.raises(SystemExit):
         m.start(a)
     assert stopped == [True]
-    assert json.loads(capsys.readouterr().out)["reason"] == "no-capacity"
+    result = json.loads(capsys.readouterr().out)
+    assert result["reason"] == "no-capacity"
+    assert "release any browser of your own" in result["next"] and "cleanup" not in result["next"]
 
 
 def test_display_failure_precedes_lease_mutation(monkeypatch, tmp_path, capsys):

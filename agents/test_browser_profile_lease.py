@@ -720,3 +720,75 @@ def test_recorded_owner_decisions_are_never_offered_as_self_service(monkeypatch,
         assert "do not change its inventory record" in result["next"]
         assert "--lifecycle active" not in result["next"]
         assert "--browser-lease-enabled yes" not in result["next"]
+
+
+def write_domain_inventory(shared: Path) -> None:
+    write_inventory(shared)
+    path = shared / "demo" / "credentials" / "account_inventory.json"
+    inventory = json.loads(path.read_text())
+    inventory["accounts"][0]["auth_host_filter"] = "app.demo.test"
+    inventory["accounts"][1]["auth_host_filter"] = "admin.demo.test"
+    path.write_text(json.dumps(inventory))
+
+
+def test_availability_lists_check_each_account_in_its_own_auth_domain(monkeypatch, tmp_path):
+    module = load_module()
+    state = tmp_path / "state"
+    write_domain_inventory(tmp_path / "shared")
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    module.cmd_acquire(args(module, state, "acquire", account="green", agent_id="agent-a", run_id="run-a", purpose="check"))
+
+    overview = module.cmd_status(args(module, state, "status"))
+    missing = module.cmd_status(args(module, state, "status", account="nosuch"))
+    other = module.cmd_status(args(module, state, "status", account="pink"))
+    refused = module.cmd_acquire(
+        args(module, state, "acquire", account="green", agent_id="agent-b", run_id="run-b", purpose="check"))
+
+    assert {row["color"]: row["status"] for row in overview["color_availability"]} == {
+        "gray": "unavailable", "green": "locked", "pink": "available"}
+    assert refused["status"] == "locked"
+    assert refused["color_availability"] == overview["color_availability"]
+    for result in (overview, missing, other, refused):
+        assert [item["alias"] for item in result["available_alternatives"]] == ["pink-member"]
+
+
+def test_status_answers_while_another_command_holds_the_write_lock(monkeypatch, tmp_path, capsys):
+    module = load_module()
+    state = tmp_path / "state"
+    write_inventory(tmp_path / "shared")
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    module.cmd_status(args(module, state, "status"))
+    real_connect = module.sqlite3.connect
+    monkeypatch.setattr(module.sqlite3, "connect", lambda db: real_connect(db, timeout=0.05))
+    holder = real_connect(state / "browser_profile_leases.sqlite", isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        assert module.main(["--state-dir", str(state), "status", "demo", "--account", "green"]) == 0
+        assert json.loads(capsys.readouterr().out)["status"] == "available"
+        acquire = ["--state-dir", str(state), "acquire", "demo", "green", "--agent-id", "a", "--run-id", "r", "--purpose", "p"]
+        assert module.main(acquire) == 2
+        assert json.loads(capsys.readouterr().out)["status"] == "busy"
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert module.main(acquire) == 0
+
+
+def test_acquire_exits_nonzero_when_it_granted_no_lease(monkeypatch, tmp_path, capsys):
+    module = load_module()
+    state = tmp_path / "state"
+    write_inventory(tmp_path / "shared")
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+
+    def run(command, account, agent="agent-b"):
+        argv = ["--state-dir", str(state), command, "demo"]
+        argv += (["--account", account] if command == "status" else
+                 [account, "--agent-id", agent, "--run-id", "run", "--purpose", "check"])
+        code = module.main(argv)
+        return json.loads(capsys.readouterr().out)["status"], code
+
+    assert run("acquire", "green", "agent-a") == ("leased", 0)
+    assert run("acquire", "green", "agent-a") == ("already-owned", 0)
+    for account, status in (("green", "locked"), ("nosuch", "account-not-found"), ("gray", "account-unavailable")):
+        assert run("acquire", account) == (status, 2)
+        assert run("status", account) == (status, 0)

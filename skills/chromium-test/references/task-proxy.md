@@ -13,6 +13,11 @@ requests), waits for its private CA, and passes both to the launcher before
 Chromium spawns. The launcher imports that CA into the isolated profile;
 readiness requires a trusted import receipt.
 
+One agent/run has one listener, for one program, account and purpose. Another
+browser in that run shares it by repeating the same `--purpose`; to work with a
+second account, use a separate run ID for it. Otherwise the request returns
+`proxy-conflict`, and `differs` names what did not match.
+
 Reuse probes the live external endpoint and compares imported CA fingerprints,
 not merely the recorded CA path. If a later task replaced the NSS nickname with
 its different CA, finishing the older task skips that nickname without deleting

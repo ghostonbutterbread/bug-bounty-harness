@@ -58,7 +58,7 @@ def test_default_store_reuses_existing_local_database_and_reservations(tmp_path)
     assert db.stat().st_ino == before.st_ino
     assert stat.S_IMODE(db.stat().st_mode) == 0o600
     fenced = run_store(home, "lease-acquire", "--port", "8081")
-    assert fenced.returncode == 0, fenced.stderr
+    assert fenced.returncode == 2, fenced.stderr
     assert json.loads(fenced.stdout)["status"] == "no-free-port"
     visible = run_store(home, "query")
     assert visible.returncode == 0, visible.stderr

@@ -141,6 +141,21 @@ def control(action, receipt_path, directory):
         return 1
 
 
+# Exits 74 only when something listens on the slot's CDP port. SO_REUSEADDR
+# ignores connections that a stopped browser left in TIME_WAIT.
+PORT_BUSY = 74
+REMOTE_PORT_CHECK = r'''
+import errno, socket, sys
+PORT = 9333
+probe = socket.socket()
+probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    probe.bind(('127.0.0.1', PORT + int(sys.argv[1]) - 1))
+except OSError as exc:
+    sys.exit(74 if exc.errno == errno.EADDRINUSE else 0)
+'''
+
+
 REMOTE_BROWSER = r'''
 import errno, fcntl, os, socket, subprocess, sys, time
 from pathlib import Path
@@ -241,6 +256,7 @@ if action == 'stop':
     sys.exit(0)
 
 with socket.socket() as probe:
+    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         probe.bind(('127.0.0.1', PORT))
     except OSError as exc:
@@ -270,6 +286,21 @@ for _ in range(50):
     time.sleep(0.1)
 raise RuntimeError('browser startup not verified; exact browser-stop cleanup required')
 '''
+
+
+def running_marker(directory, receipt):
+    """Present from a verified browser start until its verified stop."""
+    return directory / f"browser-running-{receipt['browser_id']}.json"
+
+
+def browser_unstopped(directory, receipt):
+    """Whether this receipt's browser runs, or may run after an unknown start."""
+    if running_marker(directory, receipt).exists():
+        return True
+    try:
+        return json.loads((directory / 'browser-start.json').read_text()) == receipt
+    except (OSError, ValueError):
+        return False
 
 
 def browser(action, receipt_path, directory):
@@ -360,12 +391,15 @@ def browser(action, receipt_path, directory):
             print('browser operation failed; outcome unknown; reconcile exact cleanup', file=sys.stderr)
             return 1
         if action == 'browser-stop':
+            running_marker(directory, receipt).unlink(missing_ok=True)
             if start_marker.exists():
                 start_marker.unlink()
                 sync_dir(directory)
             marker.unlink()
             sync_dir(directory)
         else:
+            if not running_marker(directory, receipt).exists():
+                write_private(running_marker(directory, receipt), receipt)
             if control('renew', receipt_path, directory):
                 print('lease lost during browser start; do not attach; exact browser-stop cleanup required', file=sys.stderr)
                 return 1
@@ -429,6 +463,8 @@ def serve(child, listener, receipt, directory, timeout):
                             handoff = False
                             deadline = time.monotonic() + timeout
                             ok, message = True, 'handoff completed; lease renewed'
+                        elif request.get('action') == 'release' and not handoff and browser_unstopped(directory, receipt):
+                            ok, message = False, 'browser still running; run browser-stop with this receipt, then release'
                         elif request.get('action') == 'release' and not handoff:
                             conn.sendall(b'{"ok":true,"message":"lease released"}\n')
                             return 0
@@ -474,6 +510,11 @@ def hold(slot, args):
         listener.listen(8)
         token = 'nebula-lane-ready-' + secrets.token_hex(16)
         inner = f"printf '%s\\n' {shlex.quote(token)}; exec cat >/dev/null"
+        if not args.slot:
+            # Choosing for the caller: a slot whose port an earlier browser still
+            # holds cannot start one. A pinned slot is taken anyway, so its
+            # owner can reconcile it.
+            inner = f"python3 -c {shlex.quote(REMOTE_PORT_CHECK)} {slot}; [ $? -ne {PORT_BUSY} ] || exit {PORT_BUSY}; {inner}"
         remote = f'flock -n -E 73 {slot_lock(slot)} sh -c ' + shlex.quote(inner)
         command = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes',
                    '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3',
@@ -496,6 +537,9 @@ def hold(slot, args):
                         return 1, False
                     if code == 73:
                         print('nebula lane locked; defer', file=sys.stderr)
+                    elif code == PORT_BUSY:
+                        print(f'an earlier browser still uses remote CDP port {port}; its owner must run browser-stop '
+                              'with the old receipt; defer', file=sys.stderr)
                     else:
                         print(f'nebula lane SSH failed before readiness (exit {code}); connection or local forwarding port {port} may have failed; defer', file=sys.stderr)
                     return 1, False

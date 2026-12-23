@@ -29,7 +29,6 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-
 DEFAULT_ROOT = Path("~/.local/state/ghost/mitm-lanes").expanduser()
 DEFAULT_MITMDUMP = "mitmdump"
 HOSTER_BOUNTY_ROOT = Path('/mnt/bounty')
@@ -132,11 +131,15 @@ def _safe_existing_directories(path: Path) -> bool:
         return False
 
 
-def _safe_mounted_directories(path: Path) -> bool:
-    """Apply the managed capture path's owner-approved ACL trust policy."""
+def _import_siblings() -> None:
     scripts = str(Path(__file__).resolve().parent)
     if scripts not in sys.path:
         sys.path.insert(0, scripts)
+
+
+def _safe_mounted_directories(path: Path) -> bool:
+    """Apply the managed capture path's owner-approved ACL trust policy."""
+    _import_siblings()
     from browser_provisioner import _capture_open_dir
     try:
         fd = _capture_open_dir(path)
@@ -356,22 +359,28 @@ def pid_alive(pid: int | None) -> bool:
     return True
 
 
-def can_bind_localhost(port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+def probe_host(listen_host: str | None) -> dict[str, str]:
+    """Where a listener answers: loopback also reaches a wildcard bind."""
+    return ({} if listen_host in {None, "", "localhost", "127.0.0.1", "0.0.0.0", "::"}
+            else {"host": str(listen_host)})
+
+
+def can_bind_localhost(port: int, host: str = "127.0.0.1") -> bool:
+    with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            sock.bind(("127.0.0.1", port))
+            sock.bind((host, port))
         except OSError:
             return False
     return True
 
 
-def wait_for_port(port: int, timeout: float = 8.0) -> bool:
+def wait_for_port(port: int, timeout: float = 8.0, host: str = "127.0.0.1") -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.settimeout(0.25)
-            if sock.connect_ex(("127.0.0.1", port)) == 0:
+            if sock.connect_ex((host, port)) == 0:
                 return True
         time.sleep(0.1)
     return False
@@ -1411,6 +1420,50 @@ def legacy_wait_for_port(port: int, timeout: float = 8.0) -> bool:
     return False
 
 
+def process_identity(pid: int) -> dict[str, Any] | None:
+    """PID, start time and boot of a live process; None once it has exited."""
+    _import_siblings()
+    from browser_lifecycle import process_identity as identity
+    try:
+        return identity(pid)
+    except ProcessLookupError:
+        return None
+
+
+def lane_process(root: Path, lane: str, state: dict[str, Any]) -> str:
+    """``running``, ``gone`` or ``unknown`` for the exact mitmdump this lane started.
+
+    The kernel reuses PIDs, so a live one counts only with the recorded start
+    time and command. Records from before the start time was kept fall back to
+    their state file, which was written after the launch: a process younger than
+    it is another one.
+    """
+    pid = state.get("pid")
+    if not isinstance(pid, int) or not pid_alive(pid):
+        return "gone"
+    try:
+        current = process_identity(pid)
+        argv = (PROC_ROOT / str(pid) / "cmdline").read_bytes().split(b"\0")
+        age = float((PROC_ROOT / "uptime").read_text().split()[0])
+        written = state_path(root, lane).stat().st_mtime
+    except (FileNotFoundError, ProcessLookupError):
+        return "gone"
+    except OSError:
+        return "unknown"
+    recorded = state.get("process_identity")
+    if current is None or (recorded and current != recorded):
+        return "gone"
+    # The launch replaced only the last argument, the capture path.
+    command = [str(part).encode() for part in state.get("command") or []][1:-1]
+    if not command or argv[-len(command) - 2:-2] != command:
+        return "unknown"
+    if not recorded:
+        started = time.time() - age + int(current["start"]) / os.sysconf("SC_CLK_TCK")
+        if started > written + 1:
+            return "unknown"
+    return "running"
+
+
 def task_start_lane(args: argparse.Namespace) -> dict[str, Any]:
     root = Path(args.root).expanduser().absolute()
     if not args.lane or args.lane in ('.', '..') or '/' in args.lane or '\0' in args.lane:
@@ -1434,9 +1487,9 @@ def task_status_lane(args: argparse.Namespace) -> dict[str, Any]:
     state = legacy_read_state(root, args.lane)
     if not state:
         return {"status": "not-found", "lane": args.lane}
-    state["alive"] = pid_alive(state.get("pid"))
+    state["alive"] = lane_process(root, args.lane, state) != "gone"
     if state.get("port"):
-        state["port_open"] = not can_bind_localhost(int(state["port"]))
+        state["port_open"] = not can_bind_localhost(int(state["port"]), **probe_host(state.get("listen_host")))
     return state
 
 
@@ -1467,7 +1520,7 @@ def _start_lane_with_resources(args: argparse.Namespace, root: Path, resources: 
     current = read_state(root, args.lane)
     if current.get("status") in ("starting", "corrupt-state") and not current.get("pid"):
         return {"status": "state-unavailable", "lane": args.lane}
-    if pid_alive(current.get("pid")):
+    if lane_process(root, args.lane, current) != "gone":
         current["status"] = "already-running"
         return current
     if current.get('index_lane') and current.get('status') != 'stopped':
@@ -1475,6 +1528,10 @@ def _start_lane_with_resources(args: argparse.Namespace, root: Path, resources: 
                 'flow_file': current.get('flow_file')}
     if not can_bind_localhost(args.port):
         return {"status": "port-unavailable", "lane": args.lane, "port": args.port}
+    probe = probe_host(args.listen_host)
+    if probe and not can_bind_localhost(args.port, **probe):
+        return {"status": "port-unavailable", "lane": args.lane, "port": args.port,
+                "listen_host": args.listen_host}
 
     directory = lane_dir(root, args.lane)
     confdir = directory / "mitmproxy"
@@ -1588,8 +1645,9 @@ def _start_lane_with_resources(args: argparse.Namespace, root: Path, resources: 
         write_state(root, args.lane, state)
         raise
     state["pid"] = proc.pid
+    state["process_identity"] = process_identity(proc.pid)
     write_state(root, args.lane, state)
-    state["status"] = "running" if wait_for_port(args.port) else "start-timeout"
+    state["status"] = "running" if wait_for_port(args.port, **probe) else "start-timeout"
     write_state(root, args.lane, state)
     return state
 
@@ -1597,18 +1655,33 @@ def _start_lane_with_resources(args: argparse.Namespace, root: Path, resources: 
 def _stop_lane_locked(args: argparse.Namespace, root: Path) -> dict[str, Any]:
     state = read_state(root, args.lane)
     pid = state.get("pid")
-    if pid_alive(pid):
-        os.killpg(pid, signal.SIGTERM)
-        for _ in range(30):
-            if not pid_alive(pid):
+    identity = process_identity(pid) if isinstance(pid, int) else None
+    process = lane_process(root, args.lane, state)
+    if process == "unknown":
+        return {**state, "alive": True, "status": "stop-failed", "reason": "process-identity-unverified",
+                "detail": f"PID {pid} exists but is not provably the process this lane started, so it was "
+                          "not signalled. Check its command line yourself before stopping it."}
+
+    def alive() -> bool:  # the process just verified, not a later one with its PID
+        return identity is not None and process_identity(pid) == identity
+
+    state["alive"] = process == "running" and alive()
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        if not state["alive"]:
+            break
+        try:
+            os.killpg(pid, sig)
+        except ProcessLookupError:
+            pass
+        for _ in range(30):  # a killed process can take a moment to disappear
+            state["alive"] = alive()
+            if not state["alive"]:
                 break
             time.sleep(0.1)
-        if pid_alive(pid):
-            os.killpg(pid, signal.SIGKILL)
-    state["alive"] = pid_alive(pid)
     state["status"] = "stop-failed" if state["alive"] else "stopped"
     write_state(root, args.lane, state)
     return state
+
 
 def main() -> int:
     args = parse_args()

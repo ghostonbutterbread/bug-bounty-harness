@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import time
@@ -53,11 +55,96 @@ def test_task_lane_start_stop_remain_legacy_without_real_services(monkeypatch, t
     assert started['agent_id'] == 'a' and started['transport'] == 'tool'
     assert started['session_source'] == 'fixture-session'
     assert commands and '8081' in commands[0]
-    monkeypatch.setattr(module, 'pid_alive', lambda pid: bool(pid) and not signals)
+    monkeypatch.setattr(module, 'lane_process', lambda *_: 'running')
+    monkeypatch.setattr(module, 'process_identity', lambda pid: None if signals else {'pid': pid})
     monkeypatch.setattr(module.os, 'killpg', lambda *args: signals.append(args))
     stopped = module.stop_lane(argparse.Namespace(root=str(tmp_path), lane='fixture-task'))
     assert stopped['status'] == 'stopped' and len(signals) == 1
     assert stopped['flow_file'] == started['flow_file']
+
+
+@pytest.fixture
+def listening_lane(monkeypatch, tmp_path):
+    """A real child process standing in for mitmdump, listening off loopback's usual address."""
+    module = load_mitm_lane()
+    fake = tmp_path / 'mitmdump'
+    fake.write_text(f"""#!{sys.executable}
+import socket, sys, time
+arg = lambda name: sys.argv[sys.argv.index(name) + 1]
+listener = socket.socket()
+listener.bind((arg('--listen-host'), int(arg('--listen-port'))))
+listener.listen()
+time.sleep(60)
+""")
+    fake.chmod(0o755)
+    monkeypatch.setenv('BOUNTY_ARTIFACT_ROOT', str(tmp_path / 'none'))
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.2', 0))
+        port = probe.getsockname()[1]
+    args = shared_start_args(tmp_path / 'lanes', lane='fixture-task', port=port, mitmdump=str(fake),
+                             listen_host='127.0.0.2')
+    started = module.start_lane(args)
+    try:
+        yield module, args, started
+    finally:
+        if module.process_identity(started['pid']) == started['process_identity']:
+            os.killpg(started['pid'], signal.SIGKILL)
+
+
+def test_start_looks_for_the_listener_on_the_requested_host(listening_lane):
+    module, args, started = listening_lane
+    assert started['status'] == 'running'
+    status = module.status_lane(args)
+    assert status['alive'] and status['port_open']
+    other = argparse.Namespace(**{**vars(args), 'lane': 'other-task'})
+    assert module.start_lane(other)['status'] == 'port-unavailable'
+    assert module.stop_lane(args)['status'] == 'stopped'
+    assert module.process_identity(started['pid']) is None
+
+
+def test_stop_never_signals_a_process_the_lane_did_not_start(listening_lane):
+    module, args, started = listening_lane
+    root, path = Path(args.root), module.state_path(Path(args.root), args.lane)
+    old_record = {key: value for key, value in started.items() if key != 'process_identity'}
+    bystander = subprocess.Popen(['sleep', '60'], start_new_session=True)
+    try:
+        # Reused PID, recorded start time: the lane's own process is gone.
+        module.write_state(root, args.lane, {**started, 'pid': bystander.pid})
+        assert module.status_lane(args)['alive'] is False
+        assert module.stop_lane(args)['status'] == 'stopped'
+        # Reused PID in a record from before start times were kept: refuse.
+        module.write_state(root, args.lane, {**old_record, 'pid': bystander.pid})
+        refused = module.stop_lane(args)
+        assert (refused['status'], refused['reason']) == ('stop-failed', 'process-identity-unverified')
+        # The right command, but younger than the record that names it.
+        module.write_state(root, args.lane, old_record)
+        os.utime(path, (1, 1))
+        assert module.stop_lane(args)['reason'] == 'process-identity-unverified'
+        assert bystander.poll() is None and module.pid_alive(started['pid'])
+    finally:
+        bystander.kill()
+        bystander.wait()
+    module.write_state(root, args.lane, old_record)
+    assert module.stop_lane(args)['status'] == 'stopped'
+    assert module.process_identity(started['pid']) is None
+
+
+def test_stop_waits_for_a_killed_process_to_disappear(monkeypatch, tmp_path):
+    module = load_mitm_lane()
+    module.write_state(tmp_path, 'fixture-task', {'status': 'running', 'pid': 90001})
+    signals, checks = [], []
+
+    def identity(pid):
+        if module.signal.SIGKILL in signals:
+            checks.append(pid)
+        return {'pid': pid} if len(checks) < 5 else None
+    monkeypatch.setattr(module, 'lane_process', lambda *_: 'running')
+    monkeypatch.setattr(module, 'process_identity', identity)
+    monkeypatch.setattr(module.os, 'killpg', lambda _pid, sig: signals.append(sig))
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    stopped = module.stop_lane(argparse.Namespace(root=str(tmp_path), lane='fixture-task'))
+    assert stopped['status'] == 'stopped'
+    assert signals == [module.signal.SIGTERM, module.signal.SIGKILL]
 
 
 def test_task_cli_retains_legacy_timeout_exit(monkeypatch, capsys):

@@ -76,8 +76,11 @@ def test_unlinked_open_capture_is_rejected_and_closed(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize('json_output', [False, True])
 def test_missing_store_cli_nonzero_preserves_output(tmp_path, json_output):
-    script = tmp_path / 'mitm_lane.py'
+    # A checkout whose proxy_store.py is missing; the shared parser is present.
+    script = tmp_path / 'skills/chromium-test/scripts/mitm_lane.py'
+    script.parent.mkdir(parents=True)
     shutil.copyfile(SCRIPT, script)
+    (tmp_path / 'agents').symlink_to(SCRIPT.parents[3] / 'agents')
     command = [sys.executable, str(script), '--root', str(tmp_path / 'state')]
     if json_output:
         command.append('--json')
@@ -85,7 +88,7 @@ def test_missing_store_cli_nonzero_preserves_output(tmp_path, json_output):
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     assert result.returncode == 2
     if json_output:
-        assert json.loads(result.stdout) == {'status': 'missing-proxy-store', 'script': str(tmp_path / 'proxy_store.py')}
+        assert json.loads(result.stdout) == {'status': 'missing-proxy-store', 'script': str(script.with_name('proxy_store.py'))}
     else:
         assert result.stdout == 'missing-proxy-store: \n'
 

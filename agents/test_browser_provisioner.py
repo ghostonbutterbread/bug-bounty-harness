@@ -992,6 +992,43 @@ def test_task_proxy_program_identity_reuse(monkeypatch, tmp_path, capsys, stored
     assert m.matching_proxy(c, args, {}) is False
 
 
+@pytest.mark.parametrize("change,differs", [
+    ({"account": "other"}, ["account"]), ({"purpose": "other"}, ["purpose"]),
+    ({"program": "other", "account": "other"}, ["program", "account"]), ({"owner_pid": True}, ["owner-process"]),
+])
+def test_proxy_conflict_names_what_differs_and_not_its_value(monkeypatch, tmp_path, capsys, change, differs):
+    m = load(monkeypatch, tmp_path)
+    args = start_args()
+    args.program, args.account, args.proxy = "demo", "fixture", "mitm"
+    args.purpose = "first-secret-purpose"
+    c = proxy_fixture(m, args, tmp_path)
+    monkeypatch.setattr(m, "proxy_ready", lambda _: True)
+    assert m.start_proxy(c, args)[1] is False
+
+    vars(args).update(change)
+    if "owner_pid" in change:
+        args.owner_pid = os.getpid()
+    with pytest.raises(SystemExit) as outcome:
+        m.start_proxy(c, args)
+    out = capsys.readouterr().out
+    result = json.loads(out)
+    assert (outcome.value.code, result["status"], result["differs"]) == (2, "proxy-conflict", differs)
+    assert "first-secret-purpose" not in out and "task-fixture" not in out
+
+
+def test_proxy_conflict_says_when_the_listener_itself_is_down(monkeypatch, tmp_path, capsys):
+    m = load(monkeypatch, tmp_path)
+    args = start_args()
+    args.program, args.account, args.proxy = "demo", "fixture", "mitm"
+    c = proxy_fixture(m, args, tmp_path)
+    monkeypatch.setattr(m, "proxy_ready", lambda _: False)
+    with pytest.raises(SystemExit):
+        m.start_proxy(c, args)
+    result = json.loads(capsys.readouterr().out)
+    assert (result["status"], result["reason"]) == ("proxy-conflict", "listener-unavailable")
+    assert "differs" not in result
+
+
 def proxy_fixture(m, args, root):
     c = m.db()
     directory = root / "task-proxies" / "task-fixture"

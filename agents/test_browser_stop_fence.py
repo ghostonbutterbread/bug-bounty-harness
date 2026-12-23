@@ -47,6 +47,31 @@ def test_mismatch_never_stops(monkeypatch, tmp_path, field, value):
     assert status(m) == 'active'
 
 
+def test_another_agents_failed_status_probe_does_not_block_the_owner(monkeypatch, tmp_path):
+    m, c, row = setup(monkeypatch, tmp_path)
+    db = m.STATE.parent / 'browser_profile_leases.sqlite'
+    with profiles.connect(db) as leases:
+        leases.execute('UPDATE browser_profile_leases SET expires_at=?', (profiles.now() + 999,))
+    asked = profiles.build_parser().parse_args(
+        ['--state-dir', str(m.STATE.parent), 'status', 'demo', '--account', 'anon'])
+
+    monkeypatch.setattr(profiles, 'local_cdp_version', lambda _: {'status': 'unreachable'})
+    slow = profiles.cmd_status(asked)
+    assert slow['browser_probe']['status'] == 'unreachable'
+    assert slow['lease']['browser_status'] == 'running'
+
+    # A browser that registration left unreachable is still cleared by a ready probe.
+    with profiles.connect(db) as leases:
+        leases.execute("UPDATE browser_profile_leases SET browser_status='unreachable'")
+    monkeypatch.setattr(profiles, 'local_cdp_version', lambda _: {'status': 'ready'})
+    assert profiles.cmd_status(asked)['lease']['browser_status'] == 'running'
+
+    monkeypatch.setattr(profiles, 'local_cdp_version', lambda _: {'status': 'unreachable'})
+    profiles.cmd_status(asked)
+    assert m.fenced_stop_release(c, 'old', 'old-agent')
+    assert status(m) == 'released'
+
+
 def test_lock_spans_stop_and_release_and_retry_recovers(monkeypatch, tmp_path):
     m, c, row = setup(monkeypatch, tmp_path)
     # Verify a competing canonical writer cannot acquire a write lock while

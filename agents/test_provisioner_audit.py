@@ -1,6 +1,7 @@
 """Read-only audit view regression: temp manager DB, fake units; nothing is stopped or released."""
 import argparse
 import json
+import sqlite3
 import time
 
 import pytest
@@ -69,6 +70,37 @@ def test_release_status_and_touch_refuse_another_run(tmp_path, monkeypatch, caps
         with pytest.raises(SystemExit) as exc:
             command(argparse.Namespace(lease_id="lease", agent_id="agent", run_id="other-run", work_state="active"))
         assert exc.value.code == 2 and json.loads(capsys.readouterr().out) == {"status": "not-owner"}
+
+
+@pytest.mark.parametrize("run_id", [None, "run"])
+def test_own_stopped_browser_says_how_it_ended(tmp_path, monkeypatch, capsys, run_id):
+    m = load(monkeypatch, tmp_path)
+    c = m.db()
+    c.execute("insert into browsers values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              ("lease", "b", "demo", "fixture", "default", "agent", "run", "test", "browser-b", str(tmp_path),
+               str(tmp_path / "launch.json"), "stopped", 0, 1, 1, 1))
+    c.commit()
+    c.close()
+    monkeypatch.setattr(m, "fenced_stop_release", lambda *_a, **_k: pytest.fail("already stopped"))
+
+    def answer(command, **values):
+        with pytest.raises(SystemExit) as exc:
+            command(argparse.Namespace(lease_id="lease", work_state="active", **values))
+        assert exc.value.code == 2
+        return json.loads(capsys.readouterr().out)
+
+    commands = [m.release, m.status, m.touch] + ([m.control_url] if run_id else [])
+    for command in commands:
+        assert answer(command, agent_id="agent", run_id=run_id)["disposition"] is None  # no lease record
+    with sqlite3.connect(m.STATE.parent / "browser_profile_leases.sqlite") as leases:
+        leases.execute("create table browser_profile_leases (lease_id text, release_disposition text)")
+        leases.execute("insert into browser_profile_leases values ('lease', 'cancelled')")
+    for command in commands:
+        mine = answer(command, agent_id="agent", run_id=run_id)
+        assert (mine["status"], mine["browser_id"], mine["disposition"]) == ("already-stopped", "b", "cancelled")
+        assert answer(command, agent_id="other", run_id=run_id) == {"status": "not-owner"}
+        assert answer(command, agent_id="agent", run_id="other-run") == {"status": "not-owner"}
+    assert answer(m.control_url, agent_id="agent", run_id="") == {"status": "not-owner"}
 
 
 def test_release_run_needs_an_outcome_only_to_apply(monkeypatch, tmp_path, capsys):

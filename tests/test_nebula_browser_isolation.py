@@ -36,6 +36,48 @@ def test_busy_remote_port_refuses_browser_start(tmp_path):
             stop(owner)
 
 
+def test_release_waits_for_the_browser_this_receipt_started(tmp_path):
+    env = setup_fake_systemd(tmp_path)
+    receipt = tmp_path / 'lease.json'
+    owner = start(env, receipt, '30')
+    try:
+        assert line_with_timeout(owner).startswith('nebula lane lock held')
+        assert invoke(env, 'browser-start', '--receipt', str(receipt)).returncode == 0
+        refused = invoke(env, 'release', '--receipt', str(receipt))
+        assert refused.returncode != 0 and 'browser-stop' in refused.stderr, refused.stderr
+        assert owner.poll() is None and invoke(env, 'renew', '--receipt', str(receipt)).returncode == 0
+        assert invoke(env, 'browser-stop', '--receipt', str(receipt)).returncode == 0
+        assert invoke(env, 'release', '--receipt', str(receipt)).returncode == 0
+        owner.wait(timeout=10)
+    finally:
+        if receipt.exists():
+            invoke(env, 'browser-stop', '--receipt', str(receipt))
+        stop(owner)
+
+
+def test_closed_connections_do_not_make_the_port_busy(tmp_path):
+    env = setup_fake_systemd(tmp_path)
+    fake = tmp_path / 'bin/systemd-run'
+    fake.write_text(fake.read_text().replace(
+        's.bind(', 's.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind('))
+    with socket.socket() as old, socket.socket() as client:
+        old.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # as Chrome's own listener does
+        old.bind(('127.0.0.1', int(env['FIXTURE_PORT'])))
+        old.listen()
+        client.connect(old.getsockname())
+        old.accept()[0].close()  # closing first leaves TIME_WAIT on the browser's port
+    receipt = tmp_path / 'lease.json'
+    owner = start(env, receipt, '30')
+    try:
+        assert line_with_timeout(owner).startswith('nebula lane lock held')
+        started = invoke(env, 'browser-start', '--receipt', str(receipt))
+        assert started.returncode == 0, started.stderr
+    finally:
+        if receipt.exists():
+            invoke(env, 'browser-stop', '--receipt', str(receipt))
+        stop(owner)
+
+
 def setup_fake_systemd(tmp_path):
     env = fixture_env(tmp_path)
     ssh = tmp_path / 'bin/ssh'
@@ -44,10 +86,7 @@ def setup_fake_systemd(tmp_path):
     assert original.count(needle) == 1
     ssh.write_text(original.replace(
         needle,
-        "command = command.replace('PORT = 9333', 'PORT = ' + os.environ['FIXTURE_PORT'])\nif '-L' not in sys.argv:\n    os.execv('/bin/sh', ['/bin/sh', '-c', command])\nremote = subprocess.Popen"))
-    with socket.socket() as probe:
-        probe.bind(('127.0.0.1', 0))
-        env['FIXTURE_PORT'] = str(probe.getsockname()[1])
+        "if '-L' not in sys.argv:\n    os.execv('/bin/sh', ['/bin/sh', '-c', command])\nremote = subprocess.Popen"))
     fake = tmp_path / 'bin/systemd-run'
     fake.write_text('''#!/usr/bin/env python3
 import json, os, pathlib, subprocess, sys

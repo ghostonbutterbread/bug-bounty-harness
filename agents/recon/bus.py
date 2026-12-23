@@ -30,6 +30,7 @@ for _path in (_AGENT_DIR, _RECON_DIR):
         sys.path.insert(0, _path_str)
 
 import url_ingest
+from rate_limiter import DEFAULT_TARGET_RPS
 from scope_validator import ScopeValidator, strip_tool_annotation
 
 
@@ -312,8 +313,11 @@ def run_httpx(input_path: Path, output_path: Path, *, httpx_bin: str | None = No
     resolved = find_tool("httpx", httpx_bin)
     if not resolved:
         return {"ran": False, "success": False, "error": "httpx not found; install it or pass --httpx-bin", "output": str(output_path), "count": 0}
+    # A delta is often one host, so the whole batch keeps the per-host pace
+    # (httpx's own default is 150 a second on 50 threads).
+    pace = str(int(DEFAULT_TARGET_RPS))
     result = subprocess.run(
-        [resolved, "-silent", "-no-color", "-l", str(input_path)],
+        [resolved, "-silent", "-no-color", "-rl", pace, "-t", pace, "-l", str(input_path)],
         text=True,
         capture_output=True,
         check=False,

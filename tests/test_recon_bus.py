@@ -552,6 +552,16 @@ class ReconBusTests(unittest.TestCase):
         with patch.object(M.Path, "home", return_value=home), patch.object(M.shutil, "which", return_value=None):
             self.assertEqual(M.find_tool("httpx"), str(binary))
 
+    def test_probe_keeps_the_per_host_pace(self):
+        batch = Path(self.tmp.name) / "batch.txt"
+        batch.write_text("https://example.com/a\n", encoding="utf-8")
+        done = subprocess.CompletedProcess([], 0, stdout="https://example.com/a\n", stderr="")
+        with patch.object(M.subprocess, "run", return_value=done) as run:
+            M.run_httpx(batch, Path(self.tmp.name) / "out.txt", httpx_bin=str(self.make_fake_httpx()))
+        command = run.call_args.args[0]
+        for flag in ("-rl", "-t"):
+            self.assertLessEqual(int(command[command.index(flag) + 1]), M.DEFAULT_TARGET_RPS)
+
     def test_probe_failure_retains_pending_delta_for_retry(self):
         def failed_httpx(input_path: Path, output_path: Path, *, httpx_bin: str | None = None) -> dict[str, object]:
             return {"ran": True, "success": False, "error": "temporary failure", "output": str(output_path), "count": 0}

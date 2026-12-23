@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -34,7 +36,12 @@ from agents.hunt_pipeline.run_state import (
     save_run_state,
     summarize_run,
 )
-from agents.hunt_pipeline.runtime import _append_run_amplifier_findings, _split_amplifier_hold_findings, execute_next_wave
+from agents.hunt_pipeline.runtime import (
+    LiveBaseTeamAdapter,
+    _append_run_amplifier_findings,
+    _split_amplifier_hold_findings,
+    execute_next_wave,
+)
 from agents.hunt_pipeline.runtime_contract import (
     build_runtime_handoff_contract,
     build_runtime_promotion_protocol,
@@ -640,6 +647,59 @@ def test_promising_entry_queues_next_resume_chain_wave(tmp_path: Path) -> None:
     assert chain_result["auto_trigger_entry_ids"] == ["HP-1"]
     assert chain_result["triggered_hypothesis_ids"] == ["HP-2"]
     assert state["pending_trigger_entry_ids"] == []
+
+
+def _source_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agents: dict[str, tuple[int, str]]):
+    """The real source-hunt adapter with Codex and the reviewer replaced by local fakes."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "target").mkdir(exist_ok=True)
+    adapter = LiveBaseTeamAdapter(
+        program="demo", target_path=tmp_path / "target", output_root=tmp_path / "out", max_agents=2
+    )
+
+    def fake_spawn(prompt: str, key: str, log_path: Path):
+        returncode, output = agents[key]
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write(output)
+        return subprocess.Popen([sys.executable, "-c", f"raise SystemExit({returncode})"])
+
+    adapter.team.spawn_agent = fake_spawn
+    adapter.team.stage2_review = lambda findings, target: ([], [], [])
+    adapter.team.update_reviewed_findings = lambda findings: findings
+    return adapter
+
+
+def _spec_for(key: str) -> AgentSpec:
+    return AgentSpec(
+        key=key,
+        vuln_class="ipc",
+        surface="ipc-bridge",
+        prompt_template="look at the bridge",
+        focus_globs=["src/ipc.ts"],
+        code_patterns=["ipcMain"],
+        program="demo",
+        created_at="2026-05-15T12:00:00Z",
+        snapshot_id="run-1",
+        metadata={"runtime_tracking": {}},
+    )
+
+
+def test_source_wave_does_not_reread_findings_an_earlier_run_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = json.dumps({"file": "src/old.ts", "type": "old finding", "class_name": "ipc", "severity": "HIGH"})
+    first = _source_adapter(tmp_path, monkeypatch, {"agent-1": (0, old + "\n")})
+    first.team.run_id = "20260101T000000Z"
+    collected: list[list[dict]] = []
+    for adapter in (first, _source_adapter(tmp_path, monkeypatch, {"agent-1": (0, "nothing found\n")})):
+        collect = adapter.team._collect_agent_findings
+        adapter.team._collect_agent_findings = lambda spec, log, collect=collect: collected.append(
+            collect(spec, log)
+        ) or collected[-1]
+        adapter.execute([_spec_for("agent-1")])
+
+    assert [[item["type"] for item in rows] for rows in collected] == [["old finding"], []]
+    assert adapter.last_execution_details["agent-1"]["cwd"] == str(tmp_path / "out" / "agent_artifacts")
 
 
 def test_runtime_parser_accepts_skip_chain_for_light_runs() -> None:

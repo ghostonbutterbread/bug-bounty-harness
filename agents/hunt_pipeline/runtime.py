@@ -107,7 +107,9 @@ class LiveBaseTeamAdapter:
             for spec in specs:
                 prompt = self._render_source_hunt_prompt(spec)
                 prompts[spec.key] = prompt
-                log_path = self.team.agents_dir / f"{_safe_name(spec.key)}.log"
+                # Runs of the same program share agents_dir and logs are appended to, so a
+                # name without the run id would hand this agent an earlier run's findings.
+                log_path = self.team.agents_dir / f"{_safe_name(spec.key)}_{self.team.run_id}.log"
                 artifact_dir = self.artifacts_dir / _safe_name(spec.key)
                 artifact_dirs[spec.key] = artifact_dir
                 log_paths[spec.key] = log_path
@@ -122,7 +124,7 @@ class LiveBaseTeamAdapter:
                 "prompt_path": str(getattr(handles.get(key), "_bbh_prompt_path", "") or ""),
                 "artifact_dir": str(artifact_dirs.get(key) or ""),
                 "prompt_marker": _prompt_marker(specs_by_key[key]),
-                "cwd": str(artifact_dirs.get(key) or self.team.workdir),
+                "cwd": str(self.artifacts_dir),  # spawn_agent starts Codex here, not in artifact_dir
             }
             for key in specs_by_key
         }

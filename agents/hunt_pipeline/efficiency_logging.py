@@ -12,7 +12,8 @@ from agents.base_team import AgentSpec
 _EFFICIENCY_DIRNAME = "tmp_efficiency"
 _TOOL_OUTPUT_SPIKE_THRESHOLD = 25_000
 _ORIGINAL_TOKEN_RE = re.compile(r"Original token count:\s*(\d+)")
-_PROCESS_SESSION_RE = re.compile(r"Process running with session ID\s+(\S+)")
+# "Process running with session ID 1234" names a tool's process, not the Codex session.
+_CODEX_SESSION_RE = re.compile(r"^session id:\s+(\S+)", re.MULTILINE)
 
 
 def resolve_efficiency_dir(plan_path: str | Path, plan: Mapping[str, Any]) -> Path:
@@ -111,12 +112,8 @@ def build_agent_usage_row(
     prompt_path = _path_or_empty(execution_details.get("prompt_path"))
     artifact_dir = Path(str(execution_details.get("artifact_dir") or "")).expanduser().resolve(strict=False) if execution_details.get("artifact_dir") else None
     log_text = _read_text(log_path)
-    codex_session_id = _extract_process_session_id(log_text)
-    rollout = find_matching_rollout(
-        marker=str(execution_details.get("prompt_marker") or "").strip(),
-        session_id=codex_session_id,
-        cwd=str(execution_details.get("cwd") or "").strip(),
-    )
+    codex_session_id = _extract_codex_session_id(log_text)
+    rollout = _agent_rollout(execution_details, codex_session_id)
     usage = parse_rollout_usage(rollout) if rollout is not None else {}
     notes_count = 0
     finding_count = 0
@@ -144,7 +141,7 @@ def build_agent_usage_row(
         "codex_session_id": str(usage.get("session_meta_id") or codex_session_id or ""),
         "prompt_path": prompt_path,
         "log_path": log_path,
-        "status": "usage_unmatched" if rollout is None else status,
+        "status": status,
         "duration_ms": _safe_int(usage.get("duration_ms")),
         "tool_calls": _safe_int(usage.get("tool_calls")),
         "tokens_total": tokens_total,
@@ -174,11 +171,7 @@ def build_tool_output_spike_rows(
     execution_details: Mapping[str, Any],
     codex_session_id: str | None,
 ) -> list[dict[str, Any]]:
-    rollout = find_matching_rollout(
-        marker=str(execution_details.get("prompt_marker") or "").strip(),
-        session_id=codex_session_id,
-        cwd=str(execution_details.get("cwd") or "").strip(),
-    )
+    rollout = _agent_rollout(execution_details, codex_session_id)
     if rollout is None:
         return []
     usage = parse_rollout_usage(rollout)
@@ -349,6 +342,16 @@ def parse_rollout_usage(path: str | Path | None) -> dict[str, Any]:
     }
 
 
+def _agent_rollout(execution_details: Mapping[str, Any], codex_session_id: str | None) -> Path | None:
+    if not execution_details.get("log_path"):
+        return None  # no agent was started, so there is no session to look for
+    return find_matching_rollout(
+        marker=str(execution_details.get("prompt_marker") or "").strip(),
+        session_id=codex_session_id or "",
+        cwd=str(execution_details.get("cwd") or "").strip(),
+    )
+
+
 def find_matching_rollout(*, marker: str = "", session_id: str = "", cwd: str = "") -> Path | None:
     sessions_root = Path.home() / ".codex" / "sessions"
     if not sessions_root.exists():
@@ -476,9 +479,9 @@ def _read_text(path: str | Path | None) -> str:
     return resolved.read_text(encoding="utf-8", errors="replace")
 
 
-def _extract_process_session_id(log_text: str) -> str:
-    ids = _PROCESS_SESSION_RE.findall(log_text)
-    return ids[-1] if ids else ""
+def _extract_codex_session_id(log_text: str) -> str:
+    match = _CODEX_SESSION_RE.search(log_text)
+    return match.group(1) if match else ""
 
 
 def _path_or_empty(value: Any) -> str:
@@ -507,6 +510,10 @@ def _rollout_matches(path: Path, *, marker: str, session_id: str, cwd: str) -> b
             if payload.get("type") == "session_meta":
                 session_meta_id = str(body.get("id") or session_meta_id)
                 session_cwd = str(body.get("cwd") or session_cwd)
+                if session_id and session_meta_id != session_id:
+                    return False
+                if cwd and session_cwd and session_cwd != cwd:
+                    return False
                 continue
             if marker and marker in line:
                 saw_marker = True

@@ -62,8 +62,10 @@ delegation capability.
    be reviewed immediately; final JSON/JSONL indexes are available only after
    inventory finishes. A long run writes `checkpoint.json` after each URL;
    `manifest.json` declares `coverage_state.status`, stable `input_id`, succeeded,
-   retryable failures, and pending URLs. `--limit` pauses rather than pretending
-   the truncated list is complete. The default 5 GiB free-space floor pauses
+   retryable failures, and pending URLs. A run that collected nothing exits 1.
+   `--limit` pauses rather than pretending the truncated list is complete. A bundle
+   over its module, map or memory limit stays pending while the rest go on;
+   `pause_reason` names the limit to raise. The default 5 GiB free-space floor pauses
    before the next URL (`--disk-free-floor-gib` adjusts it). Resume the same
    run with the original `--input`, `--run-id`, roots and flags plus `--resume`;
    keep the original input ordering. An interrupted run without a final manifest

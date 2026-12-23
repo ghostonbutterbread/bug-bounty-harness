@@ -156,4 +156,6 @@ def top_pair_lines(join: dict, limit: int = 10) -> list[str]:
             f"min_distance={pair['min_distance']}{name} "
             f"(source@{pair['nearest_source_start']} sink@{pair['nearest_sink_start']})"
         )
+    if len(join["pairs"]) > limit:
+        lines.append(f"- showing {limit} of {len(join['pairs'])} pairs")
     return lines

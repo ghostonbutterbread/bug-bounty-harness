@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Plan exact-cohort historical manager rows; gated terminal-history repair.
+"""Plan exact-cohort manager rows that no command can close; gated repair.
+
+Covers the historical shifted columns, `idle-stopped` rows, and `running` or
+`starting` rows whose browser is proven dead.
 
 Never copies/deletes profiles or changes canonical leases. Run on the browser node
 only after stopping manager/watcher launchers and verifying owner termination.
@@ -9,8 +12,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import sqlite3
 import sys
+import time
 
 from browser_lifecycle import node_lock, owner_state
 from browser_provisioner import unit_identity
@@ -23,6 +28,7 @@ VALUES = ('lease_id', 'browser_id', 'program', 'account', 'auth_domain', 'agent_
           'tab_count', 'last_activity', 'created', 'updated')
 REPAIRED = VALUES[4:]
 TERMINAL_LEASES = ('released', 'expired')
+UNFINISHED = ('running', 'starting')
 LEASE_FIELDS = {'program': 'program', 'account': 'account_alias',
                 'auth_domain': 'auth_domain', 'agent_id': 'owner_agent_id',
                 'run_id': 'owner_run_id', 'purpose': 'purpose',
@@ -47,8 +53,9 @@ def open_db(path, *, writable=False):
 
 
 def layout(conn):
-    cols = tuple(r['name'] for r in conn.execute('PRAGMA table_info(browsers)'))
-    if cols != OLD:
+    manager = tuple(r['name'] for r in conn.execute('PRAGMA table_info(browsers)'))
+    # OLD had auth_domain appended later; a store created today is in VALUES order.
+    if manager not in (OLD, VALUES):
         raise Refused('unsupported-manager-layout')
     expected = {'lease_id', 'program', 'account_alias', 'auth_domain',
                 'owner_agent_id', 'owner_run_id', 'purpose', 'profile_dir',
@@ -56,6 +63,7 @@ def layout(conn):
     cols = {r['name'] for r in conn.execute('PRAGMA lease.table_info(browser_profile_leases)')}
     if not expected <= cols:
         raise Refused('unsupported-lease-layout')
+    return manager
 
 
 def no_profile_process(profile, receipt):
@@ -79,10 +87,28 @@ def no_profile_process(profile, receipt):
             raise Refused('profile-process-present')
 
 
+def lease_over(lease, unfinished):
+    """A crashed browser's lease can stay `active`; then it must have run out."""
+    return lease['status'] in TERMINAL_LEASES or (
+        unfinished and lease['status'] == 'active' and lease['expires_at'] <= time.time())
+
+
+def browser_dead(row, receipt):
+    """The recorded root is gone or, if none was recorded, the node restarted since."""
+    if receipt.get('process_identity'):
+        return owner_state(receipt['process_identity']) == 'terminal'
+    booted = next(int(line.split()[1]) for line in Path('/proc/stat').read_text().splitlines()
+                  if line.startswith('btime '))
+    return row['updated'] < booted
+
+
 def runtime_quiescent(row, receipt, lease, metadata):
     """Fail closed on uncertain live state, including unavailable systemd."""
-    if lease['status'] not in TERMINAL_LEASES or row['state'] == 'running':
-        raise Refused('lease-not-terminal-or-row-active')
+    unfinished = row['state'] in UNFINISHED
+    if not lease_over(lease, unfinished):
+        raise Refused('lease-not-terminal')
+    if unfinished and not browser_dead(row, receipt):
+        raise Refused('browser-death-unproven')
     shifted = str(row['state']).endswith('.launch.json')
     unit = row['profile_dir'] if shifted else row['unit']
     if unit != 'browser-' + row['browser_id']:
@@ -111,13 +137,17 @@ def runtime_quiescent(row, receipt, lease, metadata):
         if current is None or current == receipt['unit_invocation']:
             raise Refused('unit-invocation-present-or-unknown')
     profile = row['launch_file'] if shifted else row['profile_dir']
-    if os.path.lexists(Path(profile) / 'SingletonLock'):
+    lock = Path(profile) / 'SingletonLock'
+    # Chrome leaves its lock behind when it is killed. Only the lock of the
+    # browser proven dead above is history; its PID may belong to others by now.
+    own_lock = (unfinished and lock.is_symlink() and receipt.get('pid') and
+                os.readlink(lock) == f"{socket.gethostname()}-{receipt['pid']}")
+    if os.path.lexists(lock) and not own_lock:
         raise Refused('profile-lock-present')
-    no_profile_process(profile, receipt)
+    no_profile_process(profile, {} if unfinished else receipt)
     # An unreachable CDP endpoint alone is not proof of absence; a reachable or
     # unclassifiable endpoint must still block even after the process scan.
     if receipt.get('cdp_url'):
-        import socket
         from urllib.parse import urlparse
         parsed = urlparse(receipt['cdp_url'])
         if parsed.scheme != 'http' or parsed.hostname not in ('127.0.0.1', 'localhost', '[::1]', '::1') or not parsed.port:
@@ -132,16 +162,17 @@ def runtime_quiescent(row, receipt, lease, metadata):
 
 
 def inspect(conn, program, account, *, probe=None):
-    layout(conn)
+    shiftable = layout(conn) == OLD
     candidates, blocked, evidence = [], {}, {}
     manager_dir = Path(next(r['file'] for r in conn.execute('PRAGMA database_list') if r['name'] == 'main')).parent
     for r in conn.execute('SELECT * FROM browsers WHERE program=? AND account=? ORDER BY lease_id', (program, account)):
         row = dict(r)
         # Exactly the historical shift signature, not an arbitrary malformed row.
-        signature = (row['tab_count'] in ('running', 'idle-stopped') and row['last_activity'] == 0 and
+        signature = (shiftable and row['tab_count'] in ('running', 'idle-stopped') and row['last_activity'] == 0 and
                      isinstance(row['state'], str) and row['state'].endswith('.launch.json'))
+        unfinished = row['state'] in UNFINISHED and isinstance(row['tab_count'], int)
         idle = row['state'] == 'idle-stopped' and row['tab_count'] == 0
-        if not signature and not idle:
+        if not signature and not idle and not unfinished:
             if (row['tab_count'] == 'running' or
                 isinstance(row['state'], str) and row['state'].endswith('.launch.json')):
                 blocked[digest(row['lease_id'])[:16]] = 'unknown-malformed-row'
@@ -185,14 +216,16 @@ def inspect(conn, program, account, *, probe=None):
                               owner['auth_domain'] is None and repaired['auth_domain'] == 'legacy-global'))
                 if owner['profile_dir'] == repaired['profile_dir'] or (identity and other == identity) or (same_pool and other is None):
                     raise Refused('profile-other-owner')
-            if lease['status'] not in TERMINAL_LEASES:
+            if not lease_over(lease, unfinished):
                 raise Refused('lease-not-terminal')
             if idle and lease['profile_dir'] != repaired['profile_dir']:
                 raise Refused('profile-other-owner')
             path = Path(repaired['launch_file'])
             if path.is_symlink() or (path.exists() and not path.is_file()):
                 raise Refused('receipt-path-unknown')
-            receipt = json.loads(path.read_text()) if path.is_file() else {}
+            # An empty record says as little as a missing one: the launcher died first.
+            text = path.read_text() if path.is_file() else ''
+            receipt = json.loads(text) if text else {}
             if not isinstance(receipt, dict):
                 raise Refused('receipt-invalid')
             fields = {'instance_id': 'browser_id', 'profile_dir': 'profile_dir',
@@ -210,10 +243,10 @@ def inspect(conn, program, account, *, probe=None):
                 metadata = json.loads(meta_row['metadata']) if meta_row else {}
                 probe(row, receipt, lease, metadata)
             candidates.append((row, repaired))
-            evidence[digest(lid)[:16]] = ('idle-stopped' if idle else 'missing' if not path.is_file() else
+            evidence[digest(lid)[:16]] = (row['state'] if idle or unfinished else 'missing' if not text else
                                            'complete' if all(k in receipt for k in fields) and receipt.get('process_identity') else
                                            'sparse')
-        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError, LookupError, TypeError, json.JSONDecodeError) as exc:
             blocked[digest(lid)[:16]] = 'invalid-evidence'
         except Refused as exc:
             blocked[digest(lid)[:16]] = str(exc)
@@ -296,7 +329,7 @@ def run(manager, program, account, *, apply=False, plan_hash=None, confirmed=Fal
                     for raw, target in candidates:
                         if before_update:
                             before_update(conn, raw)
-                        cols = REPAIRED if raw['state'] != 'idle-stopped' else ('state',)
+                        cols = ('state',) if raw['state'] in ('idle-stopped', *UNFINISHED) else REPAIRED
                         sql = 'UPDATE browsers SET ' + ', '.join(k + '=?' for k in cols) + ' WHERE lease_id=? AND ' + ' AND '.join(k + ' IS ?' for k in OLD)
                         values = [target[k] for k in cols] + [raw['lease_id']] + [raw[k] for k in OLD]
                         if conn.execute(sql, values).rowcount != 1:

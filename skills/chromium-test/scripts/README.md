@@ -3,7 +3,8 @@
 ## Inventory
 
 - `browser_manager_row_repair.py` — read-only cohort plans and explicitly gated
-  historical positional/idle-stopped manager-row repair; see below.
+  repair of historical positional/idle-stopped manager rows and of rows whose
+  browser died without a stop; see below.
 - `browser_provisioner.py` — canonical admission, profile-lease, and Chromium
   request path. Requests and starts do not sweep stored profiles. For deliberate
   stale-profile cleanup, `sweep-stale` reports a dry run by default;
@@ -191,7 +192,7 @@ not alternative browser launch commands.
 
 ## `browser_manager_row_repair.py`
 
-- **Purpose:** Plan and, only after exact cohort and terminal-state proof, repair eligible historical positional or idle-stopped browser-manager rows.
+- **Purpose:** Plan and, only after exact cohort and terminal-state proof, repair eligible browser-manager rows: historical positional or idle-stopped ones, and `running`/`starting` ones whose browser is proven dead.
 - **Inputs:** Private browser-manager database, exact `--program` and `--account`, canonical lease database, runtime-probe state; gated apply additionally requires the reviewed plan hash and private backup directory.
 - **Outputs:** Redacted cohort classifications, blocked reasons, plan hash, and (for apply) a guarded repair receipt and paired database backups.
 - **Mutates:** Planning is read-only. `--apply` writes only eligible manager rows after independent liveness checks and transactionally consistent snapshots of both databases under the manager lock and attached-DB transaction. The snapshots are sequential; caught failures clean up incomplete pairs, but a process crash can leave one snapshot. It does not modify canonical leases or browser profiles.
@@ -206,9 +207,10 @@ not alternative browser launch commands.
 
 ## Historical manager-row repair (offline first)
 
-`browser_manager_row_repair.py --manager-db /private/browser_provisioner.sqlite --program <program> --account <account> --probe-runtime`
-reads the exact old appended-column layout and canonical lease database in the
-same directory. It emits counts, `complete`/`sparse`/`missing`/`idle-stopped`
+`bbh skills/chromium-test/scripts/browser_manager_row_repair.py --manager-db ~/.local/state/ghost/browser-profile-leases/browser_provisioner.sqlite --program <program> --account <account> --probe-runtime`
+reads the manager table (the old appended-column layout or today's; only the
+old one can hold shifted rows) and the canonical lease database in the same
+directory. It emits counts, `complete`/`sparse`/`missing`/`idle-stopped`/`running`/`starting`
 classifications for eligible opaque lease-ID hashes, blocked reasons, the
 full selected-cohort row count and a plan hash; never raw launch records,
 paths, CDP URLs or account credentials. The hash binds every manager row in
@@ -216,7 +218,12 @@ that exact cohort (including excluded rows), blocked reasons and eligible row
 projections; any changed exclusion or row forces a new reviewed plan.
 The exact program/account pair selects rows; other accounts/programs are excluded.
 Only canonical released or expired leases with exact ID, ownership, unit and
-launch path can be candidates. **Expired is not evidence of shutdown**: the
+launch path can be candidates. For a `running` or `starting` row, a lease that is
+still `active` but ran out also counts, and the browser must be proven dead: its
+recorded root process is gone, or no root was recorded and the node restarted
+after the row last changed. Anything less is `browser-death-unproven`; a
+person has to check that row, or repeat this after the next restart. Such a
+browser's own leftover SingletonLock and reused PID don't block it. **Expired is not evidence of shutdown**: the
 runtime probe still requires inactive units, terminated owner/root where known,
 no profile lock/process and a closed CDP port. Reconstructed shifted rows and
 verified ordinary `idle-stopped` rows become `stopped` after proof. Sparse or
@@ -237,7 +244,8 @@ backup pairs remain for recovery and a retry creates another pair. Uncertain or
 active unit/watcher, owner/root where recorded, profile process/PID,
 SingletonLock or CDP port blocks that row. A changed eligible set refuses the
 whole cohort, so replan rather than forcing its hash. Quarantined rows remain
-untouched; a partial success does **not** open migration. SQLite locking does
+untouched; a partial success does **not** open migration. The next `reap-idle`
+gives back a lapsed lease and the task proxy port of a repaired row. SQLite locking does
 not stop external processes or systemd from starting after the liveness probe.
 
 ## Private startup diagnostics (default on)
@@ -381,7 +389,7 @@ profile and auth domain. The selected source still needs its matching manager
 identity and released status; active or uncertain history remains locked. This
 is admission of terminal history, not a rewrite of canonical leases or a
 replacement for the provisioner's quiescence check. `browser_manager_row_repair.py`
-repairs malformed manager projections only, not missing lease-manager provenance.
+repairs malformed or dead manager rows only, not missing lease-manager provenance.
 For a non-global auth domain, pre-domain (`auth_domain=NULL`) unkeyed history
 no longer blocks that inheritance when it is released/expired, has no service
 unit, names a different (or missing) physical directory, and any recorded CDP

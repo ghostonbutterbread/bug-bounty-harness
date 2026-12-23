@@ -1,6 +1,6 @@
 # Known defects awaiting their own task
 
-## skills/xss/SKILL.md is over its recorded size budget, from before 2026-12-09
+## skills/xss/SKILL.md is over its recorded size budget, from before 2026-12-09 — resolved
 
 **Location:** `skills/xss/SKILL.md`, budget in `tests/skill_size_budget.json`.
 
@@ -17,6 +17,8 @@ SKILL.md files into `references/` rather than raising the numbers in
 `tests/skill_size_budget.json` - the budget is the forcing function, and editing
 it to match the file removes the only signal. Do not bundle this into an
 unrelated change.
+
+**Fix (2026-12-23):** Out of date: the file is inside its budget and the hygiene test passes.
 
 ## Source-site vocabulary has no "server response field" family, so server-data flows cannot be ranked
 
@@ -47,7 +49,9 @@ since server data usually needs a second write primitive to control. Until then,
 treat `source_sites: 0` on a sink-bearing artifact as unmeasured and read it by
 hand - and keep that caveat in the packet text.
 
-## jQuery sink rules miss every call on a variable-held jQuery object
+**Partly fixed (2026-12-23, `49a3969d`):** jQuery response callbacks count as a source. `.json()`, `responseText`, HttpClient and page state don't, because they would flood the ranking (1,158 `.json()` reads in 500 bundles, 2 near an HTML write). `sinks_without_named_input` lists the files to read by hand.
+
+## jQuery sink rules miss every call on a variable-held jQuery object — resolved
 
 **Location:** `agents/xss_sink_sites.py`, the `_JQ` prefix pattern (near line 30)
 used by every `jQuery.*` rule in `_sites()`.
@@ -73,7 +77,9 @@ bare identifier, and widen or drop the traversal allowlist; guard against the
 obvious false positives (`.html()` with no argument is a read, and a non-jQuery
 object with a `.html(` method is not a sink) with fixtures for both.
 
-## Ledger readers raise on a legacy stored submission state (`raw`, `unsubmitted`)
+**Fix (2026-12-23):** `1915c7b4`: calls on variables that hold a jQuery object are found; missed `.html(value)` writes on 1,621 retail bundles went from 41 to 0.
+
+## Ledger readers raise on a legacy stored submission state (`raw`, `unsubmitted`) — resolved
 
 **Location:** `agents/finding_visibility.py` (`is_closed_finding`, `submission_state`,
 via `normalize_submission`) and `agents/me_ledger.py` (`visible_for_default_work`
@@ -91,6 +97,8 @@ fail for those lanes.
 answering. Fix: a lenient read for stored records (unknown state read as
 `not_submitted`, unknown result ignored), strict validation kept for writes.
 
+**Fix (2026-12-23):** `d5240781`: old states are read; copies of 61 real ledgers all list.
+
 ## Failed-review CLI output stored in the ledger (`review_error`) — resolved
 
 **Location:** `agents/base_team/review.py` (`review_single_finding`, `stage2_review`).
@@ -105,7 +113,7 @@ summary of at most 2000 characters plus `review_log`. Existing ledgers:
 `manual_hunter.py <program> --lane <lane> --compact-review-errors [--apply]`.
 See `docs/base-team-architecture-spec.md` § Failed-review logs.
 
-## test_portable_import_paths pollutes scope_validator for later recon-ry tests
+## test_portable_import_paths pollutes scope_validator for later recon-ry tests — resolved
 
 **Location:** `agents/test_portable_import_paths.py` (sys.modules handling) and
 `tests/test_recon_ry_start_ports.py`.
@@ -122,7 +130,9 @@ false failures and can hide a real regression in the recon-ry scope-read path.
 Fix the isolation (restore `sys.modules` entries after the import-path tests)
 as a separate task.
 
-## Legacy-row CDP probe runs inside the lease write transaction
+**Fix (2026-12-23):** `cff73d0b`: the tests put the shared modules back.
+
+## Legacy-row CDP probe runs inside the lease write transaction — resolved
 
 **Location:** `skills/chromium-test/scripts/browser_profile_lease.py`,
 `retired_pre_domain` (called from `cmd_acquire`).
@@ -138,7 +148,9 @@ never takes `node_lock` although `automatic_instance` documents "Select under th
 node lock"; exclusion currently relies on the lease database and Chrome's
 single-instance lock.
 
-## Legacy unfenced task-proxy finish can affect a newer generation
+**Fix (2026-12-23):** `54830e26`: ports are checked before the lease store is locked.
+
+## Legacy unfenced task-proxy finish can affect a newer generation — resolved
 
 **Location:** `skills/chromium-test/scripts/browser_provisioner.py`,
 `finish_proxy` and the `task-proxy-finish`/`task-proxy-recover` parsers.
@@ -151,7 +163,9 @@ the old behavior. An interrupted startup may leave no receipt for the caller.
 consider a separately coordinated breaking change to require it. An operator
 must establish ownership independently before recovering an unreceipted startup.
 
-## Stack-to-program script index and upload assertion drift
+**Fix (2026-12-23):** `c258d628`: without a lane, finish works only while one generation is known.
+
+## Stack-to-program script index and upload assertion drift — resolved
 
 **Location:** `skills/stack-to-program/scripts/README.md:11`, its script record,
 and `tests/test_upload_surface_skill.py:34`.
@@ -166,11 +180,15 @@ upload`). Deserialization-depth focused checks do not touch those paths.
 `tests/` run. Repair under their owners in a separate bounded task; do not
 weaken the lane or script-index checks to release an unrelated skill change.
 
-## Legacy report-layout assertions fail against stable FID packets
+**Fix (2026-12-23):** Out of date: all three checks pass.
+
+## Legacy report-layout assertions fail against stable FID packets — resolved
 
 **Location:** two tests in `agents/test_sync_reports.py`, one in `agents/test_base_team_ledger_writes.py`, one in `agents/test_base_team_review.py`.
 **Evidence:** all four expect `reports/findings/...` while the canonical writer now uses `reports/<FID>/REPORT.md`; they fail identically on unchanged BBH beta when tested with the same installed Bounty Core revision.
 **Impact:** related reporting suites remain red despite a working FID packet. Update the tests to assert canonical paths in a separate bounded task; do not revive legacy duplicate report files.
+
+**Fix (2026-12-23):** Out of date: the named test files pass.
 
 ## ScopeManager does not load explicit exclusions — resolved
 
@@ -232,7 +250,7 @@ two modules rather than keeping duplicate copies.
 
 Originally deferred from the first manual_hunter ingest-parser fix.
 
-## `manual_hunter.FILE_HINT_RE` truncates leading-dot directories
+## `manual_hunter.FILE_HINT_RE` truncates leading-dot directories — resolved
 
 **Location:** `agents/manual_hunter.py` `FILE_HINT_RE` (unlabelled file inference
 in `parse_finding_text`, shared by manual ingest and `sync_reports`).
@@ -244,7 +262,9 @@ in `parse_finding_text`, shared by manual ingest and `sync_reports`).
 re-sync, so it needs its own compatibility decision. It was taken out of the
 manual-hunter Markdown parse fix for that reason.
 
-## `manual_hunter.FIELD_URL_RE` drops parenthesised paths and IPv6 hosts
+**Fix (2026-12-23):** `db7d5673`.
+
+## `manual_hunter.FIELD_URL_RE` drops parenthesised paths and IPv6 hosts — resolved
 
 **Location:** `agents/manual_hunter.py` `FIELD_URL_RE` / `_declared_url`
 (manual-note URL, Endpoint, and Asset values).
@@ -255,7 +275,9 @@ manual-hunter Markdown parse fix for that reason.
 File". Parentheses were excluded so that `(in scope)` annotations and Markdown
 links are dropped; a fix must keep those cases.
 
-## `_infer_class` matches keyword tokens inside longer words
+**Fix (2026-12-23):** `db7d5673`.
+
+## `_infer_class` matches keyword tokens inside longer words — resolved
 
 **Location:** `agents/manual_hunter.py` `_infer_class` (also used by
 `agents/sync_reports.py` `_loose_markdown_fallback` and `_normalize_candidate`).
@@ -267,6 +289,8 @@ explicit class can store a specific wrong class (still flagged `class_inferred`
 by manual_hunter). Web/api manual notes no longer use keyword inference. A fix
 needs word boundaries for acronyms while keeping identifier prefixes such as
 `readFileSync`.
+
+**Fix (2026-12-23):** `db7d5673`: whole words only. A re-synced report keeps the class its finding has, so nothing is imported twice.
 
 ## Runtime dependency test expects a different Bounty Core revision — resolved
 
@@ -299,6 +323,8 @@ browser subresources and nested tools can contact unauthorized destinations.
 Queue's host-oriented behavior does not establish exclusion enforcement.
 Separately verify request containment before active use. Reconcile affected
 branches deliberately; do not describe host filters as a full egress fix.
+
+**Partly fixed (2026-12-23, `7207aa1e`):** `queue` now sends the saved scope files. Containing redirects, subresources and nested tools per request is still open and belongs in the recon-ry repository.
 
 ## urlparse accepts a backslash-userinfo host that Go tooling rejects — resolved
 
@@ -367,7 +393,7 @@ recorded program needs a new campaign (`init --campaign <new-id> --program
 <program>`); `--force` on the old one resets its findings and fuzz state.
 Regression: `tests/test_scope_gate_exclusions.py`.
 
-## Proxy-store private-ancestor fence can never pass under `/tmp`
+## Proxy-store private-ancestor fence can never pass under `/tmp` — resolved
 
 **Location:** `skills/chromium-test/scripts/proxy_store.py:60-78`,
 `_open_private_parent`.
@@ -388,7 +414,9 @@ private the store directory itself is. The default store at
 the fence from a later `0700` component or evaluate the final directory rather
 than failing on the first world-writable ancestor.
 
-## Canonical findings file not written where sync_reports asserts
+**Fix (2026-12-23):** Out of date: it works under `/tmp`, and a test shows it.
+
+## Canonical findings file not written where sync_reports asserts — resolved
 
 **Location:** `agents/test_sync_reports.py:787`; writer under the manual
 finding-tiers path.
@@ -403,7 +431,9 @@ failures rather than a missing write.
 so a finding may be silently unrecoverable from the reports tree. Needs its own
 task on the owning branch.
 
-## Recon-Ry start-port suite fails after the portable-import test in one run
+**Fix (2026-12-23):** Out of date: the test passes.
+
+## Recon-Ry start-port suite fails after the portable-import test in one run — resolved
 
 **Location:** `agents/test_portable_import_paths.py:31-42` and
 `tests/test_recon_ry_start_ports.py:109`.
@@ -418,7 +448,9 @@ task on the owning branch.
 a real regression. Fix the test isolation (restore the popped module or resolve
 the class's module without `sys.modules`) in its own task.
 
-## HarnessConstraints never matches wildcard campaign scope entries
+**Fix (2026-12-23):** `cff73d0b`: same cause as the portable-import entry.
+
+## HarnessConstraints never matches wildcard campaign scope entries — resolved
 
 **Location:** `harness_core.py` `HarnessConstraints.is_in_scope`;
 `program_config._load_in_scope_domains` feeds it `in-scope.txt` host lines.
@@ -430,6 +462,8 @@ for a wildcard-only target that ScopeValidator accepts (same on beta `3f72ed81`)
 
 **Impact:** fails closed (lost fuzz coverage, not a scope escape). Decide
 whether `*.` entries should grant subdomains before changing it.
+
+**Fix (2026-12-23):** `b5031f37`.
 
 ## Asset-intelligence URL-path exclusions are bypassed by path spellings — resolved
 
@@ -452,7 +486,7 @@ URL-pattern exclusion matching in its own task. Relatedly, exotic spellings of a
 excluded host that are not URL/domain-shaped (e.g. bare `user@admin.x.test`)
 label `unknown` rather than `out-of-scope`.
 
-## ffuf redirect following is not scope-contained
+## ffuf redirect following is not scope-contained — resolved
 
 **Location:** `agents/fuzz_runner.py` `_execute_ffuf` (`-r` when
 `rate_limit_events > 0`).
@@ -466,7 +500,9 @@ destination is followed without a check.
 (record 3xx `Location` as a finding instead) or verify ffuf's redirect behavior
 under a scope-enforcing proxy, in its own task.
 
-## ScopeValidator accepts only lowercase http(s) schemes
+**Fix (2026-12-23):** `98cb5fc0`: the fuzz agent follows no redirects.
+
+## ScopeValidator accepts only lowercase http(s) schemes — resolved
 
 **Location:** `agents/scope_validator.py` `_extract_host` (`startswith("http://")`).
 
@@ -477,7 +513,9 @@ scope. HarnessConstraints and asset labels lowercase the scheme first.
 **Impact:** fails closed (lost coverage for uppercase-scheme inputs, no escape).
 Lowercase the scheme in `_extract_host` in its own task if those inputs matter.
 
-## ScopeManager URL allows ignore the port
+**Fix (2026-12-23):** `28a48987`, and the scope file helpers too.
+
+## ScopeManager URL allows ignore the port — resolved
 
 **Location:** `agents/scope_manager.py` `is_in_scope` (base-URL check).
 
@@ -489,7 +527,9 @@ only; ScopeValidator refuses it (allows do not extend to another port).
 `ScopeManager.is_in_scope` (`scripts/program_init.py` reads only
 `domains`/`urls`), so this is latent.
 
-## ScopeManager mixes canonical and legacy allow files
+**Fix (2026-12-23):** `28a48987`.
+
+## ScopeManager mixes canonical and legacy allow files — resolved
 
 **Location:** `agents/scope_manager.py` `_load_domains` / `_load_urls` /
 `_candidate_files`.
@@ -504,7 +544,9 @@ uses `ScopeManager.is_in_scope`. `program_init` recon seeds also include the
 legacy allows. Decide whether ScopeManager should adopt ScopeValidator's
 allow-file selection.
 
-## Further pre-existing browser/task-proxy suite failures on beta `3f72ed81`
+**Fix (2026-12-23):** `28a48987`.
+
+## Further pre-existing browser/task-proxy suite failures on beta `3f72ed81` — resolved
 
 **Location:** `agents/test_browser_selection.py` (15),
 `agents/test_browser_resources.py` (10), `agents/test_cdp_handoff_receipt.py` (1),
@@ -524,6 +566,8 @@ from `require_safe_running_profile` where the test expects selection or
 **Impact:** these modules cannot currently gate browser changes by an
 unfiltered green run; compare failing IDs against the base instead. Repair in a
 separate task on the owning branch.
+
+**Fix (2026-12-23):** Out of date: all named modules pass.
 
 ## Malformed `ledger.json` is silently replaced by an empty ledger on write — resolved
 
@@ -576,7 +620,9 @@ values before resolving, but other callers remain exposed. Repair in Bounty Core
 (reject dot-segment names in both normalizers) with a BBH pin bump; do not
 patch around it per caller.
 
-## `append_attempt` counts null required fields as present
+**2026-12-23, `383ae009`:** BBH refuses both names itself. Core still accepts them.
+
+## `append_attempt` counts null required fields as present — resolved
 
 **Location:** `agents/attempts.py`, `append_attempt` required-field check.
 **Evidence:** `str(None).strip()` is `"None"`, so `{"tool": None, ...}` passes the
@@ -588,7 +634,9 @@ stored. The shell CLI rejects null and non-string required fields itself.
 non-string required fields (schema drift). Decide in a separate task whether
 the library should require nonempty strings for the five fields.
 
-## Dormant-split navigation assertion expects a bare-FID packet link
+**Fix (2026-12-23):** `5b4d38bc`: null and empty required fields are refused by their own name.
+
+## Dormant-split navigation assertion expects a bare-FID packet link — resolved
 
 **Location:** `agents/test_dormant_split.py:586`,
 `TestSharedDormantSubtierPreservation.test_promotion_and_reporting_preserve_dormant_subtier_labels`.
@@ -601,7 +649,9 @@ The test asserts `D01/EVIDENCE|D01]]`, but the reserved packet is
 match the titled packet in a separate bounded task. Do not change packet naming
 to satisfy it.
 
-## MapStore consumers do not follow supersede chains
+**Fix (2026-12-23):** Out of date: the test passes.
+
+## MapStore consumers do not follow supersede chains — resolved
 
 **Location:** Application Behavior `observation_paths` in `agents/map_store.py`
 (`write_behavior`, `query_behaviors`).
@@ -613,7 +663,9 @@ In a separate task, decide whether it should resolve or surface
 `superseded_by` (for example a warning naming the current path), without
 rewriting stored IDs implicitly.
 
-## Proxy incident-capture test needs `TMPDIR` set
+**Fix (2026-12-23):** `0aa35279`: lookups name the current entry; stored IDs aren't rewritten.
+
+## Proxy incident-capture test needs `TMPDIR` set — resolved
 
 **Location:** `tests/test_task_proxy_incident_capture.py` line 18
 (`tempfile.TemporaryDirectory(dir=os.environ['TMPDIR'])`).
@@ -622,6 +674,8 @@ raises `KeyError: 'TMPDIR'` when the variable is unset; reproduced on beta e6de1
 during feat/close-to-bug-plan.
 **Impact:** the full suite reports a false failure on hosts without `TMPDIR`. Fix:
 use `tempfile.gettempdir()` or `os.environ.get('TMPDIR')`.
+
+**Fix (2026-12-23):** `5084811e`.
 
 ## manual-places-to-hunt skill test expects removed wording — resolved
 
@@ -635,7 +689,7 @@ the live-action gate wording moved on purpose, then update the test or the skill
 **Fix:** it moved on purpose (`d8c49d36`, live-first validation), so the test now
 checks the current gate.
 
-## `HARNESS_SHARED_BASE` is documented but the storage resolver ignores it
+## `HARNESS_SHARED_BASE` is documented but the storage resolver ignores it — resolved
 
 **Location:** `bounty_core.storage.resolve_storage` (installed package; BBH imports
 it through `agents/storage_resolver.py`), used by `scripts/program_init.py` and
@@ -653,6 +707,8 @@ host's mount) still writes program state into the real shared tree. Fix in Bount
 Core's resolver (honor the variable when no `root_override` is given) or correct
 the skills to name `--root`; pick one owner.
 
+**Fix (2026-12-23):** `383ae009`: `agents/storage_resolver.py` applies it for every BBH store; `recon_docs.py` and `live_needs.py` followed in the merge.
+
 ## Most stores ignore program aliases, so one program's data sits in two trees
 
 **Location:** every caller of `resolve_storage()` directly (`map_store`, `leads`,
@@ -669,7 +725,9 @@ alias `livenation` (checked 2026-12-22).
 leads, controls or coverage. Merge the split trees first: turning the alias on
 before that would hide whatever is in the tree it stops reading.
 
-## JS deep-review packets name Canva as the in-scope owner for every program
+**2026-12-23, `383ae009`:** a program with two trees now names the other one on stderr. Merging the two Anduril trees is Ryushe's decision: they share 14 paths, 9 of them differ, and `anduril` holds 9 map entries that following the alias would hide.
+
+## JS deep-review packets name Canva as the in-scope owner for every program — resolved
 
 **Location:** `agents/js_analyzer.py`, `build_packet` Review Goals ("Keep scope
 boundaries explicit: Canva-owned endpoints can become test targets ...").
@@ -681,6 +739,8 @@ vendor-script packet header (fix/js-vendor-scripts-on-scoped-origin, 2026-12-03)
 **Impact:** low but misleading scope wording in every non-Canva packet. Fix: say
 "in-scope endpoints" (or the program's scope hosts) instead of a program name.
 
+**Fix (2026-12-23):** `7b00ceea`.
+
 ## skills/pullscope/SKILL.md exceeds its recorded size budget — resolved
 
 **Resolved:** the skill is back at its 60-line budget (checked 2026-12-22).
@@ -691,7 +751,7 @@ Observed 2026-12-04 while adding `test_playbook_references_are_skill_relative`;
 `skills/pullscope/` was not touched by that work. Either trim the skill back under
 60 lines or re-ratchet `tests/skill_size_budget.json` deliberately.
 
-## _infer_review_tier downgrades confident findings on substring matches
+## _infer_review_tier downgrades confident findings on substring matches — resolved
 
 `agents/manual_hunter.py:_infer_review_tier` substring-matches its `blocked` and
 `vague` word lists against a blob that includes `description` and `review_notes`,
@@ -713,7 +773,9 @@ Fix direction: match preconditions in the `Attacker needs`/`blocked_reason`
 fields rather than free prose, and require word boundaries plus negation
 awareness for any description-level hedge match.
 
-## 49 same-skill references use a repo-root path that an agent's cwd cannot resolve
+**Fix (2026-12-23):** `db7d5673`: whole words, with negation. "The attacker may read any note" still counts as doubt on purpose, because it can mean either.
+
+## 49 same-skill references use a repo-root path that an agent's cwd cannot resolve — resolved
 
 `skills/<name>/**.md` cites 49 of its own skill's references as
 `skills/<name>/references/<file>.md`. That is repo-root-relative, so it does not
@@ -736,6 +798,8 @@ Shortening them to the skill-relative `references/<file>.md` was attempted on
 Fix direction: audit the 49 per skill rather than sweeping. Where the skill does
 not declare a repo-root working context, the skill-relative form is correct;
 where it does, keep the repo-root path and name `bbh --print-command` beside it.
+
+**Fix (2026-12-23):** `2b9cb360`: 39 read-this paths open from the skill's folder, and a hygiene test checks new ones. `js` keeps the repo-root form on purpose.
 
 ## Compiled-framework and minified blind spots left in the XSS site rules
 
@@ -799,6 +863,8 @@ evidence of absence, and the four directive-text rules make the catalog look
 broader than it behaves. Fix each as its own task; sequence the Svelte 5 and
 `createHTMLDocument` additions first, since both are cheap and corpus-bounded.
 
+**Partly fixed (2026-12-23, `1915c7b4`):** Angular bindings, renamed `setProperty` and `contentDocument.write` are found. Still open: a write through a computed name (`e[key] = x`), and Svelte 5's `$.html()` after minifying.
+
 ## test_proxy_reconcile_regressions: 3 failures on the beta tip — resolved
 
 **Resolved:** the whole file passes (checked 2026-12-22).
@@ -832,7 +898,9 @@ literal does not revoke it. Then drop the default to `""`, require the env var,
 and check the same file's other `os.getenv` defaults. A history rewrite is a
 separate decision; rotation makes the committed value worthless either way.
 
-## hunter_memory_adapter aborts the remaining claim rows on one bad row
+**2026-12-23, `a364d5ba`:** the key is out of the code. It is still in Git history, so it must be revoked at Tavily.
+
+## hunter_memory_adapter aborts the remaining claim rows on one bad row — resolved
 
 **Location:** `agents/hunter_memory_adapter.py` — in the claims branch the
 `except Exception` sits outside the `for` loop, unlike the attempts branch,
@@ -846,7 +914,9 @@ one error per bad row and continues; the claims loop records one error and stops
 run, and the returned `errors` list shows one message, so the loss looks like one
 skipped row. Fix by moving the `try` inside the loop to match the attempts path.
 
-## agents/test_js_analyzer.py spends ~2 minutes blocked, not computing
+**Fix (2026-12-23):** `5b4d38bc`: a bad row is skipped and counted.
+
+## agents/test_js_analyzer.py spends ~2 minutes blocked, not computing — resolved
 
 **Location:** `agents/test_js_analyzer.py` (347 cases).
 
@@ -860,7 +930,9 @@ that exercises the rate limiters takes 2-4s. CPU use during it is near zero
 clean base checkout ran past 540s without finishing. Likely a cheap fix once the
 blocking call is identified; worth its own task.
 
-## Smali pattern tuples carry an `evidence` field nothing reads
+**Fix (2026-12-23):** `64dfe6cd`: it was waiting on real requests to web.archive.org. It sends none now.
+
+## Smali pattern tuples carry an `evidence` field nothing reads — resolved
 
 **Location:** `agents/apk_analyzer.py` — `SMALI_PATTERNS` tuples' fifth element.
 
@@ -872,7 +944,9 @@ correction can have no visible effect.
 **Impact:** cosmetic but misleading: the strings read like output and are
 maintained as if they were. Either pass them to `add()` or delete the field.
 
-## The fenced absence CLI test reads the host's shared proxy lane
+**Fix (2026-12-23):** the field is gone.
+
+## The fenced absence CLI test reads the host's shared proxy lane — resolved
 
 **Location:** `agents/test_shared_default_absence.py`,
 `test_fenced_cli_unavailable_supervisor_returns_unknown`.
@@ -887,6 +961,8 @@ TLS probe through the live proxy.
 what a running shared lane gives, not proof that an unavailable supervisor was
 handled. Give it a temporary `HOME` and an empty `PATH`, as the attestation test
 now does.
+
+**Fix (2026-12-23):** `bccfed10`.
 
 ## Host note: user-site cryptography breaks system mitmproxy
 
@@ -907,7 +983,7 @@ must write its capture with that install's interpreter:
 `agents/test_standalone_index_review.write_flow_with` does this, and holds a
 pre-patch `Popen` so it still runs in suites that stub subprocess.
 
-## The ancestor-safety walk is implemented three times
+## The ancestor-safety walk is implemented three times — resolved
 
 **Location:** `skills/chromium-test/scripts/proxy_store.py`
 (`_open_private_parent`), `skills/chromium-test/scripts/mitm_lane.py`
@@ -919,6 +995,8 @@ one-line correction had to be made in each on 2026-12-07.
 
 **Impact:** a security-relevant rule with three owners drifts silently, and the
 next correction has to find all three. Worth one owner with three callers.
+
+**Fix (2026-12-23):** There are four copies, and their last step differs on purpose. `c7a92a5c` holds all four to one table of cases.
 
 ## Released-lease rows still report `canonical-owner-unverified` forever
 
@@ -939,7 +1017,9 @@ re-report the same refusal on every reap, which is what made the real leak hard
 to see. Resolving it needs the manager-authoritative task reconciliation that
 dossier called for, not a wider status allowance.
 
-## The profile-directory sweep reclaims nothing, and age is the wrong rule there
+**2026-12-23, `4bc19c82`:** they are still refused automatically, on purpose, but now name the repair command.
+
+## The profile-directory sweep reclaims nothing, and age is the wrong rule there — resolved
 
 **Location:** `skills/chromium-test/scripts/browser_provisioner.py`,
 `sweep_rows`.
@@ -957,7 +1037,9 @@ on. The `profile-in-use` count is worth a look on its own -- 564 directories
 held in use while 9 browsers were running, because one unstopped sibling row
 pins a whole profile family.
 
-## mitmdump processes outlive their unit and their lane row
+**Fix (2026-12-23):** `dd265868`: a row for a missing folder no longer keeps every profile.
+
+## mitmdump processes outlive their unit and their lane row — resolved
 
 **Location:** host runtime, surfaced through
 `skills/chromium-test/scripts/browser_provisioner.py` `reap` / `proxy_quiet`.
@@ -975,6 +1057,8 @@ correctly, since something is listening. Reclaiming these means reconciling by
 process rather than by record, which is a riskier change than the record fix:
 the port is the only link back to the lane, and ports are reused. Needs an
 explicit decision before anything stops a process by port.
+
+**Fix (2026-12-23):** Out of date: on 2026-12-22 every listener had an owner.
 
 ## Four skill-metadata tests fail on beta, unrelated to any one change — three resolved
 
@@ -1000,7 +1084,9 @@ needs its own look at whether the skill grew or the expected route moved.
 purpose (`647991dd`); the sizes are covered in the budget entry below. The
 `test_run_timeline` one has its own entry next.
 
-## `test_run_timeline` pins the xss class-skill count, so every class-table addition breaks it
+**Fix (2026-12-23):** Out of date: they pass.
+
+## `test_run_timeline` pins the xss class-skill count, so every class-table addition breaks it — resolved
 
 **Location:** `tests/test_run_timeline.py::test_lane_and_situational_skills_count_as_the_class_technique`.
 
@@ -1012,6 +1098,8 @@ moves the rendered text to `+7 more`.
 **Impact:** a permanently red test that says nothing about the timeline renderer.
 Fix by computing the expected overflow count from `class-skills.json` instead of
 hardcoding it. Do not bundle into a skill change.
+
+**Fix (2026-12-23):** Out of date: the count is computed.
 
 ## Three skill-route tests are red on beta `3e20dd54` and not logged elsewhere — resolved
 
@@ -1070,7 +1158,9 @@ Measurements and the queue SQL moved to references; `bug-goals` was already unde
 **Impact:** callers that use Core directly still lose labels, get old rows, or
 hide a row.
 
-## Attempts path and findings-ledger reads still guess or create a lane
+**Also open in Core (2026-12-23):** `read_events`, `BlockerStore.query` and `ErrorStore.query` return the oldest rows under a limit, not the newest; skipped damaged rows aren't counted; `ledger_list` and `ledger_get` create the folder and lock they read from.
+
+## Attempts path and findings-ledger reads still guess or create a lane — resolved
 
 **Location:** `agents/attempts.py` `resolve_attempts_path` (default lane
 `recon`); `agents/me_ledger.py` reads through the ledger adapter.
@@ -1082,7 +1172,9 @@ hide a row.
 **Impact:** attempts filed in the wrong lane, and stray lane directories after a
 typo.
 
-## Port promotion writes `ports.txt` without a scope check
+**Fix (2026-12-23):** `5b4d38bc`, `9115a883`: a lane is required, and reads create nothing.
+
+## Port promotion writes `ports.txt` without a scope check — resolved
 
 **Location:** `agents/recon/promote_run.py` `promote_ports`.
 
@@ -1093,7 +1185,9 @@ which quarantines out-of-scope values. Ports are appended straight to
 **Impact:** a port scan that wandered out of scope puts those hosts in the
 stores later runs read. Live tools still check scope before sending.
 
-## Scope inventory doesn't show every enforced exclusion as enforced
+**Fix (2026-12-23):** `cabd77c4`: ports and waiting URLs are checked; what is out of scope is quarantined.
+
+## Scope inventory doesn't show every enforced exclusion as enforced — resolved
 
 **Location:** `agents/scope_inventory.py` `_candidates`.
 
@@ -1102,6 +1196,8 @@ paths without a scheme when it saves exclusions. `_candidates` doesn't build
 those forms, so the inventory can call such an exclusion unenforced.
 
 **Impact:** a false warning in the inventory. The saved scope is right.
+
+**Fix (2026-12-23):** `1db9321d`.
 
 ## Dead browser rows keep their port and account
 
@@ -1115,6 +1211,8 @@ refuses all four.
 
 **Impact:** those ports and account slots look taken. Clearing them needs the
 same decision as the released-lease entry above.
+
+**2026-12-23, `61a00466`, `cb606dac`:** `browser_manager_row_repair.py` can close rows whose browser is proven dead. It has not been run: 4 rows (vimeo, sumsub-mbb-og, canva) wait for Ryushe. `435398d7` holds port 8083, not `ac65a71d`. Port 8084's capture folder is gone, so its proxy can't be finished; that needs a way to give up a capture.
 
 ## A capture stops matching its record when the drive is mounted again
 
@@ -1130,7 +1228,9 @@ could record the filesystem UUID instead. Old records hold only the device
 number, so they need a one-time migration that a person confirms; accepting any
 device would also accept a replaced file.
 
-## Surface index leaves out hosts with a port, and ignores exclusions
+**Partly fixed (2026-12-23, `f0970459`):** new captures also record the filesystem ID. The 121 older lanes and port 8089 are still refused; they need a one-time command that adds the ID after a person confirms.
+
+## Surface index leaves out hosts with a port, and ignores exclusions — resolved
 
 **Location:** `agents/surface_index/build.py`, `agents/surface_index/query.py`.
 
@@ -1144,7 +1244,9 @@ device would also accept a replaced file.
 **Impact:** surfaces on other ports are missing from every view, and an excluded
 host can be suggested as a surface. The live scope gate still refuses it.
 
-## domtaint has no pacing or scope check
+**Fix (2026-12-23):** `51f073fa`: Epic Games went from 8,067 to 17,082 locations, and 4 excluded hosts left the index.
+
+## domtaint has no pacing or scope check — resolved
 
 **Location:** `skills/xss/scripts/domtaint.py`.
 
@@ -1156,7 +1258,9 @@ Direction: add `--program`, pace each navigation through
 `agents/rate_limiter.py`, skip routes `ScopeValidator` puts out and count them in
 the status line; without `--program`, allow loopback only.
 
-## js_analyzer exits 0 when only part of the scripts were collected
+**Fix (2026-12-23):** `1fa63320`.
+
+## js_analyzer exits 0 when only part of the scripts were collected — resolved
 
 **Location:** `agents/js_analyzer.py` `inventory`.
 
@@ -1165,7 +1269,9 @@ the exit code is 0. The other measuring scripts use 3. 54 existing tests expect 
 
 **Impact:** a caller that reads only the exit code takes a partial run as whole.
 
-## Nebula interrupt test fails about 1 time in 60 under load
+**Fix (2026-12-23):** `7b00ceea`: exit 3 when anything is still pending.
+
+## Nebula interrupt test fails about 1 time in 60 under load — resolved
 
 - Where: `tests/test_nebula_browser_isolation.py::test_interrupted_control_returns_failure`
 - Seen 2026-12-22: once in a full suite run, then 1 of 60 repeats on plain beta (`c728b4fb`) with 12 at a time.
@@ -1174,7 +1280,9 @@ the exit code is 0. The other measuring scripts use 3. 54 existing tests expect 
 - Impact: a false red in the suite. If the same race happens live, the holder is told to re-acquire a lease that may
   still be held.
 
-## ssrf_escalation confirms internal services from the app's own response
+**Fix (2026-12-23):** `01a67cbb`: a stop signal is no longer lost.
+
+## ssrf_escalation confirms internal services from the app's own response — resolved
 
 **Location:** `agents/ssrf_escalation.py`, `try_redis_escalation`,
 `try_docker_escalation`, `try_vault_escalation`.
@@ -1189,7 +1297,9 @@ Critical escalations. It also sends its probes without the shared rate limiter.
 closed port and require service-specific content. No skill names this script; the
 `ssrf-impact-escalation` skill covers the same job.
 
-## XSS payload testers count markup the page already had as a hit
+**Fix (2026-12-23):** `5d7a197c`.
+
+## XSS payload testers count markup the page already had as a hit — resolved
 
 **Location:** `_test` in `agents/xss_bypasses/attribute_injection.py`,
 `dangling_markup.py`, `encoding.py`, `polyglot.py` and `script_context.py`.
@@ -1203,7 +1313,9 @@ finding, whether or not it was echoed.
 the payload itself, and compare with the same page without it. No skill or script
 calls them today; prompts only use the payload lists.
 
-## Three tests fail now and then on an overloaded machine
+**Fix (2026-12-23):** `717a20e7`: only markup from the tester's own payload counts.
+
+## Three tests fail now and then on an overloaded machine — resolved
 
 - `tests/test_recon_tool_run.py::ReconToolRunTests::test_holder_names_the_run_when_only_a_grandchild_scanner_holds_the_lock`:
   2026-12-22, 24 at a time, 1 of 48 runs on plain beta (`c32f5608`) and 2 of 48 on the next version. The lock message
@@ -1212,3 +1324,20 @@ calls them today; prompts only use the payload lists.
   took 51) and `tests/test_nebula_abandoned_lock_regression.py::test_handoff_completion_live_resumes_timer` ("lane owner
   state is ambiguous"): once each in one full run at load 61, then 0 of 48 on both versions.
 - Impact: a false red in the suite. For the scaling test, compare two sizes instead of using a fixed time limit.
+
+**Fix (2026-12-23):** `d8ab5dea`, `3d0c00dc`, `733f3ea1`: each had a real cause and is fixed.
+
+## Rate limits are saved only as prose, so scripts can't follow them
+
+**Location:** the rules files the scope pull writes under `~/Shared/scopes/`.
+**Evidence:** none of the 86 saved rules files has a numeric rate limit (2026-12-23).
+**Impact:** a script can only use the default pace, even where a program states a
+lower one in a sentence. The scope pull should save the number in its own field.
+
+## `chain_matrix.py` never chains two kinds of dormant findings
+
+**Location:** `agents/chain_matrix.py`, `get_chainable_findings`.
+**Evidence:** only CONFIRMED and DORMANT pass. 216 real findings are marked
+DORMANT_ACTIVE or DORMANT_HYPOTHETICAL. A test fixes this for DORMANT_ACTIVE but
+gives no reason.
+**Impact:** `--chain` skips them without saying so. Waiting for Ryushe's decision.

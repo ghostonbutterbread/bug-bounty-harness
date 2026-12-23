@@ -90,6 +90,9 @@ def problems(tree: dict, tokens: list[str]) -> list[str]:
             tree = tree["sub"][token]
             flags = set(tree["flags"])
             continue
+        if token.startswith("<") and tree["sub"]:  # "<command>": any subcommand's flags fit
+            flags |= {flag for sub in tree["sub"].values() for flag in sub["flags"]}
+            continue
         flag = re.match(r"--[a-z][\w-]*", token)
         value_next = bool(flag) and "=" not in token and flag.group() not in tree["switches"]
         # argparse accepts an unambiguous prefix, so a longer real flag also counts.
@@ -126,3 +129,5 @@ def test_the_check_notices_a_wrong_flag_and_a_wrong_subcommand(trees: dict[str, 
     assert problems(leads, words("search --program <p> --rank | head")) == []
     assert problems(leads, words("search --program <p> --colour red")) == ["no flag --colour"]
     assert problems(leads, words("destroy --program <p>")) == ["no subcommand destroy"]
+    assert problems(leads, words("<command> --program <p>")) == []
+    assert problems(leads, words("<command> --colour red")) == ["no flag --colour"]

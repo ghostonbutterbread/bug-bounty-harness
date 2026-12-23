@@ -246,10 +246,13 @@ def test_mismatched_finished_receipt_is_not_reported_as_latest(fixture, capsys):
 @pytest.mark.parametrize("state", ["cleanup-failed", "finishing", "stopped", "stop-failed"])
 def test_legacy_ambiguous_admission_is_not_asserted(fixture, capsys, state):
     module, conn, args = fixture
+    # The lane directory must exist: a vanished one is the separate capture-lost outcome.
+    directory = module.STATE.parent / "legacy-lane"
+    directory.mkdir()
     conn.execute("insert into task_proxies(agent_id,run_id,program,account,purpose,lane,port,unit,run_dir,state) "
                  "values(?,?,?,?,?,?,?,?,?,?)",
                  ("agent", "run", "demo", "fixture", "test", "legacy-lane", 8081,
-                  "fixture-unit", str(module.STATE.parent / "legacy-lane"), state))
+                  "fixture-unit", str(directory), state))
     conn.commit()
     code, output = result(module, args, capsys, recovery=True)
     assert (code, output["status"], output["lane"]) == (0, "admission-unknown", "legacy-lane")

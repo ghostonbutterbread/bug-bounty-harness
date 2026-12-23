@@ -418,49 +418,6 @@ failures rather than a missing write.
 so a finding may be silently unrecoverable from the reports tree. Needs its own
 task on the owning branch.
 
-## Browser transfer/fixture suites fail en masse; cause not yet separated
-
-**Location:** `agents/test_browser_transfer_begin_uncertainty.py` (28),
-`test_browser_transfer_activation_boundary.py` (28),
-`test_browser_transfer_source_end_uncertainty.py` (24),
-`test_browser_fixture_promotion_ticket.py` (21),
-`test_browser_fixture_peer_generation.py` (11),
-`test_browser_auth_site_contract.py` (10),
-`test_browser_transfer_end_uncertainty.py` (4) — **126 failures**.
-
-**Evidence:** a full `pytest agents/` sweep on beta `d196c1c` reported 150 failed /
-1987 passed / 30 skipped; this cluster is 126 of the 150. Failures are assertion-
-shaped rather than permission-shaped — `assert [] == ['source']` and
-`DID NOT RAISE CancelledError` at
-`test_browser_transfer_begin_uncertainty.py:101,103` — so they are **not** the
-`/tmp` proxy-store fence recorded above. Pre-existing: unrelated to the XSS
-sink-inventory change, which touches only `agents/js_analyzer.py` and
-`agents/xss_sink_sites.py` and whose only coupled suites pass fully.
-
-**Cause is ambiguous and should be separated before any repair.** Either the
-transfer/fixture subsystem is genuinely broken, or these suites require a
-browser/CDP environment the sweep did not provide. Counter-evidence for the
-"genuinely broken" reading: on 2026-10-05/06 several live runs provisioned browser
-leases successfully on this same checkout — cleared Fastly challenges, solved an
-image CAPTCHA, read mounted asset lists, and released leases verifying
-`state: stopped` with CDP unreachable. So the runtime lease path demonstrably
-works even while these suites fail.
-
-**Additional isolated evidence:** on fetched `origin/beta` at `ffbf641c`,
-`test_browser_transfer_source_end_uncertainty.py -k lost-end-unit-active`
-reproduces `destination='disposed'` versus expected `cleanup-incomplete` using
-baseline provisioner code loaded in memory. This synthetic test mocks
-`unit_active` but not `unit_inactive`; `stop_recorded` checks `stopped()` via
-`unit_inactive`, so a missing/inactive host unit can prove stopped despite the
-mocked active state. Six analogous `unit-active` cases fail in this feature's
-focused sweep. This is a separate deterministic fixture-model inconsistency,
-not evidence that the new generic path disposed an active browser.
-
-**Impact:** beta's suite health cannot be read as a signal while this cluster is
-red, and a genuine regression in browser transfer would be masked by it. First
-task is to run this cluster **with** a provisioned CDP browser and record whether
-the failures persist; only then decide whether it is a code defect.
-
 ## Recon-Ry start-port suite fails after the portable-import test in one run
 
 **Location:** `agents/test_portable_import_paths.py:31-42` and
@@ -908,23 +865,21 @@ correction can have no visible effect.
 **Impact:** cosmetic but misleading: the strings read like output and are
 maintained as if they were. Either pass them to `add()` or delete the field.
 
-## Browser transfer uncertainty expects `cleanup-incomplete`, gets `disposed`
+## The fenced absence CLI test reads the host's shared proxy lane
 
-**Location:** `agents/test_browser_transfer_source_end_uncertainty.py`
-(`test_imported_recipient_disposed_when_source_unproved`, the `*-unit-active`
-parameters) and `agents/test_browser_transfer_end_uncertainty.py`
-(`test_applied_destination_reply_loss_requires_exact_disposal[end-False]`).
+**Location:** `agents/test_shared_default_absence.py`,
+`test_fenced_cli_unavailable_supervisor_returns_unknown`.
 
-**Evidence:** 7 failures on 2026-12-07 after the browser/proxy fixture repairs,
-asserting `destination=cleanup-incomplete` where the code reports
-`destination=disposed`, e.g. `assert {'status': 'a...': 'disposed'} ==
-{'status': 'a...p-incomplete'}`. Not an environment or stub problem: the
-transfer path and the fixture disagree about how a disposal whose source
-release is unproved should be accounted.
+**Evidence:** it runs `mitm_lane.py --lane hoster-default-8080
+classify-default-absence` with the caller's `HOME` and `PATH`, so it reads the
+real lane state and queries the real systemd. Found 2026-12-22 while fixing the
+same flaw in `test_shared_default_attestation.py`, where the command also sent a
+TLS probe through the live proxy.
 
-**Impact:** one of the two is wrong about an uncertainty boundary that governs
-whether a recipient browser is disposed, so this needs a decision rather than a
-fixture edit. Until then these cases cannot gate the transfer paths.
+**Impact:** read-only, but the result depends on the host: `unknown-state` is
+what a running shared lane gives, not proof that an unavailable supervisor was
+handled. Give it a temporary `HOME` and an empty `PATH`, as the attestation test
+now does.
 
 ## Host note: user-site cryptography breaks system mitmproxy
 

@@ -171,9 +171,12 @@ def test_missing_legacy_ca_is_not_pending(prepared, monkeypatch):
 
 def test_cli_fails_closed_without_generation(tmp_path):
     script = Path(__file__).resolve().parents[1] / 'skills/chromium-test/scripts/mitm_lane.py'
+    # HOME locates the lane state: without this, a host running the shared lane
+    # gets a real attestation, with a TLS probe through its live proxy. The empty
+    # PATH leaves no systemctl or openssl to reach it by.
     completed = subprocess.run([sys.executable, str(script), '--json', '--lane', 'hoster-default-8080',
                                 'attest-default'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               timeout=10, check=False)
+                               env={'HOME': str(tmp_path), 'PATH': str(tmp_path)}, timeout=10, check=False)
     assert completed.returncode == 2
     assert json.loads(completed.stdout)['status'] == 'unknown-state'
     assert completed.stderr == b''

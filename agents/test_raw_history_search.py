@@ -20,6 +20,27 @@ SCRIPT = ROOT / 'skills/chromium-test/scripts/raw_history_search.py'
 HISTORICAL = '140d4d5116095281b78061fb13a8780fd81a05d4:skills/chromium-test/scripts/proxy_store.py'
 
 
+def historical_store():
+    """The pinned pre-identity store, able to run on this host.
+
+    The pin supplies the old schema and indexer. It also predates two fixes the
+    live store has since received, without which it cannot start here. Give this
+    copy those two and change nothing else.
+    """
+    source = subprocess.check_output(['git', 'show', HISTORICAL], cwd=ROOT)
+    for old, new in [
+        # 94b1bdb4: traverse a sticky world-writable ancestor such as /tmp.
+        (b'if mode & 0o022 and not private_fence:',
+         b'if mode & 0o022 and not mode & stat.S_ISVTX and not private_fence:'),
+        # ca460aad: Python 3.14 argparse rejects an unescaped percent in help.
+        (b'e.g. %.example.com', b'e.g. %%.example.com'),
+        (b'e.g. /api/%"', b'e.g. /api/%%"'),
+    ]:
+        assert source.count(old) == 1
+        source = source.replace(old, new)
+    return source
+
+
 def signature(path):
     return (hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mode)
 
@@ -31,7 +52,7 @@ class RawHistoryTest(unittest.TestCase):
         self.capture = self.root / 'capture.mitm'
         self.db = self.root / 'old.sqlite'
         self.old = self.root / 'historical_store.py'
-        self.old.write_bytes(subprocess.check_output(['git', 'show', HISTORICAL], cwd=ROOT))
+        self.old.write_bytes(historical_store())
         self.make_capture()
         cmd = [sys.executable, '-s', str(self.old), '--db', str(self.db), 'index-lane',
                '--lane', 'lane-a', '--program', 'program-a', '--flow-file', str(self.capture)]

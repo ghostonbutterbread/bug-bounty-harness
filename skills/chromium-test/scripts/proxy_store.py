@@ -1214,7 +1214,7 @@ def main() -> int:
             print(json.dumps(result["lease"], sort_keys=True))
         for row in result.get("rows", result.get("lanes", result.get("leases", []))):
             print(json.dumps(row, sort_keys=True))
-    return 0 if result.get("status") not in {"missing-flow-file", "missing-db", "missing-output", "missing-selector", "not-found", "task-port-reserved", "capture-unavailable"} else 2
+    return 0 if result.get("status") not in {"missing-flow-file", "missing-db", "missing-output", "missing-selector", "not-found", "task-port-reserved", "task-proxy-state-unavailable", "no-free-port", "lease-unavailable", "capture-unavailable"} else 2
 
 
 if __name__ == "__main__":

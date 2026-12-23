@@ -658,7 +658,7 @@ def test_cli_lease_acquire_retained_port_reports_structured_unavailability(tmp_p
         env={**os.environ, "BROWSER_PROVISIONER_STATE": str(tmp_path / "absent.sqlite")},
     )
 
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 2, result.stderr
     assert json.loads(result.stdout)["status"] == "no-free-port"
     assert retained_rows(module, db) == [original]
 

@@ -3623,6 +3623,8 @@ def canonical_owner(row, *, active=True, lapsed=False):
             lease_row = leases.execute(
                 "SELECT * FROM browser_profile_leases WHERE lease_id=?", (row["lease_id"],)
             ).fetchone()
+        if lease_row is None:
+            return False
         identity = (("manager_id", manager_id()), ("program", row["program"]),
                     ("account_alias", row["account"]), ("auth_domain", row["auth_domain"]),
                     ("owner_agent_id", row["agent_id"]), ("owner_run_id", row["run_id"]),
@@ -3639,7 +3641,7 @@ def canonical_owner(row, *, active=True, lapsed=False):
         else:
             status_ok = lease_row["status"] == ("active" if active else "released")
             unit_ok = not active or lease_row["service_unit"] == row["unit"]
-        return bool(lease_row and status_ok
+        return bool(status_ok
                     and all(lease_row[k] == value for k, value in identity)
                     and unit_ok)
     except (sqlite3.Error, OSError, KeyError):

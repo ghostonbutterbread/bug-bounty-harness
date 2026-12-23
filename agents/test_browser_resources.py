@@ -214,6 +214,21 @@ def test_released_lease_is_still_refused(monkeypatch, tmp_path):
     assert m.metadata(c, row)["lifecycle_error"] == "canonical-owner-unverified"
 
 
+@pytest.mark.parametrize("unit_running", [True, False])
+def test_missing_canonical_lease_is_unverified_not_a_crash(monkeypatch, tmp_path, unit_running):
+    """One row without its lease must not stop maintenance of every other browser."""
+    m = provisioner(monkeypatch, tmp_path)
+    c, row = dead_lapsed_record(m, monkeypatch, tmp_path)
+    with profiles.connect(m.STATE.parent / "browser_profile_leases.sqlite") as leases:
+        leases.execute("DELETE FROM browser_profile_leases WHERE lease_id=?", (row["lease_id"],))
+    monkeypatch.setattr(m, "unit_active", lambda *_: unit_running)
+    monkeypatch.setattr(m, "lifecycle_state", lambda *_: "terminal")
+    monkeypatch.setattr(m, "retire", lambda *a, **kw: pytest.fail("row without a lease was stopped"))
+    assert not m.canonical_owner(row) and not m.canonical_owner(row, lapsed=True)
+    m.maintain(argparse.Namespace(browser_id=row["browser_id"], abandoned_after_seconds=0))
+    assert m.metadata(c, row)["lifecycle_error"] == "canonical-owner-unverified"
+
+
 def test_recent_lapse_is_not_abandonment(monkeypatch, tmp_path):
     """A renewal gap inside the threshold must still be refused, not reclaimed."""
     m = provisioner(monkeypatch, tmp_path)

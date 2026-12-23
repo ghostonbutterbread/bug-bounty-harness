@@ -61,6 +61,7 @@ ledger_add = _in_bbh_root(_core.ledger_add)
 ledger_check = _in_bbh_root(_core.ledger_check, missing=lambda: (False, None))
 ledger_get = _in_bbh_root(_core.ledger_get, missing=lambda: None)
 ledger_list = _in_bbh_root(_core.ledger_list, missing=list)
+ledger_sightings = _in_bbh_root(_core.ledger_sightings, missing=list)
 core_patch_finding_by_fid = _in_bbh_root(_core.patch_finding_by_fid, missing=lambda: None)
 
 
@@ -179,6 +180,10 @@ class TombstoneAwareFindingsLedger(VersionedFindingsLedger):
         reserved = iter(super().reserve_batch(allowed) if allowed else [])
         return [self._skipped(c, m, f"{self.agent} batch") if m else next(reserved)
                 for c, m in zip(candidates, matches)]
+
+    def list_all(self) -> list[dict[str, Any]]:
+        # Core makes the lane folder and its lock before it reads.
+        return super().list_all() if os.path.lexists(self.path) else []
 
     def update(self, finding_with_fid: dict[str, Any]) -> dict[str, Any]:
         fid = self._tombstone_match(finding_with_fid, loose=False)  # ledger_add: full key only
@@ -467,6 +472,7 @@ __all__ = [
     "ledger_check",
     "ledger_get",
     "ledger_list",
+    "ledger_sightings",
     "ledger_path",
     "patch_finding_by_fid",
 ]

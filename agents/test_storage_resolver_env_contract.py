@@ -256,3 +256,17 @@ def test_an_edited_context_file_survives_the_next_run(tmp_path):
     context.write_text("Ryushe's own notes\n", encoding="utf-8")
     storage_resolver.write_context_files(layout)
     assert context.read_text(encoding="utf-8") == "Ryushe's own notes\n"
+
+
+def test_no_ledger_reader_creates_the_lane_it_was_asked_about(tmp_path):
+    from agents import ledger, ledger_v2
+
+    lane = {"family": "web_bounty", "lane": "web", "root_override": tmp_path}
+    assert ledger.read_team_findings("typo", **lane) == []
+    assert ledger.create_team_ledger("typo", target_root=tmp_path, snapshot_loader=dict, **lane).list_all() == []
+    for module in (ledger, ledger_v2):
+        assert module.ledger_list("typo", **lane) == []
+        assert module.ledger_get("typo", "D01", **lane) is None
+        assert module.ledger_check("typo", "a.js", 1, "xss", **lane) == (False, None)
+        assert module.ledger_sightings("typo", "D01", **lane) == []
+    assert list(tmp_path.iterdir()) == []

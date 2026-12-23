@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Browser-based XSS Hunter - Tests XSS via headless Playwright browser."""
+"""Old, unmaintained: sprays XSS payloads into URL params and forms in a browser; try agents/xss_framework.py --browser-verify first."""
 
 from __future__ import annotations
 

@@ -676,7 +676,11 @@ def main(argv: Iterable[str] | None = None) -> int:
         sys.stdout.write(Path(str(result["path"])).read_text(encoding="utf-8", errors="ignore"))
     else:
         print(json.dumps(result, indent=2, sort_keys=True))
-    return int(result.get("exit_code", 0)) if isinstance(result, dict) else 0
+    if not isinstance(result, dict):
+        return 0
+    # partial_*: something was stored, but a probe, index or promotion step was not.
+    failed = str(result.get("status", "")).startswith("partial_")
+    return int(result.get("exit_code", 1 if failed else 0))
 
 
 if __name__ == "__main__":

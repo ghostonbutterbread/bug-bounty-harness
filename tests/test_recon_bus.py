@@ -552,6 +552,15 @@ class ReconBusTests(unittest.TestCase):
         with patch.object(M.Path, "home", return_value=home), patch.object(M.shutil, "which", return_value=None):
             self.assertEqual(M.find_tool("httpx"), str(binary))
 
+    def test_cli_exits_non_zero_on_a_partial_result(self):
+        broken = {"ran": True, "success": False, "error": "httpx failed", "output": "", "count": 0}
+        argv = ["append", "demo", "--kind", "url", "--no-index", "--value", "https://example.com/a"]
+        with patch("sys.stdout", new_callable=io.StringIO) as stdout, patch.object(M, "run_httpx", return_value=broken):
+            self.assertEqual(M.main(argv), 1)
+        self.assertEqual(json.loads(stdout.getvalue())["status"], "partial_probe_failed")
+        with patch("sys.stdout", new_callable=io.StringIO), patch.object(M, "run_httpx", side_effect=self.fake_httpx):
+            self.assertEqual(M.main(argv), 0)
+
     def test_probe_keeps_the_per_host_pace(self):
         batch = Path(self.tmp.name) / "batch.txt"
         batch.write_text("https://example.com/a\n", encoding="utf-8")

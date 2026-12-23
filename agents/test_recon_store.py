@@ -173,3 +173,33 @@ def test_append_deduped_jsonl_uses_stable_keys(tmp_path: Path):
         ("https://api.example.com/admin", 403),
         ("https://api.example.com/admin", 405),
     ]
+
+
+def test_same_named_sources_are_both_kept_and_indexed(tmp_path: Path):
+    for name, host in (("a", "a.example.com"), ("b", "b.example.com")):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "urls.txt").write_text(f"https://{host}/\n", encoding="utf-8")
+    shared = tmp_path / "Shared" / "web_bounty"
+    with patch.object(U, "SHARED_BASE", shared), patch.object(R.url_ingest, "SHARED_BASE", shared):
+        manifest = R.record_recon_artifacts(
+            program="demo", target="example.com", tool="fixture-recon", root_override=tmp_path / "Shared", run_id="same",
+            source_paths=[tmp_path / "a" / "urls.txt", tmp_path / "b" / "urls.txt"], scope_filter="off",
+        )
+    payload = __import__("json").loads(manifest.read_text(encoding="utf-8"))
+    for key in ("raw_files", "parsed_files"):
+        assert [Path(path).read_text(encoding="utf-8") for path in payload[key]] == [
+            "https://a.example.com/\n", "https://b.example.com/\n"]
+    assert payload["url_index_summary"]["total_urls"] == 2
+
+
+@pytest.mark.parametrize("name", ["missing.txt", "scan.xml"])
+def test_cli_refuses_a_source_it_would_not_store(tmp_path: Path, capsys, name):
+    (tmp_path / "urls.txt").write_text("https://a.example.com/\n", encoding="utf-8")
+    (tmp_path / "scan.xml").write_text("<x/>", encoding="utf-8")
+    argv = ["demo", "--target", "example.com", "--tool", "t", "--root", str(tmp_path / "Shared"),
+            "--source", str(tmp_path / "urls.txt"), "--source", str(tmp_path / name)]
+    with patch.object(R, "record_recon_artifacts") as record, pytest.raises(SystemExit) as raised:
+        R.main(argv)
+    assert raised.value.code == 2
+    assert not record.called
+    assert str(tmp_path / name) in capsys.readouterr().err

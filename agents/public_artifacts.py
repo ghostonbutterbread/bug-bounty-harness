@@ -49,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     current = subparsers.add_parser("current", help="List currently reusable owned artifacts")
     current.add_argument("--program", required=True)
     current.add_argument("--include-cleaned", action="store_true")
-    current.add_argument("--limit", type=int, default=100)
+    current.add_argument("--limit", type=int, default=100, help="Keep the most recently updated N; older_not_shown counts the rest.")
     options_anywhere(parser)
     accept_json(parser)
     return parser
@@ -142,8 +142,12 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             **moved,
         )
     if args.command == "current":
-        artifacts = store.current(include_cleaned=args.include_cleaned, limit=args.limit)
-        return {"artifacts": artifacts, "returned_count": len(artifacts)}
+        if args.limit < 0:
+            raise ValueError("--limit must be non-negative")
+        rows = store.current(include_cleaned=args.include_cleaned, limit=sys.maxsize)
+        rows.sort(key=lambda row: row["timestamp"])
+        older = max(0, len(rows) - args.limit)
+        return {"artifacts": rows[older:], "returned_count": len(rows) - older, "older_not_shown": older}
     raise ValueError(f"unsupported command: {args.command}")
 
 

@@ -33,7 +33,9 @@ if str(ROOT) not in sys.path:
 from bounty_core.evidence import redact_event_value  # noqa: E402
 from bounty_core.storage import resolve_storage  # noqa: E402
 
+from agents.live_map import read_jsonl  # noqa: E402
 from agents.storage_resolver import resolve as resolve_lane_storage  # noqa: E402
+from agents.surface_index.schema import normalize_path  # noqa: E402
 
 SCHEMA_VERSION = 1
 
@@ -338,8 +340,12 @@ def _canonical_target_for_key(value: Any, *, key: str = "") -> Any:
         cleaned = value.strip()
         if key.lower() == "host":
             return cleaned.lower()
-        if key.lower() == "url":
+        if key.lower() == "route" and cleaned.startswith("/"):
+            return normalize_path(cleaned)
+        if key.lower() in {"url", "chunk"}:
             parsed = urlparse(cleaned)
+            if key.lower() == "chunk":
+                parsed = parsed._replace(fragment="")
             if parsed.scheme and parsed.netloc:
                 return parsed._replace(
                     scheme=parsed.scheme.lower(),
@@ -355,8 +361,13 @@ def derive_dedupe_key(
     subject: str | None,
     question: str | None,
 ) -> str:
-    """Return a stable SHA-256 key for a logical live need."""
-    normalized_question = " ".join(str(question or "").split())
+    """Return a stable SHA-256 key for a logical live need.
+
+    A target that names the exact chunk or UI state already says what is
+    missing, so two agents wording the question differently share one need.
+    """
+    names_missing_thing = any((target or {}).get(key) for key in ("chunk", "state_key"))
+    normalized_question = "" if names_missing_thing else " ".join(str(question or "").split())
     normalized_subject = " ".join(str(subject or "").split())
     payload = {
         "kind": str(kind or "").strip().lower(),
@@ -458,6 +469,17 @@ class LiveNeedStore:
         self.root = self.layout.lane_root / "live_needs"
         self.db_path = self.root / "live_needs.sqlite"
         self.path = self.db_path
+        # live_map always writes the runtime map under the program's web lane.
+        self.app_map = self.layout.lane_root.parent / "web" / "recon" / "maps" / "_app"
+
+    def _unknown_captures(self, surface_nodes: list[str], dom_controls: list[str]) -> list[str]:
+        """Return the receipt IDs that were never captured into this program's live map."""
+        unknown: list[str] = []
+        for ids, filename in ((surface_nodes, "surface-nodes.jsonl"), (dom_controls, "dom-controls.jsonl")):
+            if ids:
+                known = {str(row.get("id")) for row in read_jsonl(self.app_map / filename)}
+                unknown.extend(value for value in ids if value not in known)
+        return unknown
 
     # -- connections -----------------------------------------------------
 
@@ -798,6 +820,9 @@ class LiveNeedStore:
                     payload={
                         "deduplicated": True,
                         "requester": {"agent_id": created_by_clean, "run_id": run_id_clean},
+                        "question": question_clean,
+                        "done_when": done_when_clean,
+                        "clues": clues_obj,
                         "evidence_refs": merged_refs,
                         "added_evidence_refs": added_refs,
                     },
@@ -1200,6 +1225,13 @@ class LiveNeedStore:
         build_clean = _clean_text(observed_build, "observed-build", required=False)
         auth_clean = _clean_text(auth_state, "auth-state", required=False)
         wake_clean = _clean_text(wake_when, "wake-when", required=False)
+
+        unknown = self._unknown_captures(surface_node_list, dom_control_list)
+        if unknown:
+            raise ValueError(
+                f"not in the live map: {', '.join(unknown)}; capture the state with "
+                "agents/dom_surface.py and pass the IDs it returns"
+            )
 
         has_result_ref = bool(surface_node_list or dom_control_list or ref_list)
         now = _utc_now()

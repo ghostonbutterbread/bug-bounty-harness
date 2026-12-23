@@ -247,6 +247,11 @@ consumer:
 | Metadata and derived text | Filename, EXIF, archive entry name, URL slug, redirect target, OAuth client/app name, SAML attributes. |
 | Lifecycle-delayed consumers | The same stored value in email, export, PDF, feed, notification, admin view, or receipt: a different renderer with a different escaping posture. |
 
+When only the running app can answer (which UI state loads this chunk, which
+control writes this field) and you can't go there now, queue a live need instead
+of recording a no-source negative:
+[`dom-surface-capture.md`](../../live-map/references/dom-surface-capture.md) has the commands.
+
 When the writer exists but you lack the account, role, object, invite, or
 session to use it, that's an operational blocker. `account-testing-policy` owns
 creating the normal owned artifact, and

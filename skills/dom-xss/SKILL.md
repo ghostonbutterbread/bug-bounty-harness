@@ -58,8 +58,8 @@ without hunting the provider.
 | You see | Read |
 | --- | --- |
 | A JS corpus to census for sources and sinks, or a canary to trace at runtime | [`deterministic-surface-pass.md`](../xss/references/deterministic-surface-pass.md), run alongside the `js` → `js-pull` inventory; `domtaint.py` in [`scripts/README.md`](../xss/scripts/README.md) |
-| A sink in a bundle, but no source you control reaches it | [`source-acquisition.md`](../xss/references/source-acquisition.md) |
-| The sink's view never mounts: flag off, hidden route, not configured | [`consumer-reach.md`](../xss/references/consumer-reach.md) |
+| A sink in a bundle, but no source you control reaches it | [`source-acquisition.md`](../xss/references/source-acquisition.md); if you don't know which page or click loads the chunk, drive it and capture, or [queue a live need](../live-map/references/dom-surface-capture.md) |
+| The sink's view never mounts: flag off, hidden route, not configured | [`consumer-reach.md`](../xss/references/consumer-reach.md); [queue a live need](../live-map/references/dom-surface-capture.md) if you can't drive it now |
 | You know the sink's write context and want shapes for it | [`payload-selection.md`](../xss/references/payload-selection.md) and the context table in `reflected-xss` |
 | The value goes through decoding or normalization on its way to the sink | [`payload-engineering/parser-stage-character-variants.md`](../xss/references/payload-engineering/parser-stage-character-variants.md) |
 | A sanitizer or HTML/markdown renderer library (DOMPurify and the like) is named in JS, a bundle, a manifest or a response | [`technique-packs/sanitizer-library.md`](../xss/references/technique-packs/sanitizer-library.md); pin its version before testing it |

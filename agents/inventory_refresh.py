@@ -28,7 +28,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from agents import js_chunk_locations, js_proxy_provenance  # noqa: E402
-from agents.storage_resolver import resolve_storage  # noqa: E402
+from agents.storage_resolver import resolve  # noqa: E402
 
 CONFIG_RELPATH = "recon/inventory_refresh.json"
 STATE_RELPATH = "recon/inventory_refresh_state.json"
@@ -860,7 +860,7 @@ def status_report(root: str | Path = ".") -> dict:
 
 def _resolve_root(args) -> Path:
     if args.program:
-        layout = resolve_storage(
+        layout = resolve(
             args.program, family=args.family, lane=args.lane,
             root_override=args.root, create=False,
         )

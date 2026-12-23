@@ -1371,7 +1371,7 @@ class SurfaceIngestTests(unittest.TestCase):
         data = query.query_locations(self.index, view="xss", limit=100)
         by_id = {r["location_id"]: r for r in data["results"]}
         for lid in (self.root_lid, self.sub_lid, self.billing_lid,
-                    self.email_lid, self.label_lid, self.selector_lid):
+                    self.email_lid, self.selector_lid):
             self.assertIn(lid, by_id)
         self.assertIn("surface_location", by_id[self.root_lid]["candidate_reasons"])
         self.assertIn("dom_control_location", by_id[self.email_lid]["candidate_reasons"])
@@ -1386,7 +1386,10 @@ class SurfaceIngestTests(unittest.TestCase):
 
         controls = query.query_locations(self.index, view="xss", kind="dom_control", limit=50)
         self.assertEqual({r["location_id"] for r in controls["results"]},
-                         {self.email_lid, self.label_lid, self.selector_lid})
+                         {self.email_lid, self.selector_lid})
+        # A button opens a state; it is not an input, so only the general view lists it.
+        general = query.query_locations(self.index, view="general", kind="dom_control", limit=50)
+        self.assertIn(self.label_lid, {r["location_id"] for r in general["results"]})
         surfaces = query.query_locations(self.index, view="general", kind="surface", limit=50)
         self.assertTrue({self.root_lid, self.sub_lid, self.billing_lid} <=
                         {r["location_id"] for r in surfaces["results"]})

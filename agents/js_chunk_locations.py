@@ -27,7 +27,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from agents.surface_index.schema import normalize_path, url_parts  # noqa: E402
-from agents.storage_resolver import resolve_storage  # noqa: E402
+from agents.storage_resolver import resolve  # noqa: E402
 
 DEFAULT_OUTPUT = "recon/js/chunk_locations.jsonl"
 EVIDENCE_PRIORITY = {
@@ -536,7 +536,7 @@ def build_records(*, route_chunks: list[Path], chunk_origin: list[Path], provena
 
 def _resolve_root(args: argparse.Namespace) -> Path:
     if args.program:
-        layout = resolve_storage(
+        layout = resolve(
             args.program, family=args.family, lane=args.lane,
             root_override=args.root, create=False,
         )

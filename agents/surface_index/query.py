@@ -150,6 +150,11 @@ def _view_reasons(view: str, loc: dict, fields: list[dict]) -> list[str]:
         if loc.get("method") and any(m.strip().upper() not in {"GET", "HEAD", "OPTIONS"} for m in str(loc.get("method")).split(",")):
             reasons.append("non_get_method")
         return reasons
+    if view in {"xss", "injection"} and loc.get("kind") == "dom_control":
+        # Buttons and links are how a state is reached, not where a value goes in.
+        fields = [f for f in fields if f.get("attacker_controlled")]
+        if not fields:
+            return []
     if view == "xss":
         if loc.get("kind") == "dom_input":
             reasons.append("dom_input_location")
@@ -493,6 +498,14 @@ def _kind_order_sql(alias: str = "l") -> str:
             f"WHEN 'surface' THEN 3 WHEN 'dom_input' THEN 3 WHEN 'dom_control' THEN 4 ELSE 5 END")
 
 
+# A captured page can load hundreds of chunks. Without an order, a bounded packet
+# fills with them and drops the controls and the state that introduced a chunk.
+_EDGE_ORDER_SQL = (
+    "CASE relation WHEN 'introduces_js_chunk' THEN 0 WHEN 'has_surface' THEN 1 WHEN 'parent_of' THEN 1 "
+    "WHEN 'loads_js_chunk' THEN 9 ELSE 2 END, edge_id"
+)
+
+
 def _packet_seed_matches(con: sqlite3.Connection, seed: str) -> list[dict]:
     s = str(seed or "").strip()
     if not s:
@@ -667,13 +680,14 @@ def _expand_related(
                     expanded_surfaces.add(i)
                     queue.append(i)
 
-        _queue_surfaces([loc_id] + sorted(related_ids))
+        nearest = [e[key] for e in base_edges for key in ("src_id", "dst_id")]
+        _queue_surfaces([loc_id, *nearest, *sorted(related_ids)])
         while queue and len(base_edges) < max_edges:
             sid = queue.pop(0)
             remaining = max(1, max_edges - len(base_edges))
             rows = [dict(r) for r in con.execute(
                 "select * from edges where (src_kind='surface' and src_id=?) "
-                "or (dst_kind='surface' and dst_id=?) order by edge_id limit ?",
+                f"or (dst_kind='surface' and dst_id=?) order by {_EDGE_ORDER_SQL} limit ?",
                 (sid, sid, remaining),
             )]
             new_ids = []
@@ -722,7 +736,7 @@ def packet(index: Path, *, location_id: str | None = None, seed: str | None = No
         )]
         edges = []
         for r in con.execute(
-            "select * from edges where src_id = ? or dst_id = ? order by edge_id limit ?",
+            f"select * from edges where src_id = ? or dst_id = ? order by {_EDGE_ORDER_SQL} limit ?",
             (loc_id, loc_id, max(1, limit)),
         ):
             e = dict(r)

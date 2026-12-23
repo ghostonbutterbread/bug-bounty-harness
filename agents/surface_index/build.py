@@ -16,6 +16,7 @@ from . import schema
 from .schema import (
     SCHEMA_VERSION,
     clean_host,
+    control_takes_value,
     dom_control_location_id,
     dom_location_id,
     field_hints,
@@ -1705,6 +1706,13 @@ class SurfaceBuilder:
         self.dom_controls_invalid += invalid_controls
         source_nodes = "app.surface_nodes"
         source_controls = "app.dom_controls"
+        # A state adds its lazy chunks once per page load, so a later recapture may report none.
+        introduced: dict[str, set] = {}
+        for row in node_rows or []:
+            if isinstance(row, dict):
+                introduced.setdefault(str(row.get("id") or "").strip(), set()).update(
+                    _safe_str_list(row.get("new_js_chunks"))
+                )
         surface_info = {}
 
         for node_id, row in sorted(nodes.items()):
@@ -1735,8 +1743,7 @@ class SurfaceBuilder:
             if not self.in_scope_host(host):
                 self.surface_nodes_out_of_scope += 1
                 continue
-            path_key = _safe_text(row.get("path_key")) or normalize_path(path_raw)
-            path_key = str(path_key).strip()
+            path_key = normalize_path(_safe_text(row.get("path_key")) or path_raw)
             if not path_key.startswith("/") or any(ch.isspace() for ch in path_key):
                 path_key = normalize_path(path_raw)
             default_state = "root" if surface_kind == "route-root" else "subsurface"
@@ -1771,6 +1778,8 @@ class SurfaceBuilder:
                 "observed_by": _safe_observed_by(row.get("observed_by")),
                 "source_need_id": _safe_text(row.get("source_need_id")),
                 "loaded_js_chunks": _safe_str_list(row.get("loaded_js_chunks")),
+                "new_js_chunks": _safe_str_list(row.get("new_js_chunks")),
+                "chunk_baseline": _safe_text(row.get("chunk_baseline")),
                 "frame_gaps": _safe_jsonish(row.get("frame_gaps")) or [],
                 "snapshot_path": _safe_text(row.get("snapshot_path")),
                 "evidence": _safe_jsonish(row.get("evidence")) or [],
@@ -1879,16 +1888,20 @@ class SurfaceBuilder:
                             "surface_node_id": node_id,
                         },
                     )
-                self.add_edge(
-                    "surface", sloc, "loads_js_chunk", "js_chunk", cid,
-                    confidence="high",
-                    evidence=[{
-                        "source": source_nodes,
-                        "line": row.get("_line"),
-                        "chunk_url": chunk_url,
-                        "surface_node_id": node_id,
-                    }],
-                )
+                relations = ["loads_js_chunk"]
+                if chunk_url in introduced.get(node_id, ()):
+                    relations.append("introduces_js_chunk")
+                for relation in relations:
+                    self.add_edge(
+                        "surface", sloc, relation, "js_chunk", cid,
+                        confidence="high",
+                        evidence=[{
+                            "source": source_nodes,
+                            "line": row.get("_line"),
+                            "chunk_url": chunk_url,
+                            "surface_node_id": node_id,
+                        }],
+                    )
 
         for control_id in sorted(controls):
             row = controls[control_id]
@@ -1968,7 +1981,7 @@ class SurfaceBuilder:
                 "dom",
                 source_controls,
                 value_shape=input_type or tag or control_kind,
-                attacker_controlled=1,
+                attacker_controlled=int(control_takes_value(control_kind, input_type, role)),
                 confidence="observed",
                 lifecycle_class="dom",
                 constraints=constraints,

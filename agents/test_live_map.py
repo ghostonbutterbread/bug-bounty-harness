@@ -219,6 +219,9 @@ def test_surface_ids_are_deterministic() -> None:
     assert node_id != surface_node_id(
         "www.example.com", "/settings/people", "invite-dialog", "user:green"
     )
+    assert surface_node_id("www.canva.com", "/design/DAGabc123XYZ/edit", "share") == surface_node_id(
+        "www.canva.com", "/design/DAFxyz987QRS/edit", "share"
+    )
 
     control_id = dom_control_id(
         node_id,
@@ -228,7 +231,6 @@ def test_surface_ids_are_deterministic() -> None:
         name=None,
         dom_id=None,
         data_testid=None,
-        ordinal=1,
         selector="form > input:nth-of-type(2)",
     )
     assert control_id == dom_control_id(
@@ -236,7 +238,6 @@ def test_surface_ids_are_deterministic() -> None:
         tag="input",
         input_type="checkbox",
         role="checkbox",
-        ordinal=1,
         selector="form > input:nth-of-type(2)",
     )
     assert control_id.startswith("DC-")
@@ -246,7 +247,7 @@ def test_surface_ids_are_deterministic() -> None:
         tag="input",
         input_type="checkbox",
         role="checkbox",
-        ordinal=2,
+        occurrence=1,
         selector="form > input:nth-of-type(2)",
     )
     assert control_id != dom_control_id(
@@ -254,7 +255,6 @@ def test_surface_ids_are_deterministic() -> None:
         tag="input",
         input_type="checkbox",
         role="checkbox",
-        ordinal=1,
         selector="form > input:nth-of-type(3)",
     )
 
@@ -316,7 +316,6 @@ def test_live_map_ingests_surface_nodes_and_dom_controls(tmp_path: Path) -> None
         node_id,
         tag="input",
         input_type="checkbox",
-        ordinal=0,
         selector="form > input",
     )
     assert control["surface_node_id"] == node_id
@@ -690,3 +689,30 @@ def test_write_surface_bundle_concurrent_distinct_routes_keep_unique_ids(tmp_pat
     routes = read_jsonl(paths.routes)
     assert len(routes) == 4
     assert len({route["id"] for route in routes}) == 4
+
+
+def test_new_js_chunks_credit_the_state_that_loaded_them(tmp_path: Path) -> None:
+    def capture(state: str, chunks: list[str], document: str, **extra) -> dict:
+        node = {
+            **_bundle_node(state, "2026-12-22T12:00:00Z"),
+            "loaded_js_chunks": [f"https://static.example/{chunk}.js" for chunk in chunks],
+            "document_id": document,
+            **extra,
+        }
+        return write_surface_bundle("demo", node, [], shared_base=tmp_path)["surface_node"]
+
+    dialog_chunk = ["https://static.example/dialog.js"]
+    root = capture("root", ["app"], "load-1")
+    assert (root["new_js_chunks"], root["chunk_baseline"]) == (None, None)
+
+    dialog = capture("dialog", ["app", "dialog"], "load-1")
+    assert (dialog["new_js_chunks"], dialog["chunk_baseline"]) == (dialog_chunk, "page-load")
+    # Scripts stay loaded, so the next state still lists the dialog's chunk but did not add it.
+    billing = capture("billing", ["app", "dialog", "billing"], "load-1")
+    assert billing["new_js_chunks"] == ["https://static.example/billing.js"]
+    # Going back to a state must not hand it chunks that another state loaded meanwhile.
+    assert capture("dialog", ["app", "dialog", "billing"], "load-1")["new_js_chunks"] == dialog_chunk
+    assert capture("root", ["app", "dialog", "billing"], "load-1")["new_js_chunks"] == []
+
+    reloaded = capture("dialog", ["app", "dialog"], "load-2", parent_id=root["id"])
+    assert (reloaded["new_js_chunks"], reloaded["chunk_baseline"]) == (dialog_chunk, "parent")

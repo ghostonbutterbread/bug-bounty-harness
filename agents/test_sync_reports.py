@@ -225,6 +225,7 @@ class TestSyncReports(unittest.TestCase):
         ledger.update.side_effect = lambda finding: {**finding, "fid": finding.get("fid") or "D01"}
         return SimpleNamespace(
             ledger=ledger,
+            prepare_storage=lambda: None,
             family="binaries",
             lane="apk",
             storage_root=self.tmp / "storage-root",
@@ -975,6 +976,34 @@ class TestSyncReports(unittest.TestCase):
 
         self.assertFalse((storage.ledgers_root / "coverage.json").exists(),
                          "report import is not a completed file/class review")
+
+    def test_a_missing_reports_folder_is_an_error_and_creates_nothing(self):
+        root = self.tmp / "empty-root"
+        for extra in ({}, {"source_dir": str(self.tmp / "typo")}):
+            with self.subTest(extra=extra), patch.dict(os.environ, {"HOME": str(self.tmp / "no-home")}), \
+                    patch("sys.stderr", new_callable=io.StringIO) as errors, redirect_stdout(io.StringIO()):
+                self.assertEqual(sync_reports_main("typoprog", lane="web", storage_root=root, **extra), 1)
+            self.assertIn("nothing was read", errors.getvalue())
+            self.assertFalse(root.exists())
+
+    def test_a_better_class_guess_does_not_file_the_same_report_twice(self):
+        root = self.tmp / "storage"
+        self.report_path.write_text(
+            "Title: Private record in the feed\nFile: src/feed.js:4\n"
+            "Description: The API returns the resource of another user.\n", encoding="utf-8")
+
+        def sync() -> list[dict]:
+            with redirect_stdout(io.StringIO()), patch("sys.stderr", new_callable=io.StringIO):
+                self.assertEqual(sync_reports_main("p", lane="apk", source_dir=str(self.source_dir), storage_root=root), 0)
+            ledger = resolve_storage("p", family="binaries", lane="apk", root_override=root).ledgers_root / "ledger.json"
+            return json.loads(ledger.read_text(encoding="utf-8"))["findings"]
+
+        with patch("agents.sync_reports._infer_class", return_value="exec-sink-reachability"), \
+                patch("agents.manual_hunter._infer_class", return_value="exec-sink-reachability"):
+            first, = sync()  # what an import stored when "resource" still read as "rce"
+        self.assertTrue(first["class_inferred"])
+        again, = sync()
+        self.assertEqual((again["fid"], again["class_name"]), (first["fid"], "exec-sink-reachability"))
 
     @patch("agents.sync_reports._chain_suggestions", return_value=[])
     @patch("agents.sync_reports._candidates_for_file")

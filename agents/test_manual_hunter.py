@@ -1173,6 +1173,90 @@ class ManualHunterTests(unittest.TestCase):
         self.assertEqual(match.group("path"), "preload.js")
         self.assertEqual(match.group("line"), "4")
 
+    def test_unlabelled_path_keeps_its_dotted_folders(self) -> None:
+        from agents.manual_hunter import FILE_HINT_RE
+
+        for path in (".webpack/renderer/preload.js", "app/.next/server/page.js", ".github/workflows/ci.py"):
+            self.assertEqual(FILE_HINT_RE.search(f"Observed in {path}:4").group("path"), path)
+        self.assertEqual(FILE_HINT_RE.search("import '../lib/x.js'").group("path"), "lib/x.js")
+
+    def test_class_inference_ignores_tokens_inside_longer_words(self) -> None:
+        from agents.manual_hunter import _infer_class
+
+        for text in ("The API returns another user's resource.", "Force the source to reload.", "Seen on Salesforce.",
+                     "Run it from PowerShell.", "See https://stackoverflow.com/q/1."):
+            self.assertEqual(_infer_class(text), "unknown", text)
+        for text, expected in (("Pre-auth RCE.", "exec-sink-reachability"), ("Drops a webshell.", "exec-sink-reachability"),
+                               ("Uses shell.openExternal().", "exec-sink-reachability"),
+                               ("Calls fs.readFileSync(path).", "path-traversal"),
+                               ("Sets dangerouslySetInnerHTML.", "dom-xss"),
+                               ("A heap overflow in the parser.", "memory-unsafe-parser")):
+            self.assertEqual(_infer_class(text), expected, text)
+
+    def test_declared_url_keeps_parentheses_and_ipv6_but_drops_annotations(self) -> None:
+        from agents.manual_hunter import _declared_url
+
+        for value, expected in (
+            ("https://a.example/wiki/A_(b)", "https://a.example/wiki/A_(b)"),
+            ("https://a.example/odata/Users(1)/Orders (in scope)", "https://a.example/odata/Users(1)/Orders"),
+            ("http://[::1]:8080/x", "http://[::1]:8080/x"),
+            ("https://[2001:db8::1]/a?b=1", "https://[2001:db8::1]/a?b=1"),
+            ("https://a.example/x(in scope)", "https://a.example/x"),
+            ("(https://a.example/x).", "https://a.example/x"),
+            ("[the page](https://a.example/x)", "https://a.example/x"),
+            ("[page](https://a.example/wiki/A_(b))", "https://a.example/wiki/A_(b)"),
+            ("[https://a.example/x](https://a.example/x)", "https://a.example/x"),
+            ("https://a.example/x, https://a.example/y", ""),
+        ):
+            self.assertEqual(_declared_url(value), expected, value)
+
+    def test_tier_reads_what_the_wording_says(self) -> None:
+        from agents.manual_hunter import _infer_review_tier
+
+        for text, imported, manual in (
+            ("DOM XSS fires on page load with no user interaction at all.", "CONFIRMED", "CONFIRMED"),
+            ("Works without login, clicks or user interaction.", "CONFIRMED", "CONFIRMED"),
+            ("User interaction is not required.", "CONFIRMED", "CONFIRMED"),
+            ("Unauthenticated access to the internal API gateway.", "CONFIRMED", "CONFIRMED"),
+            ("Captured in May 2026. Eviction is impossible.", "CONFIRMED", "CONFIRMED"),
+            ("Needs authenticated access.", "DORMANT_ACTIVE", "CONFIRMED"),
+            ("Requires multiple user interactions.", "DORMANT_ACTIVE", "CONFIRMED"),
+            ("Not exploitable without user interaction.", "DORMANT_ACTIVE", "CONFIRMED"),
+            ("Input isn't validated and it needs XSS first.", "DORMANT_ACTIVE", "DORMANT_ACTIVE"),
+            ("Not exploitable alone without renderer compromise.", "DORMANT_ACTIVE", "DORMANT_ACTIVE"),
+            ("This may permit reading another record.", "DORMANT_HYPOTHETICAL", "DORMANT_HYPOTHETICAL"),
+            ("Potentially exposes data.", "DORMANT_HYPOTHETICAL", "DORMANT_HYPOTHETICAL"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(_infer_review_tier({"description": text}), imported)
+                self.assertEqual(_infer_review_tier({"description": text}, read_exploitability=False), manual)
+
+    def test_a_refused_command_leaves_no_tree(self) -> None:
+        root = self.tmp / "typo-root"
+        patch_file = self.tmp / "patch.json"
+        patch_file.write_text('{"title": "x"}', encoding="utf-8")
+        base = ["typoprog", "--lane", "web", "--root", str(root)]
+        for command in (["--set-submission", "D01"], ["--edit-finding", "D01", "--patch-file", str(patch_file)],
+                        ["--set-duplicate-risk", "D01", "LOW", "why"], ["--add", "not a finding"]):
+            with self.subTest(command=command), patch("sys.stderr", new_callable=io.StringIO):
+                with self.assertRaises(ValueError):
+                    main([*base, *command])
+                self.assertFalse(root.exists())
+
+    def test_command_line_refusals_are_one_line(self) -> None:
+        script = Path(__file__).with_name("manual_hunter.py")
+        base = [sys.executable, str(script), "typoprog", "--lane", "web", "--root", str(self.tmp / "typo-root")]
+        broken = self.tmp / "patch.json"
+        broken.write_text("{", encoding="utf-8")
+        for command, said in ((["--set-submission", "D01"], "no finding found for fid D01"),
+                              (["--from-file", str(self.tmp / "typo.md")], "typo.md"),
+                              (["--edit-finding", "D01", "--patch-file", str(broken)], "patch.json isn't valid JSON")):
+            with self.subTest(command=command):
+                result = subprocess.run([*base, *command], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(said, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
     def test_unlabelled_slash_path_is_inferred_by_parse_text(self) -> None:
         hunter = ManualHunter(self.program)
         parsed = hunter.parse_text(

@@ -26,7 +26,7 @@ SYNONYMS = {
     "chrome": ("browser",), "cdp": ("browser",), "chromium": ("browser",), "traffic": ("proxy",),
     "mitm": ("proxy",), "har": ("proxy",), "javascript": ("js",), "endpoint": ("url", "surface"),
     "tested": ("coverage", "attempt"), "history": ("attempt", "proxy"), "log": ("attempt", "record"),
-    "observation": ("map",), "gadget": ("map",), "duplicate": ("ledger", "duplicate"), "dupe": ("duplicate",),
+    "observation": ("map",), "gadget": ("map",), "dedupe": ("dedupe", "duplicate"), "dedup": ("dedupe", "duplicate"), "duplicate": ("ledger", "duplicate"), "dupe": ("duplicate",),
     "ram": ("memory",), "throttle": ("rate",), "pace": ("rate",), "email": ("email",), "inbox": ("email",),
     "chunk": ("js", "chunk"), "scope": ("scope",), "report": ("report", "finding"), "todo": ("lead",),
 }

@@ -21,6 +21,10 @@ def bbh(*args: str) -> subprocess.CompletedProcess[str]:
 @pytest.mark.parametrize(("job", "expected"), [
     ("record attempt", "scripts/append_attempt.py"),
     ("search mapstore", "agents/map_store.py"),
+    ("dedupe before testing", "agents/map_store.py"),
+    ("dedup", "agents/map_store.py"),
+    ("already tested url", "agents/map_store.py"),
+    ("find gadgets", "agents/map_store.py"),
     ("diff json snapshots", "scripts/state_diff.py"),
     ("known blocker", "agents/blockers.py"),
     ("is this host in scope", "agents/scope_validator.py"),

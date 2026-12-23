@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""URL-anchored surface observation store for bug bounty mapping.
+"""What is already known or tested on a host or URL: dedupe before testing, record app behavior and gadgets.
 
 Stores agent observations in a filesystem tree that mirrors the application URL
 structure, indexed by ``map.jsonl`` for cross-surface queries.

@@ -120,6 +120,7 @@ def resolve(
     *,
     lane: str,
     family: str | None = None,
+    root_override: str | Path | None = None,
     create: bool = False,
 ) -> StorageLayout:
     """``resolve_storage()`` under this repository's documented env contract.
@@ -128,7 +129,10 @@ def resolve(
     (default ``~/Shared/web_bounty``), while ``resolve_storage`` wants the base
     above the family and appends the family itself. Strip a trailing known
     family so a configured root is not doubled into ``.../web_bounty/web_bounty``.
+    An explicit ``root_override`` wins over the environment.
     """
+    if root_override is not None:
+        return resolve_storage(program, family=family, lane=lane, root_override=root_override, create=create)
     base = shared_base()
     override = base.parent if base.name in VALID_FAMILIES else base
     return resolve_storage(

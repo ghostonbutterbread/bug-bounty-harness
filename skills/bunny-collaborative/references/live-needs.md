@@ -13,6 +13,11 @@ bbh agents/live_needs.py create --program <program> --kind dom-state \
   --created-by <agent> --run-id <run-id>
 ```
 
+For a sink in a chunk nobody has reached, use `--kind chunk-trigger` with a `chunk`
+URL in the target; the full command, the check to run first and what to do with
+partial or blocked needs are in
+[`dom-surface-capture.md`](../../live-map/references/dom-surface-capture.md).
+
 The worker reports the returned `LN-...` ID in its `need_surface` checkpoint
 with target, question, `done_when` and evidence pointers. The coordinator keeps
 that ID in the campaign record and may assign a bounded looker — an ordinary
@@ -30,7 +35,8 @@ bbh agents/live_needs.py fulfill --program <program> --need-id LN-... --claim-to
   --matched-assertion "<what was confirmed>" --observed-build <build> --auth-state <state>
 ```
 
-A looker writes the surface into `live-map`, does not send bug payloads, and
+The looker captures the state before and after each click, so `new_js_chunks` names
+the state that loads the chunk. A looker writes the surface into `live-map`, does not send bug payloads, and
 returns a receipt with `surface-node`/`dom-control` IDs and matched assertions.
 The requesting hunter resumes from that receipt or a later run queries open
 needs. Workers do not allocate lookers; a queued need is not permission to widen

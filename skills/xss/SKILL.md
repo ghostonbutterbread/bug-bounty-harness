@@ -294,7 +294,7 @@ question, not an automatic negative:
 
 When the missing link is a live-only writer, DOM state/control or route/chunk
 trigger that this agent cannot obtain without leaving its current work, queue
-or join a durable live need with `bbh agents/live_needs.py` (target, question,
+or join a [durable live need](../live-map/references/dom-surface-capture.md) with `bbh agents/live_needs.py` (target, question,
 `done_when`, clues and evidence pointers) so a looker or later run can capture
 it into `live-map`/Surface Index. Do not mark the surface closed while that
 concrete observation is queued; a need is not test permission.

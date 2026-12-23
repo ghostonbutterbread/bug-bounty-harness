@@ -46,6 +46,9 @@ disproven, and stay inside published rules with owned, rate-safe fixtures.
   do not bypass a challenge to sustain unrelated testing. When CAPTCHA bypass is
   itself the security question, that policy and the program rules own it.
 
+If the view may mount in a UI state nobody has driven yet, capture that state or
+queue it as a live need
+([`dom-surface-capture.md`](../../live-map/references/dom-surface-capture.md)).
 If the ordinary authorized remedies fail and what's left is external, record it
 with `blockers`, including remediation evidence and a wake condition. Otherwise
 keep the exact missing source-to-consumer link open; don't call the path

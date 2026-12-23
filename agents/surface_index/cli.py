@@ -9,7 +9,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from agents.storage_resolver import resolve_storage
+from agents.storage_resolver import resolve
 
 from . import query as q
 from .schema import SCHEMA_VERSION
@@ -28,7 +28,7 @@ def _add_target_args(parser: argparse.ArgumentParser) -> None:
 
 def _resolve_root(args) -> str:
     if args.program:
-        layout = resolve_storage(
+        layout = resolve(
             args.program,
             family=args.family,
             lane=args.lane,

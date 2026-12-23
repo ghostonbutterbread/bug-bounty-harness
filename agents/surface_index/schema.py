@@ -436,6 +436,15 @@ def dom_control_location_id(control_id: str) -> str:
     return f"dom_control:{control_id}"
 
 
+def control_takes_value(kind: str | None, input_type: str | None, role: str | None) -> bool:
+    """True when a user can put text or a chosen value into the control, unlike a button or link."""
+    if kind == "input":
+        return input_type not in {"button", "submit", "reset", "image", "checkbox", "radio"}
+    return kind in {"textarea", "select", "contenteditable"} or role in {
+        "textbox", "searchbox", "combobox", "spinbutton",
+    }
+
+
 def js_chunk_location_id(host: str | None, path_key: str | None) -> str:
     return f"js_chunk:{clean_host(host) or '*'}:{path_key or '/'}"
 

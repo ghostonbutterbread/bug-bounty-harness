@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import subprocess
 import sys
@@ -31,6 +32,7 @@ def invoke_cli(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
             "demo",
             "--shared-base",
             str(tmp_path / "shared"),
+            "--full",
             *args,
         ],
         cwd=ROOT,
@@ -218,7 +220,6 @@ def test_payload_file_capture_writes_canonical_surface_map(tmp_path: Path) -> No
         input_type="email",
         role="textbox",
         name="email",
-        ordinal=0,
         selector='form > input[name="email"]',
     )
     assert email["surface_node_id"] == expected_node_id
@@ -266,8 +267,9 @@ def test_payload_file_capture_writes_canonical_surface_map(tmp_path: Path) -> No
         tag="input",
         input_type="checkbox",
         role="checkbox",
-        ordinal=1,
         selector=None,
+        frame="https://frame.example/widget",
+        shadow_path=["x-widget", "div#inner"],
     )
 
     assert editable["kind"] == "contenteditable"
@@ -580,90 +582,150 @@ def test_select_page_exact_prefix_and_default() -> None:
         dom_surface.select_page(browser, "https://other.example/")
 
 
-def test_capture_from_cdp_uses_playwright_and_disconnects(monkeypatch) -> None:
-    raw_payload = {
-        "url": "https://target.example/settings/people",
-        "title": "People",
+class _FakeSession:
+    """Replays Debugger.scriptParsed the way V8 does when the debugger is enabled."""
+
+    def __init__(self, scripts: list[dict], fail: bool = False) -> None:
+        self.scripts, self.fail, self.sent, self.detached = scripts, fail, [], False
+
+    def on(self, event: str, handler) -> None:
+        assert event == "Debugger.scriptParsed"
+        self.handler = handler
+
+    def send(self, method: str, params: dict | None = None) -> None:
+        self.sent.append(method)
+        if method == "Debugger.enable":
+            if self.fail:
+                raise RuntimeError("debugger unavailable")
+            for script in self.scripts:
+                self.handler(script)
+
+    def detach(self) -> None:
+        self.detached = True
+
+
+def _attach_fake(monkeypatch, pages: list, session: _FakeSession | None = None) -> _FakeBrowser:
+    browser = _FakeBrowser(pages)
+    for page in pages:
+        page.context = types.SimpleNamespace(new_cdp_session=lambda _page: session)
+
+    @contextlib.contextmanager
+    def attach(url: str):
+        assert url == "http://127.0.0.1:9222"
+        try:
+            yield browser
+        finally:
+            browser.close()
+
+    monkeypatch.setattr(dom_surface, "_attach", attach)
+    return browser
+
+
+def _raw_capture() -> dict:
+    return {
+        "url": "https://target.example/billing",
         "controls": [],
-        "loaded_js_chunks": [],
+        "loaded_js_chunks": ["https://static.example/app.js"],
+        "document_urls": ["https://target.example/home", "https://target.example/billing"],
         "frame_gaps": [],
     }
+
+
+def test_capture_from_cdp_adds_lazy_chunks_only_v8_still_knows(monkeypatch) -> None:
+    def script(fetched: str, line: int = 0, **extra) -> dict:
+        return {"embedderName": fetched, "startLine": line, "startColumn": 0, **extra}
+
+    session = _FakeSession([
+        script("https://static.example/app.js"),
+        script("https://static.example/invite-dialog.8f3a.js", url="webpack://renamed-by-sourceURL"),
+        script("https://target.example/home", line=12),  # inline <script>
+        script("https://target.example/home"),  # inline event handler
+        script("chrome-extension://abc/content.js"),
+        script("https://ext.example/isolated.js", executionContextAuxData={"isDefault": False}),
+        script(""),  # eval
+    ])
     home = _FakePage("https://target.example/home")
-    target = _FakePage("https://target.example/settings/people", raw_payload)
-    browser = _FakeBrowser([home, target])
-    calls: list[str] = []
-    state = {"exited": False}
-
-    class Chromium:
-        def connect_over_cdp(self, url: str):
-            calls.append(url)
-            return browser
-
-    class Playwright:
-        def __init__(self) -> None:
-            self.chromium = Chromium()
-
-    class Manager:
-        def __enter__(self):
-            return Playwright()
-
-        def __exit__(self, exc_type, exc, tb):
-            state["exited"] = True
-            return False
-
-    monkeypatch.setitem(
-        sys.modules,
-        "playwright.sync_api",
-        types.SimpleNamespace(sync_playwright=lambda: Manager()),
-    )
+    target = _FakePage("https://target.example/billing", _raw_capture())
+    browser = _attach_fake(monkeypatch, [home, target], session)
 
     result = dom_surface.capture_from_cdp(
-        "http://127.0.0.1:9222",
-        url_match="https://target.example/settings/people",
-        include_snapshot=True,
+        "http://127.0.0.1:9222", url_match="https://target.example/billing", include_snapshot=True
     )
 
-    assert result == raw_payload
-    assert calls == ["http://127.0.0.1:9222"]
-    assert browser.closed is True
-    assert state["exited"] is True
-    assert target.evaluated == [
-        (dom_surface.CAPTURE_JS, {"include_snapshot": True})
+    assert result["loaded_js_chunks"] == [
+        "https://static.example/app.js",
+        "https://static.example/invite-dialog.8f3a.js",
     ]
+    assert "document_urls" not in result and "capture_gaps" not in result
+    assert session.sent == ["Debugger.setSkipAllPauses", "Debugger.enable", "Debugger.disable"]
+    assert session.detached and browser.closed
+    assert target.evaluated == [(dom_surface.CAPTURE_JS, {"include_snapshot": True})]
     assert home.evaluated == []
 
 
+def test_capture_from_cdp_reports_a_gap_when_the_chunk_list_may_be_short(monkeypatch) -> None:
+    session = _FakeSession([], fail=True)
+    _attach_fake(monkeypatch, [_FakePage("https://target.example/billing", _raw_capture())], session)
+    result = dom_surface.capture_from_cdp("http://127.0.0.1:9222")
+    assert result["loaded_js_chunks"] == ["https://static.example/app.js"]
+    assert result["capture_gaps"][0]["kind"] == "js-chunks"
+    assert session.detached
+
+
 def test_capture_from_cdp_closes_on_page_selection_failure(monkeypatch) -> None:
-    home = _FakePage("https://target.example/home")
-    browser = _FakeBrowser([home])
-    state = {"exited": False}
-
-    class Chromium:
-        def connect_over_cdp(self, url: str):
-            return browser
-
-    class Playwright:
-        def __init__(self) -> None:
-            self.chromium = Chromium()
-
-    class Manager:
-        def __enter__(self):
-            return Playwright()
-
-        def __exit__(self, exc_type, exc, tb):
-            state["exited"] = True
-            return False
-
-    monkeypatch.setitem(
-        sys.modules,
-        "playwright.sync_api",
-        types.SimpleNamespace(sync_playwright=lambda: Manager()),
-    )
-
+    browser = _attach_fake(monkeypatch, [_FakePage("https://target.example/home")])
     with pytest.raises(ValueError, match="no CDP page matches"):
-        dom_surface.capture_from_cdp(
-            "http://127.0.0.1:9222",
-            url_match="https://missing.example/",
-        )
+        dom_surface.capture_from_cdp("http://127.0.0.1:9222", url_match="https://missing.example/")
     assert browser.closed is True
-    assert state["exited"] is True
+
+
+def test_capture_from_cdp_hides_the_control_url_in_driver_errors(monkeypatch) -> None:
+    secret = "http://127.0.0.1:9222/owner-token"
+
+    def attach(url: str):
+        raise RuntimeError(f"Unexpected status 404 when connecting to {url}/json/version/.\nCall log: {url}")
+
+    monkeypatch.setattr(dom_surface, "_attach", attach)
+    with pytest.raises(ValueError, match="browser capture failed: Unexpected status 404") as caught:
+        dom_surface.capture_from_cdp(secret)
+    assert "owner-token" not in str(caught.value)
+
+
+def test_control_ids_survive_page_reordering_and_stay_unique() -> None:
+    def control(selector: str, ordinal: int, **extra) -> dict:
+        return {"tag": "input", "type": "text", "selector": selector, "ordinal": ordinal, **extra}
+
+    def ids(controls: list[dict]) -> list[str]:
+        capture = dom_surface.normalize_capture({"url": "https://target.example/", "controls": controls})
+        return [row["id"] for row in capture["controls"]]
+
+    before = ids([control("form > input", 0), control("form > input", 1), control("form > input", 2, frame="/embed")])
+    assert len(set(before)) == 3
+    banner = {"tag": "button", "selector": "div > button", "ordinal": 0}
+    after = ids([banner, control("form > input", 1), control("form > input", 2),
+                 control("form > input", 3, frame="/embed")])
+    assert after[1:] == before
+
+
+def test_default_receipt_is_a_bounded_summary_with_inputs_first(tmp_path: Path) -> None:
+    payload = sample_payload()
+    payload["controls"] = [
+        {"tag": "button", "label": f"Button {index}", "selector": f"button:nth-of-type({index})"}
+        for index in range(300)
+    ] + [{"tag": "input", "type": "email", "name": "invite_email", "selector": "input"}]
+    payload["loaded_js_chunks"] = [f"https://static.example/{index}.js" for index in range(400)]
+    result = subprocess.run(
+        [sys.executable, str(CLI), "capture", "--program", "demo", "--shared-base", str(tmp_path / "shared"),
+         "--payload-file", str(write_payload(tmp_path, payload))],
+        cwd=ROOT, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert len(result.stdout) < 10_000
+    receipt = json.loads(result.stdout)
+    assert receipt["surface_node_id"].startswith("SN-")
+    assert receipt["controls"][0]["name"] == "invite_email"
+    assert receipt["control_kinds"] == {"input": 1, "button": 300}
+    assert receipt["controls_omitted"] == 301 - len(receipt["controls"])
+    assert receipt["loaded_js_chunk_count"] == 400
+    stored = read_jsonl(map_paths("demo", shared_base=tmp_path / "shared").dom_controls)
+    assert len(stored) == 301

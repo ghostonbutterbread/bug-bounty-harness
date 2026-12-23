@@ -285,6 +285,18 @@ def test_failed_scope_pull_fails_before_creating_program_layout(tmp_path: Path) 
     assert not (tmp_path / "bounty").exists()
 
 
+def test_scope_saved_with_an_unenforced_exclusion_still_creates_the_layout_and_warns(tmp_path: Path) -> None:
+    with patch.object(program_init, "run_pull", return_value=program_init.UNPARSED_EXCLUSIONS_EXIT), patch.object(
+        program_init, "_read_scope", return_value=({"example.test"}, set())
+    ):
+        result = program_init.initialize_program(
+            "demo", lanes=["web"], shared_root=tmp_path / "Shared", artifact_root=tmp_path / "bounty",
+            platform="bugcrowd", skip_scope=False, dry_run=False)
+
+    assert (tmp_path / "Shared").exists()
+    assert any("not enforced" in str(warning) for warning in result["warnings"])
+
+
 def test_api_only_init_uses_existing_web_js_library_and_preserves_legacy(tmp_path: Path) -> None:
     root = tmp_path / "bulk"
     legacy = root / "demo" / "web" / "recon" / "javascript" / "retained.js"

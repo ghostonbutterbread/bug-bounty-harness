@@ -81,7 +81,7 @@ bbh agents/hybrid_runner.py deep-dive recon canva \
 
 ## Planner Loop
 
-1. Resolve canonical recon input from `/url-ingest` aggregate storage.
+1. Resolve canonical recon input with `bbh scripts/recon_bus.py query`.
 2. Classify the full input into route/host/param clusters.
 3. Create focused worker packets by lane.
 4. Spawn workers only when execution is approved.

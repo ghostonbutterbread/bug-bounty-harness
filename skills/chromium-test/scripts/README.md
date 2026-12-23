@@ -525,6 +525,11 @@ multi-instance pane registry.
 
   A locked response may list **explicitly available alternatives**. An agent must
   select and acquire one of them itself; the script never switches identities.
+  Every listed account is checked in its own auth domain. `status` reports its
+  CDP probe in `browser_probe` but does not save a failed one, so asking about
+  someone else's browser cannot get in the way of its release. `acquire` exits 2
+  whenever it granted no lease, and any command that cannot get the database
+  within five seconds returns `busy`; retry it.
   Use browser capture for stateful flows, then send bounded IDOR/BOLA replays
   through the task MITM lane using the deliberately selected account's approved
   auth seed/session bridge.

@@ -783,18 +783,18 @@ def lease_availability(conn: sqlite3.Connection, program: str, account: dict[str
     return status, lease, release
 
 
-def alternatives(conn: sqlite3.Connection, program: str, inventory: dict[str, Any], timestamp: float, auth_domain: str | None = None) -> list[dict[str, Any]]:
+def alternatives(conn: sqlite3.Connection, args: argparse.Namespace, inventory: dict[str, Any], timestamp: float) -> list[dict[str, Any]]:
     available: list[dict[str, Any]] = []
     for account in inventory.get("accounts", []):
         if not isinstance(account, dict) or not account.get("alias"):
             continue
-        status, _, _ = lease_availability(conn, program, account, timestamp, auth_domain)
+        status, _, _ = lease_availability(conn, args.program, account, timestamp, auth_domain_for(args, account))
         if status == "available":
             available.append(account_summary(account, inventory))
     return sorted(available, key=lambda row: (str(row.get("color") or ""), row["alias"]))
 
 
-def color_availability(conn: sqlite3.Connection, program: str, inventory: dict[str, Any], timestamp: float, auth_domain: str | None = None) -> list[dict[str, Any]]:
+def color_availability(conn: sqlite3.Connection, args: argparse.Namespace, inventory: dict[str, Any], timestamp: float) -> list[dict[str, Any]]:
     """Return non-secret PwnFox lane availability without selecting a substitute."""
     accounts = {
         str(account.get("alias", "")).lower(): account
@@ -815,7 +815,7 @@ def color_availability(conn: sqlite3.Connection, program: str, inventory: dict[s
             colors.setdefault(color, account)
     rows: list[dict[str, Any]] = []
     for color, account in colors.items():
-        status, lease, _ = lease_availability(conn, program, account, timestamp, auth_domain)
+        status, lease, _ = lease_availability(conn, args.program, account, timestamp, auth_domain_for(args, account))
         rows.append(
             {
                 "color": color,
@@ -832,10 +832,10 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
     selector = args.account
     account, inventory = resolve_account(args.program, selector) if selector else (None, load_inventory(args.program))
     requested_domain = auth_domain_for(args, account)
+    # Every query below already skips lapsed leases, so status leaves expiring
+    # them to acquire/renew and does not wait for the write lock a stop holds.
     with connect(state_db(args)) as conn:
         init_db(conn)
-        expire_leases(conn, timestamp)
-        conn.commit()
         if args.tier == "anonymous" or args.anonymous:
             return {
                 "status": "ok",
@@ -860,7 +860,7 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
                 "program": slug(args.program),
                 "tier": args.tier,
                 "accounts": tier_accounts,
-                "color_availability": color_availability(conn, args.program, inventory, timestamp, requested_domain),
+                "color_availability": color_availability(conn, args, inventory, timestamp),
             }
         if args.idor:
             by_alias = {
@@ -893,7 +893,7 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
                 "program": slug(args.program),
                 "primary_idor_accounts": primary_accounts,
                 "fallback_accounts": sorted(fallback_accounts, key=lambda row: (str(row.get("color") or ""), row["alias"])),
-                "color_availability": color_availability(conn, args.program, inventory, timestamp, requested_domain),
+                "color_availability": color_availability(conn, args, inventory, timestamp),
             }
         if selector and account is None:
             return {
@@ -901,7 +901,7 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
                 "program": args.program,
                 "selector": selector,
                 "inventory_path": str(inventory_path(args.program)),
-                "available_alternatives": alternatives(conn, args.program, inventory, timestamp, requested_domain),
+                "available_alternatives": alternatives(conn, args, inventory, timestamp),
             }
         if account is not None:
             account_status, lease, last_release = lease_availability(conn, args.program, account, timestamp, requested_domain)
@@ -915,7 +915,7 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
                     "lease": safe_lease(lease),
                     "last_release": safe_lease(last_release),
                     "browser_probe": None,
-                    "available_alternatives": alternatives(conn, args.program, inventory, timestamp, requested_domain),
+                    "available_alternatives": alternatives(conn, args, inventory, timestamp),
                     "next": next_step,
                 }
             browser_probe = None
@@ -929,7 +929,7 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
                 "lease": safe_lease(lease),
                 "last_release": safe_lease(last_release),
                 "browser_probe": browser_probe,
-                "available_alternatives": alternatives(conn, args.program, inventory, timestamp, requested_domain),
+                "available_alternatives": alternatives(conn, args, inventory, timestamp),
             }
         rows = conn.execute(
             """
@@ -943,8 +943,8 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
             "status": "ok",
             "program": slug(args.program),
             "active_leases": [safe_lease(row) for row in rows],
-            "available_alternatives": alternatives(conn, args.program, inventory, timestamp, requested_domain),
-            "color_availability": color_availability(conn, args.program, inventory, timestamp, requested_domain),
+            "available_alternatives": alternatives(conn, args, inventory, timestamp),
+            "color_availability": color_availability(conn, args, inventory, timestamp),
         }
 
 
@@ -1106,7 +1106,7 @@ def cmd_acquire(args: argparse.Namespace) -> dict[str, Any]:
                 "reason": reason,
                 "program": slug(args.program),
                 "account": account_summary(account, inventory),
-                "available_alternatives": alternatives(conn, args.program, inventory, timestamp, auth_domain),
+                "available_alternatives": alternatives(conn, args, inventory, timestamp),
                 "next": next_step,
             }
     alias = str(account["alias"])
@@ -1130,7 +1130,7 @@ def cmd_acquire(args: argparse.Namespace) -> dict[str, Any]:
                 "program": slug(args.program),
                 "account": account_summary(account, inventory),
                 "last_release": safe_lease(release),
-                "available_alternatives": alternatives(conn, args.program, inventory, timestamp, auth_domain),
+                "available_alternatives": alternatives(conn, args, inventory, timestamp),
                 "next": RECOVERY_NEXT,
             }
         # All admission paths share this SQLite transaction. Legacy profiles
@@ -1201,8 +1201,8 @@ def cmd_acquire(args: argparse.Namespace) -> dict[str, Any]:
                 "program": slug(args.program),
                 "account": account_summary(account, inventory),
                 "lease": safe_lease(existing),
-                "available_alternatives": alternatives(conn, args.program, inventory, timestamp, auth_domain),
-                "color_availability": color_availability(conn, args.program, inventory, timestamp, auth_domain),
+                "available_alternatives": alternatives(conn, args, inventory, timestamp),
+                "color_availability": color_availability(conn, args, inventory, timestamp),
                 "next": "do not attach to or replace this browser; choose an explicitly approved alternative account or wait",
             }
         history = conn.execute(
@@ -1327,14 +1327,18 @@ def local_cdp_version(cdp_url: str) -> dict[str, Any]:
 
 
 def probe_lease_browser(conn: sqlite3.Connection, row: sqlite3.Row) -> tuple[sqlite3.Row, dict[str, Any] | None]:
-    """Refresh browser health from the profile host without exposing CDP to callers."""
+    """Check browser health from the profile host without exposing CDP to callers.
+
+    Any agent may ask, so a failed probe is only reported: saving it would make
+    the owner's release refuse a browser that merely answered slowly. A ready
+    probe is saved, which clears an ``unreachable`` left by registration.
+    """
     cdp_url = row["cdp_url"]
     if not cdp_url:
         return row, None
     probe = local_cdp_version(cdp_url)
-    browser_status = "running" if probe["status"] == "ready" else "unreachable"
-    if row["browser_status"] != browser_status:
-        conn.execute("UPDATE browser_profile_leases SET browser_status=? WHERE lease_id=?", (browser_status, row["lease_id"]))
+    if probe["status"] == "ready" and row["browser_status"] != "running":
+        conn.execute("UPDATE browser_profile_leases SET browser_status='running' WHERE lease_id=?", (row["lease_id"],))
         row = conn.execute("SELECT * FROM browser_profile_leases WHERE lease_id=?", (row["lease_id"],)).fetchone()
     return row, probe
 
@@ -1500,9 +1504,17 @@ def main(argv: list[str] | None = None) -> int:
             policy_metadata(args.evidence, PROGRAM_POLICY_EVIDENCE, "evidence")
     except ValueError as exc:
         parser.error(str(exc))
-    result = args.func(args)
+    try:
+        result = args.func(args)
+    except sqlite3.OperationalError as exc:
+        if "locked" not in str(exc):
+            raise
+        result = {"status": "busy", "detail": "another command is writing the lease store; nothing was changed, retry shortly"}
     print(json.dumps(result, indent=2, sort_keys=True))
-    return 0 if result.get("status") in {"policy-set", "logout-reported", "ok", "available", "locked", "anonymous", "leased", "already-owned", "renewed", "registered", "registered-unreachable", "released", "account-not-found", "account-unavailable"} else 2
+    done = {"policy-set", "logout-reported", "ok", "available", "anonymous", "leased", "already-owned", "renewed", "registered", "registered-unreachable", "released"}
+    if args.command == "status":  # the question was answered; acquire with these answers got no lease
+        done |= {"locked", "account-not-found", "account-unavailable"}
+    return 0 if result.get("status") in done else 2
 
 
 if __name__ == "__main__":

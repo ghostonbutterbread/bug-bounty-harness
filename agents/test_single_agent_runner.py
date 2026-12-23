@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -110,6 +112,41 @@ def test_cli_dry_run_prints_prompt_without_spawning_or_writing_ledger(tmp_path: 
     assert "Hypothesis id: AUTH-1" in captured.out
     assert "Findings JSONL:" in captured.out
     assert not list(output_root.rglob("findings.jsonl"))
+
+
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_run_reports_a_failed_agent_and_ignores_findings_in_its_own_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], exit_code: int
+) -> None:
+    context_file = tmp_path / "old_findings.jsonl"
+    context_file.write_text('{"title": "Old finding", "file": "old.js", "line": 3}\n', encoding="utf-8")
+
+    def fake_codex(self, prompt: str, agent_name: str, log_path: Path) -> subprocess.Popen:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        answer = '{"title": "New finding", "file": "new.js", "line": 9}'
+        log_path.write_text(f"user\n{prompt}\ncodex\n{answer}\n", encoding="utf-8")
+        return subprocess.Popen(["bash", "-c", f"exit {exit_code}"])
+
+    reviewed: list[dict] = []
+    monkeypatch.setattr(runner.BaseTeam, "spawn_agent", fake_codex)
+    monkeypatch.setattr(
+        runner.BaseTeam, "stage2_review", lambda self, findings, target: (
+            [], reviewed.extend(findings) or [{**item, "review_error": "reviewer down"} for item in findings], []
+        )
+    )
+    monkeypatch.setattr(runner.BaseTeam, "update_reviewed_findings", lambda self, findings: findings)
+
+    rc = runner.main(
+        ["demo", "--target", str(_target(tmp_path)), "--goal", "Check the parser.",
+         "--context-file", str(context_file), "--output-dir", str(tmp_path / "storage")]
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert [item["file"] for item in reviewed] == ["new.js"]
+    assert payload["reported"] == payload["dormant"] == 1
+    assert "failed on 1 of 1 findings" in payload["review_error"]
+    assert rc == (1 if exit_code else 0)
+    assert ("exit code 7" in payload.get("error", "")) == bool(exit_code)
 
 
 def test_fenced_json_findings_are_extractable(tmp_path: Path) -> None:

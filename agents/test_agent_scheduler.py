@@ -130,8 +130,11 @@ def test_category_master_respects_max_hypotheses_per_master_agent() -> None:
 
     bundled = bundle_category_masters(assignments, max_hypotheses_per_master_agent=2)
 
-    masters = [item for item in bundled if item.key == "download-export-filesystem-master"]
-    assert len(masters) == 2
+    masters = [item for item in bundled if item.scheduler_metadata.get("category_master")]
+    assert [item.key for item in masters] == [
+        "download-export-filesystem-master",
+        "download-export-filesystem-2-master",
+    ]
     assert [len(master.assigned_hypotheses) for master in masters] == [2, 2]
     assert any(item.key == "download-4" for item in bundled)
 
@@ -162,6 +165,7 @@ def test_diversity_caps_defer_overrepresented_family_when_alternatives_exist() -
 
     selected_families = [item.surface_family for item in plan.selected]
     assert selected_families.count("hostrpc") == 2
+    assert {item.decision_reason for item in plan.deferred} == {"first-wave surface-family cap reached"}
     assert any(item.decision == "defer" and item.surface_family == "hostrpc" for item in plan.deferred)
 
 
@@ -180,6 +184,8 @@ def test_all_ipc_fallback_selects_instead_of_returning_empty_wave() -> None:
 
     assert [item.key for item in plan.selected] == ["ipc-0", "ipc-1", "ipc-2", "ipc-3"]
     assert plan.deferred[0].key == "ipc-4"
+    # Four amplifiers were taken past a cap of one, so the cap is not why this one waits.
+    assert plan.deferred[0].decision_reason == "outside configured agent wave size"
 
 
 def test_standalone_critical_amplifier_bypasses_early_amplifier_cap() -> None:
@@ -373,6 +379,37 @@ def test_terminal_coverage_skip_gets_distinct_event_name() -> None:
 
     assert plan.selected == ()
     assert events[0]["event"] == "agent_skipped_covered"
+
+
+def test_status_skipped_is_not_logged_as_covered() -> None:
+    profile = _profile("skipped-dialog", metadata={"surface_family": "ui-dialog-window", "coverage_status": "skipped"})
+
+    plan = plan_agent_wave(assignments_from_profiles([profile]), SchedulerConfig(agent_wave_size="all"))
+
+    assert decision_events(plan)[0]["event"] == "agent_skipped"
+    assert plan.skipped[0].decision_reason == "terminal coverage status: skipped"
+
+
+def test_category_master_keeps_each_members_own_coverage_status() -> None:
+    family = {"surface_family": "download-export-filesystem"}
+    profiles = [
+        _profile("a", metadata={**family, "coverage_status": "covered"}),
+        _profile("b", metadata=family),
+        _profile("c", metadata={**family, "coverage_status": "deferred"}),
+        _profile("dialog", priority="high", metadata={"surface_family": "ui-dialog-window"}),
+    ]
+
+    plan = plan_agent_wave(
+        assignments_from_profiles(profiles), SchedulerConfig(category_master_mode=True, agent_wave_size=1)
+    )
+
+    # The covered member is skipped alone, and the deferred one still goes first.
+    assert [(item["event"], item["hypothesis_id"], item["coverage_status"]) for item in decision_events(plan)] == [
+        ("agent_selected", "H-b", "untested"),
+        ("agent_selected", "H-c", "deferred"),
+        ("agent_deferred", "H-dialog", "untested"),
+        ("agent_skipped_covered", "H-a", "covered"),
+    ]
 
 
 def test_base_team_scheduler_adapter_returns_profiles_summary_and_events() -> None:

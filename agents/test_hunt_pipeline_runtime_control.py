@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,7 @@ from agents.hunt_pipeline.operator_approval_schema import (
     write_runtime_operator_approval_schema,
 )
 from agents.hunt_pipeline.preflight_report import build_runtime_preflight_report, write_runtime_preflight_report
+from agents.hunt_pipeline.promotion_decision import evaluate_runtime_promotion_decision
 from agents.hunt_pipeline.promotion_readiness import (
     build_runtime_promotion_readiness_checklist,
     non_live_readiness_stub,
@@ -34,7 +37,12 @@ from agents.hunt_pipeline.run_state import (
     save_run_state,
     summarize_run,
 )
-from agents.hunt_pipeline.runtime import _append_run_amplifier_findings, _split_amplifier_hold_findings, execute_next_wave
+from agents.hunt_pipeline.runtime import (
+    LiveBaseTeamAdapter,
+    _append_run_amplifier_findings,
+    _split_amplifier_hold_findings,
+    execute_next_wave,
+)
 from agents.hunt_pipeline.runtime_contract import (
     build_runtime_handoff_contract,
     build_runtime_promotion_protocol,
@@ -185,6 +193,7 @@ def _add_valid_runtime_promotion_decision(plan_path: Path, tmp_path: Path) -> di
             "program": "demo",
             "target_path": str((tmp_path / "target").resolve(strict=False)),
             "appmap_run": str((tmp_path / "appmap" / "run-1").resolve(strict=False)),
+            "environment_id": "aitestvm-1",
         },
         "controls": {
             "bounded_live_execution": True,
@@ -466,8 +475,9 @@ def test_resume_executes_next_deferred_wave_without_remapping(tmp_path: Path) ->
 
     assert result["ok"] is True
     assert result["agent_keys"] == ["agent-3", "agent-4"]
-    assert result["summary"]["completed"] == 4
-    assert result["summary"]["unrun"] == 1
+    assert result["summary"]["completed"] == 2
+    assert result["summary"]["simulated"] == 2
+    assert result["summary"]["unrun"] == 3
     specs = [json.loads(line) for line in Path(result["specs_path"]).read_text(encoding="utf-8").splitlines()]
     assert [item["key"] for item in specs] == ["agent-3", "agent-4"]
     assert specs[0]["metadata"]["scheduler_decision"]["reason"] == "max agents cap reached"
@@ -490,7 +500,7 @@ def test_skip_chain_omits_pure_amplifier_wave_without_marking_terminal(tmp_path:
     assert state["run_config"]["skip_chain"] is True
     assert state["agents"]["agent-1"]["status"] == "selected"
     assert state["agents"]["agent-2"]["status"] == "selected"
-    assert state["agents"]["agent-3"]["status"] == "completed"
+    assert state["agents"]["agent-3"]["status"] == "simulated"
 
 
 def test_skip_chain_falls_through_to_deferred_entry_when_selected_are_chain_only(tmp_path: Path) -> None:
@@ -508,7 +518,7 @@ def test_skip_chain_falls_through_to_deferred_entry_when_selected_are_chain_only
     state = json.loads(run_state_path_for_plan(plan_path).read_text(encoding="utf-8"))
     assert state["agents"]["agent-1"]["status"] == "selected"
     assert state["agents"]["agent-2"]["status"] == "selected"
-    assert state["agents"]["agent-3"]["status"] == "completed"
+    assert state["agents"]["agent-3"]["status"] == "simulated"
 
 
 def test_skip_chain_keeps_mixed_entry_amplifier_group_runnable(tmp_path: Path) -> None:
@@ -625,6 +635,7 @@ def test_promising_entry_queues_next_resume_chain_wave(tmp_path: Path) -> None:
         plan_path,
         max_agents=1,
         concurrent_agents=1,
+        execute_live=True,
         adapter=PromisingEntryAdapter("HP-1"),
     )
     state = json.loads(run_state_path_for_plan(plan_path).read_text(encoding="utf-8"))
@@ -633,13 +644,355 @@ def test_promising_entry_queues_next_resume_chain_wave(tmp_path: Path) -> None:
     assert entry_result["queued_trigger_entry_ids"] == ["HP-1"]
     assert state["pending_trigger_entry_ids"] == ["HP-1"]
 
-    chain_result = execute_next_wave(plan_path, max_agents=2, concurrent_agents=2)
+    # Simulating the chain wave must not use up the queued entry.
+    assert execute_next_wave(plan_path, max_agents=2, concurrent_agents=2)["agent_keys"] == ["agent-2"]
+    chain_result = execute_next_wave(
+        plan_path, max_agents=2, concurrent_agents=2, execute_live=True, adapter=PromisingEntryAdapter()
+    )
     state = json.loads(run_state_path_for_plan(plan_path).read_text(encoding="utf-8"))
 
     assert chain_result["agent_keys"] == ["agent-2"]
     assert chain_result["auto_trigger_entry_ids"] == ["HP-1"]
     assert chain_result["triggered_hypothesis_ids"] == ["HP-2"]
     assert state["pending_trigger_entry_ids"] == []
+
+
+def _source_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agents: dict[str, tuple[int, str]]):
+    """The real source-hunt adapter with Codex and the reviewer replaced by local fakes."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "target").mkdir(exist_ok=True)
+    adapter = LiveBaseTeamAdapter(
+        program="demo", target_path=tmp_path / "target", output_root=tmp_path / "out", max_agents=2
+    )
+
+    def fake_spawn(prompt: str, key: str, log_path: Path):
+        returncode, output = agents[key]
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write(output)
+        return subprocess.Popen([sys.executable, "-c", f"raise SystemExit({returncode})"])
+
+    adapter.team.spawn_agent = fake_spawn
+    adapter.team.stage2_review = lambda findings, target: ([], [], [])
+    adapter.team.update_reviewed_findings = lambda findings: findings
+    return adapter
+
+
+def _spec_for(key: str) -> AgentSpec:
+    return AgentSpec(
+        key=key,
+        vuln_class="ipc",
+        surface="ipc-bridge",
+        prompt_template="look at the bridge",
+        focus_globs=["src/ipc.ts"],
+        code_patterns=["ipcMain"],
+        program="demo",
+        created_at="2026-05-15T12:00:00Z",
+        snapshot_id="run-1",
+        metadata={"runtime_tracking": {}},
+    )
+
+
+def test_source_wave_does_not_reread_findings_an_earlier_run_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = json.dumps({"file": "src/old.ts", "type": "old finding", "class_name": "ipc", "severity": "HIGH"})
+    first = _source_adapter(tmp_path, monkeypatch, {"agent-1": (0, old + "\n")})
+    first.team.run_id = "20260101T000000Z"
+    collected: list[list[dict]] = []
+    for adapter in (first, _source_adapter(tmp_path, monkeypatch, {"agent-1": (0, "nothing found\n")})):
+        collect = adapter.team._collect_agent_findings
+        adapter.team._collect_agent_findings = lambda spec, log, collect=collect: collected.append(
+            collect(spec, log)
+        ) or collected[-1]
+        adapter.execute([_spec_for("agent-1")])
+
+    assert [[item["type"] for item in rows] for rows in collected] == [["old finding"], []]
+    assert adapter.last_execution_details["agent-1"]["cwd"] == str(tmp_path / "out" / "agent_artifacts")
+
+
+def test_wave_says_when_the_reviewer_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plan_path = _write_plan(tmp_path, selected_count=1, deferred_count=0)
+    finding = json.dumps({"file": "src/ipc.ts", "type": "open bridge", "class_name": "ipc", "severity": "HIGH"})
+    adapter = _source_adapter(tmp_path, monkeypatch, {"agent-1": (0, finding + "\n")})
+    adapter.team.stage2_review = lambda findings, target: (
+        [], [{**item, "review_tier": "INCONCLUSIVE", "review_error": "reviewer down"} for item in findings], []
+    )
+    result = execute_next_wave(plan_path, execute_live=True, adapter=adapter)
+
+    assert "failed on 1 of 1 findings" in result["review_error"]
+    assert _load_state(plan_path)["last_wave"]["review_error"] == result["review_error"]
+
+
+def _wave_with_two_findings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_folder: Path) -> tuple[Path, dict]:
+    """Run one source wave that saves two findings. HOME and the shared base are throwaway folders."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "home" / "Shared" / "web_bounty"))
+    target = tmp_path / "target"
+    (target / "src").mkdir(parents=True)
+    (target / "src" / "ipc.ts").write_text("ipcMain.handle('x', run)\n", encoding="utf-8")
+    made = _write_plan(tmp_path, selected_count=1, deferred_count=0)
+    payload = json.loads(made.read_text(encoding="utf-8"))
+    payload["target_path"] = str(target)
+    plan_path = run_folder / "pipeline_plan.json"
+    run_folder.mkdir(parents=True)
+    plan_path.write_text(json.dumps(payload), encoding="utf-8")
+    adapter = LiveBaseTeamAdapter(
+        program="demo", target_path=target, output_root=run_folder, max_agents=1, target_kind="electron-exe"
+    )
+    rows = [
+        {"file": "src/ipc.ts", "line": 1, "type": "Open bridge", "class_name": "ipc", "description": "calls run"},
+        {"file": "src/nav.ts", "line": 4, "type": "Weak origin check", "class_name": "navigation"},
+    ]
+
+    def fake_spawn(prompt: str, key: str, log_path: Path):
+        log_path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        return subprocess.Popen([sys.executable, "-c", ""])
+
+    adapter.team.spawn_agent = fake_spawn
+    adapter.team.stage2_review = lambda findings, target: (
+        [{**findings[0], "review_tier": "CONFIRMED", "review_notes": "reached run()"}],
+        [{**findings[1], "review_tier": "DORMANT"}],
+        [],
+    )
+    result = execute_next_wave(plan_path, execute_live=True, adapter=adapter)
+    assert result["ok"] is True
+    return plan_path, result
+
+
+def _ledger_findings(path: Path) -> list[dict]:
+    return json.loads(path.read_text(encoding="utf-8"))["findings"]
+
+
+def test_findings_in_a_run_folder_are_reported_and_can_be_added_to_the_program(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import shlex
+
+    from agents.hunt_pipeline.cli import main
+
+    plan_path, result = _wave_with_two_findings(tmp_path, monkeypatch, tmp_path / "my runs" / "run-1")
+    program_ledger = tmp_path / "home" / "Shared" / "binaries" / "demo" / "exe" / "ledgers" / "ledger.json"
+
+    findings = result["findings"]
+    assert findings["saved"] == len(_ledger_findings(Path(findings["ledger"]))) == 2
+    assert findings["in_program_ledger"] is False
+    assert not program_ledger.exists()
+    assert main(["status", str(plan_path), "--format", "text"]) == 0
+    text = capsys.readouterr().out
+    assert "findings: 2 saved in" in text and findings["save_command"] in text
+
+    command = shlex.split(findings["save_command"])
+    assert command[:2] == ["bbh", "agents/hunt_pipeline/cli.py"]
+    # The program already has an unrelated D01, so the run's own ids must not be reused.
+    program_ledger.parent.mkdir(parents=True)
+    program_ledger.write_text(
+        json.dumps({"version": 2, "program": "demo", "findings": [
+            {"fid": "D01", "type": "Old bug", "class_name": "xss", "file": "old.js", "line": 1, "status": "submitted"}
+        ]}),
+        encoding="utf-8",
+    )
+    assert main(command[2:]) == 0
+    assert json.loads(capsys.readouterr().out)["added"] == ["D02", "D03"]
+    stored = {item["fid"]: item for item in _ledger_findings(program_ledger)}
+    assert (stored["D01"]["type"], stored["D01"]["status"]) == ("Old bug", "submitted")
+    assert (stored["D02"]["type"], stored["D02"]["status"], stored["D02"]["review_notes"]) == (
+        "Open bridge", "confirmed", "reached run()",
+    )
+    assert (stored["D03"]["type"], stored["D03"]["status"]) == ("Weak origin check", "dormant")
+    assert str(program_ledger.parent.parent) in stored["D02"]["evidence_path"]
+
+    assert main(command[2:]) == 0
+    assert json.loads(capsys.readouterr().out)["added"] == []
+    assert len(_ledger_findings(program_ledger)) == 3
+    assert "save_command" not in summarize_run(plan_path)["findings"]
+
+
+def test_run_inside_the_program_folder_saves_to_the_program_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lane = tmp_path / "home" / "Shared" / "binaries" / "demo" / "exe"
+
+    _, result = _wave_with_two_findings(tmp_path, monkeypatch, lane / "hunt_pipeline" / "run-1")
+
+    assert result["findings"]["in_program_ledger"] is True
+    assert "save_command" not in result["findings"]
+    assert len(_ledger_findings(lane / "ledgers" / "ledger.json")) == 2
+
+
+def test_tmp_and_dry_runs_never_reach_the_program_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agents.hunt_pipeline.cli import main
+
+    plan_path, _ = _wave_with_two_findings(tmp_path, monkeypatch, tmp_path / "runs" / "run-1")
+    payload = json.loads(plan_path.read_text(encoding="utf-8"))
+    payload["artifact_metadata"] = {"tmp_output": {"enabled": True}}
+    plan_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    findings = summarize_run(plan_path)["findings"]
+    assert "--tmp run" in findings["note"] and "save_command" not in findings
+    assert main(["save-findings", str(plan_path)]) == 1
+    assert "--tmp run" in capsys.readouterr().err
+
+    (tmp_path / "dry").mkdir()
+    dry_plan = _write_plan(tmp_path / "dry", selected_count=1, deferred_count=0)
+    assert execute_next_wave(dry_plan)["findings"] == {}
+    assert main(["save-findings", str(dry_plan)]) == 1
+    assert "has not saved any findings" in capsys.readouterr().err
+    assert not (tmp_path / "home" / "Shared").exists()
+
+
+def _load_state(plan_path: Path) -> dict:
+    return json.loads(run_state_path_for_plan(plan_path).read_text(encoding="utf-8"))
+
+
+def test_queued_entry_without_a_waiting_amplifier_does_not_block_the_queue(tmp_path: Path) -> None:
+    plan_path = _write_plan(tmp_path, selected_count=2, deferred_count=0, concurrent_agents=1)
+    first = execute_next_wave(plan_path, execute_live=True, adapter=PromisingEntryAdapter("HP-1"))
+    assert first["queued_trigger_entry_ids"] == ["HP-1"]  # no activation index, so it unlocks nothing
+
+    second = execute_next_wave(plan_path, execute_live=True, adapter=PromisingEntryAdapter())
+
+    assert second["agent_keys"] == ["agent-2"]
+    assert _load_state(plan_path)["pending_trigger_entry_ids"] == []
+
+
+def test_wave_that_ran_nothing_says_why(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from agents.hunt_pipeline.cli import main
+
+    plan_path = _write_plan(tmp_path, selected_count=1, deferred_count=1, concurrent_agents=1)
+
+    def run(*args: str) -> tuple[int, dict]:
+        code = main(["run", "--pipeline-plan", str(plan_path), "--dry-run", *args])
+        return code, json.loads(capsys.readouterr().out)
+
+    code, result = run("--trigger-entry-id", "HP-404")
+    assert (code, result["ok"]) == (2, False)
+    assert "no waiting agent matches --trigger-entry-id HP-404" in result["error"]
+
+    request_pause(plan_path)
+    code, result = run()
+    assert code == 2
+    assert "this run is paused with 2 agents not run" in result["error"]
+    assert main(["resume", "--pipeline-plan", str(plan_path), "--dry-run"]) == 0
+    assert json.loads(capsys.readouterr().out)["agent_keys"] == ["agent-1"]
+
+    state = _load_state(plan_path)
+    state["agents"]["agent-1"]["status"] = "failed"
+    state["agents"]["agent-2"]["status"] = "completed"
+    save_run_state(state, run_state_path_for_plan(plan_path))
+    code, result = run()
+    assert code == 2
+    assert "1 agents failed and 0 are not run. Use --retry-failed" in result["error"]
+
+    state["agents"]["agent-1"].update({"status": "completed", "details": {}})
+    save_run_state(state, run_state_path_for_plan(plan_path))
+    code, result = run()
+    assert (code, result["ok"]) == (0, True)
+    assert result["reason"].startswith("nothing left to run: 2 agents completed")
+
+    request_stop(plan_path)
+    code, result = run()
+    assert code == 2
+    assert "this run was stopped" in result["error"]
+
+
+def test_failed_agents_wait_for_retry_failed_and_name_their_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agents.hunt_pipeline import runtime
+    from agents.hunt_pipeline.cli import main
+
+    plan_path = _write_plan(tmp_path, selected_count=2, deferred_count=0, concurrent_agents=2)
+    agents = {"agent-1": (0, "done\n"), "agent-2": (1, "ERROR: 401 Unauthorized\n")}
+    monkeypatch.setattr(
+        runtime, "_default_adapter", lambda **kwargs: _source_adapter(tmp_path, monkeypatch, agents)
+    )
+
+    assert main(["run", "--pipeline-plan", str(plan_path)]) == 2
+    first = json.loads(capsys.readouterr().out)
+    assert first["error"] == "1 of 2 agents failed"
+    log_path = first["failed_agents"]["agent-2"]
+    assert "401 Unauthorized" in Path(log_path).read_text(encoding="utf-8")
+    assert _load_state(plan_path)["agents"]["agent-2"]["details"]["log_path"] == log_path
+
+    agents["agent-2"] = (0, "done\n")
+    assert main(["resume", "--pipeline-plan", str(plan_path), "--retry-failed"]) == 0
+    retried = json.loads(capsys.readouterr().out)
+    assert retried["agent_keys"] == ["agent-2"]
+    assert retried["failed_agents"] == {}
+    assert (retried["summary"]["completed"], retried["summary"]["failed"]) == (2, 0)
+
+
+def test_source_prompt_does_not_name_another_program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    prompt = _source_adapter(tmp_path, monkeypatch, {})._render_source_hunt_prompt(_spec_for("agent-1"))
+
+    assert "send network traffic to the target's services" in prompt
+    assert "Canva" not in prompt
+
+
+def test_coverage_is_recorded_only_for_agents_that_finished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = _source_adapter(tmp_path, monkeypatch, {"agent-1": (0, "done\n"), "agent-2": (1, "crashed\n")})
+    covered: list[str] = []
+    adapter.team.update_coverage = lambda agent_name, surface, finding_count: covered.append(agent_name)
+
+    assert adapter.execute([_spec_for("agent-1"), _spec_for("agent-2")]) == {
+        "agent-1": "completed",
+        "agent-2": "failed",
+    }
+    assert covered == ["agent-1"]
+
+
+def test_failure_to_save_findings_says_the_agents_ran(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plan_path = _write_plan(tmp_path, selected_count=1, deferred_count=0)
+    adapter = _source_adapter(tmp_path, monkeypatch, {"agent-1": (0, "done\n")})
+
+    def broken_ledger():
+        raise OSError("ledger is read-only")
+
+    adapter.team.load_ledger = broken_ledger
+
+    result = execute_next_wave(plan_path, execute_live=True, adapter=adapter)
+
+    assert result["ok"] is False
+    assert result["executed"] == 1
+    assert "the agents ran, but saving their findings failed (OSError: ledger is read-only)" in result["error"]
+    assert Path(result["failed_agents"]["agent-1"]).read_text(encoding="utf-8") == "done\n"
+
+
+def test_bad_line_in_agent_notes_does_not_lose_the_finished_wave(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan_path = _write_plan(tmp_path, selected_count=1, deferred_count=0)
+    notes = tmp_path / "out" / "agent_artifacts" / "agent-1" / "specialist_requests.jsonl"
+    notes.parent.mkdir(parents=True)
+    notes.write_text("{not json\n", encoding="utf-8")
+    adapter = _source_adapter(tmp_path, monkeypatch, {"agent-1": (0, "done\n")})
+
+    result = execute_next_wave(plan_path, execute_live=True, adapter=adapter)
+
+    assert result["ok"] is True
+    assert "specialist_requests.jsonl line 1 is not valid JSON" in result["efficiency_error"]
+    assert _load_state(plan_path)["agents"]["agent-1"]["status"] == "completed"
+
+
+def test_clone_sampled_agent_survives_a_crash(tmp_path: Path) -> None:
+    from agents.hunt_pipeline.plan_clone import clone_pipeline_plan
+
+    source = _write_plan(tmp_path, selected_count=1, deferred_count=2)
+    _, plan_path = clone_pipeline_plan(
+        source, output_dir=tmp_path / "clone", run_id="clone", sample_agents=2, concurrent_agents=2
+    )
+    state = initialize_run_state(plan_path)
+    state["agents"]["agent-1"]["status"] = "completed"
+    state["agents"]["agent-2"]["status"] = "running"  # deferred in the source, selected in the clone
+    save_run_state(state, run_state_path_for_plan(plan_path))
+
+    result = execute_next_wave(plan_path, execute_live=True, adapter=PromisingEntryAdapter())
+
+    assert result["agent_keys"] == ["agent-2"]
 
 
 def test_runtime_parser_accepts_skip_chain_for_light_runs() -> None:
@@ -707,6 +1060,20 @@ def test_amplifier_findings_report_merges_duplicate_entries(tmp_path: Path) -> N
     assert report.count("## hostrpc branch") == 1
 
 
+def test_bad_line_in_held_findings_does_not_wipe_the_others(tmp_path: Path) -> None:
+    jsonl = tmp_path / "findings" / "amplifier_findings.jsonl"
+    first = {"hypothesis_id": "HP-1", "type": "first", "finding_role": "amplifier"}
+    _append_run_amplifier_findings(tmp_path, [first])
+    with jsonl.open("a", encoding="utf-8") as handle:
+        handle.write('{"hypothesis_id": "HP-2", "type": "cut o\n')
+
+    report = _append_run_amplifier_findings(tmp_path, [{**first, "hypothesis_id": "HP-3", "type": "third"}])
+
+    text = jsonl.read_text(encoding="utf-8")
+    assert '"type": "first"' in text and '"type": "third"' in text and '"type": "cut o' in text
+    assert "1 unreadable lines were kept" in report.read_text(encoding="utf-8")
+
+
 def test_execute_next_wave_writes_efficiency_artifacts(tmp_path: Path) -> None:
     plan_path = _write_plan(tmp_path, selected_count=1, deferred_count=0)
 
@@ -731,7 +1098,9 @@ def test_runtime_collapses_duplicate_source_groups_and_marks_member_records_comp
     payload["hypotheses"][1]["focus_files"] = ["src/ipc1.ts"]
     plan_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    result = execute_next_wave(plan_path, max_agents=2, concurrent_agents=2)
+    result = execute_next_wave(
+        plan_path, max_agents=2, concurrent_agents=2, execute_live=True, adapter=PromisingEntryAdapter()
+    )
 
     assert result["ok"] is True
     assert result["executed"] == 2
@@ -803,7 +1172,8 @@ def test_resume_clears_pause_and_executes_next_wave(tmp_path: Path) -> None:
     assert code == 0
     summary = summarize_run(plan_path, concurrent_agents=2)
     assert summary["pause_requested"] is False
-    assert summary["completed"] == 2
+    assert summary["completed"] == 0
+    assert summary["simulated"] == 2
 
 
 def test_adapter_missing_result_marks_wave_failed_not_running(tmp_path: Path) -> None:
@@ -917,8 +1287,9 @@ def test_run_planning_inputs_write_hypotheses_by_default_without_live_execution(
     payload = json.loads((out / "pipeline_plan.json").read_text(encoding="utf-8"))
     metadata = payload["artifact_metadata"]["hypotheses"]
     rows = [json.loads(line) for line in (out / "hypotheses.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert result["executed"] == 1
-    assert result["summary"]["completed"] == 1
+    assert result["executed"] == 0
+    assert result["simulated"] == 1
+    assert result["summary"]["completed"] == 0
     assert metadata["path"] == str(out / "hypotheses.jsonl")
     assert metadata["count"] == len(rows) == 1
 
@@ -1035,6 +1406,9 @@ def test_clone_plan_samples_agents_and_regenerates_scoped_runtime_artifacts(
     assert payload["scheduler_plan"]["config"]["max_agents"] == 3
     assert payload["scheduler_plan"]["config"]["concurrent_agents"] == 2
     assert [item["agent_key"] for item in payload["scheduler_plan"]["selected"]] == ["agent-1", "agent-2", "agent-3"]
+    left_out = {item["agent_key"]: (item["decision"], item["reason"]) for item in payload["scheduler_plan"]["deferred"]}
+    assert left_out["agent-4"] == ("defer", "not in this clone's sample of 3 agents")
+    assert left_out["agent-6"] == ("defer", "max agents cap reached")
     assert payload["scheduler_plan"]["selected_batches"][0]["agent_keys"] == ["agent-1", "agent-2"]
     assert payload["scheduler_plan"]["decision_artifacts"]["selected_agents"]["path"] == str(clone_out / "selected_agents.jsonl")
     assert not (clone_out / "run_state.json").exists()
@@ -1043,6 +1417,90 @@ def test_clone_plan_samples_agents_and_regenerates_scoped_runtime_artifacts(
     assert evaluate_runtime_environment_approval(payload, plan_path=clone_plan)["status"] == "approval_required"
     assert payload["runtime_action_policy"]["scope"]["pipeline_plan"] == str(clone_plan.resolve(strict=False))
     assert payload["runtime_environment_approval"]["scope"]["pipeline_plan"] == str(clone_plan.resolve(strict=False))
+
+
+def test_forced_clone_checks_the_request_before_removing_state(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agents.hunt_pipeline.plan_clone import clone_pipeline_plan
+
+    source = _write_plan(tmp_path, selected_count=1, deferred_count=0)
+    out = tmp_path / "clone"
+    out.mkdir()
+    saved = [out / name for name in ("run_state.json", "runtime_promotion_decision.json")]
+    for path in saved:
+        path.write_text("{}\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="run_id"):
+        clone_pipeline_plan(source, output_dir=out, run_id="../bad", sample_agents=1, force=True)
+    assert all(path.exists() for path in saved)
+
+    clone_pipeline_plan(source, output_dir=out, run_id="good", sample_agents=1, force=True)
+    assert not any(path.exists() for path in saved)
+
+
+def test_planning_over_a_run_with_saved_state_is_refused(tmp_path: Path) -> None:
+    from agents.hunt_pipeline.cli import main
+
+    appmap = _write_appmap_run(tmp_path, surface_count=1)
+    plan = ["demo", str(tmp_path / "target"), "--from-appmap-run", str(appmap), "--output-dir", str(tmp_path / "out")]
+    assert main(["run", *plan, "--dry-run"]) == 0
+    before = _load_state(tmp_path / "out" / "pipeline_plan.json")
+
+    for command in ("plan", "run"):
+        with pytest.raises(SystemExit, match="already holds a run with saved agent state"):
+            main([command, *plan])
+    assert _load_state(tmp_path / "out" / "pipeline_plan.json") == before
+
+
+@pytest.mark.parametrize("target", ["missing", "empty", "app.asar"])
+def test_plan_refuses_a_target_with_nothing_to_map(tmp_path: Path, target: str) -> None:
+    from agents.hunt_pipeline.cli import main
+
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "app.asar").write_bytes(b"packed")
+
+    with pytest.raises(SystemExit, match="nothing to map|no source files to map"):
+        main(["plan", "demo", str(tmp_path / target), "--output-dir", str(tmp_path / "out")])
+    assert not (tmp_path / "out" / "pipeline_plan.json").exists()
+
+
+def test_plan_names_the_files_its_map_left_out(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from agents.hunt_pipeline.cli import main
+
+    target = tmp_path / "app"
+    target.mkdir()
+    (target / "main.js").write_text("require('child_process').exec(process.argv[2]);\n", encoding="utf-8")
+    (target / "bundle.js").write_text("x" * 8_000_001, encoding="utf-8")
+
+    assert main(["plan", "demo", str(target), "--output-dir", str(tmp_path / "out")]) == 0
+    assert json.loads(capsys.readouterr().out)["unmapped_files"] == [
+        "bundle.js was not mapped: 8.0 MB, over the 8 MB limit"
+    ]
+
+    # A map saved before skipped files were recorded can't say that none were.
+    old_map = _write_appmap_run(tmp_path, surface_count=1)
+    plan = ["plan", "demo", str(target), "--from-appmap-run", str(old_map), "--output-dir", str(tmp_path / "old")]
+    assert main(plan) == 0
+    assert json.loads(capsys.readouterr().out)["unmapped_files"] is None
+
+
+def test_max_hypotheses_records_what_it_dropped(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from agents.hunt_pipeline.cli import main
+
+    appmap = _write_appmap_run(tmp_path, surface_count=3)
+    out = tmp_path / "out"
+
+    assert main(
+        ["plan", "demo", str(tmp_path / "target"), "--from-appmap-run", str(appmap), "--output-dir", str(out),
+         "--max-hypotheses", "1"]
+    ) == 0
+
+    printed = json.loads(capsys.readouterr().out)
+    assert (printed["hypotheses"], printed["hypotheses_dropped"]) == (1, 2)
+    dropped = (out / "dropped_hypotheses.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["focus_files"] for line in dropped] == [["src/ipc2.js"], ["src/ipc3.js"]]
+    assert summarize_run(out / "pipeline_plan.json")["hypotheses_dropped"] == 2
 
 
 def test_plan_tmp_uses_isolated_tmp_output_dir(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1126,7 +1584,49 @@ def test_run_id_status_runs_listing_and_latest_resume(
     assert resume_code == 0
     resumed = json.loads(capsys.readouterr().out)
     assert resumed["summary"]["pipeline_plan"].endswith("hunt_pipeline_out/run-zzz/pipeline_plan.json")
-    assert resumed["summary"]["completed"] == 2
+    assert resumed["summary"]["simulated"] == 2
+
+
+def test_runs_shows_the_total_and_runs_it_could_not_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agents.hunt_pipeline.cli import main
+
+    plan = _write_plan(tmp_path, selected_count=1, deferred_count=0).read_text(encoding="utf-8")
+    root = tmp_path / "runs"
+    for name in ("run-a", "run-b", "run-bad"):
+        (root / name).mkdir(parents=True)
+        (root / name / "pipeline_plan.json").write_text(plan, encoding="utf-8")
+    (root / "run-bad" / "run_state.json").write_text("{cut off", encoding="utf-8")
+
+    assert main(["runs", "--output-dir", str(root), "--limit", "1"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert (payload["count"], payload["total"]) == (1, 2)
+    assert [item.split(":")[0] for item in payload["unreadable"]] == [str(root / "run-bad")]
+
+    main(["runs", "--output-dir", str(root), "--limit", "1", "--format", "text"])
+    text = capsys.readouterr().out
+    assert "showing 1 of 2 runs" in text and "unreadable run:" in text
+
+
+def test_plan_from_before_run_ids_can_be_listed_and_run(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from agents.hunt_pipeline.cli import main
+
+    plan_path = _write_plan(tmp_path, selected_count=2, deferred_count=0, concurrent_agents=2)
+    payload = json.loads(plan_path.read_text(encoding="utf-8"))
+    payload["artifact_metadata"] = {"hypotheses": {"path": "hypotheses.jsonl", "count": 2}}
+    plan_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert main(["run", "--pipeline-plan", str(plan_path), "--dry-run"]) == 0
+    capsys.readouterr()
+    state = _load_state(plan_path)
+    state["agents"]["agent-2"]["status"] = "failed"
+    save_run_state(state, run_state_path_for_plan(plan_path))
+
+    assert main(["runs", "--output-dir", str(plan_path.parent), "--format", "text"]) == 0
+    assert "simulated=1 failed=1" in capsys.readouterr().out
+    assert main(["status", str(plan_path), "--format", "text"]) == 0
+    assert "simulated=1 failed=1" in capsys.readouterr().out
 
 
 def test_runs_excludes_tmp_and_latest_resume_ignores_tmp(
@@ -1157,8 +1657,8 @@ def test_runs_excludes_tmp_and_latest_resume_ignores_tmp(
     assert resume_code == 0
     resumed = json.loads(capsys.readouterr().out)
     assert Path(resumed["summary"]["pipeline_plan"]) == durable_plan
-    assert resumed["summary"]["completed"] == 1
-    assert summarize_run(tmp_plan)["completed"] == 0
+    assert resumed["summary"]["simulated"] == 1
+    assert summarize_run(tmp_plan)["simulated"] == 0
 
 
 def test_pause_stop_and_run_existing_plan_support_run_id_locator(
@@ -1191,7 +1691,7 @@ def test_pause_stop_and_run_existing_plan_support_run_id_locator(
     assert run_code == 0
     run_payload = json.loads(capsys.readouterr().out)
     assert run_payload["summary"]["run_id"] == "run-exec"
-    assert run_payload["executed"] == 1
+    assert run_payload["simulated"] == 1
 
 
 def test_live_supports_run_id_locator(
@@ -1737,11 +2237,34 @@ def test_default_run_dry_run_flag_still_uses_dry_run_adapter(tmp_path: Path, cap
     assert code == 0
     result = json.loads(capsys.readouterr().out)
     assert result["ok"] is True
-    assert result["executed"] == 1
+    assert result["executed"] == 0
+    assert result["simulated"] == 1
     assert result["execution_mode"] == "dry-run"
     state = json.loads(run_state_path_for_plan(plan_path).read_text(encoding="utf-8"))
     assert state["agents"]["agent-1"]["details"]["adapter"] == "dry-run"
     assert state["run_config"]["live_testing_enabled"] is False
+
+
+def test_real_wave_still_runs_agents_that_only_a_dry_run_went_through(tmp_path: Path) -> None:
+    plan_path = _write_plan(tmp_path, selected_count=2, deferred_count=1, concurrent_agents=3)
+    state = initialize_run_state(plan_path)
+    # A dry run saved before the simulated status existed.
+    state["agents"]["agent-3"].update({"status": "completed", "details": {"adapter": "dry-run"}})
+    save_run_state(state, run_state_path_for_plan(plan_path))
+
+    dry = execute_next_wave(plan_path, concurrent_agents=3)
+
+    assert (dry["executed"], dry["simulated"]) == (0, 2)
+    assert dry["summary"]["next_wave_count"] == 0
+    summary = summarize_run(plan_path, concurrent_agents=3)
+    assert (summary["completed"], summary["simulated"], summary["unrun"]) == (0, 3, 3)
+    assert summary["next_wave_agent_keys"] == ["agent-1", "agent-2"]
+
+    real = execute_next_wave(plan_path, concurrent_agents=3, execute_live=True, adapter=PromisingEntryAdapter())
+    assert real["agent_keys"] == ["agent-1", "agent-2"]
+    assert (real["executed"], real["simulated"]) == (2, 0)
+    assert real["summary"]["completed"] == 2
+    assert real["summary"]["next_wave_agent_keys"] == ["agent-3"]
 
 
 def test_default_source_hunt_run_calls_source_adapter_even_with_valid_decision(
@@ -2093,6 +2616,7 @@ def test_live_subcommand_uses_same_gates_and_calls_live_adapter_when_approved(
     result = json.loads(capsys.readouterr().out)
     assert result["ok"] is True
     assert result["execution_mode"] == "live"
+    assert "not as live testing" in result["note"]
     assert result["runtime_promotion_decision"]["status"] == "promoted"
     assert called["keys"] == ["agent-1"]
     state = json.loads(run_state_path_for_plan(plan_path).read_text(encoding="utf-8"))
@@ -2133,7 +2657,7 @@ def test_live_testing_flag_persists_and_resume_reads_saved_config(
     second = json.loads(capsys.readouterr().out)
     assert second["execution_mode"] == "live"
     assert second["summary"]["live_testing_enabled"] is True
-    assert called["keys"] == ["agent-2"]
+    assert called["keys"] == ["agent-1"]
     state = json.loads(run_state_path_for_plan(plan_path).read_text(encoding="utf-8"))
     assert state["run_config"]["live_testing_enabled"] is True
     assert state["last_wave"]["live_testing_enabled"] is True
@@ -2188,6 +2712,34 @@ def test_execute_live_rejected_when_environment_approval_expired_before_writes(t
     assert "runtime_environment_approval has expired" in result["runtime_promotion_decision"]["details"]
     assert not run_state_path_for_plan(plan_path).exists()
     assert not (plan_path.parent / "runtime_agent_specs.jsonl").exists()
+
+
+def test_execute_live_rejected_when_decision_names_another_environment(tmp_path: Path) -> None:
+    plan_path = _write_plan(tmp_path, selected_count=1, deferred_count=0)
+    _add_valid_runtime_promotion_decision(plan_path, tmp_path)
+    payload = json.loads(plan_path.read_text(encoding="utf-8"))
+    payload["runtime_environment_approval"]["environment_id"] = "aitestvm-2"
+    plan_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    result = execute_next_wave(plan_path, execute_live=True, live_testing_enabled=True, adapter=FailingIfCalledAdapter())
+
+    assert result["ok"] is False
+    assert result["runtime_promotion_decision"]["status"] == "wrong_scope"
+    assert "scope.environment_id" in result["runtime_promotion_decision"]["details"]
+    assert not run_state_path_for_plan(plan_path).exists()
+
+
+@pytest.mark.parametrize("section", ["runtime_environment_approval", "runtime_action_policy"])
+@pytest.mark.parametrize(("expires_at", "status"), [("2999-01-01T00:00:00", "promoted"), ("2000-01-01T00:00:00", "expired")])
+def test_approval_time_without_a_timezone_is_read_as_utc(
+    tmp_path: Path, section: str, expires_at: str, status: str
+) -> None:
+    plan_path = _write_plan(tmp_path, selected_count=1, deferred_count=0)
+    _add_valid_runtime_promotion_decision(plan_path, tmp_path)
+    payload = json.loads(plan_path.read_text(encoding="utf-8"))
+    payload[section]["expires_at"] = expires_at
+
+    assert evaluate_runtime_promotion_decision(payload, plan_path=plan_path)["status"] == status
 
 
 def test_execute_live_rejected_when_environment_approval_scope_mismatches_before_writes(tmp_path: Path) -> None:
@@ -2355,7 +2907,7 @@ def test_resume_recovers_stale_running_agents_after_interrupted_process(tmp_path
     state["agents"]["agent-1"]["status"] = "running"
     save_run_state(state, run_state_path_for_plan(plan_path))
 
-    result = execute_next_wave(plan_path)
+    result = execute_next_wave(plan_path, execute_live=True, adapter=PromisingEntryAdapter())
 
     assert result["ok"] is True
     assert result["agent_keys"] == ["agent-1"]
@@ -2371,7 +2923,9 @@ def test_resume_recovers_stale_running_deferred_agents_as_deferred(tmp_path: Pat
     state["agents"]["agent-2"]["status"] = "running"
     save_run_state(state, run_state_path_for_plan(plan_path))
 
-    result = execute_next_wave(plan_path, max_agents=2, concurrent_agents=2)
+    result = execute_next_wave(
+        plan_path, max_agents=2, concurrent_agents=2, execute_live=True, adapter=PromisingEntryAdapter()
+    )
 
     assert result["ok"] is True
     assert result["agent_keys"] == ["agent-2", "agent-3"]

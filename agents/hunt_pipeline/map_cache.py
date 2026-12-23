@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Mapping
 
+from agents.app_mapper import iter_source_files
 from agents.hunt_pipeline.appmap_loader import load_appmap_run
 
 MAP_CACHE_SCHEMA_VERSION = 1
+# Older fingerprints covered only the git commit or a few manifests. Without this
+# prefix a stored one can't be compared.
+FINGERPRINT_PREFIX = "files:"
 DEFAULT_STALE_AFTER_DAYS = 14
 MAP_CACHE_FILENAME = "map_cache.json"
 MAP_DIFF_FILENAME = "map_diff.json"
@@ -56,17 +59,28 @@ def resolve_appmap_run(
     target = Path(target_path).expanduser().resolve(strict=False)
     if appmap_run is not None:
         appmap_root = Path(appmap_run).expanduser().resolve(strict=False)
+        if not (appmap_root / "surfaces.jsonl").is_file():
+            raise FileNotFoundError(f"not an AppMap run, it has no surfaces.jsonl: {appmap_root}")
         metadata = ensure_map_cache_metadata(appmap_root, target_path=target, stale_after_days=stale_after_days)
+        stale = _is_stale(metadata, default_days=stale_after_days)
+        changed = _target_changed(metadata, target)
+        reason = "explicit appmap run supplied"
+        if metadata.get("target_path") != str(target):
+            reason += f"; it maps {metadata.get('target_path')}, not this target"
+        elif changed is not False:
+            reason += "; the target changed since" if changed else "; can't tell if the target changed since"
+        if stale:
+            reason += f"; mapped {metadata.get('mapped_at') or 'at an unknown time'}, which is stale"
         return AppMapResolution(
             appmap_root=appmap_root,
             source_mode="loaded-existing",
             decision=MapReuseDecision(
                 action="reuse",
-                reason="explicit appmap run supplied",
+                reason=reason,
                 prior_map_path=str(appmap_root),
                 current_map_path=str(appmap_root),
-                app_version_changed=False,
-                stale=False,
+                app_version_changed=changed is True,
+                stale=stale,
                 forced=False,
             ),
             metadata=metadata,
@@ -77,10 +91,10 @@ def resolve_appmap_run(
     if prior and not force_remap:
         metadata = prior["metadata"]
         stale = _is_stale(metadata, default_days=stale_after_days)
-        current_fingerprint = fingerprint_target(target)
-        previous_fingerprint = str(metadata.get("source_fingerprint") or "").strip()
-        app_version_changed = bool(current_fingerprint and previous_fingerprint and current_fingerprint != previous_fingerprint)
-        if not stale and not app_version_changed:
+        changed = _target_changed(metadata, target)
+        app_version_changed = changed is True
+        kind_changed = str(metadata.get("target_kind") or "auto") != str(target_kind or "auto")
+        if not stale and changed is False and not kind_changed:
             return AppMapResolution(
                 appmap_root=prior["appmap_root"],
                 source_mode="reused-cache",
@@ -97,7 +111,14 @@ def resolve_appmap_run(
                 previous_appmap_root=prior["appmap_root"],
                 previous_metadata=metadata,
             )
-        reason = "stale map" if stale else "target fingerprint changed"
+        if stale:
+            reason = "stale map"
+        elif app_version_changed:
+            reason = "target fingerprint changed"
+        elif kind_changed:
+            reason = f"prior map used target kind {metadata.get('target_kind') or 'auto'}"
+        else:
+            reason = "can't tell if the target changed since the prior map"
     else:
         stale = False
         app_version_changed = False
@@ -143,7 +164,7 @@ def ensure_map_cache_metadata(
             return payload
     manifest = _read_json(root / "manifest.json")
     profile = _read_json(root / "target_profile.json")
-    resolved_target = Path(target_path or profile.get("target_path") or manifest.get("target_path") or root).expanduser().resolve(strict=False)
+    resolved_target = Path(profile.get("target_path") or manifest.get("target_path") or target_path or root).expanduser().resolve(strict=False)
     metadata = build_map_cache_metadata(
         root,
         target_path=resolved_target,
@@ -153,6 +174,8 @@ def ensure_map_cache_metadata(
         mapped_at=str(manifest.get("created_at") or _timestamp_iso()),
         manifest=manifest,
     )
+    # The map was made earlier, so today's fingerprint says nothing about it.
+    metadata["source_fingerprint"] = ""
     write_map_cache_metadata(root, metadata)
     return metadata
 
@@ -310,31 +333,20 @@ def fingerprint_target(target_path: str | Path) -> str:
         return ""
     if target.is_file():
         stat = target.stat()
-        return _sha256_json({"path": target.name, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns})
-    git_head = _git_head(target)
-    if git_head:
-        return f"git:{git_head}"
-    manifest_candidates = [
-        "package.json",
-        "package-lock.json",
-        "pnpm-lock.yaml",
-        "yarn.lock",
-        "pyproject.toml",
-        "requirements.txt",
-        "Cargo.toml",
-        "Cargo.lock",
-    ]
-    snapshot: list[dict[str, Any]] = []
-    for relative in manifest_candidates:
-        path = target / relative
-        if not path.exists() or not path.is_file():
-            continue
+        return FINGERPRINT_PREFIX + _sha256_json([(target.name, stat.st_size, stat.st_mtime_ns)])
+    snapshot: list[tuple[str, int, int]] = []
+    for path in iter_source_files(target):
         stat = path.stat()
-        snapshot.append({"path": relative, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns})
-    if snapshot:
-        return _sha256_json(snapshot)
-    stat = target.stat()
-    return _sha256_json({"path": str(target), "mtime_ns": stat.st_mtime_ns})
+        snapshot.append((str(path.relative_to(target)), stat.st_size, stat.st_mtime_ns))
+    return FINGERPRINT_PREFIX + _sha256_json(snapshot)
+
+
+def _target_changed(metadata: Mapping[str, Any], target: Path) -> bool | None:
+    """Whether the target changed since it was mapped. None when that can't be told."""
+
+    previous = str(metadata.get("source_fingerprint") or "").strip()
+    current = fingerprint_target(target) if previous.startswith(FINGERPRINT_PREFIX) else ""
+    return previous != current if current else None
 
 
 def _resolve_cache_search_root(cache_search_root: str | Path | None, output_root: str | Path) -> Path:
@@ -371,20 +383,6 @@ def _normalized_surface(surface: Mapping[str, Any]) -> dict[str, Any]:
     payload = dict(surface)
     payload.pop("id", None)
     return payload
-
-
-def _git_head(target: Path) -> str:
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(target), "rev-parse", "HEAD"],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=2,
-        )
-    except (subprocess.SubprocessError, FileNotFoundError):
-        return ""
-    return result.stdout.strip()
 
 
 def _sha256_json(payload: Any) -> str:

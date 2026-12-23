@@ -483,6 +483,43 @@ class PteAuditTests(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         self.assertIn("| Metric | xss_hunter | xss_framework |", compare_output)
 
+    def _run(self, *args: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["--program", "demo", *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_no_data_or_unknown_agent_is_an_error_not_a_report_of_zeros(self) -> None:
+        code, out, err = self._run()
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("no runs or findings for any agent in program demo", err)
+
+        self._write_ledger("demo")
+        for args in (["--agent", "typo"], ["--inefficiency", "typo"], ["--compare", "xss_hunter", "typo"]):
+            code, out, err = self._run(*args)
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn("no runs or findings for agent typo", err)
+            self.assertIn("known agents: xss_framework, xss_hunter", err)
+
+    def test_report_says_what_it_could_not_read_or_cost(self) -> None:
+        self._write_ledger("demo")
+        code, out, _ = self._run()
+        self.assertEqual(code, 0)
+        self.assertIn("2 of 2 runs have no trace", out)
+
+        self._write_traces("demo")
+        trace = self._ghost_dir("demo") / "traces" / "20260408T020000Z.jsonl"
+        trace.write_text(trace.read_text(encoding="utf-8") + "{cut off\n", encoding="utf-8")
+        code, out, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertNotIn("have no trace", out)
+        self.assertIn("1 lines are not JSON", err)
+
+        with patch("agents.pte_audit.read_team_findings", side_effect=ValueError("bad ledger")):
+            code, _, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertIn("bad ledger", err)
+
 
 if __name__ == "__main__":
     unittest.main()

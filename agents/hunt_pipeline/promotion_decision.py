@@ -124,6 +124,16 @@ def evaluate_runtime_promotion_decision(
             expires_at=_timestamp_text(decision.get("expires_at")),
         )
 
+    if str(scope.get("environment_id") or "").strip() != environment_approval.get("environment_id"):
+        return _blocked(
+            "wrong_scope",
+            source=source,
+            schema_version=schema_version,
+            details="scope.environment_id does not match the approved runtime environment",
+            stored_promotion_enabled=promoted_flag,
+            expires_at=_timestamp_text(decision.get("expires_at")),
+        )
+
     action_policy = evaluate_runtime_action_policy(plan, plan_path=resolved_plan_path, now=current_time)
     if action_policy.get("valid") is not True:
         return _blocked(

@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from agents.base_team import AgentSpec
 from agents.hunt_pipeline.efficiency_logging import (
+    build_agent_usage_row,
     finalize_efficiency_logging,
     find_matching_rollout,
     initialize_efficiency_logging,
@@ -143,7 +144,10 @@ def test_finalize_efficiency_logging_matches_rollout_and_writes_summary(tmp_path
         encoding="utf-8",
     )
     log_path = tmp_path / "agent.log"
-    log_path.write_text("Process running with session ID session-123\n", encoding="utf-8")
+    log_path.write_text(
+        "workdir: /repo\nsession id: session-123\n--------\nProcess running with session ID 4711\n",
+        encoding="utf-8",
+    )
     marker = "Hunt pipeline run id: run-eff"
     _write_rollout(tmp_path, marker=marker, cwd="/home/ryushe/projects/bug_bounty_harness")
 
@@ -176,6 +180,20 @@ def test_finalize_efficiency_logging_matches_rollout_and_writes_summary(tmp_path
     assert specialist_rows[0]["request_type"] == "specialist_followup"
     assert summary["tool_output_spike_count"] == 1
     assert summary["specialist_request_count"] == 1
+
+
+def test_usage_row_keeps_agent_status_when_no_session_matches(tmp_path: Path) -> None:
+    log_path = tmp_path / "agent.log"
+    log_path.write_text("session id: session-404\n", encoding="utf-8")
+    _write_rollout(tmp_path, marker="marker", cwd="/repo")
+
+    with patch.object(Path, "home", return_value=tmp_path):
+        row = build_agent_usage_row(
+            "run-eff", _spec(), "completed", {"log_path": str(log_path), "prompt_marker": "marker", "cwd": "/repo"}
+        )
+
+    assert row["status"] == "completed"
+    assert row["efficiency_warnings"] == ["usage-unmatched"]
 
 
 def test_find_matching_rollout_uses_unique_marker_and_artifact_cwd(tmp_path: Path) -> None:

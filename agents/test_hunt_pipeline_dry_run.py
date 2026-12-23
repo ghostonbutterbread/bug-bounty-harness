@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from agents.hunt_pipeline.dry_run import build_dry_run_plan, load_plan
+from agents.hunt_pipeline.map_cache import build_map_cache_metadata
 
 
 def _write_jsonl(path: Path, rows: list[dict]) -> None:
@@ -250,6 +251,14 @@ def test_dry_run_reuses_prior_map_without_remapping(tmp_path: Path, monkeypatch)
                 "appmap_source": {
                     "mode": "generated-neutral",
                     "run_root": str(prior_appmap),
+                    "map_cache_metadata": build_map_cache_metadata(
+                        prior_appmap,
+                        target_path=target,
+                        target_kind="auto",
+                        program="demo",
+                        stale_after_days=14,
+                        mapped_at="2099-05-15T22:00:00Z",
+                    ),
                 },
             },
             indent=2,

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 import uuid
 
-from agents.app_mapper import map_application, write_artifacts
+from agents.app_mapper import UNMAPPED_FILE_GAP, map_application, write_artifacts
 from agents.hunt_pipeline.appmap_loader import load_appmap_run
 from agents.hunt_pipeline.hypothesis_builder import build_hypothesis_packets
 from agents.hunt_pipeline.live_testing import build_live_testing_playbook
@@ -21,7 +21,7 @@ from agents.hunt_pipeline.map_cache import (
     write_map_cache_metadata,
     write_map_diff,
 )
-from agents.hunt_pipeline.models import PipelineDryRunArtifact
+from agents.hunt_pipeline.models import NormalizedMapResult, PipelineDryRunArtifact
 from agents.hunt_pipeline.operator_approval_schema import build_runtime_operator_approval_schema
 from agents.hunt_pipeline.promotion_readiness import (
     build_runtime_promotion_readiness_checklist,
@@ -31,7 +31,7 @@ from agents.hunt_pipeline.promotion_request_packet import build_runtime_promotio
 from agents.hunt_pipeline.runtime_action_policy import build_runtime_action_policy
 from agents.hunt_pipeline.runtime_contract import build_runtime_handoff_contract, build_runtime_promotion_protocol
 from agents.hunt_pipeline.runtime_environment_approval import build_runtime_environment_approval
-from agents.hunt_pipeline.run_state import validate_run_id
+from agents.hunt_pipeline.run_state import RUN_STATE_FILENAME, validate_run_id
 from agents.hunt_pipeline.rulesets import resolve_ruleset
 from agents.hunt_pipeline.scheduler import plan_hypothesis_packets, runtime_adapter_availability, runtime_handoff_boundary
 from agents.hunt_pipeline.target_classifier import classify_target_kind
@@ -60,6 +60,13 @@ def build_dry_run_plan(
     stale_after_days: int = DEFAULT_STALE_AFTER_DAYS,
 ) -> tuple[PipelineDryRunArtifact, Path]:
     output_root = Path(output_dir).expanduser().resolve(strict=False)
+    if (output_root / RUN_STATE_FILENAME).exists():
+        # Agent keys are numbered by position, so a new plan would inherit "completed"
+        # from whatever agent had the same number in the old one.
+        raise FileExistsError(
+            f"{output_root} already holds a run with saved agent state; "
+            "resume it, or plan with a new --run-id or --output-dir"
+        )
     output_root.mkdir(parents=True, exist_ok=True)
     target = Path(target_path).expanduser().resolve(strict=False)
     resolved_run_id = validate_run_id(str(run_id or _default_run_id()))
@@ -78,6 +85,8 @@ def build_dry_run_plan(
     )
 
     if appmap_resolution.source_mode == "generated-neutral":
+        if not target.is_dir():
+            raise FileNotFoundError(f"target is not a folder, so there is nothing to map: {target}")
         map_result = map_application(program, target, target_kind=target_kind or "auto")
         paths = write_artifacts(
             map_result,
@@ -113,6 +122,7 @@ def build_dry_run_plan(
         "run_root": str(appmap_root),
         "map_cache_metadata": appmap_metadata,
         "map_reuse_decision": appmap_resolution.decision.to_dict(),
+        "unmapped_files": _unmapped_files(normalized),
     }
     if appmap_resolution.previous_appmap_root is not None:
         appmap_source["previous_run_root"] = str(appmap_resolution.previous_appmap_root)
@@ -128,8 +138,9 @@ def build_dry_run_plan(
         normalized,
         ruleset,
         target_kind=resolved_target_kind,
-        max_packets=max_hypotheses,
     )
+    kept = len(packets) if max_hypotheses is None else max(0, int(max_hypotheses))
+    packets, dropped_packets = packets[:kept], packets[kept:]
     scheduler_plan = plan_hypothesis_packets(
         packets,
         ruleset=ruleset,
@@ -153,6 +164,10 @@ def build_dry_run_plan(
             "root": str(output_root),
             "parent": str(output_root.parent),
         }
+    if dropped_packets:
+        artifact_metadata["dropped_hypotheses"] = _write_jsonl_artifact(
+            output_root / "dropped_hypotheses.jsonl", [packet.to_dict() for packet in dropped_packets]
+        )
     if write_hypotheses:
         artifact_metadata["hypotheses"] = _write_jsonl_artifact(output_root / "hypotheses.jsonl", list(hypotheses_payload))
     amplifier_hypotheses = _amplifier_hypotheses(hypotheses_payload)
@@ -385,6 +400,16 @@ def _static_team_handoffs(*, target_kind: str, ruleset_id: str, selected_ruleset
         "planned": planned,
         "placeholder": "static team handoffs are metadata only in this slice; no static team is invoked",
     }
+
+
+def _unmapped_files(normalized: NormalizedMapResult) -> list[str] | None:
+    """The source files the map left out. None when the map is too old to have recorded them."""
+
+    if "skipped_files" not in (normalized.manifest.get("counts") or {}):
+        return None
+    gaps_path = Path(normalized.appmap_root) / "baseline" / "coverage_gaps.jsonl"
+    gaps = [json.loads(line) for line in gaps_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [gap["reason"] for gap in gaps if gap.get("gap_type") == UNMAPPED_FILE_GAP]
 
 
 def _write_decision_artifacts(output_root: Path, scheduler_plan: dict[str, Any]) -> dict[str, Any]:

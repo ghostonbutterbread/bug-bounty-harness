@@ -83,6 +83,7 @@ SPECIAL_FILENAMES = {
     "requirements.txt",
     "setup.py",
 }
+UNMAPPED_FILE_GAP = "unmapped_file"
 SKIP_DIRS = {
     ".git",
     ".hg",
@@ -161,6 +162,7 @@ class MapResult:
     focus: str = "rce"
     surfaces: list[dict[str, Any]] = field(default_factory=list)
     noise_surfaces: list[dict[str, Any]] = field(default_factory=list)
+    skipped_files: list[dict[str, str]] = field(default_factory=list)
     flows: list[dict[str, Any]] = field(default_factory=list)
     candidates: list[dict[str, Any]] = field(default_factory=list)
     rejected_candidates: list[dict[str, Any]] = field(default_factory=list)
@@ -968,20 +970,31 @@ def sanitize_key(value: str, *, fallback: str = "target") -> str:
     return slug or fallback
 
 
-def iter_source_files(root: Path, *, max_file_bytes: int = 8_000_000) -> Iterable[Path]:
+def iter_source_files(
+    root: Path, *, max_file_bytes: int = 8_000_000, skipped: list[dict[str, str]] | None = None
+) -> Iterable[Path]:
+    """Yield the files AppMap reads. Source files it leaves out are added to ``skipped``."""
+
+    def skip(path: Path, reason: str) -> None:
+        if skipped is not None:
+            skipped.append({"file": path.relative_to(root).as_posix(), "reason": reason})
+
     scan_extensions = _all_scan_extensions()
     special_filenames = _all_special_filenames()
     for path in sorted(root.rglob("*")):
         if not path.is_file():
             continue
-        if any(part in SKIP_DIRS for part in path.parts):
+        if any(part in SKIP_DIRS for part in path.relative_to(root).parts):
             continue
         if path.name not in special_filenames and path.suffix.lower() not in scan_extensions:
             continue
         try:
-            if path.stat().st_size > max_file_bytes:
-                continue
-        except OSError:
+            size = path.stat().st_size
+        except OSError as exc:
+            skip(path, f"cannot be read: {exc.strerror}")
+            continue
+        if size > max_file_bytes:
+            skip(path, f"{size / 1_000_000:.1f} MB, over the {max_file_bytes / 1_000_000:g} MB limit")
             continue
         yield path
 
@@ -1041,6 +1054,7 @@ def scan_surface_sets(
     *,
     focus: str = "rce",
     target_profile: TargetProfile | None = None,
+    skipped: list[dict[str, str]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     surfaces: list[dict[str, Any]] = []
     noise_surfaces: list[dict[str, Any]] = []
@@ -1093,14 +1107,18 @@ def scan_surface_sets(
             collected.extend((spec, ()) for spec in vuln_pack.sink_patterns_for_file(path))
         return collected
 
-    for path in iter_source_files(target_path):
+    for path in iter_source_files(target_path, skipped=skipped):
         patterns = patterns_for_path(path)
         if not patterns:
             continue
 
         try:
             lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
-        except OSError:
+        except OSError as exc:
+            if skipped is not None:
+                skipped.append(
+                    {"file": path.relative_to(target_path).as_posix(), "reason": f"cannot be read: {exc.strerror}"}
+                )
             continue
 
         rel = path.relative_to(target_path).as_posix()
@@ -1506,8 +1524,15 @@ def map_application(
     focus: str = "rce",
     hunting_policy: HuntingPolicy | dict[str, Any] | None = None,
 ) -> MapResult:
+    skipped: list[dict[str, str]] = []
+    if next(iter(iter_source_files(target_path, skipped=skipped)), None) is None:
+        left_out = "".join(f"; {item['file']} ({item['reason']})" for item in skipped)
+        raise FileNotFoundError(f"no source files to map under {target_path}; unpack the app first{left_out}")
+    skipped = []
     profile = classify_target(program, target_path, target_kind=target_kind)
-    surfaces, noise_surfaces = scan_surface_sets(target_path, focus=focus, target_profile=profile)
+    surfaces, noise_surfaces = scan_surface_sets(
+        target_path, focus=focus, target_profile=profile, skipped=skipped
+    )
     if focus == BASELINE_FOCUS:
         flows: list[dict[str, Any]] = []
         candidates: list[dict[str, Any]] = []
@@ -1520,6 +1545,7 @@ def map_application(
         focus=focus,
         surfaces=surfaces,
         noise_surfaces=noise_surfaces,
+        skipped_files=skipped,
         flows=flows,
         candidates=candidates,
         rejected_candidates=rejected,
@@ -1854,8 +1880,9 @@ def build_baseline_quality_report(
         "minimum_focus_ready": overall in {"good", "usable"},
         "coverage": {
             "file_scan_coverage": {
-                "status": "pass" if eligible_file_count else "warn",
+                "status": "pass" if eligible_file_count and not result.skipped_files else "warn",
                 "eligible_files": eligible_file_count,
+                "skipped_files": len(result.skipped_files),
                 "mapped_files_with_records": mapped_file_count,
                 "ratio": round(mapped_file_count / max(eligible_file_count, 1), 3),
             },
@@ -1990,6 +2017,15 @@ def build_coverage_gaps(result: MapResult, records: list[dict[str, Any]], relati
             ["all"],
             "Review scan extensions, target path, and target-pack detection.",
             True,
+        )
+    for item in result.skipped_files:
+        add_gap(
+            UNMAPPED_FILE_GAP,
+            item["file"],
+            f"{item['file']} was not mapped: {item['reason']}",
+            [],
+            "Read this file separately; nothing in the map covers it.",
+            False,
         )
     return gaps
 
@@ -3791,6 +3827,7 @@ def render_run_manifest(
         "counts": {
             "surfaces": len(result.surfaces),
             "noise_filtered_surfaces": len(result.noise_surfaces),
+            "skipped_files": len(result.skipped_files),
             "flows": len(result.flows),
             "candidates": len(result.candidates),
             "rejected_candidates": len(result.rejected_candidates),
@@ -4522,6 +4559,8 @@ def render_summary(
         f"- Rejected candidates: {len(result.rejected_candidates)}",
         f"- Manifest: `{paths['manifest']}`",
         f"- Index: `{paths['index']}`",
+        f"- Source files not mapped: {len(result.skipped_files)}",
+        *(f"  - `{item['file']}`: {item['reason']}" for item in result.skipped_files),
     ]
     if result.research is not None:
         lines.extend(
@@ -4963,13 +5002,16 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
 
-    result = map_application(
-        args.program,
-        target_path,
-        target_kind=args.target_kind,
-        focus=args.focus,
-        hunting_policy=hunting_policy,
-    )
+    try:
+        result = map_application(
+            args.program,
+            target_path,
+            target_kind=args.target_kind,
+            focus=args.focus,
+            hunting_policy=hunting_policy,
+        )
+    except FileNotFoundError as exc:
+        raise SystemExit(str(exc)) from exc
     if args.electronegativity_root:
         if args.enrichment_record_limit < 1 or args.enrichment_per_type_limit < 1 or args.enrichment_per_file_limit < 1:
             raise SystemExit("enrichment limits must be positive integers")
@@ -5032,6 +5074,10 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(str(exc)) from exc
     print(f"[appmap] output: {paths['run_root']}")
     print(f"[appmap] surfaces={len(result.surfaces)} flows={len(result.flows)} candidates={len(result.candidates)}")
+    if result.skipped_files:
+        print(f"[appmap] {len(result.skipped_files)} source file(s) not mapped:")
+        for item in result.skipped_files:
+            print(f"[appmap]   {item['file']}: {item['reason']}")
     if "spec" in paths:
         print(f"[appmap] generated spec: {paths['spec']}")
     if promotion is not None:

@@ -6,7 +6,7 @@ import re
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 import fcntl
 
@@ -29,6 +29,8 @@ PLAN_FILENAME = "pipeline_plan.json"
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 RUNNABLE_STATUSES = {"selected", "deferred"}
+# Set by --dry-run waves. No agent ran, so a real wave still has to run these.
+SIMULATED_STATUS = "simulated"
 TERMINAL_STATUSES = {"completed", "failed", "skipped"}
 
 
@@ -53,7 +55,14 @@ def validate_run_id(run_id: str) -> str:
     return safe
 
 
-def discover_durable_runs(base_output_root: str | Path, *, limit: int | None = None) -> list[dict[str, Any]]:
+def discover_durable_runs(
+    base_output_root: str | Path,
+    *,
+    limit: int | None = None,
+    unreadable: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """List runs, newest first. Paths of runs that can't be read go to ``unreadable``."""
+
     root = Path(base_output_root).expanduser().resolve(strict=False)
     if not root.exists() or not root.is_dir():
         return []
@@ -63,11 +72,13 @@ def discover_durable_runs(base_output_root: str | Path, *, limit: int | None = N
             continue
         try:
             plan = load_pipeline_plan(plan_path)
-        except (OSError, ValueError, json.JSONDecodeError):
+            if is_tmp_output_plan(plan):
+                continue
+            summary = summarize_run(plan_path)
+        except (OSError, ValueError) as exc:
+            if unreadable is not None:
+                unreadable.append(f"{plan_path.parent}: {exc}")
             continue
-        if _is_tmp_output_plan(plan):
-            continue
-        summary = summarize_run(plan_path)
         runs.append(
             {
                 "run_id": _stored_run_id(plan, plan_path),
@@ -75,6 +86,8 @@ def discover_durable_runs(base_output_root: str | Path, *, limit: int | None = N
                 "target_kind": str(plan.get("target_kind") or ""),
                 "selected": int(summary.get("selected") or 0),
                 "completed": int(summary.get("completed") or 0),
+                "simulated": int(summary.get("simulated") or 0),
+                "failed": int(summary.get("failed") or 0),
                 "unrun": int(summary.get("unrun") or 0),
                 "next_wave": int(summary.get("next_wave_count") or 0),
                 "path": str(plan_path.parent),
@@ -156,6 +169,7 @@ def initialize_run_state(plan_path: str | Path, plan: Mapping[str, Any] | None =
         "run_config": run_config,
         "pending_trigger_entry_ids": _normalized_string_list(existing.get("pending_trigger_entry_ids")),
         "last_wave": existing.get("last_wave") if isinstance(existing.get("last_wave"), dict) else {},
+        "findings": existing.get("findings") if isinstance(existing.get("findings"), dict) else {},
     }
 
 
@@ -268,15 +282,20 @@ def summarize_run(
     max_agents: int | None = None,
     concurrent_agents: int | None = None,
     skip_chain: bool = False,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
+    """Summarize a run. ``dry_run`` reports the wave the next dry run would simulate."""
+
     plan = load_pipeline_plan(plan_path)
     state = initialize_run_state(plan_path, plan)
     run_config = _normalized_run_config(state.get("run_config"))
     agents = _agent_list(state)
+    simulated = sum(1 for item in agents if _is_simulated(item))
     counts = {
         "total": len(agents),
         "selected": _count_status(agents, "selected"),
-        "completed": _count_status(agents, "completed"),
+        "completed": sum(1 for item in agents if item.get("status") == "completed" and not _is_simulated(item)),
+        "simulated": simulated,
         "running": _count_status(agents, "running"),
         "failed": _count_status(agents, "failed"),
         "paused": _count_status(agents, "paused"),
@@ -284,10 +303,10 @@ def summarize_run(
         "deferred": _count_status(agents, "deferred"),
         "skipped": _count_status(agents, "skipped"),
     }
-    counts["unrun"] = sum(1 for item in agents if item.get("status") in RUNNABLE_STATUSES)
+    counts["unrun"] = simulated + sum(1 for item in agents if item.get("status") in RUNNABLE_STATUSES)
     next_wave = next_wave_records(
         plan,
-        state,
+        state if dry_run else requeue_simulated_agents(state),
         max_agents=max_agents,
         concurrent_agents=concurrent_agents,
         skip_chain=skip_chain,
@@ -300,8 +319,11 @@ def summarize_run(
     }
     environment_approval = evaluate_runtime_environment_approval(plan, plan_path=plan_path)
     action_policy = evaluate_runtime_action_policy(plan, plan_path=plan_path)
+    from agents.hunt_pipeline.program_ledger import describe_findings  # it imports this module
+
     return {
         **counts,
+        "findings": describe_findings(state["findings"], plan=plan, plan_path=plan_path),
         "run_id": str(state.get("run_id") or _stored_run_id(plan, plan_path)),
         "updated_at": _run_updated_at(plan_path, state=state, plan=plan),
         "pause_requested": bool(state.get("pause_requested", False)),
@@ -332,12 +354,21 @@ def summarize_run(
         "runtime_execution": runtime_execution_mode(plan, plan_path=plan_path),
         "pipeline_plan": str(Path(plan_path).expanduser().resolve(strict=False)),
         "run_state": str(run_state_path_for_plan(plan_path)),
+        "hypotheses_dropped": dropped_hypotheses_count(plan),
         "map_reuse_decision": (
             plan.get("appmap_source", {}).get("map_reuse_decision")
             if isinstance(plan.get("appmap_source"), dict)
             else {}
         ),
     }
+
+
+def dropped_hypotheses_count(plan: Mapping[str, Any]) -> int:
+    """How many hypotheses --max-hypotheses left out of this plan."""
+
+    metadata = plan.get("artifact_metadata") if isinstance(plan.get("artifact_metadata"), Mapping) else {}
+    dropped = metadata.get("dropped_hypotheses") if isinstance(metadata.get("dropped_hypotheses"), Mapping) else {}
+    return int(dropped.get("count") or 0)
 
 
 def next_wave_records(
@@ -355,12 +386,13 @@ def next_wave_records(
     selected_pending = [
         record
         for record in _ordered_selected_records(plan)
-        if _state_status(agents_by_key, record["agent_key"]) == "selected"
+        # clone-plan selects agents that _recovered_runnable_status puts back as deferred
+        if _state_status(agents_by_key, record["agent_key"]) in RUNNABLE_STATUSES
     ]
     deferred_pending = [
         record
         for record in _ordered_unrun_records(plan)
-        if _state_status(agents_by_key, record["agent_key"]) == "deferred"
+        if _state_status(agents_by_key, record["agent_key"]) in RUNNABLE_STATUSES
     ]
     if skip_chain:
         selected_pending = _filter_chain_records(plan, selected_pending)
@@ -419,16 +451,45 @@ def _hypothesis_roles_by_id(plan: Mapping[str, Any]) -> dict[str, str]:
 def recover_running_agents(state: Mapping[str, Any]) -> dict[str, Any]:
     """Treat persisted running records as stale after the runtime lock is acquired."""
 
+    return _requeue_agents(state, lambda item: item.get("status") == "running", "recovered_from_running")
+
+
+def requeue_simulated_agents(state: Mapping[str, Any]) -> dict[str, Any]:
+    """Put agents that only a dry run went through back in the queue."""
+
+    return _requeue_agents(state, _is_simulated, "requeued_after_dry_run")
+
+
+def requeue_failed_agents(state: Mapping[str, Any]) -> dict[str, Any]:
+    """Put failed agents back in the queue."""
+
+    return _requeue_agents(state, lambda item: item.get("status") == "failed", "requeued_after_failure")
+
+
+def _is_simulated(record: Mapping[str, Any]) -> bool:
+    # Dry runs saved before the simulated status existed were stored as completed.
+    details = record.get("details") if isinstance(record.get("details"), Mapping) else {}
+    return record.get("status") == SIMULATED_STATUS or (
+        record.get("status") == "completed" and details.get("adapter") == "dry-run"
+    )
+
+
+def _requeue_agents(
+    state: Mapping[str, Any],
+    should_requeue: Callable[[Mapping[str, Any]], bool],
+    marker: str,
+) -> dict[str, Any]:
     updated = dict(state)
     agents = dict(updated.get("agents") or {})
     for key, value in list(agents.items()):
-        if not isinstance(value, dict) or value.get("status") != "running":
+        if not isinstance(value, dict) or not should_requeue(value):
             continue
-        recovered = dict(value)
-        recovered["status"] = _recovered_runnable_status(value)
-        recovered["updated_at"] = _timestamp_iso()
-        recovered["recovered_from_running"] = True
-        agents[key] = recovered
+        agents[key] = {
+            **value,
+            "status": _recovered_runnable_status(value),
+            "updated_at": _timestamp_iso(),
+            marker: True,
+        }
     updated["agents"] = agents
     return updated
 
@@ -520,7 +581,7 @@ def _ordered_selected_records(plan: Mapping[str, Any]) -> list[dict[str, Any]]:
         str(item.get("agent_key") or "").strip(): _runtime_record(item, "selected")
         for item in _scheduler_items(plan, "selected", "selected_agents")
     }
-    ordered: list[dict[str, Any]] = []
+    ordered: dict[str, dict[str, Any]] = {}
     for batch in scheduler_plan.get("selected_batches") or ():
         if not isinstance(batch, dict):
             continue
@@ -528,12 +589,11 @@ def _ordered_selected_records(plan: Mapping[str, Any]) -> list[dict[str, Any]]:
             if not isinstance(agent, dict):
                 continue
             key = str(agent.get("agent_key") or "").strip()
-            if key and key in decisions_by_key and key not in {item["agent_key"] for item in ordered}:
-                ordered.append(decisions_by_key[key])
+            if key and key in decisions_by_key:
+                ordered.setdefault(key, decisions_by_key[key])
     for key, record in decisions_by_key.items():
-        if key not in {item["agent_key"] for item in ordered}:
-            ordered.append(record)
-    return ordered
+        ordered.setdefault(key, record)
+    return list(ordered.values())
 
 
 def _ordered_unrun_records(plan: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -656,10 +716,17 @@ def _normalized_string_list(value: Any) -> list[str]:
     return normalized
 
 
+def _plan_run_metadata(plan: Mapping[str, Any]) -> Mapping[str, Any]:
+    # Plans from before run ids existed have artifact_metadata without a "run" entry.
+    metadata = plan.get("artifact_metadata")
+    run = metadata.get("run") if isinstance(metadata, Mapping) else None
+    return run if isinstance(run, Mapping) else {}
+
+
 def _stored_run_id(plan: Mapping[str, Any], plan_path: str | Path | None = None) -> str:
     candidates = [
         plan.get("run_id"),
-        ((plan.get("artifact_metadata") or {}).get("run") if isinstance(plan.get("artifact_metadata"), Mapping) else {}).get("run_id"),
+        _plan_run_metadata(plan).get("run_id"),
     ]
     if plan_path is not None:
         candidates.append(Path(plan_path).expanduser().resolve(strict=False).parent.name)
@@ -671,7 +738,7 @@ def _stored_run_id(plan: Mapping[str, Any], plan_path: str | Path | None = None)
     return ""
 
 
-def _is_tmp_output_plan(plan: Mapping[str, Any]) -> bool:
+def is_tmp_output_plan(plan: Mapping[str, Any]) -> bool:
     metadata = plan.get("artifact_metadata") if isinstance(plan.get("artifact_metadata"), Mapping) else {}
     tmp_output = metadata.get("tmp_output") if isinstance(metadata.get("tmp_output"), Mapping) else {}
     return bool(tmp_output.get("enabled", False))

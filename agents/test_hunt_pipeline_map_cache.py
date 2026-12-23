@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from agents.hunt_pipeline.map_cache import (
     DEFAULT_STALE_AFTER_DAYS,
@@ -34,7 +37,14 @@ def _write_appmap_run(root: Path, *, target_path: Path, mapped_at: str, surfaces
 
 def _write_plan(root: Path, *, target_path: Path, appmap_root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
-    metadata = ensure_map_cache_metadata(appmap_root, target_path=target_path)
+    metadata = build_map_cache_metadata(
+        appmap_root,
+        target_path=target_path,
+        target_kind="electron",
+        program="demo",
+        stale_after_days=DEFAULT_STALE_AFTER_DAYS,
+        mapped_at=json.loads((appmap_root / "manifest.json").read_text(encoding="utf-8"))["created_at"],
+    )
     payload = {
         "program": "demo",
         "target_path": str(target_path),
@@ -143,6 +153,84 @@ def test_resolve_appmap_run_remaps_when_stale(tmp_path: Path) -> None:
     assert resolution.decision.action == "remap"
     assert resolution.decision.stale is True
     assert resolution.decision.reason == "stale map"
+
+
+def _mapped_folder(tmp_path: Path) -> tuple[Path, Path]:
+    """A target folder in a git repo, and the AppMap run made from it."""
+    target = tmp_path / "target"
+    (target / "src").mkdir(parents=True)
+    (target / "package.json").write_text('{"name": "demo"}\n', encoding="utf-8")
+    (target / "src" / "main.js").write_text("one()\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(target)], check=True)
+    subprocess.run(["git", "-C", str(target), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(target), "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "one"],
+        check=True,
+    )
+    output = tmp_path / "hunt_pipeline_out" / "run-old"
+    appmap = _write_appmap_run(
+        output / "appmap" / "run-old", target_path=target, mapped_at="2099-05-15T22:00:00Z", surfaces=[]
+    )
+    _write_plan(output, target_path=target, appmap_root=appmap)
+    return target, appmap
+
+
+def _resolve(tmp_path: Path, target: Path, **overrides):
+    return resolve_appmap_run(
+        **{
+            "appmap_run": None,
+            "program": "demo",
+            "target_path": target,
+            "target_kind": "electron",
+            "output_root": tmp_path / "hunt_pipeline_out" / "run-new",
+            "run_id": "run-new",
+            **overrides,
+        }
+    )
+
+
+def test_uncommitted_source_change_is_not_served_from_the_old_map(tmp_path: Path) -> None:
+    target, _ = _mapped_folder(tmp_path)
+    assert _resolve(tmp_path, target).decision.action == "reuse"
+    assert _resolve(tmp_path, target, target_kind="apk").decision.reason == "prior map used target kind electron"
+
+    (target / "src" / "main.js").write_text("one(); addedLater()\n", encoding="utf-8")
+
+    decision = _resolve(tmp_path, target).decision
+    assert (decision.action, decision.reason) == ("remap", "target fingerprint changed")
+
+
+def test_map_without_a_usable_fingerprint_is_not_reused(tmp_path: Path) -> None:
+    target, appmap = _mapped_folder(tmp_path)
+    plan_path = tmp_path / "hunt_pipeline_out" / "run-old" / "pipeline_plan.json"
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    for metadata in ({**plan["appmap_source"]["map_cache_metadata"], "source_fingerprint": "git:abc"}, None):
+        plan["appmap_source"]["map_cache_metadata"] = metadata
+        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+
+        decision = _resolve(tmp_path, target).decision
+        assert decision.action == "remap"
+        assert decision.reason == "can't tell if the target changed since the prior map"
+    assert json.loads((appmap / "map_cache.json").read_text(encoding="utf-8"))["source_fingerprint"] == ""
+
+
+def test_explicit_map_says_when_it_does_not_fit_the_target(tmp_path: Path) -> None:
+    target, appmap = _mapped_folder(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    old = _write_appmap_run(tmp_path / "old-map", target_path=target, mapped_at="2000-01-01T00:00:00Z", surfaces=[])
+
+    unknown = _resolve(tmp_path, target, appmap_run=appmap).decision
+    assert unknown.reason == "explicit appmap run supplied; can't tell if the target changed since"
+    assert f"it maps {target}, not this target" in _resolve(tmp_path, other, appmap_run=appmap).decision.reason
+    stale = _resolve(tmp_path, target, appmap_run=old).decision
+    assert stale.stale is True and "mapped 2000-01-01T00:00:00Z, which is stale" in stale.reason
+
+
+def test_explicit_map_path_with_no_map_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="no surfaces.jsonl"):
+        _resolve(tmp_path, tmp_path, appmap_run=tmp_path / "typo")
+    assert not (tmp_path / "typo").exists()
 
 
 def test_write_map_diff_reports_new_changed_removed_surfaces(tmp_path: Path) -> None:

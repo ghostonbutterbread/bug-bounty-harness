@@ -4315,3 +4315,45 @@ module.exports = { runHook };
         assert root.resolve(strict=False).is_relative_to(tmp_path.resolve())
         assert not root.resolve(strict=False).is_relative_to(real_shared.resolve(strict=False))
     assert not (fake_home / "Shared").exists()
+
+
+@pytest.mark.parametrize("folder", ["coverage", "venv", "node_modules"])
+def test_a_target_below_a_skipped_folder_name_is_still_mapped(tmp_path: Path, folder: str) -> None:
+    target = tmp_path / folder / "app"
+    _write(target / "main.js", "require('child_process').exec(process.argv[2]);\n")
+    _write(target / "node_modules" / "dep" / "index.js", "require('child_process').exec(process.argv[2]);\n")
+
+    result = map_application("demo", target)
+
+    assert {surface["file"] for surface in result.surfaces} == {"main.js"}
+
+
+def test_files_left_out_of_the_map_are_counted_and_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = tmp_path / "app"
+    _write(target / "main.js", "require('child_process').exec(process.argv[2]);\n")
+    _write(target / "dist" / "bundle.js", "x" * 8_000_001)
+
+    assert app_mapper_main(["demo", str(target), "--output-root", str(tmp_path / "out"), "--run-id", "run-1"]) == 0
+
+    run_root = tmp_path / "out" / "appmap" / "run-1"
+    output = capsys.readouterr().out
+    assert "1 source file(s) not mapped" in output
+    assert "dist/bundle.js: 8.0 MB, over the 8 MB limit" in output
+    assert json.loads((run_root / "manifest.json").read_text())["counts"]["skipped_files"] == 1
+    assert "dist/bundle.js" in (run_root / "appmap_summary.md").read_text()
+    gaps = _jsonl(run_root / "baseline" / "coverage_gaps.jsonl")
+    assert [gap["path"] for gap in gaps if gap["gap_type"] == "unmapped_file"] == ["dist/bundle.js"]
+    quality = json.loads((run_root / "baseline" / "quality_report.json").read_text())
+    assert quality["coverage"]["file_scan_coverage"]["status"] == "warn"
+
+
+def test_a_map_of_no_files_is_an_error_and_saves_nothing(tmp_path: Path) -> None:
+    target = tmp_path / "app"
+    _write(target / "bundle.js", "x" * 8_000_001)
+
+    with pytest.raises(SystemExit, match=r"no source files to map .*bundle\.js \(8\.0 MB"):
+        app_mapper_main(["demo", str(target), "--output-root", str(tmp_path / "out"), "--run-id", "run-1"])
+
+    assert not (tmp_path / "out").exists()

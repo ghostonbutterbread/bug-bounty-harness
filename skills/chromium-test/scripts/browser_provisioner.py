@@ -3634,8 +3634,8 @@ def canonical_owner(row, *, active=True, lapsed=False):
         if lapsed:
             # Identity still has to match in full; only the TTL has run out.
             # 'released' is deliberately excluded: that lease already gave the
-            # slot back, so retiring its row recovers nothing, and refusing it
-            # is a standing decision (3e93b799) with an open review concern.
+            # slot back, and refusing it is a standing decision (3e93b799). The
+            # row can still pin a task proxy port, so reap names the repair.
             status_ok = lease_row["status"] in ("active", "expired")
             unit_ok = lease_row["service_unit"] == row["unit"]
         else:
@@ -5364,6 +5364,10 @@ def reap(args):
                 else:
                     reason = "activity-recent-or-attached"
             browser_blocked[reason] = browser_blocked.get(reason, 0) + 1
+        # maintain has just closed every dead row it can prove is ours to close.
+        dead_rows = sorted({(browser["program"], browser["account"]) for browser in c.execute(
+            "select * from browsers where state in ('running','starting') and last_activity<?",
+            (now() - ABANDONED_AFTER,)).fetchall() if unit_dead(browser["unit"])})
         c.execute("""delete from finished_proxies where finished<?
                   and not exists (select 1 from proxy_attempts a
                     where a.agent_id=finished_proxies.agent_id
@@ -5452,6 +5456,10 @@ def reap(args):
           "proxy_recovered": recovered, "proxy_unindexed": unindexed,
           "leases_reclaimed": leases_reclaimed,
           "browser_blocked": browser_blocked, "proxy_blocked": proxy_blocked,
+          **({"dead_rows": [{"program": program, "account": account} for program, account in dead_rows],
+              "next": "these browsers are gone, but their rows need a person to close them. Plan each one with "
+                      "bbh skills/chromium-test/scripts/browser_manager_row_repair.py --probe-runtime "
+                      f"--manager-db {STATE} --program PROGRAM --account ACCOUNT"} if dead_rows else {}),
           "policy": "tracked-CDP-idle-7200s; task proxy terminal-owner-and-quiet-flow-7200s"})
 
 

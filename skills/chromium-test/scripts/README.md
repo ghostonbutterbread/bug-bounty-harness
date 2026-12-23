@@ -855,7 +855,9 @@ Do not use this command to bypass a refusal with a different account/slot.
   manager's canonical leases that are past expiry with no running/starting
   row, an affirmatively inactive recorded unit, no answering CDP, a missing or
   dead SingletonLock, and no reservation or worker grant, keeping the prior
-  profile health; `reap-idle` lists them under `leases_reclaimed`. A sibling
+  profile health; `reap-idle` lists them under `leases_reclaimed`, and under
+  `dead_rows` the accounts whose rows only `browser_manager_row_repair.py` can
+  close, once a person confirms that the owner is gone. A sibling
   blocked by such a lease runs `reap-idle` (or waits for the timer) instead of
   overriding the lease.
 - **Periodic reaper (shipped, not installed):** `skills/chromium-test/systemd/`

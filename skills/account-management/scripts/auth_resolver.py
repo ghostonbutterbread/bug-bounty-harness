@@ -57,6 +57,8 @@ DEFAULT_ROUTE_TABLE = Path(
 DEFAULT_HOSTER_SSH_KEY = Path("/home/ryushe/.ssh/hoster")
 AUTH_SEED_REF_PREFIXES = ("auth-seed:", "auth_seed:", "file:")
 AUTH_SESSION_MODES = ("browser-bound", "proxy-replayable", "hybrid", "unknown")
+# Recorded as out of use; an account whose lifecycle is unknown or unset still resolves.
+CLOSED_LIFECYCLES = {"inactive", "suspended", "deleted"}
 COOKIE_SPLIT_RE = re.compile(r";\s*")
 # Replay the application's request shape rather than guessing which headers
 # carry auth.  Cookies are stored separately so the replay client can attach
@@ -1352,6 +1354,24 @@ def resolve(args: argparse.Namespace) -> dict[str, Any]:
     account = resolution.get("account") if resolution.get("status") == "resolved" else None
     route = resolve_runtime_route(args)
     session_mode = auth_session_mode(inventory, account)
+    if account and str(account.get("lifecycle", "")).lower() in CLOSED_LIFECYCLES:
+        return {
+            "status": "account-not-active",
+            "program": args.program,
+            "account_selector": args.account,
+            "account_resolution": {
+                key: resolution.get(key)
+                for key in ("status", "selector", "matched_by", "inventory_path")
+                if resolution.get(key) is not None
+            },
+            "account": safe_account_record(account),
+            "auth_session_mode": session_mode,
+            "auth_source": "none",
+            "auth_seed": {"status": "not-inspected", "reason": "account-not-active"},
+            "auth_check": {"status": "not-run", "reason": "account-not-active"},
+            "runtime_route": route,
+            "safe_next": safe_next("account-not-active"),
+        }
     if account and requires_browser_handoff(session_mode):
         return {
             "status": "needs-browser-handoff",
@@ -1506,6 +1526,8 @@ def safe_next(status: str) -> str:
         return "load Bitwarden in resolver context and create or refresh a locked-down auth seed; do not pass plaintext credentials to agents"
     if status == "unresolved-account":
         return "load account-management and register or select an owned account alias/color"
+    if status == "account-not-active":
+        return "select an active owned account; if this one works again, record it with account_inventory.py add-account --lifecycle active"
     if status == "needs-browser-handoff":
         return "lease and provision the exact owned Chromium profile, publish only its loopback handoff UI with Tailscale Serve plus SSH fallback, mark awaiting-input, and pause"
     return "ask Ryushe for manual auth refresh or a safe auth-check URL"

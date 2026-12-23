@@ -83,7 +83,7 @@ For named accounts or colors, resolve auth in this order:
    bbh skills/account-management/scripts/auth_resolver.py resolve \
      --program {program} --account blue [--no-auth-check]
    ```
-   Output is always JSON. Without `--no-auth-check` it sends one live request to
+   Output is always JSON; `account-not-active` means the record says inactive, suspended or deleted. Without `--no-auth-check` it sends one live request to
    the declared auth-check URL, outside the task MITM. It reads the proxy route
    table to decide whether this runtime can query Ryushe's proxy directly, must
    use one-shot Hoster SSH, or must fail closed.

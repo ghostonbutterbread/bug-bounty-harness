@@ -6,6 +6,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -551,6 +552,72 @@ def test_interrupted_control_returns_failure(tmp_path):
             if operation.poll() is None:
                 operation.kill()
                 operation.wait(timeout=5)
+
+
+def answer_one_request(tmp_path, action, reply):
+    """Run one control command against a holder that waits, then replies or hangs up."""
+    env = setup_fake_systemd(tmp_path)
+    receipt = tmp_path / 'lease.json'
+    name = 'test-nebula-control-' + os.urandom(16).hex()
+    receipt.write_text(json.dumps({'generation': 'fixture', 'socket': name}))
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind('\0' + name)
+        server.listen()
+        operation = async_action(env, action, receipt)
+        try:
+            server.settimeout(20)
+            conn, _ = server.accept()
+            with conn:
+                assert conn.recv(4096)
+                if reply:
+                    time.sleep(3)
+                    conn.sendall(reply)
+            out, err = operation.communicate(timeout=20)
+            return operation.returncode, out, err
+        finally:
+            if operation.poll() is None:
+                operation.kill()
+                operation.wait(timeout=5)
+
+
+def test_a_sent_request_without_an_answer_is_unknown_not_expired(tmp_path):
+    code, _, err = answer_one_request(tmp_path, 'renew', None)
+    assert code == 1 and 'unknown' in err and 'expired' not in err
+
+
+def test_a_busy_holder_has_time_to_answer(tmp_path):
+    code, out, err = answer_one_request(tmp_path, 'renew', b'{"ok":true,"message":"lease renewed"}\n')
+    assert (code, out) == (0, 'lease renewed\n'), err
+
+
+def test_a_stop_signal_is_never_lost_while_reading():
+    import importlib.util
+    path = Path(__file__).parents[1] / 'skills/nebula-browser-lane/scripts/hold_lane.py'
+    spec = importlib.util.spec_from_file_location('hold_lane_fixture', path)
+    lane = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lane)
+    delivered = []
+
+    def handler(signum, frame):
+        delivered.append(signum)
+        lane.stop_signal(signum, frame)
+    previous = signal.signal(signal.SIGALRM, handler)
+    caught = 0
+    left, right = socket.socketpair()
+    try:
+        with left, right:
+            for n in range(400):
+                try:
+                    right.sendall(b'{}\n')
+                    signal.setitimer(signal.ITIMER_REAL, 0.00001 + (n % 40) * 1e-6)
+                    lane.read_line(left)
+                    time.sleep(0.005)
+                except lane.Stopped:
+                    caught += 1
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    assert delivered and caught == len(delivered)
 
 
 def test_failed_ssh_exec_does_not_reserve_start(tmp_path):

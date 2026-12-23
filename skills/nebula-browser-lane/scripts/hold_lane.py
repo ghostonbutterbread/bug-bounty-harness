@@ -102,14 +102,29 @@ def read_receipt(path):
     return data
 
 
+def read_line(conn):
+    """One line from a socket. Not makefile(): creating its reader discards a
+    stop signal that arrives just then, and the caller waits as if none came."""
+    data = b''
+    while b'\n' not in data and len(data) < 4096:
+        chunk = conn.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    return data.partition(b'\n')[0]
+
+
 def control(action, receipt_path, directory):
     receipt = read_receipt(receipt_path)
+    sent = False
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(2)
+            # The holder syncs to disk before some answers, so leave it time on a busy host.
+            client.settimeout(10)
             client.connect('\0' + receipt['socket'])
+            sent = True
             client.sendall((json.dumps({'generation': receipt['generation'], 'action': action}) + '\n').encode())
-            response = json.loads(client.makefile('rb').readline(4096))
+            response = json.loads(read_line(client))
         print(response['message'], file=sys.stdout if response['ok'] else sys.stderr)
         return 0 if response['ok'] else 1
     except (OSError, ValueError, KeyError):
@@ -137,6 +152,10 @@ def control(action, receipt_path, directory):
                 return 0
             finally:
                 os.close(fd)
+        if sent:
+            print('the lane holder gave no answer; outcome unknown; pause lane work and renew '
+                  'before continuing or re-acquiring', file=sys.stderr)
+            return 1
         print('lease unavailable or expired; stop lane work and re-acquire', file=sys.stderr)
         return 1
 
@@ -433,7 +452,7 @@ def serve(child, listener, receipt, directory, timeout):
                 with conn:
                     conn.settimeout(0.25)
                     try:
-                        request = json.loads(conn.makefile('rb').readline(4096))
+                        request = json.loads(read_line(conn))
                         now = time.monotonic()
                         if not handoff and now >= deadline:
                             ok, message = False, 'lease expired; re-acquire'

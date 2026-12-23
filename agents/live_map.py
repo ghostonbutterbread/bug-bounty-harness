@@ -29,7 +29,8 @@ _PROJECT_ROOT = _AGENT_DIR.parent
 if _PROJECT_ROOT.as_posix() not in (p.as_posix() for p in map(Path, sys.path)):
     sys.path.insert(0, _PROJECT_ROOT.as_posix())
 
-from agents.storage_resolver import normalize_program
+from agents.storage_resolver import canonical_program, normalize_program
+from agents.surface_index.schema import normalize_path
 
 
 MAP_VERSION = 2
@@ -168,8 +169,9 @@ def normalize_surface_path(value: str | None) -> str:
 
 
 def surface_node_id(host: str, path: str, state_key: str | None, auth_state: str | None = None) -> str:
+    """Identify a UI state by route pattern, so two designs at /design/<id>/edit share one node."""
     normalized_host = normalize_surface_host(host)
-    normalized_path = normalize_surface_path(path)
+    normalized_path = normalize_path(normalize_surface_path(path))
     normalized_state = str(state_key or "").strip()
     normalized_auth = str(auth_state or "unknown").strip() or "unknown"
     payload = f"{normalized_host}|{normalized_path}|{normalized_state}|{normalized_auth}"
@@ -185,9 +187,17 @@ def dom_control_id(
     name: str | None = None,
     dom_id: str | None = None,
     data_testid: str | None = None,
-    ordinal: int | None = None,
     selector: str | None = None,
+    frame: str | None = None,
+    shadow_path: Iterable[str] | None = None,
+    occurrence: int = 0,
 ) -> str:
+    """Identify a control by what it is, not by its position in the page.
+
+    Page order shifts whenever a banner or menu mounts, which would give every
+    later control a new ID on recapture. ``occurrence`` only separates controls
+    that are otherwise identical.
+    """
     fields = [
         str(parent_surface_node_id or "").strip(),
         str(tag or "").strip().lower(),
@@ -196,10 +206,51 @@ def dom_control_id(
         str(name or "").strip(),
         str(dom_id or "").strip(),
         str(data_testid or "").strip(),
-        "" if ordinal is None else str(ordinal),
         str(selector or "").strip(),
+        str(frame or "top").split("?", 1)[0].split("#", 1)[0].strip(),
+        ">>".join(shadow_path or ()),
+        str(int(occurrence)),
     ]
     return "DC-" + hashlib.sha1("|".join(fields).encode("utf-8")).hexdigest()[:12]
+
+
+def next_dom_control_id(seen: Counter[str], parent_surface_node_id: str, **fields: Any) -> str:
+    """Return a control ID unique within one capture; ``seen`` is that capture's counter."""
+    base = dom_control_id(parent_surface_node_id, **fields)
+    occurrence = seen[base]
+    seen[base] += 1
+    return base if occurrence == 0 else dom_control_id(parent_surface_node_id, **fields, occurrence=occurrence)
+
+
+def new_js_chunks(
+    node: Mapping[str, Any], earlier_rows: Iterable[Mapping[str, Any]]
+) -> tuple[list[str] | None, str | None]:
+    """Return the chunks this UI state added, and what they were measured against.
+
+    A page keeps every script it ever loaded, so ``loaded_js_chunks`` alone would
+    credit a dialog with the whole app. Within one page load a chunk belongs to
+    the first state captured with it; the first capture's chunks are the starting
+    point and belong to none. After a reload, compare with the parent instead.
+    ``None`` means there was nothing to compare with.
+    """
+    rows = list(earlier_rows)
+    loaded = node.get("loaded_js_chunks") or []
+    document_id = node.get("document_id")
+    same_load = [row for row in rows if document_id and row.get("document_id") == document_id]
+    if same_load:
+        owner = dict.fromkeys(same_load[0].get("loaded_js_chunks") or [])
+        for row in same_load[1:]:
+            for chunk in row.get("loaded_js_chunks") or []:
+                owner.setdefault(chunk, row.get("id"))
+        return [chunk for chunk in loaded if owner.get(chunk, node["id"]) == node["id"]], "page-load"
+    parent = [row for row in rows if node.get("parent_id") and row.get("id") == node["parent_id"]]
+    if parent:
+        # A parent recaptured late in a page load already holds its children's chunks.
+        first_of_load = {row.get("document_id"): row for row in reversed(rows) if row.get("document_id")}
+        clean = [row for row in parent if first_of_load.get(row.get("document_id"), row) is row]
+        known = set((clean or parent)[-1].get("loaded_js_chunks") or [])
+        return [chunk for chunk in loaded if chunk not in known], "parent"
+    return None, None
 
 
 def resolve_shared_base(shared_base: str | Path | None = None) -> Path:
@@ -208,7 +259,8 @@ def resolve_shared_base(shared_base: str | Path | None = None) -> Path:
 
 
 def map_paths(program: str, *, shared_base: str | Path | None = None) -> LiveMapPaths:
-    root = resolve_shared_base(shared_base) / normalize_program(program) / "web" / "recon" / "maps" / "_app"
+    base = resolve_shared_base(shared_base)
+    root = base / canonical_program(normalize_program(program), family_root=base) / "web" / "recon" / "maps" / "_app"
     return LiveMapPaths(
         root=root,
         routes=root / "routes.jsonl",
@@ -611,7 +663,7 @@ def normalize_surface_node(
         item["state_path"] = list(item["state_path"])
     raw_path_key = item.get("path_key")
     if raw_path_key is None or (isinstance(raw_path_key, str) and not raw_path_key.strip()):
-        item["path_key"] = item["path"]
+        item["path_key"] = normalize_path(item["path"])
     elif not isinstance(raw_path_key, str):
         raise ValueError("surface-node path_key must be a string")
     for key in ("trigger", "loaded_js_chunks"):
@@ -636,7 +688,7 @@ def normalize_surface_node(
         raise ValueError("surface-node frame_gaps must be a list")
     else:
         item["frame_gaps"] = list(frame_gaps)
-    for key in ("role", "build", "source_need_id", "snapshot_path", "notes"):
+    for key in ("role", "build", "source_need_id", "snapshot_path", "document_id", "notes"):
         item[key] = _optional_string_field(item, key, label="surface-node", collapse=(key == "notes"))
     observed_by = item.get("observed_by")
     if observed_by is None:
@@ -700,6 +752,7 @@ def normalize_dom_control(
     existing_surface_ids: Iterable[str] | None = None,
     run_id: str | None = None,
     default_observed_at: str | None = None,
+    seen_ids: Counter[str] | None = None,
 ) -> dict[str, Any]:
     if not isinstance(row, Mapping):
         raise ValueError("dom-control row must be an object")
@@ -769,7 +822,8 @@ def normalize_dom_control(
     item["constraints"] = normalize_constraints(item.get("constraints"))
     raw_id = item.get("id")
     if raw_id is None or (isinstance(raw_id, str) and not raw_id.strip()):
-        item["id"] = dom_control_id(
+        item["id"] = next_dom_control_id(
+            Counter() if seen_ids is None else seen_ids,
             item["surface_node_id"],
             tag=item["tag"],
             input_type=item["input_type"],
@@ -777,8 +831,9 @@ def normalize_dom_control(
             name=item["name"],
             dom_id=item["dom_id"],
             data_testid=item["data_testid"],
-            ordinal=item["ordinal"],
             selector=item["selector"],
+            frame=item["frame"],
+            shadow_path=item["shadow_path"],
         )
     elif isinstance(raw_id, str):
         item["id"] = raw_id.strip()
@@ -1001,7 +1056,7 @@ def _ingest_route_locked(paths: LiveMapPaths, route: dict[str, Any]) -> dict[str
     hypotheses = derive_hypotheses(route, objects, existing_hypotheses)
     append_jsonl(paths.hypotheses, hypotheses)
     touch_manifest(paths)
-    write_summary(paths, program=paths.root.parents[1].name)
+    write_summary(paths, program=paths.root.parents[3].name)
     return {"routes": [route], "objects": objects, "state_actions": actions, "hypotheses": hypotheses}
 
 
@@ -1048,6 +1103,7 @@ def ingest_observations(
                 )
             )
     counts: Counter[str] = Counter()
+    seen_control_ids: Counter[str] = Counter()
     observed_at = utc_now()
     for observation in observations_list:
         kind = str(observation.get("type") or observation.get("kind") or "route")
@@ -1081,6 +1137,7 @@ def ingest_observations(
             route_id, route_result, route_created = link_surface_route(paths, node, source=source)
             node["route_id"] = route_id
             node["route_identity"] = route_identity(node["method"], node["url"])
+            node["new_js_chunks"], node["chunk_baseline"] = new_js_chunks(node, read_jsonl(paths.surface_nodes))
             append_jsonl(paths.surface_nodes, [node])
             known_surface_ids.add(node["id"])
             counts["surface_nodes"] += 1
@@ -1095,6 +1152,7 @@ def ingest_observations(
                 existing_surface_ids=known_surface_ids,
                 run_id=run_id,
                 default_observed_at=observed_at,
+                seen_ids=seen_control_ids,
             )
             if blind_mode:
                 control = _redact_dom_control_blind_mode(control)
@@ -1152,9 +1210,10 @@ def write_surface_bundle(
     paths = ensure_map(program, shared_base=shared_base)
     basic_controls = list(controls or [])
     with _exclusive_file_lock(paths.root / ".map-write.lock"):
+        earlier_nodes = read_jsonl(paths.surface_nodes)
         known_surface_ids = {
             str(row.get("id"))
-            for row in read_jsonl(paths.surface_nodes)
+            for row in earlier_nodes
             if isinstance(row.get("id"), str) and row.get("id")
         }
         node = normalize_surface_node(
@@ -1163,7 +1222,9 @@ def write_surface_bundle(
             existing_surface_ids=known_surface_ids,
             run_id=run_id,
         )
+        node["new_js_chunks"], node["chunk_baseline"] = new_js_chunks(node, earlier_nodes)
         known_surface_ids.add(str(node["id"]))
+        seen_control_ids: Counter[str] = Counter()
         control_rows = [
             normalize_dom_control(
                 control,
@@ -1171,6 +1232,7 @@ def write_surface_bundle(
                 existing_surface_ids=known_surface_ids,
                 run_id=run_id,
                 default_observed_at=str(node.get("observed_at") or utc_now()),
+                seen_ids=seen_control_ids,
             )
             for control in basic_controls
         ]

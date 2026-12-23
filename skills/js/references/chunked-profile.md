@@ -36,7 +36,10 @@ Treat the JavaScript as a build graph, not a bag of independent files:
    proven flow.
 5. **Record the gap.** File-list or manifest-only pulling is not route
    coverage. Name unobserved routes, unmounted chunks, missing source maps, and
-   unmeasured runtime coverage as gaps instead of claiming exhaustion.
+   unmeasured runtime coverage as gaps instead of claiming exhaustion. For a
+   chunk that matters but has no known route or trigger, capture the state that
+   loads it or queue a live need
+   ([`dom-surface-capture.md`](../../live-map/references/dom-surface-capture.md)).
 
 ## Read diff and the offset evidence ledger first
 

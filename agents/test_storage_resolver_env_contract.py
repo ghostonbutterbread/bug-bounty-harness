@@ -172,3 +172,20 @@ def test_missing_wordlists_name_the_variable_and_how_to_read_it(tmp_path):
     assert "HARNESS_WORDLISTS" in source
     assert "storage_resolver.py --wordlists" in source
     assert "WORDLIST_ROOT" not in source
+
+
+def test_capture_queue_and_index_read_the_same_lane():
+    """A looker's capture is useless if the hunter's index query reads another root."""
+    roots = _run(
+        "import sys; sys.path.insert(0, '.')\n"
+        "from argparse import Namespace\n"
+        "from agents import inventory_refresh, js_chunk_locations, live_map\n"
+        "from agents.live_needs import LiveNeedStore\n"
+        "from agents.surface_index import cli\n"
+        "args = Namespace(program='demo', family='web_bounty', lane='web', root=None)\n"
+        "print(live_map.map_paths('demo').root.parents[2])\n"
+        "print(LiveNeedStore('demo').root.parent)\n"
+        "for tool in (cli, js_chunk_locations, inventory_refresh): print(tool._resolve_root(args))\n",
+        shared_base="/tmp/bbh-contract/web_bounty",
+    ).splitlines()
+    assert roots == ["/tmp/bbh-contract/web_bounty/demo/web"] * 5

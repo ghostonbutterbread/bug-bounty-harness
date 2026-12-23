@@ -46,7 +46,7 @@ profile and diff first: changed/new hashes are unobserved and high-signal;
 `evidence_ledger.jsonl` gives build-keyed offsets for citations. For `chunked`,
 read [`../js/references/chunked-profile.md`](../js/references/chunked-profile.md)
 and close routes through runtime/manifest → entry/lazy chunks → module graph →
-consumer; live-drive lazy/route chunks rather than reviewing chunks alone.
+consumer; live-drive lazy/route chunks rather than reviewing chunks alone, or [queue a live need](../live-map/references/dom-surface-capture.md) for a chunk you can't reach now.
 
 ## Start and Focus
 

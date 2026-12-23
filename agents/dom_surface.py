@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 from urllib.parse import urlparse
@@ -21,15 +22,20 @@ from agents.live_map import (  # noqa: E402
     DOM_CONTROL_SCHEMA,
     SURFACE_NODE_KINDS,
     SURFACE_NODE_SCHEMA,
-    dom_control_id,
+    next_dom_control_id,
     normalize_constraints,
     normalize_method,
+    normalize_path,
     route_identity,
     slug,
     surface_node_id,
     utc_now,
     write_surface_bundle,
 )
+from agents.surface_index.schema import control_takes_value  # noqa: E402
+
+_BROWSER_SCRIPTS = _PROJECT_ROOT / "skills" / "chromium-test" / "scripts"
+RECEIPT_ROW_LIMIT = 40
 
 ARIA_WIDGET_ROLES = {
     "button",
@@ -66,6 +72,7 @@ CAPTURE_JS = r"""(options) => {
   const controls = [];
   const gaps = [];
   const scripts = new Set();
+  const documentUrls = new Set();
   const seenDocs = new Set();
   let ordinal = 0;
 
@@ -123,8 +130,9 @@ CAPTURE_JS = r"""(options) => {
         if (testid) part += '[data-testid="' + attrEscape(testid) + '"]';
       }
       const parent = cur.parentElement;
-      if (parent && parent.children) {
-        const sameTag = Array.from(parent.children).filter(
+      const siblings = (parent || cur.parentNode || {}).children;  // parentNode: top of a shadow root
+      if (siblings) {
+        const sameTag = Array.from(siblings).filter(
           (child) => child.tagName === cur.tagName
         );
         if (sameTag.length > 1) {
@@ -261,9 +269,10 @@ CAPTURE_JS = r"""(options) => {
       const view = doc.defaultView;
       const perf = view && view.performance;
       if (perf && typeof perf.getEntriesByType === "function") {
+        for (const entry of perf.getEntriesByType("navigation")) documentUrls.add(entry.name);
         for (const entry of perf.getEntriesByType("resource")) {
           if (!entry || !entry.name) continue;
-          if (entry.initiatorType === "script" || /\.js(?:[?#]|$)/i.test(entry.name)) {
+          if (entry.initiatorType === "script" || /\.[cm]?js(?:[?#]|$)/i.test(entry.name)) {
             scripts.add(entry.name);
           }
         }
@@ -274,6 +283,7 @@ CAPTURE_JS = r"""(options) => {
   const walkDocument = (doc, frameLabel) => {
     if (!doc || seenDocs.has(doc)) return;
     seenDocs.add(doc);
+    if (doc.location) documentUrls.add(doc.location.href);
     collectScripts(doc);
 
     const visit = (el, currentFrame, shadowPath) => {
@@ -381,6 +391,8 @@ CAPTURE_JS = r"""(options) => {
     title: document.title,
     controls,
     loaded_js_chunks: Array.from(scripts),
+    document_id: String(performance.timeOrigin),
+    document_urls: Array.from(documentUrls),
     frame_gaps: gaps,
     snapshot_html:
       includeSnapshot && document.documentElement ? document.documentElement.outerHTML : null,
@@ -415,24 +427,75 @@ def select_page(browser: Any, url_match: str | None = None) -> Any:
     raise ValueError(f"no CDP page matches {target!r}; available: {available}")
 
 
+def _attach(cdp_url: str) -> Any:
+    """Attach with BBH's own driver; pages can detect stock Playwright."""
+    if str(_BROWSER_SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(_BROWSER_SCRIPTS))
+    from browser_provisioner import attach
+
+    return attach(cdp_url)
+
+
+def running_script_urls(page: Any, document_urls: Iterable[str] = ()) -> list[str]:
+    """Return the URL of every external script loaded in the page's V8 context.
+
+    The DOM and resource timing both lose chunks on a chunked app: webpack
+    removes each ``<script>`` tag after it loads, and Chrome stops recording
+    resource timing at 250 entries. V8 replays every script it holds when the
+    debugger is enabled, so late, lazy chunks are included.
+    """
+    documents = {str(url).split("#", 1)[0] for url in document_urls}
+    urls: dict[str, None] = {}
+
+    def on_script(event: Mapping[str, Any]) -> None:
+        # embedderName is the fetched URL even when a sourceURL comment renames the script.
+        url = str(event.get("embedderName") or "").split("#", 1)[0]
+        is_page_world = (event.get("executionContextAuxData") or {}).get("isDefault", True)
+        is_inline = bool(event.get("startLine") or event.get("startColumn")) or url in documents
+        if url.startswith(("http://", "https://")) and is_page_world and not is_inline:
+            urls[url] = None
+
+    session = page.context.new_cdp_session(page)
+    try:
+        session.on("Debugger.scriptParsed", on_script)
+        session.send("Debugger.setSkipAllPauses", {"skip": True})  # a `debugger;` must not freeze the tab
+        session.send("Debugger.enable")
+        session.send("Debugger.disable")
+    finally:
+        session.detach()
+    return list(urls)
+
+
 def capture_from_cdp(
     cdp_url: str,
     *,
     url_match: str | None = None,
     include_snapshot: bool = False,
 ) -> dict[str, Any]:
-    from playwright.sync_api import sync_playwright  # type: ignore
-
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.connect_over_cdp(cdp_url)
-        try:
+    try:
+        # Leaving the block only disconnects; the browser keeps running.
+        with _attach(cdp_url) as browser:
             page = select_page(browser, url_match)
             payload = page.evaluate(CAPTURE_JS, {"include_snapshot": bool(include_snapshot)})
-        finally:
-            # For connect_over_cdp this disconnects only; it does not terminate the user's browser.
-            browser.close()
-    if not isinstance(payload, dict):
-        raise ValueError("browser capture returned a non-object payload")
+            if not isinstance(payload, dict):
+                raise ValueError("browser capture returned a non-object payload")
+            document_urls = payload.pop("document_urls", None) or []
+            chunks = payload.get("loaded_js_chunks") or []
+            try:
+                running = running_script_urls(page, document_urls)
+            except Exception as error:
+                payload["capture_gaps"] = [{
+                    "kind": "js-chunks",
+                    "reason": f"script list came from the DOM only and may miss lazy chunks ({type(error).__name__})",
+                }]
+            else:
+                payload["loaded_js_chunks"] = list(dict.fromkeys([*chunks, *running]))
+    except (ValueError, OSError):
+        raise
+    except Exception as error:
+        # Driver errors quote the control URL, which is a secret.
+        detail = (str(error).splitlines() or [type(error).__name__])[0].replace(cdp_url.rstrip("/"), "<cdp-url>")
+        raise ValueError(f"browser capture failed: {detail}") from None
     return payload
 
 
@@ -474,6 +537,7 @@ def _normalize_raw_control(
     *,
     surface_node: Mapping[str, Any],
     default_source_need_id: str | None,
+    seen_ids: Counter[str],
 ) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         raise ValueError(f"controls[{index}] must be an object")
@@ -572,7 +636,8 @@ def _normalize_raw_control(
         raise ValueError(f"controls[{index}].source_need_id must be a string or null")
     source_need_id = (source_need.strip() or default_source_need_id) if isinstance(source_need, str) else default_source_need_id
     node_id = str(surface_node["id"])
-    control_id = dom_control_id(
+    control_id = next_dom_control_id(
+        seen_ids,
         node_id,
         tag=tag,
         input_type=input_type,
@@ -580,8 +645,9 @@ def _normalize_raw_control(
         name=name,
         dom_id=dom_id,
         data_testid=data_testid,
-        ordinal=ordinal,
         selector=selector,
+        frame=frame,
+        shadow_path=shadow_path,
     )
     return {
         "schema": DOM_CONTROL_SCHEMA,
@@ -748,7 +814,7 @@ def normalize_capture(
         "url": url,
         "host": host,
         "path": path,
-        "path_key": path,
+        "path_key": normalize_path(path),
         "method": node_method,
         "route_id": None,
         "route_identity": route_identity(node_method, url),
@@ -759,18 +825,21 @@ def normalize_capture(
         "observed_at": observed_at,
         "observed_by": observed_by,
         "source_need_id": source_need_value,
+        "document_id": _clean_optional_string(payload.get("document_id"), "document_id"),
         "loaded_js_chunks": chunks,
         "frame_gaps": list(raw_gaps),
         "snapshot_path": snapshot_path,
         "evidence": list(evidence_raw),
         "notes": notes_raw.strip() if isinstance(notes_raw, str) and notes_raw.strip() else None,
     }
+    seen_ids: Counter[str] = Counter()
     controls = [
         _normalize_raw_control(
             raw_control,
             index,
             surface_node=node,
             default_source_need_id=source_need_value,
+            seen_ids=seen_ids,
         )
         for index, raw_control in enumerate(raw_controls)
     ]
@@ -867,9 +936,43 @@ def run_capture(args: argparse.Namespace) -> dict[str, Any]:
             "written": snapshot_written,
             "gaps": snapshot_gaps,
         },
-        "gaps": snapshot_gaps,
+        "gaps": snapshot_gaps + list(payload.get("capture_gaps") or []),
     }
     return receipt
+
+
+def summarize_receipt(receipt: Mapping[str, Any]) -> dict[str, Any]:
+    """Shorten a receipt for an agent: a large app has hundreds of controls and chunks."""
+    node = receipt["surface_node"]
+    controls = sorted(
+        receipt["controls"],
+        key=lambda control: not control_takes_value(control["kind"], control["input_type"], control["role"]),
+    )
+    new_chunks = node.get("new_js_chunks")
+    short = {key: receipt[key] for key in (
+        "program", "root", "surface_node_id", "route_id", "route_created", "counts", "snapshot", "gaps",
+    )}
+    short.update({
+        "url": node["url"],
+        "state_key": node["state_key"],
+        "parent_id": node["parent_id"],
+        "frame_gaps": len(node["frame_gaps"]),
+        "control_kinds": dict(Counter(control["kind"] for control in controls)),
+        "controls": [
+            {
+                "id": control["id"],
+                "kind": control["kind"],
+                "name": control["name"] or control["label"] or control["placeholder"] or control["selector"],
+            }
+            for control in controls[:RECEIPT_ROW_LIMIT]
+        ],
+        "controls_omitted": max(0, len(controls) - RECEIPT_ROW_LIMIT),
+        "loaded_js_chunk_count": len(node["loaded_js_chunks"]),
+        "chunk_baseline": node.get("chunk_baseline"),
+        "new_js_chunk_count": None if new_chunks is None else len(new_chunks),
+        "new_js_chunks": None if new_chunks is None else new_chunks[:RECEIPT_ROW_LIMIT],
+    })
+    return short
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -895,6 +998,7 @@ def build_parser() -> argparse.ArgumentParser:
     capture.add_argument("--method", default="GET")
     capture.add_argument("--snapshot-out", type=Path)
     capture.add_argument("--shared-base", help="Override HARNESS_SHARED_BASE")
+    capture.add_argument("--full", action="store_true", help="Print every stored control and chunk, not a summary")
     return parser
 
 
@@ -905,7 +1009,7 @@ def main(argv: list[str] | None = None) -> int:
         receipt = run_capture(args)
     except (ValueError, OSError, json.JSONDecodeError) as error:
         parser.error(str(error))
-    print(json.dumps(receipt, indent=2, sort_keys=True))
+    print(json.dumps(receipt if args.full else summarize_receipt(receipt), indent=2))
     return 0
 
 

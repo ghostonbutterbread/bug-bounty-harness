@@ -103,7 +103,7 @@ Live-map surface captures are canonical JSONL sources, not derived edits:
 `surface` locations (route roots and UI state/subsurfaces with `parent_of`
 relations) and `dom_control` locations (state-scoped controls with `dom` fields
 and `contains_control` edges). Use `packet --seed SN-...` or `--seed DC-...` to
-expand the route, parent/child surfaces, controls and `loads_js_chunk` edges;
+expand the route, parent/child surfaces, controls and chunk edges (`introduces_js_chunk` = the state that added it);
 old flat `dom_input` locations from `apimap` remain supported. Rebuild or
 normal query refresh after new captures.
 
@@ -180,7 +180,7 @@ control identity, bypass families, and exact raw value on the control board.
   `header_observations.jsonl`.
 - `js_chunk` locations and `loads_js_chunk` edges: bounded JS chunk -> route
   mappings ingested from `recon/js/chunk_locations.jsonl`. Seed `packet` with a
-  chunk URL or route URL to follow the edge between a chunk and the page that
+  chunk URL or route URL to follow the edge between a chunk and the page or UI state that
   loads it; `query --kind js_chunk --host <chunk-host>` lists chunks. Offline
   proxy-derived mappings carry `proxy_html_script`, `proxy_referer`, or
   `proxy_sequence` evidence kinds.

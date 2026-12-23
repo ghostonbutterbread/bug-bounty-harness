@@ -70,6 +70,7 @@ def test_capture_surface_need_fulfill_and_surface_index(tmp_path: Path) -> None:
     root_capture = run_json(
         "agents/dom_surface.py",
         "capture",
+        "--full",
         "--program",
         PROGRAM,
         "--shared-base",
@@ -139,6 +140,7 @@ def test_capture_surface_need_fulfill_and_surface_index(tmp_path: Path) -> None:
     child_capture = run_json(
         "agents/dom_surface.py",
         "capture",
+        "--full",
         "--program",
         PROGRAM,
         "--shared-base",
@@ -298,6 +300,7 @@ def test_surface_with_explicit_port_is_indexed(tmp_path: Path) -> None:
     capture = run_json(
         "agents/dom_surface.py",
         "capture",
+        "--full",
         "--program",
         PROGRAM,
         "--shared-base",

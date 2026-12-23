@@ -159,6 +159,16 @@ def claim_need(
     )
 
 
+def seed_captures(tmp_path: Path, *ids: str) -> None:
+    """Put captured surface/control rows in the live map that receipts must point at."""
+    app_map = tmp_path / "web_bounty" / PROGRAM / "web" / "recon" / "maps" / "_app"
+    app_map.mkdir(parents=True, exist_ok=True)
+    for value in ids:
+        name = "surface-nodes.jsonl" if value.startswith("SN-") else "dom-controls.jsonl"
+        with (app_map / name).open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"id": value}) + "\n")
+
+
 def test_create_dedupes_active_need_and_attaches_requesters_and_evidence(tmp_path):
     first = create_need(tmp_path, evidence_refs=("attempt:1",))
     assert first["status"] == "queued"
@@ -362,6 +372,7 @@ def test_renew_requires_matching_token_agent_and_run_and_never_leaks_token(tmp_p
 
 
 def test_fulfill_predicates_and_receipt_preservation(tmp_path):
+    seed_captures(tmp_path, "SN-111111111111", "DC-222222222222")
     need = create_need(tmp_path)
     need_id = need["need_id"]
     claim = claim_need(tmp_path, need_id)
@@ -492,6 +503,7 @@ def test_fulfill_predicates_and_receipt_preservation(tmp_path):
 
 
 def test_fulfill_partial_and_blocked_outcomes_accept_gaps_and_wake_condition(tmp_path):
+    seed_captures(tmp_path, "SN-aaaaaaaaaaaa")
     partial_need = create_need(
         tmp_path,
         question="Partial DOM capture?",
@@ -548,6 +560,7 @@ def test_fulfill_partial_and_blocked_outcomes_accept_gaps_and_wake_condition(tmp
 
 
 def test_consume_then_reopen_preserves_receipt_in_events_and_requeues(tmp_path):
+    seed_captures(tmp_path, "DC-333333333333")
     need = create_need(tmp_path)
     need_id = need["need_id"]
     claim = claim_need(tmp_path, need_id)
@@ -1087,6 +1100,7 @@ def test_concurrent_claims_allow_exactly_one_winner(tmp_path):
 
 
 def test_reopen_rejects_conflicting_active_need_after_consumed_or_unreachable(tmp_path):
+    seed_captures(tmp_path, "SN-aaaaaaaaaaaa")
     consumed_first = create_need(tmp_path, question="Consumed reopen collision")
     claim = claim_need(tmp_path, consumed_first["need_id"])
     run_cli(
@@ -1190,3 +1204,54 @@ def test_block_event_preserves_claim_expired_boolean(tmp_path):
     blocked_event = next(event for event in shown["events"] if event["event_type"] == "blocked")
     assert blocked_event["payload"]["claim_expired"] is False
     assert "claim_token_expired" not in blocked_event["payload"]
+
+
+def test_fulfill_rejects_ids_that_were_never_captured(tmp_path):
+    seed_captures(tmp_path, "SN-111111111111")
+    need_id = create_need(tmp_path)["need_id"]
+    token = claim_need(tmp_path, need_id)["claim_token"]
+    fulfill = (
+        "fulfill", "--program", PROGRAM, "--need-id", need_id, "--claim-token", token,
+        "--outcome", "fulfilled", "--matched-assertion", "dialog captured",
+        "--surface-node", "SN-111111111111",
+    )
+    rejected = _run(tmp_path, *fulfill, "--dom-control", "DC-999999999999", expect=2)
+    assert "not in the live map: DC-999999999999" in rejected.stderr
+
+    # The claim survives the typo, so the looker can retry with the right ID.
+    assert run_cli(tmp_path, *fulfill)["status"] == "fulfilled"
+
+
+def test_needs_for_one_chunk_or_state_merge_despite_different_wording(tmp_path):
+    chunk = "https://static.canva.com/web/invite-dialog.8f3a.js"
+    first = create_need(
+        tmp_path, kind="chunk-trigger", question="Which UI state loads this chunk?",
+        target={"host": "www.canva.com", "chunk": chunk},
+    )
+    second = create_need(
+        tmp_path, kind="chunk-trigger", question="What do I click to get this loaded?",
+        target={"host": "WWW.canva.com", "chunk": chunk + "#sha256=abc"}, clues=["Invite people"],
+        created_by="agent-b", run_id="run-2",
+    )
+    assert second["need_id"] == first["need_id"]
+    joined = run_cli(tmp_path, "show", "--program", PROGRAM, "--need-id", first["need_id"])["events"][-1]["payload"]
+    assert joined["question"] == "What do I click to get this loaded?"
+    assert joined["clues"] == ["Invite people"]
+
+    other = create_need(
+        tmp_path, kind="chunk-trigger", question="Which UI state loads this chunk?",
+        target={"host": "www.canva.com", "chunk": chunk.replace("8f3a", "9c4b")},
+    )
+    assert other["need_id"] != first["need_id"]
+
+    # Two design IDs are one route, but a route alone does not say what is missing.
+    dialogs = [
+        create_need(tmp_path, question=question, target={"host": "www.canva.com", "route": route, "state_key": "share"})
+        for question, route in (("a?", "/design/DAGabc123XYZ/edit"), ("b?", "/design/DAFxyz987QRS/edit"))
+    ]
+    assert dialogs[0]["need_id"] == dialogs[1]["need_id"]
+    writers = [
+        create_need(tmp_path, question=question, target={"host": "www.canva.com", "route": "/settings/people"})
+        for question in ("Which field feeds sink A?", "Which field feeds sink B?")
+    ]
+    assert writers[0]["need_id"] != writers[1]["need_id"]

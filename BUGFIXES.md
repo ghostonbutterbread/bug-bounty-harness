@@ -614,15 +614,13 @@ to satisfy it.
 
 ## MapStore consumers do not follow supersede chains
 
-**Location:** `agents/hypothesis_ledger.py` `_public_lead`; Application Behavior
-`observation_paths` in `agents/map_store.py` (`write_behavior`, `query_behaviors`).
+**Location:** Application Behavior `observation_paths` in `agents/map_store.py`
+(`write_behavior`, `query_behaviors`).
 **Evidence:** found in review of `fix/mapstore-update-in-place`. A titled MapStore
-re-write archives the prior entry with `superseded_by`. `_public_lead` resolves an
-exact lead path including archived entries and returns the superseded card
-without its successor. Behavior records keep the archived path in
+re-write archives the prior entry with `superseded_by`. Behavior records keep the archived path in
 `observation_paths`; only `behavior show` displays the forward link.
-**Impact:** a follow-up or behavior lookup can start from superseded evidence.
-In a separate task, decide whether these consumers should resolve or surface
+**Impact:** a behavior lookup can start from superseded evidence.
+In a separate task, decide whether it should resolve or surface
 `superseded_by` (for example a warning naming the current path), without
 rewriting stored IDs implicitly.
 

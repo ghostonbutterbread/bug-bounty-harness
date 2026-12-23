@@ -270,14 +270,29 @@ clear title.
 
 ### Unlocked chains and the default supplier query
 
-MapStore computes a chain graph from stored `needs`/`gives`: a waiting gadget is
-**unlocked** when every capability term in one of its `needs` groups is
-satisfied by a live gadget (`active`, `candidate`, `needs_recheck`). The bypass
-board's sink rows also count an open control's `gives`. Preconditions are
-assumed true and listed apart; `other` never triggers an unlock. Satisfiers use the same word implications and host
-rules as `query`: `xss@pras.example.com` supplies `xss@*.example.com`; a
-hostless side supplies or needs across hosts but is marked **possible**, not
-**host-confirmed**.
+A waiting gadget is **unlocked** when every capability in one of its `needs`
+groups comes from something we really have:
+
+- a live gadget (`active`, `candidate`, `needs_recheck`) that stands alone: one
+  `needs` group holds only preconditions;
+- a finding (`finding:<FID>`): ledger status active or confirmed, a class that
+  names the capability (XSS, SSRF, CSRF, RCE, LFI, open redirect) and a known
+  host. Other classes don't say what they hand over, so log a gadget for those.
+  `unlocked` names live findings it can't count because the ledger has no host;
+- a bypassed control (`control:<id>`) whose reach is proven to its payoff with no
+  next hop left;
+- a gadget any of those already feeds, so chains run several hops deep.
+
+A converter nothing feeds supplies nothing, and two gadgets that only feed each
+other unlock nothing. A chain that only gives back what it started with isn't
+shown. `xss | device` stands alone the hard way and still shows as a door when
+something gives the XSS. `xss | anonymous` contradicts itself (who needs an XSS if
+an anonymous request is enough?) and nearly always meant `+`, so it counts only
+once fed; `write` warns about it and `unlocked` names the cards to correct. Preconditions are assumed true and listed apart; `other` never triggers an
+unlock. Word implications and host rules are the same as `query`:
+`xss@pras.example.com` supplies `xss@*.example.com`; a missing host on either
+side, anywhere in the chain, makes it **possible**, not **host-confirmed**. The
+bypass board's sink rows also count an open control's `gives`.
 
 **Which class sees a chain.** A chain touches every class of its supplier and
 waiter — surface, class tags (`dom-xss` resolves to `xss`), and class-named
@@ -290,12 +305,28 @@ LFI gadget does supply a `needs file-read` XSS waiter, the waiter touches XSS an
 the chain is shown.
 
 **When it appears.** Every gadget `write` or `chain` update prints a summary to
-stderr (stdout keeps the saved path): unlocked-by-this-write chains, partial
-advances, this gadget's needs with their suppliers, and the next `--gives` query
-when nothing supplies them. `map_store.py unlocked --program <program> --class
-<class> [--host <host>] [--json]` lists complete chains for handoff, host-confirmed
-first, newest supplier first; `unlocked` also appears at the top of the goal plan
-and Bunny hunter packets, and as an **Unlocked chain** row on the bypass board.
+stderr (stdout keeps the saved path): every door the gadget opens, straight or
+through others, best payoff first, with `NEW` on the ones nothing else opened;
+partial advances; and this gadget's needs with their suppliers, or the next
+`--gives` query. When nothing feeds the gadget itself yet, it says so and lists
+what it would open. `map_store.py unlocked --program <program> --class <class>
+[--host <host>] [--json]` lists chains still to prove: host-confirmed first, then
+best payoff, shortest chain, newest supplier. Three or more guesses that
+share one missing host are folded into one entry (`folded` in the JSON): settle
+that host instead of working them one by one. The same list opens the goal plan and
+Bunny hunter packets, and is an **Unlocked chain** row on the bypass board.
+
+**How a chain ended.** `chain-result --supplier <path> --waiter <path> --result
+proven|dead|open --reason ... [--wake ...]` appends a verdict to
+`recon/maps/chain_results.jsonl`; the newest one wins. `dead` needs `--wake`;
+`open` takes a verdict back. The needs and gives that were tested are stored with
+it and follow a card through a re-write, so the pair returns only when one of them
+changes, with the old reason beside it. `--supplier any` closes a gadget against
+everything we have today; anything we come to have later opens it again. A chain
+with two suppliers is proven once each of them is recorded as proven.
+`chain-results` lists what's closed and what reopens each: read it when an app
+change might be one of those conditions, since nothing checks the wake text for
+you.
 
 **Default query when something is missing.** Before searching the surface or
 reporting a blocker for a missing capability, run:
@@ -308,10 +339,14 @@ bbh agents/map_store.py query --program <program> --family web_bounty --lane web
 `--gives` and `--needs` accept `capability@host` and enforce host compatibility;
 `--class` filters by the same class-touch rule. Chain-term queries return live
 gadget statuses (`active`, `candidate`, `needs_recheck`) by default; pass
-`--status` to widen (for example `--status failed`). The JSON response lists
-`observations`; derive the handoff line from them (`suppliers: <titles/paths>`
-or `suppliers: none`). A live, host-compatible supplier that completes a
-waiter's needs group means the chain is already unlocked — work it. A supplier
+`--status` to widen (for example `--status failed`). A `--gives` answer carries
+`supply`: `have` is what we have now, findings and bypassed controls included,
+and `converters` are gadgets that would give it once fed. It answers for the term
+alone, so `--class` doesn't narrow it, and it's left out when you pass `--status`.
+Write the handoff line
+from `have` (`suppliers: <titles/paths>` or `suppliers: none`). One on the right
+host that completes a waiter's needs group means the chain is already unlocked —
+work it. A supplier
 for only one term of a multi-term group or on the wrong host is a lead, not an
 unlock; only no live supplier calls for a bounded subagent to find the gadget.
 

@@ -38,19 +38,23 @@ lines without a mode skill.
 - **Unlocked:** at the top of the work order, the program's complete gadget
   chains for the packet's class and host: `bbh agents/map_store.py unlocked
   --program <program> --family <family> --lane <lane> --class <class> [--host
-  <host>] --json`. Each names the waiting gadget and its stored supplier(s) with
-  the matched terms. The hunter works these before close-to-bug gadgets and
-  leads: re-observe both sides, confirm `grants`/`requires` in the real actor,
-  origin, and consumer, prove the joined chain, and record it; a word match is a
-  candidate, not proof. Put the list (or `none`) first in the packet.
+  <host>] --json`. Each names the waiting gadget and what we have that feeds it
+  (a gadget, finding or bypassed control). The hunter works these before
+  close-to-bug gadgets and leads: re-observe each step, confirm
+  `grants`/`requires` in the real actor, origin, and consumer, prove the joined
+  chain, and record how it ended with `map_store.py chain-result` (`proven`, or
+  `dead` with what would reopen it); a word match is a candidate, not proof. A
+  `folded` entry is several guesses that share one missing host: settle that host,
+  don't work them one by one. Put the list (or `none`) first in the packet.
 - **Missing gadget:** before reporting a missing capability or parking, run
   `bbh agents/map_store.py query --program <program> --family <family> --lane
   <lane> --gives <capability> --class <class> --intent gadget --json` (host-aware
   with `@host`; chain queries default to live gadget statuses, `--status`
-  widens; `--needs <capability>` finds waiters it would unlock) and report the
-  observations as `suppliers: ...` or `suppliers: none` with the missing link. A
-  live, host-compatible supplier that completes a waiter's needs group means the
-  chain is already unlocked; a supplier on the wrong host or for one term of a
+  widens; `--needs <capability>` finds waiters it would unlock) and report its
+  `supply.have` as `suppliers: ...` or `suppliers: none` with the missing link;
+  `supply.converters` only give it once something feeds them. A supplier we have
+  on the right host that completes a waiter's needs group means the chain is
+  already unlocked; a supplier on the wrong host or for one term of a
   multi-term group is only a lead. Only no live supplier calls for a bounded
   subagent search for the gadget.
 - **What we know:** the MapStore query for the leased surface (target-specific

@@ -688,7 +688,8 @@ def test_a_hostless_need_is_a_possible_chain_not_a_confirmed_one(controls: Contr
     store.write(url="https://widgets.example.net/b", surface="xss", title="Widget token read",
                 body="Capability: y.\n", tags=["gadget"], needs="xss@widgets.example.net", gives="token-theft")
     board = controls.board()
-    assert any(row["state"] == "unlocked" for row in board["rows"])  # token-theft -> victim-session -> ATO
+    # Only an open control gives the XSS, so nothing is unlocked yet: the control row carries the chain.
+    assert not any(row["state"] == "unlocked" for row in board["rows"])
     row = next(row for row in board["rows"] if row["id"] == "widget-sanitizer")
     assert [hint["host_matched"] for hint in row["chain"]] == [True, False]  # the host-matched chain ranks first
     assert controls_cli.you_get(row).startswith("Token theft (Medium, est.; reach unknown): visits a page."

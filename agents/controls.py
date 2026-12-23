@@ -59,7 +59,7 @@ if str(ROOT) not in sys.path:
 
 from agents.attempts import iter_lane_attempts, redact_attempt_value  # noqa: E402
 from agents.gadget_chain import (  # noqa: E402
-    PRECONDITIONS, evaluate_chain, hosts_compatible, parse_gives, satisfies, term_host, term_word,
+    PAYOUT_RANK, PAYOUT_WORDS, PRECONDITIONS, hosts_compatible, parse_gives, satisfies, term_host, term_word,
 )
 from agents.leads import OPEN_LEAD_STATUSES  # noqa: E402
 from agents.map_store import (  # noqa: E402
@@ -148,11 +148,6 @@ APPROACH_LABEL = {"grind-payloads": "grind payloads", "parser-differential": "pa
 
 # Gadgets whose chain still counts; failed, defended, stale and archived ones do not.
 LIVE_GADGET_STATUSES = ("active", "candidate", "needs_recheck")
-# Chain words that are a payout on their own; the board follows stored gadgets to one.
-# Most valuable first: the board leads with the best payout a row reaches.
-PAYOUT_WORDS = ("rce", "ato", "token-theft", "2fa-control", "cross-account-write", "cross-account-read",
-                "privilege", "internal-read", "file-write", "file-read", "data-leak", "payment")
-PAYOUT_RANK = {word: index for index, word in enumerate(PAYOUT_WORDS)}
 # The severity a payout implies when a row carries no estimate of its own (bypass-board.md): ranking only.
 PAYOUT_SEVERITY = {"rce": "critical", "ato": "high", "token-theft": "high", "2fa-control": "high",
                    "cross-account-write": "high", "privilege": "high", "cross-account-read": "medium",
@@ -1002,6 +997,49 @@ class ControlStore:
             yield (entry, record, [row for row in families if row["state"] == "open"],
                    [row for row in families if row["state"] != "open"])
 
+    def standing_suppliers(self) -> list[dict]:
+        """Bypassed controls whose payoff we really have, shaped as read-only gadgets for the chain matcher.
+
+        Bypassed is not enough: the card's reach must be proven to the payoff,
+        and nothing may be left behind it. A linked next hop has to be bypassed
+        too, and a chain card that names a next hop nobody filed is still open.
+        """
+        entries = {entry["id"]: entry for entry in self.store.query_behaviors(kind=CONTROL_KIND)}
+        records = {}
+        for key in entries:
+            try:
+                records[key] = self._read_record(key)
+            except (OSError, ValueError):  # one unreadable card must not hide every other chain
+                continue
+        gadgets = {str(entry.get("path")): entry for entry in self.store.query(tags=["gadget"])}
+        live = [entry for entry in gadgets.values() if _status(entry) in LIVE_GADGET_STATUSES and entry.get("gives")]
+
+        def nothing_left(record: dict) -> bool:
+            for _hop in range(MAX_CHAIN_HOPS):
+                if not record or record.get("status") != "bypassed" or record.get("unsure"):
+                    return False
+                following = record.get("next_control")
+                if not following:
+                    return not (record.get("bypass") == "chain" and record.get("next_hop"))
+                record = records.get(following) or {}
+            return False
+
+        out = []
+        for key, record in records.items():
+            gives = [term for term in (record or {}).get("gives") or [] if term not in (GIVES_NONE, GIVES_UNKNOWN, "other")]
+            if not gives or not nothing_left(record) or is_challenge(record):
+                continue
+            reach, _why = effective_reach(record, chain_hints(gives, live), gadgets.get(record.get("sink") or ""))
+            if reach != "reach-proven":
+                continue
+            urls = entries[key].get("urls") or []
+            out.append({
+                "path": f"control:{key}", "title": f"Bypassed control: {record.get('name', key)}", "source": "control",
+                "surface": record.get("vuln_class", ""), "tags": ["gadget"], "status": "active",
+                "url": urls[0] if urls else "", "needs": [], "gives": gives, "timestamp": record.get("updated", ""),
+            })
+        return out
+
     def _context(self) -> dict:
         """What every board row reads beyond its own card, gathered once per board."""
         entries = self.store.query(include_archived=True)
@@ -1016,6 +1054,7 @@ class ControlStore:
                 "gadgets_by_path": gadgets,
                 "gadgets": [entry for entry in gadgets.values()
                             if _status(entry) in LIVE_GADGET_STATUSES and entry.get("gives")],
+                "chains": {row["path"]: row for row in self.store.chain_states()},
                 "sightings": self.sightings(), "memory": technique_memory(layout.family_root),
                 "program": layout.program, "lane": layout.lane, "read": self.store.read_obs}
 
@@ -1958,13 +1997,14 @@ def _control_needs(row: dict) -> list[str]:
 
 
 def _sink_rows(ctx: dict, fed: list[str]) -> list[dict]:
-    """Proven payoff gadgets with needs: gadget-unlocked chains first, then unfed sinks.
+    """Proven payoff gadgets with needs: unlocked chains first, then unfed sinks.
 
-    A gadget-supplied chain is unlocked when one needs group's capability terms
-    are all supplied by other live gadgets; it stays visible with its suppliers
-    and ranks above missing-input sinks. An open control that feeds a needs group
-    keeps the old contract: the sink row disappears and the control row carries
-    the chain. Missing-input rows otherwise keep their old shape and next step.
+    A chain is unlocked when what we really have (gadget_chain.resolve_chains:
+    standing gadgets, findings, bypassed controls) supplies one needs group; it
+    stays visible with its suppliers and ranks above missing-input sinks. A sink
+    that adds nothing to what feeds it, or whose chain is already proven, is not
+    work and has no row. An open control that feeds a needs group keeps the old
+    contract: the sink row disappears and the control row carries the chain.
     """
     rows = []
     for gadget in ctx["gadgets"]:
@@ -1974,7 +2014,9 @@ def _sink_rows(ctx: dict, fed: list[str]) -> list[dict]:
         if status not in ("active", "needs_recheck") or not payouts or not gadget.get("needs"):
             continue
         path = str(gadget.get("path", ""))
-        state = evaluate_chain(gadget, ctx["gadgets"])
+        state = ctx["chains"].get(path)
+        if state is None or state["state"] == "redundant" or state.get("proven"):
+            continue
         tags = {slugify(str(tag)) for tag in gadget.get("tags", [])}
         severity = PAYOUT_SEVERITY[payouts[0]]
         untried = UNTRIED_LINE.search(ctx["read"](path) or "")

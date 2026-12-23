@@ -436,40 +436,40 @@ Write every gadget with `--needs` and `--gives`; MapStore refuses a gadget
 without them. They index the Capability block in a fixed word list, so the board
 and `query --needs xss` (what XSS unlocks) or `--gives xss` (what gets us XSS)
 find it: `+` joins what is all needed, `|` separates alternatives, and `@host`
-names where a capability must exist. Title the gadget by what is broken, in
-plain words, at most 70 characters, with no FID prefix or path; the board shows
-needs → gives beside it. Words, hosts and examples:
-`references/map-store-reference.md` (Needs and gives).
+names where a capability must exist. `xss + one-click` needs both; if a click
+alone is enough, write just `one-click`. Title the gadget by what is
+broken, in plain words, at most 70 characters, no FID prefix or path; the board
+shows needs → gives beside it. Words, hosts, examples: `references/map-store-reference.md`.
 
-**Unlocked chains are computed automatically.** Every gadget `write` or `chain`
-update prints a chain summary to stderr: what this entry unlocked, what already
-supplies its own needs (or the next `--gives` query), and partial advances. A
-chain is unlocked when one of a waiting gadget's `needs` groups has every
-capability supplied by live gadgets (the bypass board also counts an open
-control's `gives`); preconditions are assumed and `other` never triggers one. A chain belongs to every class
-either end touches (surface, class tag, or class-named chain word), so an XSS
-gadget that unlocks an ATO gadget appears in both `--class xss` and `--class ato`
-views, while an unrelated LFI chain stays out. Host-confirmed chains rank first;
-a hostless side is shown as possible. Inspect and hand off unlocked chains with:
+**Unlocked chains are worked out for you, from what we really have:** gadgets that
+stand alone (one `needs` group is only preconditions), live findings on a known
+host, controls bypassed through to their payoff, and anything those feed. A
+converter nothing feeds doesn't count: "HTML injection → XSS" isn't XSS until we
+have the HTML injection. So `needs` says what's still missing; leaving it out
+claims we have it. Every gadget `write` or `chain` update prints each door it
+opens to stderr, best payoff first with NEW ones marked. `--class` keeps a chain
+that touches the class at either end. With a host missing it's only possible; if
+one hostless card is behind several, find its real host and set it with `chain`.
+
+**Say how a chain ended,** or the next run tests it again: `chain-result` takes
+`proven` end to end, or `dead` with `--wake`, what would make it worth another
+try. A dead pair leaves every list until either card's needs or gives change.
+`--supplier any`: nothing we have today feeds this; whatever we get later reopens it.
+
+**Default supplier query.** When you name a missing capability, ask MapStore
+before searching the app or parking: `query --gives <capability> --intent gadget
+--class <class>` (`@host` checks the host; `--needs` finds what it would unlock).
+`supply` splits what we `have` now from `converters` that'd give it once fed. One
+we have on the right host means the chain is already unlocked — work it. Report
+`suppliers: ...` or `suppliers: none` in the missing-link handoff; delegate a
+bounded missing-gadget search when it's none.
 
 ```bash
 bbh agents/map_store.py unlocked --program <program> --family web_bounty --lane web --class xss --json
 bbh agents/map_store.py query --program <program> --family web_bounty --lane web --gives xss@www.example.com --class xss --intent gadget --json
-```
-
-**Default supplier query.** When you name a missing capability, query MapStore
-before searching the app or parking: `query --gives <capability> --intent gadget
---class <class>` (host-aware with `@host`; chain queries default to live gadget
-statuses, and `--status` widens; `--needs <capability>` finds waiters it would
-unlock). A live, host-compatible supplier that completes a waiter's needs group
-means the chain is already unlocked — work it. Report the query's observations
-as `suppliers: ...` or `suppliers: none` in the missing-link handoff; delegate a
-bounded missing-gadget search when it returns no live supplier.
-
-```bash
+bbh agents/map_store.py chain-result --program <program> --family web_bounty --lane web --supplier <path> --waiter <path> --result dead --reason "<what the test showed>" --wake "<what would reopen it>"
 bbh agents/map_store.py write --program <program> --family web_bounty --lane web --url <url> --surface auth --title "Email change skips OTP" --tags gadget,auth --needs "xss@www.example.com | victim-session@www.example.com" --gives ato --body-file <body.md>
 bbh agents/map_store.py chain --program <program> --family web_bounty --lane web --path <path> --needs "<needs>" --gives "<gives>" --reason "<why>"
-bbh agents/map_store.py unlocked --program <program> --family web_bounty --lane web --class xss
 ```
 
 `chain` corrects needs, gives or a `--headline` (a plain name for an old,

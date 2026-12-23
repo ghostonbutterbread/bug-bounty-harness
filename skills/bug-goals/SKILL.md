@@ -46,13 +46,13 @@ a `/leads` disposition before the run ends.
 
 Ahead of the leads the plan carries `unlocked_gadgets` and `close_gadgets`.
 `unlocked_gadgets` lists complete stored chains for the goal class and host: a
-waiting gadget whose needed capability is supplied by another live gadget,
-host-confirmed first, newest supplier first, ten at most, each with
-its suppliers and matched terms. A chain is shown in both classes it touches — an
-XSS gadget that unlocks an ATO gadget in an XSS or ATO hunt — while an unrelated
-LFI chain stays out. Re-observe both gadgets, confirm their `grants`/`requires`
-and the real actor, origin, and consumer, prove the joined chain end to end, and
-record the result; a word match is a candidate, not proof. Work these first.
+waiting gadget and the thing we already have that feeds it (a gadget, a
+`finding:<FID>`, or a bypassed `control:<id>`), host-confirmed first, then best
+payoff, ten at most. A chain is shown in both classes it touches (XSS that unlocks
+an ATO gadget, in an XSS or ATO hunt); an unrelated LFI chain stays out. Work
+these first: re-observe each step, confirm its `grants`/`requires` and the real
+actor, origin, and consumer, and prove the joined chain end to end; a word match
+is a candidate, not proof. Record how it ended with `map_store.py chain-result`.
 
 `close_gadgets` lists gadgets tagged
 `close-to-bug` (one testable link from a finding), oldest tag first, filtered by

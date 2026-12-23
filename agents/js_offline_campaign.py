@@ -703,7 +703,7 @@ def prepare_campaign(args: argparse.Namespace) -> dict:
         else js_run_root / "offline_campaign"
     )
     if campaign_root.exists() and any(campaign_root.iterdir()) and not args.force:
-        raise SystemExit(f"campaign root already exists and is not empty: {campaign_root} (use --force)")
+        raise SystemExit(f"campaign root already exists and is not empty: {campaign_root} (prepare --force replaces it)")
     if campaign_root.exists() and args.force:
         shutil.rmtree(campaign_root)
     target_root = campaign_root / "offline_target"
@@ -713,6 +713,10 @@ def prepare_campaign(args: argparse.Namespace) -> dict:
     copied_packets = copy_packets(js_run_root, target_root, packet_rows)
     if not copied_packets:
         raise SystemExit("no packet files could be copied into the offline target")
+    packets_missing = len(packet_rows) - len(copied_packets)
+    if packets_missing:
+        print(f"{packets_missing} of {len(packet_rows)} packets listed in packets.jsonl are missing on disk "
+              "and are not in this campaign", file=sys.stderr)
     target_index = build_target_index(
         program=program,
         js_run_root=js_run_root,
@@ -751,6 +755,7 @@ def prepare_campaign(args: argparse.Namespace) -> dict:
         "mapstore_candidate_schema": str(mapstore_schema_path),
         "lanes": [asdict(lane) for lane in lanes],
         "packet_count": len(copied_packets),
+        "packets_missing": packets_missing,
         "metadata_rows": len(metadata_rows),
         "runtime_handoff": "none",
         "review_note": "Offline JS artifacts are intentionally disconnected from zero_day_team and any live-capable runtime.",
@@ -816,7 +821,7 @@ def command_dry_run(args: argparse.Namespace) -> int:
             campaign_root=str(campaign_root),
             program=args.program,
             mode=args.mode,
-            force=True,
+            force=False,  # a preview never replaces a campaign that agents have written to
             no_parallel=args.no_parallel,
             granularity=args.granularity,
             scheduler=args.scheduler,
@@ -835,6 +840,7 @@ def command_dry_run(args: argparse.Namespace) -> int:
             "mode": manifest["mode"],
             "agent_granularity": manifest["agent_granularity"],
             "packet_count": manifest["packet_count"],
+            "packets_missing": manifest["packets_missing"],
             "metadata_rows": manifest["metadata_rows"],
             "lanes": [f"js-{lane['key']}" for lane in manifest["lanes"]],
             "always_on_anomaly_hunter": any(lane["key"] == "anomaly-hunter" for lane in manifest["lanes"]),

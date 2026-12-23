@@ -11,7 +11,7 @@ import sys
 import pytest
 from mitmproxy import connection, http
 from mitmproxy.io import FlowWriter
-from test_task_proxy_mount_selection import setup, args
+from agents.test_task_proxy_mount_selection import setup, args
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'skills/chromium-test/scripts'
 

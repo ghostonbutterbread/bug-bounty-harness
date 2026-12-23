@@ -16,8 +16,11 @@ from pathlib import Path
 
 import pytest
 
-from agents import scope_inventory as inv
 from agents import scope_puller
+
+# scope_puller imports the top-level name first, so once another test has put
+# agents/ on sys.path its module isn't agents.scope_inventory. Patch the one it uses.
+inv = scope_puller.scope_inventory
 
 T0 = datetime(2026, 11, 1, 10, 0, 0, tzinfo=timezone.utc)
 

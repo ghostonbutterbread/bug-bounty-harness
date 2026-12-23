@@ -14,6 +14,8 @@ from unittest.mock import patch
 import bounty_core.ledger as core_ledger
 from agents.manual_hunter import ManualHunter
 
+ROOT = Path(__file__).resolve().parents[1]
+
 
 class AtomicManualWatch(unittest.TestCase):
     def setUp(self):
@@ -140,7 +142,7 @@ hunter.watch(poll_interval=0)
 '''
         env = dict(os.environ, HOME=str(self.root), XDG_CONFIG_HOME=str(self.root / 'config'),
                    XDG_CACHE_HOME=str(self.root / 'cache'), XDG_DATA_HOME=str(self.root / 'data'),
-                   TMPDIR=str(self.root))
+                   TMPDIR=str(self.root), PYTHONPATH=str(ROOT))
         try:
             process = subprocess.Popen([sys.executable, '-c', script, str(self.root), str(ready_w), str(release_r)],
                                        cwd=self.root, env=env, pass_fds=(ready_w, release_r),

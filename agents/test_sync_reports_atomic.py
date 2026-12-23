@@ -12,6 +12,8 @@ from pathlib import Path
 from bounty_core.ledger import ledger_add
 from bounty_core.storage import resolve_storage
 
+ROOT = Path(__file__).resolve().parents[1]
+
 
 class AtomicReportImportCLI(unittest.TestCase):
     def setUp(self):
@@ -27,7 +29,7 @@ class AtomicReportImportCLI(unittest.TestCase):
         self.env = os.environ.copy()
         self.env.update(HOME=str(self.root), XDG_CONFIG_HOME=str(self.root / 'config'),
                         XDG_CACHE_HOME=str(self.root / 'cache'), XDG_DATA_HOME=str(self.root / 'data'),
-                        TMPDIR=str(self.root))
+                        TMPDIR=str(self.root), PYTHONPATH=str(ROOT))
         self.command = [sys.executable, '-m', 'agents.sync_reports', 'synthetic_atomic', '--lane', 'apk',
                         '--root', str(self.storage), '--source-dir', str(self.source), '--source-root', str(self.source)]
 

@@ -2,8 +2,8 @@
 
 Source-side twin of :mod:`agents.xss_sink_sites`. These signatures name *places
 where attacker-influenceable input enters* (URL params, hash, cookies, storage,
-dataset attributes, route params, postMessage, form fields), not attacker
-control, a reachable sink, or browser proof. Consumers join source hits against
+dataset attributes, route params, postMessage, form fields, jQuery response
+callbacks), not attacker control, a reachable sink, or browser proof. Consumers join source hits against
 ``scan_sink_sites`` output per artifact to prioritize review.
 
 Captured ``name`` groups are the review payload: reflection testing is
@@ -38,7 +38,7 @@ else:
 class SiteRule:
     signature: str
     family: str
-    tier: str  # url, cookie, storage, dom-data, form, route, postmessage
+    tier: str  # url, cookie, storage, dom-data, form, route, postmessage, response
     pattern: re.Pattern[str]
     needles: tuple[str, ...]
     name_group: int  # which regex group carries the captured name (0 = whole match)
@@ -50,6 +50,9 @@ def rule(signature: str, family: str, tier: str, pattern: str, *needles: str,
 
 
 _NAME = r"[A-Za-z0-9_.\-\[\]]{1,64}"
+# A function that takes at least one argument: `function(e`, `(e,t)=>`, `e=>`.
+_TAKES_VALUE = (r"(?:async\s*)?(?:function\s*[\w$]*\s*\(\s*[A-Za-z_$]"
+                r"|\(\s*[A-Za-z_$][\w$,\s]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)")
 # Receivers that plausibly hold a URLSearchParams-like object.
 _QS_RECV = r"(?:searchParams|queryParams|urlParams|urlSearchParams|params|usp|qs|sp|query)"
 
@@ -133,7 +136,27 @@ SOURCE_RULES: tuple[SiteRule, ...] = tuple([
     # -- window.name --------------------------------------------------------------
     rule("window.name-read", "dom_data", "dom-data",
          r"(?<![\w.])window\s*\.\s*name\b(?!\s*=)", "window", "name", name_group=0),
+
+    # -- server responses ---------------------------------------------------------
+    # Only the jQuery callbacks. Two thirds of `success:` ones have a raw-HTML write within 1,500
+    # characters on a 1,621-bundle storefront. `.json()`, `.responseText`, HttpClient,
+    # stores and hydration JSON were measured and left out: 1,158 `.json()` reads in
+    # 500 bundles of one site had 2 near such a write. SERVER_DATA_NOT_COVERED says so.
+    rule("ajax-success(response)", "server_response", "response",
+         rf"\bsuccess(?:{QUOTE})?\s*(?::\s*{_TAKES_VALUE}|\(\s*[A-Za-z_$][\w$,\s]*\)\s*\{{)",
+         "success", name_group=0),
+    rule("ajax-done(response)", "server_response", "response",
+         rf"\.\s*done\s*\(\s*{_TAKES_VALUE}", ".done(", name_group=0),
+    *(rule(f"jQuery.{verb}(callback)", "server_response", "response",
+           rf"(?:\bjQuery|(?<![\w$])\$j?)\s*\.\s*{verb}\s*\([^;]{{1,200}}?,\s*{_TAKES_VALUE}",
+           f".{verb}(", name_group=0) for verb in ("get", "post", "getJSON")),
+    rule("jqXHR.responseJSON-read", "server_response", "response",
+         r"\.\s*responseJSON\b(?!\s*=(?![=>]))", "responseJSON", name_group=0),
 ])
+SERVER_DATA_NOT_COVERED = (
+    "values from fetch .json(), axios, XHR responseText, Angular HttpClient, stores and "
+    "hydration JSON are not in the source vocabulary; of server data only jQuery response "
+    "callbacks are")
 
 _NEEDLE_FREE = frozenset(r.signature for r in SOURCE_RULES if not r.needles)
 # Receivers can appear under several names; search each as its own anchor.

@@ -43,6 +43,7 @@ SOURCE_WEIGHTS: dict[str, int] = {
     "route_param": 3,
     "dom_data": 3,
     "form_field": 2,
+    "server_response": 2,  # needs a stored or reflected value to control
     "cookie": 1,
     "web_storage": 1,
 }

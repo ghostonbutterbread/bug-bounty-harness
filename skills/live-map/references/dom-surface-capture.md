@@ -10,6 +10,7 @@ summary controls in that state.
 Use `bbh agents/dom_surface.py capture` from the task browser after each
 meaningful state change. It links or creates the route, writes both JSONL
 files, and returns `surface_node_id`, `dom_control_ids`, `route_id` and counts.
+`gaps` lists what it could not read, such as cross-origin frames.
 Do not send bug payloads with capture; security testing stays with the chosen
 class skill.
 

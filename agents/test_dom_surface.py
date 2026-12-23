@@ -202,6 +202,8 @@ def test_payload_file_capture_writes_canonical_surface_map(tmp_path: Path) -> No
     )
     assert receipt["snapshot"]["written"] is True
     assert receipt["snapshot"]["gaps"] == []
+    assert receipt["gaps"] == [{"kind": "frame", **node["frame_gaps"][0]}]
+    assert "1 frame(s) could not be read" in result.stderr
     assert receipt["route_created"] is True
     assert receipt["route_id"] == "R0001"
 

@@ -15,27 +15,29 @@ Path convention (one directory per finding):
   <FID>  the finding / report id (must be path-safe: A-Z a-z 0-9 . _ -)
   <fl>   first + last letter of the normalized (lowercased, non-alphanumeric
          stripped) program name, as a human-readable program hint
-  <name> the payload file name (defaults to the local file's basename)
+  <name> the payload file name, kept short and basic (e.g. m.js); defaults to
+         the local file's basename
 
 Design notes / why GitHub Pages:
-  * A public https page generally cannot load a PoC script from a local server:
+  * A public https page generally cannot load a PoC file from a local server:
     an https origin is blocked from loading an http://127.0.0.1 subresource by
     mixed-content rules, and Chromium additionally refuses a public origin's
     request into the loopback address space (local/private-network-access). Many
     targets' CSP also allow a bare `https:` source and no `http:`. So the payload
     must live on a public https host with a browser-trusted certificate.
-  * GitHub Pages serves user .js as `application/javascript; charset=utf-8` with
-    no `X-Content-Type-Options: nosniff`, which is what a <script> load needs.
-    raw.githubusercontent.com and raw gist URLs instead serve `text/plain` with
-    `nosniff`, so a browser refuses to execute them as script.
+  * Pages hosts any file type, not just JavaScript. It serves files with correct
+    content-types and no `X-Content-Type-Options: nosniff`, which matters when the
+    file must execute as script: a .js arrives as `application/javascript;
+    charset=utf-8` and runs, where raw.githubusercontent.com / raw gist URLs serve
+    `text/plain` with `nosniff` and a browser refuses to execute them.
 
 Transport is the authenticated `gh` CLI (must already be `gh auth login`-ed).
 Standard library only; no third-party packages; no secrets in this file.
 
 Examples:
-    host_payload.py --program acme --fid F07 --file ./alert.js
-    host_payload.py --program acme --fid F07 --file ./alert.js --as poc.js
-    host_payload.py --program acme --fid F07 --as poc.js --remove
+    host_payload.py --program acme --fid F07 --file ./m.js
+    host_payload.py --program acme --fid F07 --file ./proof.html --as i.html
+    host_payload.py --program acme --fid F07 --as m.js --remove
     host_payload.py --program acme --fid F07 --list
 """
 
@@ -195,12 +197,15 @@ def _fetch(url):
         return 0, "", b""
 
 
-def verify_published(url, expected_bytes):
+def verify_published(url, expected_bytes, require_script):
     """Poll url until it serves 200 with the expected bytes, then check content-type.
 
     Fails loudly (exits non-zero) if the build never serves the new content within
-    the timeout, or if it serves it with a non-script content-type. Never returns
-    success for a URL it did not actually confirm.
+    the timeout. When require_script is true (the hosted file must execute as a
+    <script>), it also fails if the served content-type is not one a browser will
+    run as script. For any other file type the served bytes are the proof and the
+    content-type is reported, not enforced. Never returns success for a URL it did
+    not actually confirm.
     """
     deadline = time.monotonic() + POLL_TIMEOUT_SECS
     last = "no response yet"
@@ -208,7 +213,7 @@ def verify_published(url, expected_bytes):
     while True:
         status, ctype, body = _fetch(url)
         if status == 200 and body == expected_bytes:
-            if not any(h in ctype.lower() for h in SCRIPT_CT_HINTS):
+            if require_script and not any(h in ctype.lower() for h in SCRIPT_CT_HINTS):
                 die("published, but {} serves content-type {!r}, which a browser will not execute "
                     "as script. Expected an application/javascript (or similar) type.".format(url, ctype))
             return ctype
@@ -303,7 +308,10 @@ def do_publish(args, owner, repo):
     url = pages_url(owner, repo, rel)
     action = put_file(owner, repo, rel, data)
     print("{} {}/{}/{}".format(action, owner, repo, rel), file=sys.stderr)
-    ctype = verify_published(url, data)
+    # A .js (or .mjs/.cjs) must be served as executable script to load via
+    # <script>; any other file type just needs its bytes served intact.
+    require_script = os.path.splitext(name)[1].lower() in (".js", ".mjs", ".cjs")
+    ctype = verify_published(url, data, require_script)
     print("verified live ({}):".format(ctype), file=sys.stderr)
     print(url)
 
@@ -355,7 +363,7 @@ def parse_args(argv):
     p.add_argument("--fid", required=True, help="finding / report id (path-safe segment)")
     p.add_argument("--file", help="local path of the payload to publish (or identify for --remove)")
     p.add_argument("--as", dest="as_name", metavar="NAME",
-                   help="hosted file name (default: basename of --file)")
+                   help="hosted file name, kept short/basic e.g. m.js (default: basename of --file)")
     p.add_argument("--owner", help="GitHub account (default: `gh api user` login)")
     p.add_argument("--repo", default=DEFAULT_REPO, help="Pages repo (default: %(default)s)")
     mode = p.add_mutually_exclusive_group()

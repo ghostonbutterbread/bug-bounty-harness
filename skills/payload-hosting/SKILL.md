@@ -1,14 +1,14 @@
 ---
 name: payload-hosting
-description: "Use when a PoC needs a file served from a public https URL (not localhost): host it on GitHub Pages."
+description: "Use when a PoC needs a file on a public https URL (not localhost): host it on GitHub Pages."
 ---
 
 # Payload Hosting
 
-Use when a PoC needs to load a file from a public `https` URL and a local server
-will not do, so a reviewer reproduces it by opening one link with nothing to set
-up. The file can be any type - a script, an HTML page, an SVG, a JSON blob - not
-just JavaScript.
+Use when a PoC must load a file from a public `https` URL and a local server will
+not do, so a reviewer reproduces it by opening one link with nothing to set up.
+The file can be any type - a script, an HTML page, an SVG, a JSON blob - not just
+JavaScript.
 
 Triggers: "host the payload", "host the PoC", "where do we host this", or a PoC
 that references an external file URL.
@@ -23,31 +23,32 @@ A page on a public `https` origin cannot load a subresource from `127.0.0.1`:
   and
 - Chromium refuses a public origin's request into the loopback address space
   (local/private-network-access: `Permission was denied for this request to
-  access the 'loopback' address space`), so the request is never even made.
+  access the 'loopback' address space`), so the request never leaves the browser.
 
-So the file must sit on a public `https` host with a browser-trusted certificate.
-GitHub Pages is that host. It serves files with correct content-types and no
-`X-Content-Type-Options: nosniff`, which matters when the file must execute as
-script: a `.js` on Pages arrives as `application/javascript; charset=utf-8` and
-runs, where `raw.githubusercontent.com` / raw gists serve `text/plain` + `nosniff`
-and the browser refuses to execute them. (Many targets' `script-src` also allow a
-bare `https:` and no `http:`, which a local server can never satisfy.)
+The file must therefore sit on a public `https` host with a browser-trusted
+certificate. GitHub Pages is that host. It serves files with correct
+content-types and no `X-Content-Type-Options: nosniff`, which matters when the
+file must run as script: a `.js` on Pages arrives as
+`application/javascript; charset=utf-8` and executes, whereas
+`raw.githubusercontent.com` / raw gists serve `text/plain` with `nosniff` and the
+browser refuses to run them. (Many targets' `script-src` also allow a bare
+`https:` and no `http:`, which a local server can never satisfy.)
 
 ## The host
 
-One public repo, `poc-host`, under the researcher's GitHub account, Pages enabled
-on `main`/root, serving at `https://<account>.github.io/poc-host/`. It hosts any
-file type. Account and repo are config, not content (overridable `--owner` /
-`--repo`; account defaults to `gh api user`).
+One public repo, `poc-host`, under the researcher's GitHub account, with Pages
+enabled on `main`/root, serving at `https://<account>.github.io/poc-host/`. It
+hosts any file type. Account and repo are config, not content (override with
+`--owner` / `--repo`; account defaults to `gh api user`).
 
 ## Naming convention
 
-One directory per finding, short/basic file names:
+One directory per finding, with short, basic file names:
 
     poc-host/<FID>-<fl>/<file>
 
-- `<FID>` - the finding / report id. This is what makes the path unique, so it
-  must be a **globally unique id** (a platform-wide report id, not a per-program
+- `<FID>` - the finding / report id. It is what makes the path unique, so it must
+  be a **globally unique id** (a platform-wide report id, not a per-program
   counter).
 - `<fl>` - first + last letter of the normalized program name (lowercased,
   non-alphanumeric stripped; `acme` -> `ae`). A human-readable hint only, **not**
@@ -81,22 +82,22 @@ bbh skills/payload-hosting/scripts/host_payload.py \
 ```
 
 Publish resolves `<FID>-<fl>/<name>`, PUTs the file to the `poc-host` repo over
-the authenticated `gh` API (no git clone; supplies the existing blob sha on
+the authenticated `gh` API (no git clone; it supplies the existing blob sha on an
 update), polls the public Pages URL until it serves the exact bytes, and prints
 only the verified URL on stdout (progress and errors go to stderr). For a `.js`
-it also checks the bytes are served as executable script; any other file type is
-proven by the bytes alone. It refuses by default to publish a file that trips a
-secret heuristic (`--allow-flagged` only after a human review). `--remove`
-deletes a hosted file (deleting the last file drops the finding directory, since
-Git has no empty directories). `--list` prints a finding's hosted URLs. Requires
-an authenticated `gh` CLI; standard library only.
+it also confirms the bytes are served as executable script; any other type is
+proven by the bytes alone. By default it refuses to publish a file that trips a
+secret heuristic (`--allow-flagged` only after a human review). `--remove` deletes
+a hosted file (deleting the last file drops the finding directory, since Git has
+no empty directories). `--list` prints a finding's hosted URLs. Requires an
+authenticated `gh` CLI; standard library only.
 
 ## Safety (hard boundaries)
 
 - Never host a secret, credential, cookie, token, real victim data, or anything
   identifying the researcher or the account under test. A payload takes per-run
-  values (addresses, webhooks, codes) from its delivery link at runtime, never
-  baked into the hosted file. The secret scan is a backstop, not a license.
+  values (addresses, webhooks, codes) from its delivery link at runtime; they are
+  never baked into the hosted file. The secret scan is a backstop, not a license.
 - The repo is PUBLIC and indexed (GitHub code search, crawlers), so a hosted URL
   is actively discoverable, not merely guessable. Host payload files only - no
   unrelated or private files.
@@ -107,7 +108,7 @@ an authenticated `gh` CLI; standard library only.
 
 ## Cleanup
 
-Hosted files are long-lived but not permanent. `--remove` a finding's file when
+Hosted files are long-lived but not permanent. `--remove` a finding's file once
 its report is closed or the issue is fixed, so no live proof outlives the finding.
 A board/ledger "fixed" transition can call `--remove`; that board wiring is a
 separate concern.

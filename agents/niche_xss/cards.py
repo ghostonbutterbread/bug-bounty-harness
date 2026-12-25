@@ -140,7 +140,7 @@ CARDS: dict[str, Card] = {
         "Window name or referrer reaches a sink",
         "window.name survives navigation from any site, and the referrer is whatever page linked here.",
         "Neither appears in a request, so proxies and server logs never show them.",
-        ("Open the page from an owned page that set window.name first.",),
+        ("Open the page from an owned page that set window.name first. For the referrer, link to it from an owned address that holds the payload.",),
         "The value is compared, never written.", "one-click", "xss"),
     "paste": Card(
         "Pasted or dropped HTML reaches a sink",

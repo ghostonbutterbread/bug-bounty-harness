@@ -520,7 +520,7 @@ def test_places_scanners_miss_and_their_safe_twins(chromium, cli):
 
 def test_code_that_uses_its_own_variables_and_script_built_piece_by_piece(chromium, cli):
     """Direct eval keeps its scope, script text set through a node counts, and a frame is a page of its own."""
-    result = cli("selftest", "/eval-scope", "/eval-direct", "/timer-text", "/script-text", "/attr-node", "/cookie-set", "/safe-cookie", "/outer-link")
+    result = cli("selftest", "/eval-scope", "/eval-direct", "/timer-text", "/script-text", "/attr-node", "/cookie-set", "/safe-cookie", "/safe-referrer", "/outer-link")
     assert result.returncode == 0, result.stdout + result.stderr
 
 

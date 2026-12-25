@@ -245,7 +245,7 @@ secret-looking query parameters.
   says which field (or a plain JavaScript answer) would run script, so you know what to look for on that site.
 - **When pollution looks blocked:** `Object.seal` on a prototype stops new names. The report says which line locks
   it, and tries `Array.prototype` when only `Object.prototype` is locked.
-- **Verification:** `selftest` (101 pages: known bugs, plus safe look-alikes that must stay quiet) and
+- **Verification:** `selftest` (102 pages: known bugs, plus safe look-alikes that must stay quiet) and
   `tests/test_niche_xss.py`.
 - **Next to other tools (2026-12-24, offline copies, one browser):** pages where script ran, or the bug was proven.
 

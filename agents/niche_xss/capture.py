@@ -365,8 +365,10 @@ async def gate(page, watch, session, *, own: bool, headers: dict[str, str], suff
                 reply["headers"] = [{"name": k, "value": v} for k, v in sent.items()]
             await send("Fetch.continueRequest", reply)
         except Exception as exc:
-            if not re.search(r"closed|Invalid InterceptionId|detached|not found", str(exc), re.I):
-                raise       # those four only mean the request ended before we answered
+            if re.search(r"closed|Invalid InterceptionId|detached|not found", str(exc), re.I):
+                return      # the request ended before we answered
+            gaps.append(f"{request['url'].split('?')[0]} was not sent, because it could not be checked first: {type(exc).__name__}: {str(exc)[:120]}")
+            await send("Fetch.failRequest", {"requestId": event["requestId"], "errorReason": "Failed"})
 
     def start(work):
         task = asyncio.ensure_future(work)
@@ -401,7 +403,7 @@ async def gate(page, watch, session, *, own: bool, headers: dict[str, str], suff
         if message.get("method") == "Fetch.requestPaused":
             start(pass_on(lambda method, params, target=event["sessionId"]: child(target, method, params), message["params"]))
         elif message.get("method") == "Network.webSocketCreated" and in_scope(re.sub(r"^ws", "http", message["params"]["url"])):
-            gaps.append(f"a worker or frame opened {message['params']['url'].split('?')[0]} without --header, because it can't be put on there. "
+            gaps.append(f"a worker or frame opened {message['params']['url'].split('?')[0]}, probably without --header, because it can't be put on there. "
                         "For a program that wants it on every request, record through a proxy that adds it")
     watch.on("Target.attachedToTarget", lambda event: start(attached(event)))
     watch.on("Target.receivedMessageFromTarget", said)

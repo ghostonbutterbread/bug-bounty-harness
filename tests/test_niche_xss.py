@@ -345,6 +345,17 @@ def test_a_request_the_browser_would_hold_back_is_held_back(chromium):
     assert [h["method"] for host, _p, h in seen if host == "api.localhost"] == ["OPTIONS"]
 
 
+def test_a_request_that_cannot_be_checked_is_not_sent_and_is_reported(chromium):
+    def scope(url):
+        if "/odd" in url:
+            raise ValueError("no answer about this one")
+        return True
+    with site({"/": ("<script>fetch('/odd');fetch('/fine')</script>", {}), "/odd": ("1", {}), "/fine": ("1", {})}) as (port, seen):
+        rec = asyncio.run(capture.live(f"http://app.localhost:{port}/", settle=0.3, in_scope=scope, headers={"X-Bug-Bounty": "tester"}))
+    paths = [path for _h, path, _ in seen]
+    assert "/fine" in paths and "/odd" not in paths and any("/odd was not sent" in gap for gap in rec.gaps)
+
+
 def test_a_frame_that_reloads_itself_is_stopped_too(chromium):
     with site({"/": ("<p>hi</p><iframe src=/spin></iframe>", {}), "/spin": ("<script>setTimeout(()=>location.reload(),10)</script>", {})}) as (port, seen):
         rec = asyncio.run(capture.live(f"http://app.localhost:{port}/", settle=1.5))

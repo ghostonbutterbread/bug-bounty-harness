@@ -303,6 +303,8 @@ async def attempt(args) -> int:
         return fail(f"{exc}. Recordings are kept {KEEP_DAYS} days; run the hunt again")
     marked = re.sub(r"\b(?:alert|prompt|confirm|print)\s*(\(|`)", r"__nxexec\1", args.payload)
     async with Replayer(rec) as rp:
+        if named := re.fullmatch(r"(.+)\(\) argument \d+", s.sink):       # a function the hunt was told to watch
+            rp.named = [named.group(1)]
         h = Hunt(rec, rp, say=lambda _s: None)
         try:
             got = await h.experiment(s.source, s.evidence, marked, csp=not args.no_csp, name=args.name)
@@ -326,7 +328,7 @@ async def attempt(args) -> int:
         print("  nothing blocked it" + (", so compare what arrived with what you sent:" if got["sinks"] else
                                         ", and the start of your payload reached no sink intact: something changed or dropped it on the way"))
     for k in got["sinks"][:6]:
-        print(f"  at {k['name']}: {k['near'][:220]}")
+        print(f"  at {k['name']}: {k['near'][:220].replace('__nxexec', 'alert')}")
     if got["message"]:
         print("  message: " + got["message"][:600].replace("__nxexec", "alert"))
     if got["link"]:

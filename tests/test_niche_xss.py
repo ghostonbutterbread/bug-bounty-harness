@@ -593,6 +593,15 @@ def test_it_plays_the_app_around_the_page(chromium, cli):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_a_lead_from_inside_an_app_can_be_retried(chromium, cli, tmp_path):
+    page = "<script>var n=new URLSearchParams(location.search).get('next');if(n&&window.ReactNativeWebView)ReactNativeWebView.postMessage(JSON.stringify({open:n}))</script>"
+    with site({"/": (page, {})}) as (port, _seen):
+        cli("hunt", "--url", f"http://127.0.0.1:{port}/?next=tea", "--out", tmp_path / "out")
+    lead = next(s["id"] for s in signals_in(tmp_path / "out") if s["niche"] == "app-bridge")
+    tried = cli("try", lead, "--from", tmp_path / "out", "--payload", "myapp://admin")
+    assert "at ReactNativeWebView.postMessage(): {\"open\":\"myapp://admin\"}" in tried.stdout, tried.stdout + tried.stderr
+
+
 def test_a_function_the_tester_names_is_a_sink(chromium, cli, tmp_path):
     """Defined at once, inside an object no window property shows, or by a script that loads later."""
     late = "window.Renderer={render:function(v){}};"
@@ -605,6 +614,9 @@ def test_a_function_the_tester_names_is_a_sink(chromium, cli, tmp_path):
     titles = " / ".join(s["title"] for s in signals_in(tmp_path / "out"))
     for name in ("showPanel() argument 1", "inner.draw() argument 1", "Renderer.render() argument 2"):
         assert f"is passed to {name}" in titles, titles + result.stdout + result.stderr
+    late = next(s["id"] for s in signals_in(tmp_path / "out") if "Renderer" in s["title"])
+    tried = cli("try", late, "--from", tmp_path / "out", "--payload", "<b>mine</b>")
+    assert "at Renderer.render() argument 2: <b>mine</b>" in tried.stdout, tried.stdout + tried.stderr
     assert "never had a function called nothere," in result.stdout and "nothing of ours reached tooSoon." in result.stdout
 
 

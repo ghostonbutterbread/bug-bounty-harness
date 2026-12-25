@@ -1522,6 +1522,8 @@ class Hunt:
             plan = Plan(click=True, csp=csp)
             s.put(plan, payload, True)
         plan.watch = payload[:14]
+        if evidence.get("in_app"):
+            plan.bridge = list(self.bridges())
         got = await self.go(plan)
         return {"payload": payload, "ran": bool(got.of("exec")), "failed": got.failed,
                 "link": plan.link or plan.url, "message": next((e["data"] for e in got.of("sent")), None),

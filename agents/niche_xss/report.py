@@ -1,12 +1,14 @@
 """Turn signals into something an agent can act on in one read."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import shlex
 from collections import Counter
 from urllib.parse import urlsplit
 
+from . import private
 from .cards import CARDS
 from .hunt import Signal
 
@@ -68,7 +70,7 @@ def block(n: int, s: Signal, tool: str, saved: str) -> list[str]:
     if s.evidence.get("shape"):
         lines.append(f"   SHAPE {s.evidence['origin']}, sent as {s.evidence['as']}: {re.sub(r'zqm[0-9]+x<zqi>', 'YOUR_HTML', s.evidence['shape'])[:220]}")
     if s.poc:
-        lines.append(f"   LINK  {s.poc[:400]}")
+        lines.append(f"   LINK  {s.poc[:400]}" + ("   (put your own value back where it says REDACTED)" if private.GONE in s.poc else ""))
     elif s.evidence.get("payload"):
         lines.append(f"   USED  {s.evidence['payload'][:200]}")
     if s.evidence.get("needs_step", "").startswith("click on"):
@@ -83,6 +85,11 @@ def block(n: int, s: Signal, tool: str, saved: str) -> list[str]:
     if s.status not in ("lead", "encoded") and s.source and s.niche != "path-traversal":
         lines.append(f"   TRY   {tool} try {s.id} --from {shlex.quote(saved)} {'--name OPTION ' if s.niche == 'proto-writer' else ''}--payload '...'   (offline, no traffic)")
     return lines + [f"   host {host}"] if n == 0 else lines
+
+
+def shareable(signals: list[Signal]) -> list[Signal]:
+    """Copies with account data and tokens cut out, safe to print and to leave in a shared folder."""
+    return [Signal(**private.clean(dataclasses.asdict(s))) for s in signals]
 
 
 def headline(signals: list[Signal], coverage: dict) -> str:
@@ -164,9 +171,10 @@ def explain(s: Signal | None, niche: str) -> str:
     return "\n".join(lines)
 
 
-def markdown(signals: list[Signal], questions: list[str], coverage: dict) -> str:
+def markdown(signals: list[Signal], questions: list[str], coverage: dict, full: str) -> str:
     lines = ["# Niche XSS report", "", headline(signals, coverage), "",
-             "Everything here was seen in an offline replay. Confirm in a real browser before calling it a finding.", ""]
+             "Everything here was seen in an offline replay. Confirm in a real browser before calling it a finding.",
+             f"Account data and tokens are cut out here ({private.GONE} or …). The full version stays on this machine: {full}", ""]
     for s in signals:
         lines += [f"## [{s.id}] {TRY[s.status]}: {s.title}", "", "```text", explain(s, s.niche), "```", ""]
     read = coverage.get("unset_options_read") or []
@@ -189,5 +197,5 @@ def gadget(s: Signal, program: str) -> tuple[list[str], str]:
         "", "Capability:", f"- grants: {card.gives} on {host} ({s.sink or card.name})", f"- requires: {NEED[needs(s)]}",
         "- crosses: attacker-content->victim-browser", f"- chain_status: {ready}", f"- chain_watch: {NEED[needs(s)]}",
         "- tried: offline replay only (niche_xss.py), live not tested", f"- untried: {card.next[0]}", "- blocked: none known", ""])
-    return (["write", "--program", program, "--surface", "xss", "--url", s.where, "--title", f"{card.name}: {s.source or s.title}"[:110],
+    return (["write", "--program", program, "--surface", "xss", "--url", s.where.split("?")[0], "--title", f"{card.name}: {s.source or s.title}"[:110],
              "--tags", f"gadget,xss,{s.niche}", "--needs", at(needs(s)), "--gives", at(card.gives), "--body-stdin"], body)

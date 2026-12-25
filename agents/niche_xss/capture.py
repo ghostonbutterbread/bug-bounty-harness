@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import codecs
 import gzip
 import json
 import os
@@ -12,18 +13,28 @@ import shutil
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass, field
+from collections import Counter
+from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import cached_property
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
-# Kept out of recordings: the replay never talks to a server, so it never needs them.
+# Kept out of recordings: the replay never talks to a server, so it never needs them. The cookies a
+# script can read are kept, because a page may draw nothing without them.
 SECRET_HEADERS = {"cookie", "set-cookie", "authorization", "proxy-authorization", "x-csrf-token",
                   "x-xsrf-token", "x-api-key", "api-key"}
 
 
 class CaptureError(Exception):
     """The page could not be recorded or read, so there is nothing to test."""
+
+
+# What browsers mean by these names, which is a superset of what Python means.
+CHARSETS = {"shift_jis": "cp932", "shift-jis": "cp932", "x-sjis": "cp932", "sjis": "cp932", "windows-31j": "cp932", "iso-8859-1": "cp1252", "latin1": "cp1252",
+            "us-ascii": "cp1252", "ascii": "cp1252", "gb2312": "gb18030", "gbk": "gb18030", "euc-kr": "cp949", "ks_c_5601-1987": "cp949", "iso-8859-9": "cp1254"}
+# Text some servers put in front of JSON so another site can't load it as a script.
+GUARD = re.compile(r"\s*(?:\)\]\}'?,?|while\s*\(\s*(?:1|true)\s*\)\s*;?|for\s*\(;;\)\s*;?|throw [^;\n]{1,40};|&&&\w*&&&|/\*[^*]{0,40}\*/)?\s*(?=[\[{])")
 
 
 @dataclass
@@ -34,20 +45,51 @@ class Entry:
     headers: dict[str, str]
     body: bytes
     post: str = ""
+    fallback: str = "cp1252"        # the page's own charset, for a script that names none
 
     @property
     def mime(self) -> str:
         return self.headers.get("content-type", "").split(";")[0].strip().lower()
 
     @property
+    def is_text(self) -> bool:
+        return bool(re.search(r"^text/|javascript|json|xml|ecmascript", self.mime)) or not self.mime and b"\0" not in self.body[:2000]
+
+    @cached_property
+    def charset(self) -> str:
+        """The encoding a browser would read this with, as a Python codec name.
+
+        Chrome and most HAR exporters hand text over as UTF-8 already, whatever the header says, so that is tried first.
+        """
+        if self.body.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            return "utf-16"
+        try:
+            self.body.decode("utf-8")
+            return "utf-8"
+        except UnicodeDecodeError:
+            pass
+        named = re.search(r"charset=[\"']?([\w.:-]+)", self.headers.get("content-type", ""), re.I)
+        if not named and is_html(self):
+            named = re.search(r"<meta[^>]+charset=[\"']?([\w.:-]+)", self.body[:2048].decode("latin-1"), re.I)
+        name = named.group(1).lower() if named else self.fallback
+        try:
+            return codecs.lookup(CHARSETS.get(name, name)).name
+        except LookupError:
+            return "utf-8"
+
+    @cached_property
     def text(self) -> str:
-        return self.body.decode("utf-8", "replace")
+        return self.body.decode(self.charset, "replace")
+
+    @cached_property
+    def guard(self) -> str:
+        """The anti-hijacking text in front of JSON, which the page's code expects to cut off."""
+        found = GUARD.match(self.text.removeprefix("\ufeff"))
+        return found.group(0) if found else ""
 
     def json(self):
-        """Parsed body, or None when this isn't JSON (an XSSI prefix is allowed for)."""
-        raw = self.text.lstrip("\ufeff \r\n\t")
-        if raw.startswith(")]}'"):
-            raw = raw.partition("\n")[2]
+        """Parsed body, or None when this isn't JSON."""
+        raw = self.text.removeprefix("\ufeff")[len(self.guard):].strip()
         if raw[:1] not in ("{", "["):
             return None
         try:
@@ -123,6 +165,11 @@ def challenge(document: "Entry") -> str | None:
 
 def usable(rec: "Recording") -> "Recording":
     """The recording, or a clear refusal when it holds no app to test."""
+    if not rec.document.body.strip():
+        raise CaptureError(f"the capture has {rec.url} without its body, so there is nothing to test. Export it again with response bodies "
+                           "(in a browser, turn the cache off first)")
+    for e in rec.entries:
+        e.fallback = rec.document.charset
     who = challenge(rec.document)
     if who:
         raise CaptureError(f"{rec.url} answered with {who}'s bot check, not the app, so there is nothing to test. Record it from a "
@@ -156,14 +203,39 @@ def stream(text: str) -> list[tuple[str, str]]:
     return out
 
 
+def same_page(a: str, b: str) -> bool:
+    a, b = urlsplit(a), urlsplit(b)
+    return (a.hostname, a.path.rstrip("/")) == (b.hostname, b.path.rstrip("/"))
+
+
+def moved(asked: str, got: str) -> str:
+    return f"asked for {asked}, but the page that loaded is {got}. If that is a login page or another view, this says nothing about the one you asked for"
+
+
+def follow(entries: list[Entry], hops: dict[str, tuple[Entry, str]]) -> int:
+    """Give each redirected address the answer it led to, because a replay can't follow a redirect. Returns how many led nowhere."""
+    lost, final = 0, {e.url.split("#")[0]: e for e in entries}
+    for start, (hop, target) in hops.items():
+        seen = {start}
+        while target in hops and target not in seen:
+            seen.add(target)
+            target = hops[target][1]
+        answer = final.get(target)
+        if answer:
+            entries.append(replace(answer, method=hop.method, url=hop.url, post=hop.post))
+        lost += answer is None
+    return lost
+
+
 def from_har(path: Path, url: str | None) -> Recording:
     opener = gzip.open if path.suffix == ".gz" else open
     try:
-        with opener(path, "rt", encoding="utf-8", errors="replace") as fh:
+        with opener(path, "rt", encoding="utf-8-sig", errors="replace") as fh:
             log = json.load(fh)["log"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise CaptureError(f"{path} is not a readable HAR: {type(exc).__name__}: {exc}") from exc
-    entries, lost = [], 0
+    entries, lost, hops = [], 0, {}
+    cookies: dict[str, dict[str, bool | None]] = {}      # page -> cookie=value -> can scripts read it?
     for item in log.get("entries", []):
         heard = [("message", m.get("data") or "") for m in item.get("_webSocketMessages") or [] if m.get("type") == "receive" and m.get("opcode", 1) == 1]
         if heard:
@@ -178,28 +250,54 @@ def from_har(path: Path, url: str | None) -> Recording:
             data = b""
         if not response.get("status"):
             continue
-        if not data and (content.get("size") or 0) > 0:
+        beside = content.get("_file")       # Playwright can keep bodies in files next to the HAR
+        if beside and not data:
+            try:
+                data = (path.parent / Path(beside).name).read_bytes()
+            except OSError:
+                pass                        # counted as missing just below
+        status, method = int(response["status"]), request.get("method", "GET")
+        if not data and content.get("size") != 0 and "text" not in content and status not in (204, 205) and not 300 <= status < 304 and method not in ("HEAD", "OPTIONS"):
+            lost += 1
+        elif not data and (content.get("size") or 0) > 0:
             lost += 1
         headers = _clean((h.get("name"), h.get("value")) for h in response.get("headers") or [])
         if "content-type" not in headers and content.get("mimeType") and not log.get("_niche"):
             headers["content-type"] = content["mimeType"]
-        entry = Entry(request.get("method", "GET"), request.get("url", ""), int(response["status"]),
-                      headers, data, (request.get("postData") or {}).get("text") or "")
+        entry = Entry(method, request.get("url", ""), status, headers, data, (request.get("postData") or {}).get("text") or "")
+        to = response.get("redirectURL") or headers.get("location")
+        if 300 <= status < 400 and status != 304 and to:
+            hops[entry.url.split("#")[0]] = (entry, urljoin(entry.url, to).split("#")[0])
+            continue
+        cookies.setdefault(entry.url.split("#")[0], {}).update(
+            {f"{c.get('name')}={c.get('value')}": None if c.get("httpOnly") is None else not c["httpOnly"] for c in request.get("cookies") or [] if c.get("name")})
         entries.append(pushed("SSE", entry.url, stream(entry.text)) if entry.mime == "text/event-stream" else entry)
+    lost += follow(entries, hops)
     if not entries:
         raise CaptureError(f"{path} holds no answered requests")
     ours = log.get("_niche") or {}
     page = url or ours.get("url") or next((e.url for e in entries if e.status < 400 and is_html(e)), None)
     if not page:
         raise CaptureError(f"{path} holds no HTML page; name one with --url")
+    gaps, asked, seen = [], page, set()
+    while page.split("#")[0] in hops and page not in seen:
+        seen.add(page)
+        page = hops[page.split("#")[0]][1]
+    if not same_page(asked, page):
+        gaps.append(moved(asked, page))
     taken = ours.get("taken") or 0.0
     if not taken:
         try:
             taken = datetime.fromisoformat(str(log["entries"][0]["startedDateTime"]).replace("Z", "+00:00")).timestamp()
         except (KeyError, ValueError):
             taken = time.time()
-    rec = Recording(page, entries, ours.get("storage") or {"local": {}, "session": {}}, taken, ours.get("nodes"), lost)
-    return usable(rec)
+    storage = ours.get("storage") or {"local": {}, "session": {}}
+    if not ours:
+        sent = cookies.get(page.split("#")[0], {})
+        storage["cookie"] = "; ".join(c for c, readable in sent.items() if readable)
+        if None in sent.values() and any(b"document.cookie" in e.body for e in entries):
+            gaps.append("the page reads document.cookie, and this capture doesn't say which cookies scripts can see, so they were left out")
+    return usable(Recording(page, entries, storage, taken, ours.get("nodes"), ours.get("missing", lost), [*ours.get("gaps", []), *gaps]))
 
 
 def from_flows(path: Path, url: str | None) -> Recording:
@@ -220,7 +318,7 @@ def save(rec: Recording, path: Path) -> None:
     """Write our HAR. It can hold account data, so only this user can read it."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     log = {"version": "1.2", "creator": {"name": "niche_xss", "version": "1"},
-           "_niche": {"url": rec.url, "taken": rec.taken, "storage": rec.storage, "nodes": rec.live_nodes},
+           "_niche": {"url": rec.url, "taken": rec.taken, "storage": rec.storage, "nodes": rec.live_nodes, "missing": rec.missing_bodies, "gaps": rec.gaps},
            "entries": [{"request": {"method": e.method, "url": e.url, "postData": {"text": e.post}},
                         "response": {"status": e.status,
                                      "headers": [{"name": k, "value": v} for k, v in e.headers.items()],
@@ -231,10 +329,105 @@ def save(rec: Recording, path: Path) -> None:
         json.dump({"log": log}, fh)
 
 
+# Popups, service workers and shared workers are not part of the tab, so some of what they send can't carry a label.
+# When the program wants one, the page goes without them.
+UNLABELLED = """window.open = () => null; try { delete window.SharedWorker } catch (e) {}
+if (navigator.serviceWorker) ServiceWorkerContainer.prototype.register = () => Promise.reject(new DOMException('blocked while recording', 'SecurityError'));"""
+
+
+async def gate(page, watch, session, *, own: bool, headers: dict[str, str], suffix: str, in_scope, enough: asyncio.Event, gaps: list[str]) -> Counter:
+    """Sit in front of every request this page sends, one hop at a time. Returns the live count of loads per frame.
+
+    Raw CDP rather than Playwright's routing: that keeps our label on redirects to other hosts, and it answers
+    CORS checks itself, so a request the browser would have held back really goes out.
+    """
+    label, tasks, loads = {k.lower(): (k, v) for k, v in headers.items()}, set(), Counter()
+    main = (await watch.send("Page.getFrameTree"))["frameTree"]["frame"]["id"]
+    agent = await page.evaluate("navigator.userAgent")
+    tagged = agent if not suffix or suffix in agent else f"{agent} {suffix}"
+    marks = bool(label or suffix)
+
+    async def pass_on(send, event):
+        request, reply = event["request"], {"requestId": event["requestId"]}
+        try:
+            if event["resourceType"] == "Document" and not event.get("redirectedRequestId"):
+                loads[event["frameId"]] += 1
+                if loads[event["frameId"]] > MOST_LOADS:        # it reloads itself forever; don't let that hammer the site
+                    if event["frameId"] == main:
+                        enough.set()
+                    await send("Fetch.fulfillRequest", {**reply, "responseCode": 204})     # "nothing new": the browser stays on the page it has
+                    return
+            if marks:
+                sent = {k: v for k, v in request["headers"].items() if k.lower() not in label and not (suffix and k.lower() == "user-agent")}
+                ours = in_scope(request["url"])
+                sent |= dict(label.values()) if ours else {}
+                sent |= {"User-Agent": tagged if ours else agent} if suffix else {}
+                reply["headers"] = [{"name": k, "value": v} for k, v in sent.items()]
+            await send("Fetch.continueRequest", reply)
+        except Exception as exc:
+            if not re.search(r"closed|Invalid InterceptionId|detached|not found", str(exc), re.I):
+                raise       # those four only mean the request ended before we answered
+
+    def start(work):
+        task = asyncio.ensure_future(work)
+        tasks.add(task)
+        task.add_done_callback(lambda t: (tasks.discard(t), t.cancelled() or t.exception()))
+    session.on("Fetch.requestPaused", lambda event: start(pass_on(session.send, event)))
+    await session.send("Fetch.enable", {"patterns": [{"urlPattern": "*"}]})
+    if not marks:
+        return loads
+    await page.add_init_script(UNLABELLED)
+    # Fetch doesn't show WebSocket handshakes; only this setting reaches them. The agent tag can stay on. The header
+    # can't: it would turn the page's simple calls to other sites into checked ones, and those would fail.
+    usual = {"User-Agent": tagged} if suffix else {}
+    await watch.send("Network.setExtraHTTPHeaders", {"headers": usual})
+    number = iter(range(1, 10 ** 9))
+
+    async def child(target: str, method: str, params: dict):
+        await watch.send("Target.sendMessageToTarget", {"sessionId": target, "message": json.dumps({"id": next(number), "method": method, "params": params})})
+
+    async def attached(event):
+        target, kind = event["sessionId"], event["targetInfo"]["type"]
+        if kind == "iframe" and not own:        # another site's frame has a process of its own, which this session doesn't see into
+            await child(target, "Fetch.enable", {"patterns": [{"urlPattern": "*"}]})
+        if label:
+            await child(target, "Network.enable", {})
+            if kind == "worker":        # its sockets can't be labelled. This is usually in time; said() reports it when it isn't
+                await child(target, "Runtime.evaluate", {"expression": "delete self.WebSocket"})
+        await child(target, "Runtime.runIfWaitingForDebugger", {})
+
+    def said(event):
+        message = json.loads(event["message"])
+        if message.get("method") == "Fetch.requestPaused":
+            start(pass_on(lambda method, params, target=event["sessionId"]: child(target, method, params), message["params"]))
+        elif message.get("method") == "Network.webSocketCreated" and in_scope(re.sub(r"^ws", "http", message["params"]["url"])):
+            gaps.append(f"a worker or frame opened {message['params']['url'].split('?')[0]} without --header, because it can't be put on there. "
+                        "For a program that wants it on every request, record through a proxy that adds it")
+    watch.on("Target.attachedToTarget", lambda event: start(attached(event)))
+    watch.on("Target.receivedMessageFromTarget", said)
+    await watch.send("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": False})
+    one, shaken = asyncio.Lock(), asyncio.Event()
+    watch.on("Network.webSocketWillSendHandshakeRequest", lambda _event: shaken.set())
+
+    async def socket(route):        # one at a time, so the setting is right for each
+        async with one:
+            wanted = {**dict(label.values()), **usual} if in_scope(re.sub(r"^ws", "http", route.url)) else {}
+            await watch.send("Network.setExtraHTTPHeaders", {"headers": wanted})
+            shaken.clear()
+            route.connect_to_server()
+            try:
+                await asyncio.wait_for(shaken.wait(), 3)
+            except asyncio.TimeoutError:
+                pass        # it was refused before it was sent, so nothing went out
+            await watch.send("Network.setExtraHTTPHeaders", {"headers": usual})
+    await page.route_web_socket("**/*", socket)
+    return loads
+
+
 async def live(url: str, *, limiter=None, in_scope=lambda u: True, cdp: str | None = None,
                proxy: str | None = None, settle: float = 4.0, headers: dict[str, str] | None = None,
                agent_suffix: str = "") -> Recording:
-    """Load the page once, the way a visitor would. Nothing is injected into it.
+    """Load the page once, the way a visitor would. Nothing we test with is in it.
 
     ``headers`` and ``agent_suffix`` identify us to the program; they go to in-scope hosts only.
     """
@@ -249,45 +442,34 @@ async def live(url: str, *, limiter=None, in_scope=lambda u: True, cdp: str | No
         else:
             browser = await p.chromium.launch(headless=True, args=["--no-sandbox"],
                                               proxy={"server": proxy} if proxy else None)
-            ctx = await browser.new_context(ignore_https_errors=bool(proxy))
+            ctx = await browser.new_context(ignore_https_errors=bool(proxy), service_workers="block")
         page = await ctx.new_page()
-        # A service worker's own requests skip page routes, so they would go out without our tag.
-        watch = await ctx.new_cdp_session(page)
-        await watch.send("Network.enable")
-        await watch.send("Network.setBypassServiceWorker", {"bypass": True})
-        # What the server pushes: chat, presence, notifications. Only read, never sent.
-        lines: dict[str, tuple[str, str]] = {}
-        heard: dict[tuple[str, str], list[tuple[str, str]]] = {}
-        watch.on("Network.webSocketCreated", lambda e: lines.update({e["requestId"]: ("WS", e["url"])}))
-        watch.on("Network.requestWillBeSent", lambda e: lines.update({e["requestId"]: ("SSE", e["request"]["url"])}) if e.get("type") == "EventSource" else None)
-        watch.on("Network.webSocketFrameReceived", lambda e: heard.setdefault(lines[e["requestId"]], []).append(("message", e["response"]["payloadData"]))
-                 if e["requestId"] in lines and e["response"]["opcode"] == 1 else None)
-        watch.on("Network.eventSourceMessageReceived", lambda e: heard.setdefault(lines[e["requestId"]], []).append((e.get("eventName") or "message", e["data"]))
-                 if e["requestId"] in lines else None)
-        loads, enough = 0, asyncio.Event()
+        popups: list = []
 
-        async def pass_on(route):
-            nonlocal loads
-            request = route.request
-            if request.is_navigation_request() and request.resource_type == "document" and request.frame == page.main_frame:
-                loads += 1
-                if loads > MOST_LOADS:
-                    enough.set()            # it reloads itself forever; don't let that hammer the site
-                    await route.fulfill(status=204)      # "nothing new": the browser stays on the page it has
-                    return
-            if headers or agent_suffix:
-                sent = await request.all_headers()
-                if in_scope(request.url):
-                    sent.update(headers or {})
-                    if agent_suffix and agent_suffix not in sent.get("user-agent", ""):
-                        sent["user-agent"] = f"{sent.get('user-agent', '')} {agent_suffix}".strip()
-                await route.continue_(headers=sent)
-            else:
-                await route.continue_()
-        await page.route("**/*", pass_on)
-        done = []
-        page.on("requestfinished", lambda request: done.append(request))
+        def popped(other):
+            popups.append(asyncio.ensure_future(other.close()))
+            popups[-1].add_done_callback(lambda f: f.cancelled() or f.exception())
+        page.on("popup", popped)
         try:
+            watch = await ctx.new_cdp_session(page)
+            await watch.send("Network.enable")
+            await watch.send("Network.setBypassServiceWorker", {"bypass": True})
+            await watch.send("Network.setCacheDisabled", {"cacheDisabled": True})      # a cached answer has no body to record
+            # What the server pushes: chat, presence, notifications. Only read, never sent.
+            lines: dict[str, tuple[str, str]] = {}
+            heard: dict[tuple[str, str], list[tuple[str, str]]] = {}
+            watch.on("Network.webSocketCreated", lambda e: lines.update({e["requestId"]: ("WS", e["url"])}))
+            watch.on("Network.requestWillBeSent", lambda e: lines.update({e["requestId"]: ("SSE", e["request"]["url"])}) if e.get("type") == "EventSource" else None)
+            watch.on("Network.webSocketFrameReceived", lambda e: heard.setdefault(lines[e["requestId"]], []).append(("message", e["response"]["payloadData"]))
+                     if e["requestId"] in lines and e["response"]["opcode"] == 1 else None)
+            watch.on("Network.eventSourceMessageReceived", lambda e: heard.setdefault(lines[e["requestId"]], []).append((e.get("eventName") or "message", e["data"]))
+                     if e["requestId"] in lines else None)
+            enough = asyncio.Event()
+            # In our own browser the gate covers popups and workers too. In yours it stays on the one tab we opened.
+            loads = await gate(page, watch, watch if cdp else await browser.new_browser_cdp_session(), own=not cdp,
+                               headers=headers or {}, suffix=agent_suffix, in_scope=in_scope, enough=enough, gaps=gaps)
+            done = []
+            page.on("requestfinished", lambda request: done.append(request))
             if limiter:
                 limiter.wait_for_host(urlsplit(url).hostname or "")
             first = []
@@ -314,9 +496,14 @@ async def live(url: str, *, limiter=None, in_scope=lambda u: True, cdp: str | No
                 pass  # pages that poll never go idle; the settle below is enough
             await page.wait_for_timeout(settle * 1000)
             final = page.url
+            if not in_scope(final):
+                raise CaptureError(f"{url} moved the browser to {final} after loading, which is out of scope")
+            if not same_page(url, final):
+                gaps.append(moved(url, final))
             look = """() => { const all = (s) => { try { return Object.fromEntries(
                 Object.keys(s()).map((k) => [k, s().getItem(k)])) } catch (e) { return {} } };
-                return { local: all(() => localStorage), session: all(() => sessionStorage),
+                let cookie = ''; try { cookie = document.cookie } catch (e) {}
+                return { local: all(() => localStorage), session: all(() => sessionStorage), cookie,
                          nodes: document.querySelectorAll('*').length } }"""
             for tries in range(5):
                 try:
@@ -324,12 +511,14 @@ async def live(url: str, *, limiter=None, in_scope=lambda u: True, cdp: str | No
                     break
                 except (Error, asyncio.TimeoutError) as exc:
                     if tries == 4:
-                        state = {"local": {}, "session": {}, "nodes": None}
+                        state = {"local": {}, "session": {}, "cookie": "", "nodes": None}
                         gaps.append(f"the page keeps replacing itself, so its saved browser storage was not read ({(str(exc) or 'no answer').splitlines()[0][:80]})")
                         break
                     await page.wait_for_timeout(150)
-            if loads > MOST_LOADS:
+            if enough.is_set():
                 gaps.append(f"the page kept reloading itself, so loading was stopped after {MOST_LOADS} times")
+            elif max(loads.values(), default=0) > MOST_LOADS:
+                gaps.append(f"a frame in the page kept reloading itself, so it was stopped after {MOST_LOADS} times")
             kept: dict[tuple, list] = {}
             for request in done:        # the first and the last answer to the same call are enough
                 kept.setdefault((request.method, request.url, request.post_data_buffer), []).append(request)
@@ -339,15 +528,19 @@ async def live(url: str, *, limiter=None, in_scope=lambda u: True, cdp: str | No
                     if answer is None or 300 <= answer.status < 400:
                         continue
                     got = _clean((h["name"], h["value"]) for h in await answer.headers_array())
-                    entries.append(Entry(request.method, request.url, answer.status, got,
-                                         await answer.body(), request.post_data or ""))
-                except (Error, UnicodeDecodeError):
+                    entry = Entry(request.method, request.url, answer.status, got, await answer.body(), (request.post_data_buffer or b"").decode("utf-8", "replace"))
+                except Error:
                     lost += 1
+                    continue
+                entries.append(entry)
+                hop = request.redirected_from
+                while hop:          # a replay can't follow a redirect, so the first address gets the answer it led to
+                    entries.append(replace(entry, method=hop.method, url=hop.url, post=(hop.post_data_buffer or b"").decode("utf-8", "replace")))
+                    hop = hop.redirected_from
             entries += [pushed(kind, where, messages) for (kind, where), messages in heard.items()]
         finally:
+            await asyncio.gather(*popups, return_exceptions=True)
             await page.close()
             if not cdp:
                 await browser.close()
-    rec = Recording(final, entries, {"local": state["local"], "session": state["session"]}, time.time(),
-                    state["nodes"], lost, gaps)
-    return usable(rec)
+    return usable(Recording(final, entries, {k: state[k] for k in ("local", "session", "cookie")}, time.time(), state["nodes"], lost, gaps))

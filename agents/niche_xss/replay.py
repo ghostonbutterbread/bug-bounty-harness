@@ -60,13 +60,16 @@ class Result:
         return [e for e in self.events if e.get("t") == kind]
 
 
+# One address, many calls: GraphQL and JSON-RPC name the real endpoint in the body or the query.
+OPERATION = re.compile(r'''"operationName"\s*:\s*"(\w+)"|"query"\s*:\s*"(?:\\n|\s)*(?:query|mutation|subscription)\s+(\w+)|"sha256Hash"\s*:\s*"(\w{12})'''
+                       r'''|"jsonrpc"[^{}]{0,80}"method"\s*:\s*"([\w./-]+)"|\b(?:operationName|fb_api_req_friendly_name|doc_id)=(\w+)''')
+
+
 def response_key(e: Entry) -> str:
     """The same endpoint whatever its query, so a cache-buster can't hide it."""
-    name = ""
-    if e.post[:1] == "{":
-        found = re.search(r'"operationName"\s*:\s*"(\w+)"', e.post)
-        name = "#" + found.group(1) if found else ""
-    return f"{e.method} {e.url.split('?')[0]}{name}"
+    bare, _, query = e.url.partition("?")
+    names = dict.fromkeys(next(n for n in found if n) for found in OPERATION.findall(e.post[:50_000] + "&" + query))
+    return f"{e.method} {bare}{'#' + '+'.join(names) if names else ''}"
 
 
 def leaves(value, path: str = ""):
@@ -151,6 +154,7 @@ class Replayer:
             # names don't resolve, so a request that slipped past the first still goes nowhere.
             self.browser = await self._pw.chromium.launch(headless=True, args=[
                 "--no-sandbox", "--host-resolver-rules=MAP * ~NOTFOUND", "--disable-background-networking",
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",       # WebRTC skips both locks; the page gets a stand-in too
                 "--disable-features=IsolateOrigins,site-per-process", "--disable-site-isolation-trials"])
         except Exception:
             await self._pw.stop()
@@ -164,9 +168,12 @@ class Replayer:
     def find(self, method: str, url: str, post: str) -> Entry | None:
         bare = url.split("#")[0]
         same = self._exact.get((method, bare))
-        if same:
-            return next((e for e in same if e.post == post), same[-1])
-        near = self._loose.get(response_key(Entry(method, bare, 0, {}, b"", post)))
+        key = response_key(Entry(method, bare, 0, {}, b"", post))
+        if same:        # one address can serve many operations, so another one's answer is no answer
+            same = [e for e in same if e.post == post] or [e for e in same if response_key(e) == key]
+            if same:
+                return same[-1]
+        near = self._loose.get(key)
         if not near:
             return None
         asked = set(parse_qsl(urlsplit(bare).query))
@@ -201,13 +208,13 @@ class Replayer:
         if marks:
             data = e.json()
             if data is not None:
-                return json.dumps(marked(data, marks, plan.replace)).encode()
+                return (e.guard + json.dumps(marked(data, marks, plan.replace))).encode()
         if key in plan.poison:
             data = e.json()
             if data is not None:
-                return json.dumps(poisoned(data, *plan.poison[key])).encode()
+                return (e.guard + json.dumps(poisoned(data, *plan.poison[key]))).encode()
         if not is_page:
-            return e.body
+            return e.text.encode("utf-8", "replace") if e.charset != "utf-8" else e.body
         html = e.text
         states = {}
         for (where, path), text in plan.fields.items():
@@ -231,7 +238,7 @@ class Replayer:
             html, n = re.subn(r"(<body\b[^>]*>)", lambda m: m.group(1) + plan.markup, html, count=1, flags=re.I)
             if not n:
                 html = plan.markup + html
-        return html.encode()
+        return html.encode("utf-8", "replace")
 
     async def run(self, plan: Plan) -> Result:
         async with self._gate:
@@ -252,7 +259,7 @@ class Replayer:
             config = {"traps": plan.traps, "pollute": plan.pollute, "unseen": plan.unseen, "hold": plan.hold,
                       "local": list({**self.rec.storage["local"], **plan.local}.items()),
                       "session": list({**self.rec.storage["session"], **plan.session}.items()),
-                      "cookies": plan.cookies, "formNames": plan.form_names, "typed": plan.typed, "watch": plan.watch, "windowName": plan.window_name}
+                      "cookies": [*filter(None, (c.strip() for c in self.rec.storage.get("cookie", "").split(";"))), *plan.cookies], "formNames": plan.form_names, "typed": plan.typed, "watch": plan.watch, "windowName": plan.window_name}
             config["pushed"] = [[e.method, e.url, [[m["event"], m["pre"] + (m["data"] if isinstance(m["data"], str) else json.dumps(m["data"])) + m["post"]]
                                                    for m in json.loads(self._body(e, plan, False))]] for e in self.rec.entries if e.method in PUSHED]
             script = RECORDER.replace("__NX_CONFIG__", json.dumps(config).replace("\u2028", "\\u2028"))
@@ -264,6 +271,8 @@ class Replayer:
             def heard(event):
                 try:
                     said = json.loads(event["payload"])
+                    if "\\ud" in event["payload"]:        # half an emoji, cut by a slice, can't be printed or saved
+                        said = json.loads(json.dumps(said, ensure_ascii=False).encode("utf-8", "replace"))
                 except ValueError:
                     return
                 if said.get("t") == "said":
@@ -306,10 +315,11 @@ class Replayer:
                     await route.fulfill(status=200, body=code, headers={"content-type": "text/javascript", "access-control-allow-credentials": "true",
                                                                        "access-control-allow-origin": request.headers.get("origin", "*")})
                     return
-                entry = self.document if main else self.find(request.method, target, request.post_data or "")
+                post = (request.post_data_buffer or b"").decode("utf-8", "replace")
+                entry = self.document if main else self.find(request.method, target, post)
                 if entry is None:
                     out.unanswered.append(f"{request.method} {target[:200]}")
-                    body = self.invent(request.method, target, request.post_data or "", plan) if kind in ("fetch", "xhr") else None
+                    body = self.invent(request.method, target, post, plan) if kind in ("fetch", "xhr") else None
                     if body is None or "text/html" in request.headers.get("accept", ""):
                         await route.abort()
                     else:
@@ -319,6 +329,8 @@ class Replayer:
                     return
                 out.answered += 1
                 headers = {k: v for k, v in entry.headers.items() if k not in DROP_HEADERS}
+                if entry.is_text and entry.mime:        # text is served as UTF-8 whatever it was
+                    headers["content-type"] = f"{entry.mime}; charset=utf-8"
                 if not plan.csp:
                     headers.pop("content-security-policy", None)
                 body = self._body(entry, plan, main)

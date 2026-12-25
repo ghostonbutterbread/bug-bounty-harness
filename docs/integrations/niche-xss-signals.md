@@ -23,13 +23,20 @@ untrusted-types, domloggerpp, eval_villain, domdig, ppmap, Foxhound, JAW and The
 
 ## Checks
 
-- `tests/test_niche_xss.py`; `niche_xss.py selftest` (45 lab pages, 7 of them safe look-alikes).
+- `tests/test_niche_xss.py` (35 tests); `niche_xss.py selftest` (61 lab pages, 10 of them safe look-alikes).
+- An independent review of checkpoint `d34b9581` found 24 defects, each with a script that showed it: the tag leaking
+  through redirects, a skipped CORS check, account data in shared reports, and pages replayed wrongly. All are fixed,
+  its scripts were rerun on the fixed code, and each has a lab page or a test now.
+- An agent given only the skill found the tool and used it in its first steps; what confused it is fixed.
 - Google Firing Range, 99 DOM pages we didn't write. The numbers are in `skills/xss/scripts/README.md`.
 - One real recording (Bingo Blitz), replayed offline: it found the pollution bug we already knew about.
 
 ## Not done
 
-- WebSocket and SSE messages aren't mutated. A value that the page hashes or rebuilds is lost.
+- Binary WebSocket messages aren't read. A value that the page hashes or rebuilds is lost.
+- When a program wants a tag, popups, service workers and shared workers are left out of the recording, because not all
+  they send can carry it. A worker's own WebSocket is taken away for the same reason. In an attached browser a worker
+  can be quicker than that; the report then says a socket went out without the tag.
 - Nothing it found on a real site has been confirmed live yet.
 
 ## Turning it on

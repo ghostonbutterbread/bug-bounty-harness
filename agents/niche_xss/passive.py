@@ -5,7 +5,7 @@ import re
 from typing import Iterator
 from urllib.parse import parse_qsl, urlsplit
 
-from .capture import Recording, is_html
+from .capture import Entry, Recording, is_html
 
 CALLBACK = re.compile(r"^\s*(?:/\*.*?\*/)?\s*(?:typeof\s+)?([\w$.]{2,80})\s*(?:===|&&|\()", re.S)
 NONCE = re.compile(r"'nonce-([^']+)'")
@@ -22,6 +22,14 @@ def directives(csp: str) -> dict[str, list[str]]:
 
 def same_site(a: str, b: str) -> bool:
     return a.split(".")[-2:] == b.split(".")[-2:]
+
+
+def frameable(page: Entry) -> bool:
+    """Could another site put this page in a frame?"""
+    allowed = directives(page.headers.get("content-security-policy", "")).get("frame-ancestors")
+    if allowed is not None:         # when both are sent, browsers follow this one
+        return bool({"*", "https:", "http:"} & set(allowed))
+    return page.headers.get("x-frame-options", "").strip().lower() not in ("deny", "sameorigin")
 
 
 def check(rec: Recording) -> Iterator[tuple[str, str, str, dict]]:

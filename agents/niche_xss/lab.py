@@ -98,7 +98,28 @@ PAGES: dict[str, tuple[str, dict]] = {
     "/safe-message": (page(f"addEventListener('message',function(e){{if(e.origin!=='https://partner.example')return;{OUT}.innerHTML=e.data.html}})"), {}),
     "/safe-traversal": (page(f"var id=new URLSearchParams(location.search).get('item')||'7';fetch('/api/items/v1/'+encodeURIComponent(id)).then(r=>r.json()).then(d=>{{{OUT}.textContent=d.title}})"), {}),
 }
+# Pages that are easy to replay wrongly. Each one once made a real bug look like a clean result.
+GRAPH = """async function q(op){var r=await fetch('/graphql',{method:'POST',body:JSON.stringify({operationName:op,variables:{t:Math.random()}})});return (await r.json()).data}
+ (async function(){var a=await q('GetProfile');if(a.profile)OUT.innerHTML='<b>'+a.profile.bio+'</b>';window.F=(await q('GetFlags')).flags})()"""
+PAGES |= {
+    "/graphql-names": (page(GRAPH.replace("OUT", OUT)), {}),
+    "/guarded-json": (page(f"fetch('/api/guarded').then(r=>r.text()).then(function(t){{{OUT}.innerHTML='<b>'+JSON.parse(t.slice(5)).nick+'</b>'}})"), {}),
+    "/route": (page(f"""function go(){{var h=location.hash,m=/^#\/item\/([^?]+)/.exec(h);if(h==='#/settings'){{var t=new URLSearchParams(location.search).get('tab');{OUT}.innerHTML='<i>Settings</i> '+(t||'main')}}
+     else if(m){OUT}.innerHTML='Item '+decodeURIComponent(m[1]);else {OUT}.textContent='home'}}go()"""), {}),
+    "/status-map": (page(f"var C={{active:{{color:'green'}}}};fetch('/api/state').then(r=>r.json()).then(d=>{{var c=C[d.status].color;{OUT}.innerHTML='<b class='+c+'>'+d.nick+'</b>'}})"), {}),
+    "/frames": (page(f"setTimeout(function(){{addEventListener('message',function(e){{if(e.data&&e.data.type==='panel:draw'){OUT}.innerHTML=e.data.markup}})}},150)", "<div id=out></div><iframe src=/static/frame></iframe>"), {}),
+    "/static/frame": (page("addEventListener('message',function(e){if(e.data==='ping')window.x=1})"), {}),
+    "/cookie-gate": (page(f"if(/seen=1/.test(document.cookie))fetch('/api/me').then(r=>r.json()).then(d=>{{{OUT}.innerHTML=d.user.bio}})"), {"set-cookie": "seen=1; path=/cookie-gate"}),
+    "/moved-script": (page("1").replace("<script>1</script>", "<script src=/static/moved.js></script>"), {"content-security-policy": "base-uri 'none'"}),
+    "/message-parent": (page(f"addEventListener('message',function(e){{if(e.source!==window.parent)return;{OUT}.innerHTML=e.data}})"), {}),
+    "/message-noframe": (page(f"addEventListener('message',function(e){{if(e.source!==window.parent)return;{OUT}.innerHTML=e.data}})"), {"x-frame-options": "DENY"}),
+    "/safe-message-self": (page(f"addEventListener('message',function(e){{if(e.source!==window)return;{OUT}.innerHTML=e.data}})"), {}),
+    "/safe-form": (page("1", "<form><input name=q><button>Search</button></form>"), {}),
+}
 API = {
+    "/api/guarded": (")]}'\n" + json.dumps({"nick": "Sam Lee"}), "application/json"),
+    "/api/state": (json.dumps({"nick": "Sam Lee", "status": "active"}), "application/json"),
+    "/static/moved2.js": (f"fetch('/api/me').then(r=>r.json()).then(d=>{{{OUT}.innerHTML=d.user.bio}})", "text/javascript"),
     "/api/me": (json.dumps({"user": {"id": 7, "displayName": "Sam Lee", "bio": "likes tea", "role": "member"}}), "application/json"),
     "/api/teams": (json.dumps({"items": [{"teamName": "Red team", "id": "t1"}, {"teamName": "Blue team", "id": "t2"}]}), "application/json"),
     "/api/items/v1/7": (json.dumps({"title": "Lamp", "id": 7}), "application/json"),
@@ -121,6 +142,9 @@ EXPECT: dict[str, tuple[str, str | None, str | None]] = {
     "/proto-crash": ("", "proto-gadget", "crash"), "/typed": ("", "typed", "runs"), "/fetch-host": ("", "path-traversal", "runs"), "/search-eval": ("", "url-value", "runs"), "/cookie": ("", "storage", "runs"), "/message-regex": ("", "message", "runs"),
     "/policy": ("", "open-policy", "lead"), "/base": ("", "base-tag", "lead"), "/cached": ("", "cached-nonce", "lead"),
     "/jsonp-user": ("", "jsonp", "lead"), "/charset": ("", "no-charset", "lead"), "/legacy-user": ("", "json-as-html", "lead"),
+    "/graphql-names": ("", "api-field", "runs"), "/guarded-json": ("", "api-field", "runs"), "/route#/settings": ("", "url-value", "runs"), "/route#/item/42": ("", "url-value", "runs"),
+    "/status-map": ("", "api-field", "runs"), "/frames": ("", "message", "runs"), "/cookie-gate": ("", "api-field", "runs"), "/moved-script": ("", "api-field", "runs"),
+    "/message-parent": ("", "message", "runs"), "/message-noframe": ("", "message", "lead"), "/safe-message-self": ("", None, None), "/safe-form": ("", None, None),
     "/clean-ok": ("", None, None), "/safe-field": ("", None, None), "/safe-param": ("", None, None), "/safe-proto": ("", None, None),
     "/safe-message": ("", None, None), "/safe-traversal": ("", None, None),
 }
@@ -129,6 +153,13 @@ PAGES["/legacy-user"] = (page("fetch('/api/legacy').then(r=>r.json()).then(d=>{w
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}")
+        self.answer = json.dumps({"data": {"profile": {"bio": "likes tea"}} if asked.get("operationName") == "GetProfile" else {"flags": {"dark": "on x"}}})
+        self.do_GET()
+
+    answer = "{}"
 
     def do_GET(self):
         parts = urlsplit(self.path)
@@ -141,6 +172,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             headers.update(extra)
         elif parts.path in API:
             body, headers["content-type"] = API[parts.path]
+        elif parts.path == "/graphql":
+            body, headers["content-type"] = self.answer, "application/json"
+        elif parts.path == "/static/moved.js":
+            status, body, headers["location"] = 302, "", "/static/moved2.js"
         elif parts.path == "/events":
             body, headers["content-type"] = 'event: note\ndata: {"text": "Backup finished"}\n\n', "text/event-stream"
         elif parts.path == "/feed":

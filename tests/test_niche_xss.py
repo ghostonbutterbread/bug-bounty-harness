@@ -5,21 +5,24 @@ import asyncio
 import http.server
 import json
 import os
+import runpy
 import signal
+import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
-from agents.niche_xss import capture, lab, report
+from agents.niche_xss import capture, lab, private, report
 from agents.niche_xss.cards import CARDS
 from agents.niche_xss.hunt import Hunt
-from agents.niche_xss.replay import Replayer
+from agents.niche_xss.replay import Plan, Replayer
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "skills" / "xss" / "scripts" / "niche_xss.py"
@@ -50,21 +53,22 @@ def cli(tmp_path):
 
 @contextmanager
 def site(pages):
-    """Serve {path: (body, headers)}. ``seen`` holds (host, path, headers) for every request."""
+    """Serve {path: (body, headers)}; a location header makes it a redirect. ``seen`` holds (host, path, headers) for every request."""
     seen = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             path = self.path.split("?")[0]
-            seen.append((self.headers["Host"].split(":")[0], path, dict(self.headers)))
+            seen.append((self.headers["Host"].split(":")[0], path, {**self.headers, "method": self.command}))
             body, headers = pages.get(path, ("", {}))
             data = body.replace("{port}", str(self.server.server_port)).encode()
-            self.send_response(200 if path in pages else 404)
+            self.send_response(404 if path not in pages else 302 if "Location" in headers else 200)
             for name, value in {"Content-Type": "text/html", **headers}.items():
-                self.send_header(name, value)
+                self.send_header(name, value.replace("{port}", str(self.server.server_port)))
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        do_OPTIONS = do_DELETE = do_POST = do_GET
 
         def log_message(self, *_args): ...
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -164,15 +168,23 @@ def test_the_page_is_not_loaded_without_the_tag_the_program_asks_for(cli, progra
 
 
 def test_the_tag_goes_on_every_in_scope_request_and_nowhere_else(chromium, cli, program, tmp_path):
-    page = ("<script src='/a.js'></script><script src='http://cdn.localhost:{port}/b.js'></script>"
-            "<script>setTimeout(()=>fetch('/late'),300)</script>")
-    with site({"/": (page, {}), "/a.js": ("1", JS), "/b.js": ("1", JS), "/late": ("{}", {})}) as (port, seen):
+    page = ("<script src='/a.js'></script><script src='http://cdn.localhost:{port}/b.js'></script><img src=/away>"
+            "<script>setTimeout(()=>fetch('/late'),300);window.open('/popup');new WebSocket('ws://app.localhost:{port}/socket');new WebSocket('ws://cdn.localhost:{port}/theirs');"
+            "navigator.serviceWorker&&navigator.serviceWorker.register('/sw.js').catch(()=>{});new Worker('/worker.js');new SharedWorker('/shared.js')</script>"
+            "<script>setTimeout(()=>fetch('http://cdn.localhost:{port}/simple'),600)</script>")
+    with site({"/": (page, {}), "/a.js": ("1", JS), "/b.js": ("1", JS), "/late": ("{}", {}), "/away": ("", {"Location": "http://cdn.localhost:{port}/landed"}), "/landed": ("", {}),
+               "/popup": ("<script>fetch('/from-popup')</script>", {}), "/from-popup": ("1", {}), "/shared.js": ("fetch('/from-shared')", JS), "/from-shared": ("1", {}),
+               "/worker.js": ("fetch('/from-worker');setTimeout(()=>{try{new WebSocket('ws://app.localhost:{port}/worker-socket')}catch(e){}},100)", JS), "/from-worker": ("1", {}),
+               "/simple": ("1", {"Access-Control-Allow-Origin": "*"}),
+               "/sw.js": ("self.addEventListener('install',e=>e.waitUntil(fetch('/from-sw')))", JS)}) as (port, seen):
         result = cli("hunt", "--program", "acme", "--url", f"http://app.localhost:{port}/", "--header", "X-Bug-Bounty: tester",
                      "--agent-suffix", "h1:tester", "--out", tmp_path / "out")
     assert result.returncode in (0, 3), result.stderr
     ours = [(path, h) for host, path, h in seen if host == "app.localhost" and path != "/favicon.ico"]
     theirs = [h for host, _p, h in seen if host == "cdn.localhost"]
-    assert {"/", "/a.js", "/late"} <= {path for path, _ in ours} and theirs
+    assert {"/", "/a.js", "/late", "/away", "/socket", "/worker.js", "/from-worker"} <= {path for path, _ in ours}
+    assert {"/b.js", "/landed", "/theirs"} <= {path for host, path, _h in seen if host == "cdn.localhost"}
+    assert [h["method"] for _host, path, h in seen if path == "/simple"] == ["GET"]        # the tag didn't turn it into a checked call
     for path, headers in ours:
         low = {k.lower(): v for k, v in headers.items()}
         assert low.get("x-bug-bounty") == "tester" and low["user-agent"].endswith("h1:tester"), path
@@ -319,7 +331,160 @@ def test_polluting_a_name_the_browser_reads_does_not_stop_our_own_clicks(chromiu
         with lab.serve() as (base, _server):
             rec = await capture.live(base + "/return-click", settle=0.2)
             async with Replayer(rec, pages=1, settle=0.15) as rp:
-                from agents.niche_xss.replay import Plan
                 return await rp.run(Plan(click=True, pollute=[(n, "zqo1x") for n in ("view", "detail", "bubbles", "screenX")]))
     got = asyncio.run(run())
     assert not got.failed and got.final["clicks"]["pressed"] > 0
+
+
+# --- the recording asks for no more than a browser would, and leaves nothing open
+
+def test_a_request_the_browser_would_hold_back_is_held_back(chromium):
+    page = "<script>fetch('http://api.localhost:{port}/item/7',{method:'DELETE'}).catch(()=>{})</script>"
+    with site({"/": (page, {}), "/item/7": ("", {})}) as (port, seen):
+        asyncio.run(capture.live(f"http://app.localhost:{port}/", settle=0.5))
+    assert [h["method"] for host, _p, h in seen if host == "api.localhost"] == ["OPTIONS"]
+
+
+def test_a_frame_that_reloads_itself_is_stopped_too(chromium):
+    with site({"/": ("<p>hi</p><iframe src=/spin></iframe>", {}), "/spin": ("<script>setTimeout(()=>location.reload(),10)</script>", {})}) as (port, seen):
+        rec = asyncio.run(capture.live(f"http://app.localhost:{port}/", settle=1.5))
+    assert sum(path == "/spin" for _h, path, _ in seen) <= capture.MOST_LOADS and any("frame" in gap for gap in rec.gaps)
+
+
+def test_stopping_it_mid_recording_closes_the_tab_it_opened_in_your_browser(chromium, cli, tmp_path):
+    from playwright.sync_api import sync_playwright
+    with socket.socket() as spare:
+        spare.bind(("127.0.0.1", 0))
+        address = f"http://127.0.0.1:{spare.getsockname()[1]}"
+
+    def tabs():
+        with urllib.request.urlopen(address + "/json") as answer:
+            return sum(t["type"] == "page" for t in json.load(answer))
+    with sync_playwright() as p, site({"/": ("<script>window.open('/popup');setInterval(()=>fetch('/poll'),200)</script>", {}), "/popup": ("hi", {}), "/poll": ("1", {})}) as (port, seen):
+        browser = p.chromium.launch(args=["--no-sandbox", f"--remote-debugging-port={address.rsplit(':', 1)[1]}"])
+        before, url = tabs(), f"http://127.0.0.1:{port}/"
+        refused = cli("hunt", "--url", url, "--cdp", address, "--proxy", "http://127.0.0.1:1")
+        assert refused.returncode == 1 and "--proxy can't" in refused.stderr and not seen
+        job = cli("hunt", "--url", url, "--cdp", address, start=True)
+        for _ in range(200):
+            if any(path == "/poll" for _h, path, _ in seen):
+                break
+            time.sleep(0.1)
+        job.send_signal(signal.SIGTERM)
+        _out, err = job.communicate(timeout=60)
+        assert job.returncode == 1 and "stopped while the page was loading" in err
+        time.sleep(0.5)
+        assert any(path == "/popup" for _h, path, _ in seen) and tabs() == before
+        browser.close()
+
+
+def test_a_replay_sends_no_webrtc_packets(chromium, tmp_path):
+    ear = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    ear.bind(("127.0.0.1", 0))
+    ear.settimeout(1)
+    call = f"var p=new RTCPeerConnection({{iceServers:[{{urls:'stun:127.0.0.1:{ear.getsockname()[1]}'}}]}});p.createDataChannel('x');p.createOffer().then(o=>p.setLocalDescription(o));document.title='alive'"
+    rec = capture.Recording("https://app.example/", [capture.Entry("GET", "https://app.example/", 200, {"content-type": "text/html"}, f"<p>x</p><script>{call}</script><i></i>".encode())])
+
+    async def run():
+        async with Replayer(rec) as rp:
+            return await rp.run(Plan())
+    assert not asyncio.run(run()).of("error")
+    with pytest.raises(TimeoutError):
+        ear.recvfrom(100)
+    ear.close()
+
+
+@pytest.mark.parametrize("rule, given, suffix, asks", [
+    ("* \u201cX-HackerOne-Research: [H1 username]\u201d", [], "", True),
+    ("Send `X-Bugcrowd-Username: me` on **every** request.", [], "", True),
+    ("Send `X-Bugcrowd-Username: me` on **every** request.", ["X-Bugcrowd-Username"], "", False),
+    ("Identify all testing traffic by appending your email address to the User-Agent header", [], "", True),
+    ("Identify all testing traffic by appending your email address to the User-Agent header", [], "me", False),
+    ("3. No mandatory identifying User-Agent or request header", [], "", False),
+    ("XSS where local access is required (i.e. User-Agent Header injection) will not be accepted.", [], "", False),
+], ids=["template", "send", "sent", "append", "appended", "none-needed", "unrelated"])
+def test_it_knows_when_a_program_wants_our_traffic_labelled(tmp_path, rule, given, suffix, asks):
+    (tmp_path / "testing-policy.md").write_text(rule + "\n")
+    found = runpy.run_path(str(SCRIPT))["missing_identity"](tmp_path, dict.fromkeys(given, "me"), suffix)
+    assert bool(found) is asks
+
+
+# --- what the capture lacked is said, and what it had is read right
+
+def test_landing_on_another_page_is_reported(chromium, cli, tmp_path):
+    with site({"/settings": ("", {"Location": "/login"}), "/login": ("<h1>Sign in</h1><form><input name=u></form>", {})}) as (port, _seen):
+        result = cli("hunt", "--url", f"http://127.0.0.1:{port}/settings", "--out", tmp_path / "out")
+    assert result.returncode == 3 and "/settings, but the page that loaded is" in result.stdout
+
+
+def test_a_har_with_redirects_missing_bodies_or_a_byte_order_mark_is_read_right(tmp_path):
+    page = "https://app.example/"
+
+    def script(name, status, content, **headers):
+        return {"request": {"method": "GET", "url": page + name}, "response": {"status": status, "headers": [{"name": k, "value": v} for k, v in headers.items()], "content": content}}
+    har = _har(script("lib@2.js", 200, {"text": "go()", "size": 4, "mimeType": "text/javascript"}), script("gone.js", 200, {"size": -1, "mimeType": "text/javascript"}),
+               script("lib.js", 302, {"size": 0}, Location="/lib@2.js"))
+    path = tmp_path / "a.har"
+    path.write_text(json.dumps(har), encoding="utf-8-sig")
+    rec = capture.from_har(path, page)
+    assert rec.missing_bodies == 1 and next(e for e in rec.entries if e.url == page + "lib.js").text == "go()"
+    har["log"]["entries"][0]["response"]["content"] = {"size": 90, "mimeType": "text/html"}
+    path.write_text(json.dumps(har))
+    with pytest.raises(capture.CaptureError, match="without its body"):
+        capture.from_har(path, page)
+
+
+def test_old_encodings_and_guarded_json_are_understood():
+    def entry(body, kind):
+        return capture.Entry("GET", "https://app.example/x", 200, {"content-type": kind}, body)
+    assert entry("var a=`\u3042`".encode("shift_jis"), "text/javascript; charset=Shift_JIS").text == "var a=`\u3042`"
+    assert entry("\u3042".encode(), "text/html; charset=Shift_JIS").text == "\u3042"       # Chrome already converted it
+    for guard in (")]}'\n", "while(1);", "for (;;);", ""):
+        got = entry((guard + '{"a": 1}').encode(), "application/json")
+        assert got.json() == {"a": 1} and got.guard == guard
+
+
+# --- account data stays out of shared folders
+
+def test_the_report_carries_no_account_data_and_the_private_copy_has_it_all(chromium, cli, program, tmp_path):
+    api = json.dumps({"name": "Sam Lee", "email": "victim@private.example", "session": "SECRETSESSION", "bio": "\U0001F600" * 60})
+    page = ("<div id=out></div><script>fetch('/api/me?access_token=SECRETAPI').then(r=>r.json()).then(d=>{out.innerHTML='<b data-e=\"'+d.email+'\" data-s=\"'+d.session+'\">'+d.name+'</b><i>'+d.bio+'</i>'"
+            "+(new URLSearchParams(location.search).get('tab')||'')})</script>")
+    out = tmp_path / "out"
+    with site({"/": (page, {}), "/api/me": (api, {"Content-Type": "application/json"})}) as (port, _seen):
+        result = cli("hunt", "--url", f"http://127.0.0.1:{port}/?token=SECRETURL&tab=1", "--out", out)
+    assert result.returncode == 0, result.stderr
+    shared = result.stdout + (out / "signals.json").read_text() + (out / "report.md").read_text()
+    assert "RUNS" in shared and not [s for s in ("SECRETURL", "SECRETAPI", "SECRETSESSION", "victim@private.example", "Sam Lee") if s in shared]
+    full = Path(json.loads((out / "signals.json").read_text())["full"])
+    assert "SECRETSESSION" in full.read_text() and full.stat().st_mode & 0o077 == 0
+    link = next(s for s in signals_in(out) if s["source"] == "?tab=")
+    assert "token=REDACTED" in link["poc"]
+    assert cli("try", link["id"], "--from", out, "--payload", "<img src=x onerror=alert(1)>").stdout.startswith("RAN")
+    saved = cli("gadget", link["id"], "--from", out, "--program", "acme", "--save")
+    assert saved.returncode == 0, saved.stderr
+    assert not [p for p in (tmp_path / "shared").rglob("*") if "SECRET" in str(p) or p.is_file() and b"SECRET" in p.read_bytes()]
+
+
+def test_cutting_private_data_twice_changes_nothing_and_keeps_our_own_text():
+    for url in ("https://a.example/r/8f3a9c1b2d4e5f60718293a4b5c6d7e8?code=abc&tab=zqq1x%3Cimg%3E#/v?sid=1", "https://a.example/js/main.8f3a9c1b2d4e5f60718293a4b5c6d7e8.js"):
+        once = private.text(url)
+        assert private.text(once) == once
+    assert private.link("https://a.example/?code=abc&tab=zqq1x%3Cimg%3E") == "https://a.example/?code=REDACTED&tab=zqq1x%3Cimg%3E"
+    assert private.around('<b title="Sam">Sam zqa1x<zqi id=zqa1x></b>Lee') == '…<b title="…">…zqa1x<zqi id=zqa1x></b>…'
+    began = time.time()
+    private.text("a" * 300_000 + " " + "x=" * 50_000)
+    assert time.time() - began < 2
+
+
+def test_the_newest_verdict_wins_whatever_its_run_is_called(chromium, cli, program, tmp_path):
+    out = tmp_path / "out"
+    with site({"/": (SIMPLE, {})}) as (port, _seen):
+        url = f"http://app.localhost:{port}/"
+        assert cli("hunt", "--program", "acme", "--url", url, "--out", out).returncode == 0
+        found = signals_in(out)[0]["id"]
+        cli("verdict", found, "failed", "--from", out, "--program", "acme", "--why", "old try", "--run-id", "zz-run")
+        time.sleep(1.1)
+        cli("verdict", found, "worked", "--from", out, "--program", "acme", "--why", "it fired", "--run-id", "aa-run")
+        cli("hunt", "--program", "acme", "--url", url, "--out", out)
+    assert "worked: it fired" in next(s for s in signals_in(out) if s["id"] == found)["evidence"]["before"]

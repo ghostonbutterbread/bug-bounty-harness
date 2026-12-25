@@ -41,8 +41,9 @@ the mutation method and decides when a vector counts as closed.
 **Don't know where to begin, or out of ideas? Run `niche_xss.py`.** It records
 a page once, then attacks an offline copy for the XSS people forget: prototype
 pollution, DOM clobbering, server fields and live messages drawn as HTML,
-unlinked parameters, `postMessage`, storage, paste. You don't have to remember any of them. It tells
-you which value reached which sink, what's still missing and what to try next:
+unlinked parameters, `postMessage`, storage, paste. You don't have to remember
+any of them. It tells you which value reached which sink, what's still missing
+and what to try next:
 
 ```
 bbh skills/xss/scripts/niche_xss.py hunt --program <program> --url <url>

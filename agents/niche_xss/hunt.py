@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
-from . import passive
+from . import passive, private
 from .capture import PUSHED, Recording
 from .cards import CARDS
 from .replay import ATTACKER, MARK, Plan, Replayer, Result, json_tags, leaves, poisoned, response_key
@@ -58,9 +58,10 @@ class Signal:
 
     @property
     def id(self) -> str:
-        parts = urlsplit(self.where)
-        path = re.sub(r"\d+", "N", parts.path)
-        return hashlib.sha256(f"{self.niche}|{parts.hostname}{path}|{self.source}|{self.sink}".encode()).hexdigest()[:8]
+        # Worked out from the cleaned text, so it is the same before and after the report is written.
+        parts = urlsplit(private.link(self.where))
+        path = re.sub(r"\d+", "N", parts.path + (parts.fragment.split("?")[0] if parts.fragment[:1] in ("/", "!") else ""))
+        return hashlib.sha256(private.text(f"{self.niche}|{parts.hostname}{path}|{self.source}|{self.sink}").encode()).hexdigest()[:8]
 
 
 @dataclass
@@ -121,7 +122,10 @@ def payloads(kind: str, mark: str) -> list[str]:
 class Hunt:
     def __init__(self, rec: Recording, replayer: Replayer, *, say=lambda s: print(s, file=sys.stderr)):
         self.rec, self.rp, self.say = rec, replayer, say
-        self.where = rec.url.split("#")[0]
+        # "#/settings" is a view of its own. Every link we build stays on it, or we would be testing the home page.
+        bare, _, self.fragment = rec.url.partition("#")
+        self.routed = bool(re.match(r"[!/?]", self.fragment) or "=" in self.fragment)
+        self.where = rec.url if self.fragment[:1] in ("/", "!") else bare
         self.host = urlsplit(rec.url).hostname or ""
         self.signals: dict[str, Signal] = {}
         self.sources: dict[str, Source] = {}
@@ -261,21 +265,20 @@ class Hunt:
 
     async def learn(self) -> None:
         import asyncio
-        seed = self.link({"zqseed": "zqseed"}, "#zqseed=zqseed")
         self.base = await self.go(Plan(click=True))
         if self.base.failed or not self.base.final.get("nodes"):
             raise RuntimeError(f"the recording does not replay: {self.base.failed or 'the page came out empty'}")
         self.unanswered.update(set(self.base.unanswered))   # later runs miss requests we caused ourselves
         words = self.words()
-        runs = [words[i:i + TRAPS_PER_RUN] for i in range(0, len(words), TRAPS_PER_RUN)] or [[]]
-        got = await asyncio.gather(*(self.go(Plan(url=seed, traps=t, click=True)) for t in runs))
-        got += await self.invent(seed, runs)
+        runs = [(seed, words[i:i + TRAPS_PER_RUN]) for i in range(0, len(words) or 1, TRAPS_PER_RUN) for seed in self.links_with({"zqseed": "zqseed"})]
+        got = await asyncio.gather(*(self.go(Plan(url=seed, traps=t, click=True)) for seed, t in runs))
+        got += await self.invent(runs)
         self.stats.update(words=len(words), trap_runs=len(runs), trap_failures=sum(bool(g.failed) for g in got),
                           clicks=self.base.final.get("clicks", {}))
         self.stats["learned"] = {k: len(v) for k, v in sorted(self.learned.items())}
         self.say(f"  learned what the page asks for    {', '.join(f'{v} {k}s' for k, v in self.stats['learned'].items()) or 'nothing'}")
 
-    async def invent(self, seed: str, runs: list[list[str]]) -> list[Result]:
+    async def invent(self, runs: list[tuple[str, list[str]]]) -> list[Result]:
         """Work out what the calls nobody recorded should answer, from the fields the code asks for."""
         import asyncio
         all_runs: list[Result] = []
@@ -285,7 +288,7 @@ class Hunt:
             if not known:
                 break
             self.rp.invented = self.answers(guess=True)
-            all_runs += await asyncio.gather(*(self.go(Plan(url=seed, traps=t, click=True)) for t in runs))
+            all_runs += await asyncio.gather(*(self.go(Plan(url=seed, traps=t, click=True)) for seed, t in runs))
         self.rp.invented = self.answers(guess=False)
         if known > 0:
             self.base = await self.go(Plan(click=True))
@@ -348,13 +351,15 @@ class Hunt:
         """Try all those words as parameters. Offline that is free, and it finds the ones a hand-written parser reads."""
         import asyncio
         names, ran, began, before = self.quoted_names(), 0, time.time(), len(self.learned.get("param", {}))
-        usual = await self.go(Plan(url=self.link({"zqcalm": "zqcalm"}, "#zqcalm=zqcalm"), click=True))
+        ways = len(self.links_with({}))
+        calm = [await self.go(Plan(url=u, click=True)) for u in self.links_with({"zqcalm": "zqcalm"})]
 
-        async def one(group: list[str]):
+        async def one(group: list[str], way: int):
             nonlocal ran
+            usual = calm[way]
             marks = {f"zqu{i}x": n for i, n in enumerate(group)}
             pairs = {n: m for m, n in marks.items()}
-            got = await self.go(Plan(url=self.link(pairs, "#" + urlencode(pairs)), click=True))
+            got = await self.go(Plan(url=self.links_with(pairs)[way], click=True))
             ran += 1
             for e in got.of("sink"):
                 if e["mark"] in marks:
@@ -364,16 +369,36 @@ class Hunt:
             if len(group) <= GUESSES_PER_RUN // 16:
                 self.unstable.append(f"guessed parameter names: one of {', '.join(group[:6])} and {max(0, len(group) - 6)} more")
                 return
-            await asyncio.gather(one(group[:len(group) // 2]), one(group[len(group) // 2:]))
-        await asyncio.gather(*(one(names[i:i + GUESSES_PER_RUN]) for i in range(0, len(names), GUESSES_PER_RUN)))
+            await asyncio.gather(one(group[:len(group) // 2], way), one(group[len(group) // 2:], way))
+        await asyncio.gather(*(one(names[i:i + GUESSES_PER_RUN], way) for i in range(0, len(names), GUESSES_PER_RUN) for way in range(ways)))
         self.stats["guessed_names"] = len(names)
         self.say(f"  {'every word in the code, as a name':<34} {len(names):>5} tried  {ran:>3} replays  {len(self.learned.get('param', {})) - before:>3} are parameters  {time.time() - began:4.0f}s")
 
     # ------------------------------------------------------------------ places to put text
-    def link(self, params: dict[str, str] | None = None, tail: str = "", path: str | None = None) -> str:
+    def link(self, params: dict[str, str] | None = None, path: str | None = None) -> str:
+        """This page's own address, on the same view, with some query parameters added."""
         p = urlsplit(self.rec.url)
         query = {**dict(parse_qsl(p.query, keep_blank_values=True)), **(params or {})}
-        return urlunsplit((p.scheme, p.netloc, path if path is not None else p.path, urlencode(query, quote_via=quote), "")) + tail
+        return urlunsplit((p.scheme, p.netloc, path if path is not None else p.path, urlencode(query, quote_via=quote), "")) + ("#" + self.fragment if self.fragment else "")
+
+    def in_hash(self, url: str, pair: str) -> str:
+        """``pair`` added to the hash, behind the view's own route when there is one."""
+        bare, _, tail = url.partition("#")
+        if tail == self.fragment and not self.routed:
+            tail = ""       # a plain anchor names no view worth keeping
+        return f"{bare}#{tail}{'' if not tail else '&' if '=' in tail or '?' in tail else '?'}{pair}"
+
+    def links_with(self, pairs: dict[str, str]) -> list[str]:
+        """Links that carry these pairs in the query and in the hash. On a view with a hash of its own that takes two,
+        because a router that compares the whole hash won't open the view once something is added to it."""
+        if not self.fragment:
+            return [self.in_hash(self.link(pairs), urlencode(pairs))]
+        return [self.link(pairs), self.in_hash(self.link(), urlencode(pairs))]
+
+    def spelled(self, lead: str, text: str) -> str:
+        """A link whose hash or query is exactly ``lead`` and ``text``, for parsers that take the whole thing apart."""
+        bare, hash_, tail = self.link().partition("#")
+        return f"{bare}{'&' if '?' in bare else '?'}{text}{hash_}{tail}" if lead == "?" else f"{bare}{lead}{text}"
 
     def url_sources(self) -> list[tuple[str, list[Source], int]]:
         names = [*self.learned.get("param", {}), *dict(parse_qsl(urlsplit(self.rec.url).query))]
@@ -387,15 +412,14 @@ class Hunt:
                 plan.url = urlunsplit((at.scheme, at.netloc, at.path, urlencode(q, quote_via=quote, safe=KEEP["query"]), at.fragment))
             return put
 
-        def in_hash(name, lead):
+        def in_hash(name):
             def put(plan, text, _replace):
-                bare, _, tail = (plan.url or self.link()).partition("#")
-                plan.url = f"{bare}#{tail + '&' if tail else lead}{name}={quote(text, safe=KEEP['query'])}"
+                plan.url = self.in_hash(plan.url or self.link(), f"{name}={quote(text, safe=KEEP['query'])}")
             return put
 
         def tail(lead):
             def put(plan, text, _replace):
-                plan.url = urlunsplit((*urlsplit(self.link())[:3], "", "")) + lead + quote(text, safe=KEEP["hash"])
+                plan.url = urlunsplit((*urlsplit(self.link())[:3], "", "")) + lead + quote(text, safe=KEEP["hash"]) + ("#" + self.fragment if lead == "?" and self.fragment else "")
             return put
 
         def segment(i):
@@ -404,11 +428,21 @@ class Hunt:
                 parts[i] = quote(text, safe=KEEP["path"])
                 plan.url = self.link(path="/".join(parts))
             return put
+
+        def view(i):        # the same for "#/item/42"
+            def put(plan, text, _replace):
+                route, mark, rest = self.fragment.partition("?")
+                parts = route.split("/")
+                parts[i] = quote(text, safe=KEEP["path"])
+                plan.url = f"{self.link().partition('#')[0]}#{'/'.join(parts)}{mark}{rest}"
+            return put
         query = [self.source("q", "url-value", f"?{n}=", in_query(n), hidden=n in hidden) for n in names]
-        in_tail = [self.source("h", "url-value", f"#{n}=", in_hash(n, ""), hidden=n in hidden) for n in names]
+        in_tail = [self.source("h", "url-value", f"#{n}=", in_hash(n), hidden=n in hidden) for n in names]
         whole = [self.source("h", "url-value", label, tail(lead)) for label, lead in (("#...", "#"), ("#/...", "#/"), ("?...", "?"))]
         parts = urlsplit(self.rec.url).path.split("/")
         path = [self.source("p", "url-value", f"path segment {i} ({parts[i][:40]})", segment(i)) for i in range(1, len(parts)) if parts[i]]
+        route = self.fragment.split("?")[0].split("/") if self.fragment[:1] in ("/", "!") else []
+        path += [self.source("h", "url-value", f"#{'/'.join([*route[:i], 'VALUE', *route[i + 1:]])}", view(i)) for i in range(1, len(route)) if route[i]]
         return [("query parameters", query, 40), ("hash parameters", in_tail, 40), ("whole hash or query", whole, 1), ("path segments", path, 1)]
 
     def field_sources(self) -> tuple[list[Source], list[Source], list[Source]]:
@@ -618,9 +652,11 @@ class Hunt:
         """Every known way to spell a prototype key, all in one link per position in the address."""
         import asyncio
         shapes = [shape.replace("NAME", name) for name in ("zqpolluted", "7331") for shape in FORMS]
-        leads = ("#", "#?", "#!?", "#/?", "?")
+        leads = ["#", "#?", "#!?", "#/?", "?"]
+        if self.routed:
+            leads.append(f"#{self.fragment}{'&' if '=' in self.fragment or '?' in self.fragment else '?'}")
         both = "&".join(f"{shape}=zqform{i}" for i, shape in enumerate(shapes))
-        got = await asyncio.gather(*(self.go(Plan(url=self.link() + self.lead(lead) + both, click=True)) for lead in leads))
+        got = await asyncio.gather(*(self.go(Plan(url=self.spelled(lead, both), click=True)) for lead in leads))
         found: dict[str, list[tuple[str, str, dict]]] = {}
         for lead, g in zip(leads, got):
             for e in g.of("polluted"):
@@ -632,7 +668,7 @@ class Hunt:
             lead, shape, e = (named or forms)[0]
 
             def put(plan, name, text, lead=lead, shape=shape):
-                plan.url = f"{self.link()}{self.lead(lead)}{shape.replace('NAME', name)}={quote(text, safe='')}"
+                plan.url = self.spelled(lead, f"{shape.replace('NAME', name)}={quote(text, safe='')}")
             self.writers.append(Writer(f"{lead}{shape}=V", put, e, "one-click", not named, sorted({x + y for x, y, _ in named or forms})[1:]))
         self.say(f"  {'pollution from the link':<34} {len(shapes) * len(leads):>5} tried  {len(leads):>3} replays  {len(self.writers):>3} parsers pollute the prototype")
         await self.quiet_writers()
@@ -685,9 +721,6 @@ class Hunt:
                     if not any(x.how == w.how for x in self.writers):
                         self.writers.append(Writer(w.how, w.put, e, w.needs))
         self.say(f"  {'pollution from data and forms':<34} {len(doors):>5} tried  {len(kinds):>3} replays  {len(self.writers) - before:>3} pollute the prototype")
-
-    def lead(self, lead: str) -> str:
-        return "&" if lead == "?" and "?" in self.link() else lead
 
     async def clobber(self) -> None:
         names = [n for n in self.learned.get("global", {}) if n not in NEVER]
@@ -751,16 +784,24 @@ class Hunt:
         got = await self.go(plan)
         self.rp.longest -= 15
         sent = {m: e for e in got.of("message") for m in e["marks"]}
-        reached: dict[tuple, dict] = {}
+        reached: dict[tuple, list] = {}
+        attacker, framed = f"https://{ATTACKER}", passive.frameable(self.rec.document)
+
+        def easiest(e):      # any site before a weak check before the site itself; any window before a certain one
+            return {attacker: 0, own: 2}.get(e["origin"], 1), ("stranger", "opener", "parent", "top").index(e["seat"])
+
+        def trust(e):
+            seat = {"parent": "only from a page that frames this one", "top": "only from a page that frames this one", "opener": "only from the window that opened this one"}.get(e["seat"])
+            origin = "any origin" if e["origin"] == attacker else "only its own origin" if e["origin"] == own else f"weak check, accepts {e['origin']}"
+            closed = e["seat"] in ("parent", "top") and not framed
+            return {"origin": f"{seat}{' (and its headers forbid framing)' if closed else ''}; {origin}" if seat else origin, "guarded": e["origin"] == own or closed, "seat": e["seat"]}
         for e in got.of("sink"):
             if e["mark"] in sent:
                 msg = sent[e["mark"]]
-                reached.setdefault((msg["handler"], e["kind"], e["name"]), {}).setdefault(msg["origin"], (msg, e))
-        for (handler, kind, sink), by_origin in reached.items():
-            attacker = f"https://{ATTACKER}"
-            weak = [o for o in by_origin if o not in (attacker, own)]
-            origin = attacker if attacker in by_origin else weak[0] if weak else own
-            msg, e = by_origin[origin]
+                reached.setdefault((msg["handler"], e["kind"], e["name"]), []).append((msg, e))
+        for (handler, kind, sink), ways in reached.items():
+            msg, e = min(ways, key=lambda way: easiest(way[0]))
+            origin = msg["origin"]
 
             def put(plan, text, _r, msg=msg, origin=origin, mark=e["mark"]):
                 def swap(v):
@@ -768,23 +809,20 @@ class Hunt:
                         return {k: swap(x) for k, x in v.items()}
                     return text if v == mark + "<zqi>" else "x" if isinstance(v, str) and v.startswith("zqm") else v
                 data = text if msg["mode"] == "raw" else json.dumps(swap(json.loads(msg["shape"])))
-                plan.send = {"handler": msg["handler"], "mode": msg["mode"], "origin": origin, "data": data}
+                plan.send = {"handler": msg["handler"], "mode": msg["mode"], "origin": origin, "seat": msg["seat"], "data": data}
             s = Source("message", f"message to handler {handler}", put, e["mark"],
-                       {"origin": "any origin" if origin == attacker else f"weak check, accepts {origin}" if weak else "only its own origin",
-                        "guarded": origin == own, "shape": msg["shape"], "as": msg["mode"], "handler": self.handlers.get(handler, {}).get("stack", "")})
+                       {**trust(msg), "shape": msg["shape"], "as": msg["mode"], "handler": self.handlers.get(handler, {}).get("stack", "")})
             self.sources[s.mark] = s
             self.hits[(s.mark, kind, sink)] = Hit(s, kind, sink, "raw" if e["html"] == "raw" else e["html"], e)
         merges: dict[int, dict] = {}
         for e in got.of("polluted"):
-            if "handler" in e and (e["handler"] not in merges or e["origin"] == f"https://{ATTACKER}"):
-                merges.setdefault(e["handler"], e)
+            if "handler" in e:
+                merges[e["handler"]] = min(merges.get(e["handler"], e), e, key=easiest)
         for handler, e in merges.items():
             def pollute(plan, name, text, e=e):
                 data = re.sub(r'\{"zqpolluted":"zqmsg[\d_-]+"\}', lambda _m: json.dumps({name: text}), e["shape"])
-                plan.send = {"handler": e["handler"], "mode": e["mode"], "origin": e["origin"], "data": data}
-            self.writers.append(Writer(f"message to handler {handler}", pollute, e, "one-click", note={
-                "origin": "any origin" if e["origin"] == f"https://{ATTACKER}" else "only its own origin" if e["origin"] == own else f"weak check, accepts {e['origin']}",
-                "guarded": e["origin"] == own, "shape": e["shape"], "as": e["mode"]}))
+                plan.send = {"handler": e["handler"], "mode": e["mode"], "origin": e["origin"], "seat": e["seat"], "data": data}
+            self.writers.append(Writer(f"message to handler {handler}", pollute, e, "one-click", note={**trust(e), "shape": e["shape"], "as": e["mode"]}))
         cut = sum(v["left"] for e in got.of("message-summary") for v in e["verdicts"])
         self.stats["message_shapes_left"] = cut
         self.say(f"  {'window messages':<34} {len(self.handlers):>5} handlers  {sum(v['spent'] for e in got.of('message-summary') for v in e['verdicts'])} messages  {len(reached):>3} reached a sink"
@@ -803,8 +841,13 @@ class Hunt:
                 if edits:
                     s.note["edited"] = edits[0]
                 return text, blocks
-            blocks += got.of("csp")
+            blocks += self.new_blocks(got)
         return None, blocks
+
+    def new_blocks(self, got: Result) -> list[dict]:
+        """CSP blocks the page doesn't have on its own. An inline one is kept: ours and the page's look the same."""
+        usual = {(b["directive"], b["blocked"]) for b in self.base.of("csp") if b["blocked"] not in ("inline", "eval", "")}
+        return [b for b in got.of("csp") if (b["directive"], b["blocked"]) not in usual]
 
     async def prove(self) -> None:
         import asyncio
@@ -819,13 +862,10 @@ class Hunt:
             if h.kind == "html" and h.html in ("escaped", "encoded"):
                 return self.add(self.describe(h, h.html))
             ran, blocks = await self.attempt(h.source, h.kind)
-            if ran:
-                status = "runs"
-            elif blocks:
-                loose, _ = await self.attempt(h.source, h.kind, csp=False)
-                status, ran = ("csp", loose) if loose else ("raw" if h.html == "raw" else "reaches", None)
-            else:
-                status = "raw" if h.html == "raw" and h.kind == "html" else "cleaned" if h.kind == "html" else "reaches"
+            status = "runs" if ran else "raw" if h.html == "raw" and h.kind == "html" else "cleaned" if h.kind == "html" else "reaches"
+            if not ran and blocks:      # something was blocked; it only matters if the payload runs without the policy
+                ran, _ = await self.attempt(h.source, h.kind, csp=False)
+                status = "csp" if ran else status
             if status == "reaches" and h.kind == "url" and not h.event.get("start"):
                 status = "inside"      # part of an address whose start someone else chose
             sig = self.describe(h, status)
@@ -994,6 +1034,8 @@ class Hunt:
             hosts = [w for w in self.near_literals(h["src"]) if re.fullmatch(r"https?://[\w*.-]+/?|[\w*.-]+\.(?:com|net|org|io|co|app|dev|ai|cloud|tv|gg|me|xyz|shop|site|co\.\w\w)", w)]
             if ".origin" in h["src"] and hosts:
                 out.append(f"Message handler {i} trusts {', '.join(hosts[:4])}. Can you run script on any of those, or register a lapsed one?")
+        for url in dict.fromkeys(e["url"] for e in self.base.of("frame-handler") if (urlsplit(e["url"]).hostname or "").endswith(self.rp.site)):
+            out.append(f"A frame in this page, {url[:160]}, has its own message handler. It was not tested here: hunt that address by itself.")
         writers = [s for s in self.signals.values() if s.niche == "proto-writer"]
         gadgets = [s for s in self.signals.values() if s.niche == "proto-gadget" and s.status in ("runs", "csp", "raw", "reaches")]
         numeric = [w for w in writers if w.evidence.get("numeric_only")]
@@ -1047,7 +1089,7 @@ class Hunt:
                    "pasted HTML": lambda p, t, _r: setattr(p, "paste", t),
                    "chosen file's name": lambda p, t, _r: setattr(p, "filename", t)}[label]
             self.source("n", "url-value", label, put)
-        hit = next((s for s in self.sources.values() if s.label == label), None)
+        hit = next((s for s in self.sources.values() if label in (s.label, private.text(s.label))), None)
         if hit is None:
             raise LookupError(f"nothing called {label!r} on this page now")
         return hit
@@ -1062,7 +1104,7 @@ class Hunt:
             data = payload if data == "MARK" else data.replace(json.dumps(spot)[1:-1], json.dumps(payload)[1:-1], 1)
             origin = (evidence.get("origin") or "").rpartition("accepts ")[2]
             origin = origin if origin.startswith("http") else f"https://{ATTACKER}"
-            plan = Plan(csp=csp, send={"handler": number, "mode": evidence["as"], "origin": origin, "data": data})
+            plan = Plan(csp=csp, send={"handler": number, "mode": evidence["as"], "origin": origin, "seat": evidence.get("seat", "stranger"), "data": data})
         elif "NAME" in sig_source:      # a way to pollute: it needs the option to set as well
             await self.learn()
             if not name:
@@ -1070,7 +1112,8 @@ class Hunt:
                                   + (", ".join(r["name"] for r in self.options_read()[:15]) or "none that we saw"))
             plan = Plan(click=True, csp=csp)
             if sig_source[0] in "#?":
-                plan.url = f"{self.link()}{sig_source.removesuffix('=V').replace('NAME', name)}={quote(payload, safe='')}"
+                lead, shape = re.fullmatch(r"(.*?)((?:__proto__|constructor)[.\[].*)=V", sig_source).groups()
+                plan.url = self.spelled(lead, f"{shape.replace('NAME', name)}={quote(payload, safe='')}")
             else:
                 plan.pollute = [(name, payload)]
         else:
@@ -1082,7 +1125,7 @@ class Hunt:
         return {"payload": payload, "ran": bool(got.of("exec")), "failed": got.failed,
                 "link": plan.url,
                 "sinks": [{k: e[k] for k in ("name", "near", "stack") if k in e} for e in got.of("sink")],
-                "csp_blocked": [{"directive": e["directive"], "blocked": e["blocked"]} for e in got.of("csp")],
+                "csp_blocked": [{"directive": e["directive"], "blocked": e["blocked"]} for e in self.new_blocks(got)],
                 "errors": [e["message"] + (f"  at {e['stack'].splitlines()[0]}" if e.get("stack") else "") for e in got.of("error") if e["message"] not in {b["message"] for b in self.base.of("error")}]}
 
     # ------------------------------------------------------------------ results

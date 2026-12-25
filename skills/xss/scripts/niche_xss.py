@@ -49,7 +49,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from agents.niche_xss import capture, report  # noqa: E402
+from agents.niche_xss import capture, private, report  # noqa: E402
 from agents.niche_xss.cards import CARDS  # noqa: E402
 from agents.niche_xss.hunt import Hunt, Signal  # noqa: E402
 from agents.niche_xss.replay import Replayer  # noqa: E402
@@ -72,8 +72,9 @@ def on_this_machine(url: str) -> bool:
 def out_dir(args, url: str) -> Path:
     if args.out:
         return Path(args.out)
-    parts = urlsplit(url)
-    slug = re.sub(r"[^\w.-]+", "-", f"{parts.hostname}{parts.path}").strip("-")[:90]
+    parts = urlsplit(private.link(url))
+    view = parts.fragment.split("?")[0] if parts.fragment[:1] in ("/", "!") else ""       # "#/settings" is a page of its own
+    slug = re.sub(r"[^\w.-]+", "-", f"{parts.hostname}{parts.path}{view}").strip("-")[:90]
     if args.program:
         from agents.storage_resolver import resolve_storage
         return Path(resolve_storage(args.program, lane=args.lane).lane_root) / "xss" / "niche" / slug
@@ -81,7 +82,7 @@ def out_dir(args, url: str) -> Path:
 
 
 def clear_old() -> None:
-    old = [p for p in (PRIVATE / "recordings").glob("*.har") if p.stat().st_mtime < time.time() - KEEP_DAYS * 86400]
+    old = [p for p in (PRIVATE / "recordings").glob("*") if p.stat().st_mtime < time.time() - KEEP_DAYS * 86400]
     for p in old:
         p.unlink(missing_ok=True)
     if old:
@@ -89,21 +90,28 @@ def clear_old() -> None:
 
 
 def missing_identity(folder: Path, headers: dict[str, str], suffix: str) -> str | None:
-    """The program's own rule about identifying our traffic, when we aren't following it."""
+    """The program's own rule about identifying our traffic, when we aren't following it.
+
+    Programs word this in too many ways to match, so any researcher header they name counts. A needless label does no harm.
+    """
     named = {h.lower() for h in headers}
-    for name in ("testing-policy.md", "program-policy.md", "rules-of-engagement.json"):
+    for name in ("testing-policy.md", "program-policy.md", "rules-of-engagement.json"):     # ours first: it can say there is no such rule
         try:
             text = (folder / name).read_text(errors="replace").replace("\\n", "\n")
         except FileNotFoundError:
             continue
         for line in text.splitlines():
-            if not re.search(r"\b(must|mandatory|required|please (?:add|include|use))\b", line, re.I):
+            says = f"{name} says: {line.strip()[:260]}"
+            agent = re.search(r"user[- ]?agent", line, re.I)
+            header = re.search(r"\bX-[\w-]*(?:bounty|hackerone|bugcrowd|intigriti|research|yeswehack|hacker)[\w-]*", line, re.I)
+            if agent and not header and re.search(r"\bno (?:mandatory|required|fixed|special)|\bnot (?:applicable|required|needed)|\*\*not applicable", line, re.I):
+                if name == "testing-policy.md" and re.search(r"request[- ]header", line, re.I):
+                    return None         # our own notes say neither is needed
                 continue
-            header = re.search(r"\bX-[\w-]*(?:bounty|hackerone|bugcrowd|intigriti|research|yeswehack)[\w-]*", line, re.I)
-            if header and header.group(0).lower() not in named:
-                return f"{name} says: {line.strip()[:260]}"
-            if not header and re.search(r"user-agent", line, re.I) and not suffix:
-                return f"{name} says: {line.strip()[:260]}"
+            if header and header.group(0).lower() not in named and not (agent and suffix):
+                return says
+            if agent and not header and not suffix and re.search(r"\b(?:append|suffix|tag|identif|modif|mandatory|carry|includ(?:e|ing) your|add(?:ing)? (?:your|an?|the))", line, re.I):
+                return says
     return None
 
 
@@ -120,6 +128,8 @@ async def record(args) -> capture.Recording:
         if not colon or not name.strip():
             raise capture.CaptureError(f"--header {h!r} is not 'Name: value'")
         headers[name.strip().lower()] = value.strip()
+    if args.cdp and args.proxy:
+        raise capture.CaptureError("--proxy can't change a browser that is already running, so with --cdp it would do nothing. Start that browser with the proxy instead")
     if not on_this_machine(args.url):
         from agents.rate_limiter import create_http_limiter
         from agents.scope_validator import ScopeValidator
@@ -175,7 +185,8 @@ def look_back(args, rec: capture.Recording, signals: list[Signal], here: Path) -
         from agents.storage_resolver import resolve_storage
         layout = resolve_storage(args.program, lane=args.lane, create=False)
         for row in iter_lane_attempts(layout.lane_root, having="niche_signal"):
-            past[row["niche_signal"]] = row          # the newest verdict wins; streams are in time order
+            if str(row.get("timestamp") or "") >= str(past.get(row["niche_signal"], {}).get("timestamp") or ""):
+                past[row["niche_signal"]] = row
         trees += [p for p in Path(layout.family_root).glob(f"*/{args.lane}/xss/niche")]
     for s in signals:
         row = past.get(s.id)
@@ -204,15 +215,22 @@ async def hunt(args) -> int:
     if args.url and not (args.har or args.flows or on_this_machine(args.url)) and not args.program:
         return fail("give --program, so its saved scope and pace apply to the page load", 2)
     clear_old()
+    # A shell that gives up on us sends SIGTERM: stop, close what we opened, and report what is proven so far.
+    job = asyncio.current_task()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        asyncio.get_running_loop().add_signal_handler(sig, job.cancel)
     try:
         rec = await record(args)
     except capture.CaptureError as exc:
         return fail(str(exc))
+    except asyncio.CancelledError:
+        return fail("stopped while the page was loading")
     where = out_dir(args, rec.url)
     where.mkdir(parents=True, exist_ok=True)
     host = re.sub(r"[^\w.-]+", "-", urlsplit(rec.url).hostname or "page")
     saved = PRIVATE / "recordings" / f"{host}-{time.strftime('%Y%m%dT%H%M%S')}-{os.getpid()}.har"
     capture.save(rec, saved)
+    full = saved.with_suffix(".full.json")
 
     known: list[str] = []
 
@@ -220,16 +238,18 @@ async def hunt(args) -> int:
         signals, questions, coverage = h.ranked(), known + h.questions(), h.coverage()
         for s in signals:
             s.evidence["file"] = file_of(rec, s)
-        data = {"url": rec.url, "recording": str(saved), "taken": rec.taken, "questions": questions, "coverage": coverage,
-                "signals": [{"id": s.id, **dataclasses.asdict(s)} for s in signals]}
-        for name, text in (("signals.json", json.dumps(data, indent=1)), ("report.md", report.markdown(signals, questions, coverage))):
-            (where / f".{name}.new").write_text(text)
+
+        def packed(signals, questions, coverage) -> dict:
+            return {"url": rec.url, "recording": str(saved), "full": str(full), "taken": rec.taken, "questions": questions, "coverage": coverage,
+                    "signals": [{"id": s.id, **dataclasses.asdict(s)} for s in signals]}
+        with os.fdopen(os.open(full, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8", errors="replace") as fh:
+            json.dump(packed(signals, questions, coverage), fh, indent=1)
+        signals, questions, coverage = report.shareable(signals), private.clean(questions), private.clean(coverage)
+        data = {**packed(signals, questions, coverage), "url": private.link(rec.url)}
+        for name, text in (("signals.json", json.dumps(data, indent=1)), ("report.md", report.markdown(signals, questions, coverage, str(full)))):
+            (where / f".{name}.new").write_text(text, encoding="utf-8", errors="replace")
             (where / f".{name}.new").replace(where / name)
         return signals, questions, coverage, data
-    # A shell that gives up on us sends SIGTERM: stop, and report what is proven so far.
-    job = asyncio.current_task()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        asyncio.get_running_loop().add_signal_handler(sig, job.cancel)
     h = None
     try:
         async with Replayer(rec, pages=args.pages) as rp:
@@ -269,7 +289,7 @@ def load(args) -> tuple[dict, Signal]:
 async def attempt(args) -> int:
     data, s = load(args)
     try:
-        rec = capture.from_har(Path(data["recording"]), data["url"])
+        rec = capture.from_har(Path(data["recording"]), None)
     except capture.CaptureError as exc:
         return fail(f"{exc}. Recordings are kept {KEEP_DAYS} days; run the hunt again")
     marked = re.sub(r"\b(?:alert|prompt|confirm|print)\s*(\(|`)", r"__nxexec\1", args.payload)
@@ -388,8 +408,8 @@ def main() -> int:
     s.add_argument("--lane", default="web")
     s.add_argument("--har", help="use this HAR and send nothing (Caido, DevTools and Playwright all export one)")
     s.add_argument("--flows", help="use this mitmproxy flow file and send nothing")
-    s.add_argument("--cdp", help="record from your logged-in browser over CDP, in a new tab")
-    s.add_argument("--proxy", help="proxy for the page load")
+    s.add_argument("--cdp", help="record from your logged-in browser over CDP, in a new tab. That browser fetches the site's icon by itself, without --header")
+    s.add_argument("--proxy", help="proxy for the page load; not with --cdp")
     s.add_argument("--header", action="append", help="'Name: value' the program wants on our requests; repeat for more")
     s.add_argument("--agent-suffix", default="", help="tag the program wants at the end of the User-Agent")
     s.add_argument("--already-identified", action="store_true", help="your proxy or browser lane already adds the program's tag")

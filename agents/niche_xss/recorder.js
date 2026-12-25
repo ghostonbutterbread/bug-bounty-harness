@@ -41,6 +41,17 @@
   let lastRead = null;              // the planted option the page read last, so an error can name its cause
   let probing = null;               // the message being sent, while we look for one that pollutes
   const cleaned = [];               // sanitizer outputs that carried a mark
+  // How our <zqi> tag arrived, for this mark only: another field in the same write may be treated differently.
+  const OURS = /(<|&(?:lt|#60|#x3c);|%3c)zqi([^<>]{0,60})/gi;
+  function arrived(v, m) {
+    let best = "stripped";
+    for (const f of v.matchAll(OURS)) {
+      if (!f[2].includes(m) && !v.slice(Math.max(0, f.index - 14), f.index).includes(m)) continue;
+      if (f[1] === "<") return "raw";
+      if (best !== "escaped") best = f[1][0] === "&" ? "escaped" : "encoded";
+    }
+    return best;
+  }
   function sink(kind, name, value, extra) {
     if (quiet) return;
     const v = text(value);
@@ -52,7 +63,7 @@
     const at = stack();
     for (const m of all) {
       const i = v.indexOf(m);
-      const html = /<zqi\b/i.test(v) ? "raw" : /&(lt|#60|#x3c);zqi/i.test(v) ? "escaped" : /%3czqi/i.test(v) ? "encoded" : "stripped";
+      const html = arrived(v, m);
       let edited = null;
       for (const c of cleaned) {
         if (c.marks.includes(m) && v !== c.out) {
@@ -142,7 +153,7 @@
     if (e.navigationType === "reload") { if (C.hold && e.cancelable) e.preventDefault(); return; }    // some pages reload forever
     const to = e.destination.url;
     if (e.hashChange) return;
-    const again = to.split("#")[0] === location.href.split("#")[0];     // a reload, not somewhere we chose
+    const again = to.split(/[?#]/)[0] === location.href.split(/[?#]/)[0];     // a reload or a form sent to itself, not somewhere we chose
     if (!e.destination.sameDocument) {
       const path = to.replace(/^[a-z]+:\/\/[^/]*/i, "");
       const lead = /^\/(?:[^?#]*\/)?(zq[a-z]\d+x)/.exec(path);
@@ -297,6 +308,17 @@
     try { defProp(F, "name", { value: name }); defProp(window, name, { configurable: true, writable: true, enumerable: false, value: F }); } catch (e) {}
   }
 
+  // WebRTC sends packets to addresses the network lock doesn't cover. This one never connects.
+  class FakePeer extends EventTarget {
+    constructor() { super(); this.signalingState = "stable"; this.connectionState = this.iceConnectionState = this.iceGatheringState = "new"; this.localDescription = this.remoteDescription = null; }
+    close() { this.signalingState = this.connectionState = "closed"; }
+    createDataChannel(label) { const c = new EventTarget(); c.label = S(label); c.readyState = "connecting"; c.send = c.close = () => {}; return c; }
+    addTrack() { return {}; } addTransceiver() { return {}; } removeTrack() {} getSenders() { return []; } getReceivers() { return []; } getTransceivers() { return []; }
+  }
+  for (const p of ["createOffer", "createAnswer", "setLocalDescription", "setRemoteDescription", "addIceCandidate", "getStats"]) FakePeer.prototype[p] = () => new Promise(() => {});
+  for (const n of ["RTCPeerConnection", "webkitRTCPeerConnection"]) if (window[n]) try { defProp(window, n, { configurable: true, writable: true, enumerable: false, value: FakePeer }); } catch (e) {}
+  try { delete window.WebTransport; } catch (e) {}
+
   // ---------------------------------------------------------------- 3. plant
   const many = (C.pollute || []).length > 1;
   for (const [name, value] of C.pollute || []) {
@@ -314,7 +336,7 @@
   quiet++;
   for (const [area, items] of [["localStorage", C.local], ["sessionStorage", C.session]])
     for (const [k, v] of items || []) try { window[area].setItem(k, v); } catch (e) {}
-  for (const c of C.cookies || []) try { apply(ck.set, document, [c]); } catch (e) {}
+  for (const c of C.cookies || []) try { apply(ck.set, document, [c + "; path=/" + (c.startsWith("__") ? "; secure" : "")]); } catch (e) {}
   quiet--;
 
   // Message handlers: keep each one so it can be called directly with a shape we control.
@@ -339,6 +361,8 @@
     const f = typeof fn === "function" ? fn : fn && typeof fn.handleEvent === "function" ? fn.handleEvent.bind(fn) : null;
     if (!f || handlers.some((h) => h.fn === f)) return;
     const src = (typeof fn === "function" ? fn : fn.handleEvent).toString();
+    // Messages are tested in the main page only. A frame's own handler is a page to hunt by itself.
+    if (window !== window.top) { emit("frame|" + src.slice(0, 300), { t: "frame-handler", url: S(location.href).slice(0, 300) }); return; }
     handlers.push({ fn: f, src });
     emit("handler|" + src.slice(0, 300), { t: "handler", index: handlers.length - 1, how, src: src.slice(0, 6000), stack: stack() });
   }
@@ -367,6 +391,21 @@
       ownKeys() { const o = new Set(); for (const p of [...keysOf(spec.leaf), ...spec.node]) if (!path || p.startsWith(path + ".")) o.add((path ? p.slice(path.length + 1) : p).split(".")[0]); return [...o]; },
       getOwnPropertyDescriptor(t, k) { const p = at(S(k)); return p in spec.leaf || spec.node.has(p) ? { configurable: true, enumerable: true, value: this.get(t, k) } : undefined; } });
   }
+  // Who sent it. A stranger's window is never this page's own window, and that is what a careful handler checks.
+  // "parent": the page that frames this one. "opener": the page that opened it. "top" can't be faked, so it is this window.
+  const windows = { __proto__: null };
+  for (const seat of ["stranger", "parent", "opener"]) windows[seat] = rec({ postMessage() {}, closed: false, length: 0 });
+  windows.top = window;
+  function seated(ev, seat, saw) {
+    defProp(ev, "source", { get: () => { if (saw) saw(); return windows[seat] || windows.stranger; } });
+    return ev;
+  }
+  function sit(seat) {          // make window.parent or window.opener that same window; returns the way back
+    if (seat !== "parent" && seat !== "opener") return () => {};
+    const was = getDesc(window, seat);
+    try { defProp(window, seat, { configurable: true, enumerable: true, value: windows[seat], writable: true }); } catch (e) {}
+    return () => { try { was ? defProp(window, seat, was) : delete window[seat]; } catch (e) {} };
+  }
   const plain = (spec) => {
     const o = {};
     const put = (p, v) => { const ks = p.split("."); let c = o; ks.slice(0, -1).forEach((k) => { c = c[k] = typeof c[k] === "object" && c[k] || {}; }); c[ks[ks.length - 1]] = v; };
@@ -374,13 +413,13 @@
     for (const p of keysOf(spec.leaf)) put(p, spec.leaf[p]);
     return o;
   };
-  function fire(h, spec, origin, mode) {
+  function fire(h, spec, origin, mode, seat) {
     const run = { reads: new Set(), spec, wire: mode === "json" ? stringify(plain(spec)) : null, origin: false, source: false, json: false, asString: false, threw: null };
     const data = mode === "raw" ? spec.raw : mode === "json" ? run.wire : build(spec, "", run);
     const ev = new MessageEvent("message", rec({ data: null }));
     defProp(ev, "data", { get: () => data });
     defProp(ev, "origin", { get: () => { run.origin = true; return origin; } });
-    defProp(ev, "source", { get: () => { run.source = true; return window; } });
+    seated(ev, seat, () => { run.source = true; });
     current = run;
     try { h.fn.call(window, ev); } catch (e) { run.threw = S(e && e.message).slice(0, 120); }
     current = null;
@@ -392,8 +431,11 @@
     const M = parse(cfg);
     handlers.forEach((h, hi) => {
       const lits = M.literals[hi] || [];
-      const verdicts = [];
+      const all = [];
       const origins = [...M.origins, ...(M.lookalikes[hi] || [])];
+      const seats = ["stranger"];
+      for (const seat of seats) {
+      const verdicts = [], back = sit(seat);
       for (const origin of origins) {
         // A handler that never looks at the origin, or already lets a stranger in, has no check to fool.
         // One that turns both away may still trust some other host, so it gets the look-alikes.
@@ -418,9 +460,9 @@
           for (const p of keysOf(spec.leaf)) if (/^zqm\d+x/.test(spec.leaf[p])) spec.leaf[p] = "zqm" + (hi * 100000 + ++serial) + "x<zqi>";
           spent++;
           const marks = [mode === "raw" ? spec.raw : null, ...keysOf(spec.leaf).map((p) => spec.leaf[p])].filter((v) => v && /^zqm/.test(v)).map((v) => v.match(MARK)[0]);
-          if (marks.length) emit(null, { t: "message", handler: hi, origin, mode, marks,
+          if (marks.length) emit(null, { t: "message", handler: hi, origin, seat, mode, marks,
             shape: mode === "raw" ? "MARK" : stringify(plain(spec)).slice(0, 600) });
-          const run = fire(h, spec, origin, mode);
+          const run = fire(h, spec, origin, mode, seat);
           sawOrigin = sawOrigin || run.origin; sawSource = sawSource || run.source;
           if (run.reads.size || mode === "raw" && !run.origin) shapes.push(1);
           const depth = keysOf(spec.leaf).length + spec.node.size;
@@ -446,14 +488,19 @@
         for (const spec of shapesSeen) {
           const value = "zqmsg" + hi + "_" + origins.indexOf(origin), o = poison(plain(spec), value), wire = stringify(o);
           for (const mode of ["object", "json"]) {
-            probing = { handler: hi, origin, mode, shape: wire.slice(0, 600) };
-            try { h.fn.call(window, new MessageEvent("message", rec({ data: mode === "json" ? wire : o, origin, source: window }))); } catch (e) {}
+            probing = { handler: hi, origin, seat, mode, shape: wire.slice(0, 600) };
+            try { h.fn.call(window, seated(new MessageEvent("message", rec({ data: mode === "json" ? wire : o, origin })), seat)); } catch (e) {}
           }
         }
         probing = null;
-        verdicts.push({ origin, spent, best, left, sawOrigin, sawSource });
+        verdicts.push({ origin, seat, spent, best, left, sawOrigin, sawSource });
       }
-      emit(null, { t: "message-summary", handler: hi, verdicts });
+      back();
+      all.push(...verdicts);
+      // It looked at who sent the message, so ask again as the windows an attacker can really be.
+      if (seat === "stranger" && verdicts.some((v) => v.sawSource)) seats.push("parent", "opener", ...(/\btop\b/.test(h.src) ? ["top"] : []));
+      }
+      emit(null, { t: "message-summary", handler: hi, verdicts: all });
     });
     return handlers.length;
   } });
@@ -463,8 +510,8 @@
     const M = parse(cfg), h = handlers[M.handler];
     if (!h) return false;
     stage = "message";
-    const ev = new MessageEvent("message", rec({ data: M.mode === "object" ? parse(M.data) : M.data, origin: M.origin, source: window }));
-    h.fn.call(window, ev);
+    sit(M.seat);
+    h.fn.call(window, seated(new MessageEvent("message", rec({ data: M.mode === "object" ? parse(M.data) : M.data, origin: M.origin })), M.seat || "stranger"));
     return true;
   } });
 

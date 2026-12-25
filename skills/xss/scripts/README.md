@@ -209,7 +209,8 @@ secret-looking query parameters.
 - **Purpose:** Find niche XSS and DOM gadgets on one page (prototype pollution, DOM clobbering, postMessage
   shapes and weak origin checks, frames' own handlers, private data told to any window, API fields, feeds and
   WebSocket messages drawn as HTML, unlinked parameters, storage, window.name, paste, template injection,
-  client-side path traversal, Trusted Types), with ideas for where to start and what to try next.
+  client-side path traversal, Trusted Types, text escaped for the wrong place, values handed to the app around a
+  web view), with ideas for where to start and what to try next.
 - **How it works:** It records the page once, then replays that recording in Chromium with the network off and
   attacks the copy. The target sees one ordinary page load, so it can press every button and try every shape.
   It watches what the page asks for (options nobody set, parameters nobody linked, message fields, storage keys)
@@ -230,7 +231,8 @@ secret-looking query parameters.
   With `--cdp` it stays in the one tab it opened, and closes it.
 - **Private data:** the recording and the full result stay in `~/.local/state/niche_xss/` on this machine and are
   deleted after 14 days. The report has tokens and account data cut out (`REDACTED`, `…`) and says where the full one is.
-- **Time:** seconds on a small page, one to five minutes on a heavy app. Run it in the background. Stopping it
+- **Time:** under a minute on a small page, a few minutes on most apps, about a quarter of an hour on the heaviest one
+  so far (1,100 replays). Run it in the background. Stopping it
   early still prints what it has proven so far.
 - **When pollution lands and nothing fires:** a polluted name shows up in every `for...in` loop, and one of them
   may crash the page before the sink. The report calls that `CRASHES FIRST` and names the line in the way.
@@ -243,33 +245,52 @@ secret-looking query parameters.
   A result is a lead until it runs on the live page.
 - **When a link only picks which address the page asks:** read the `ANSWER` line. It tried answers of its own and
   says which field (or a plain JavaScript answer) would run script, so you know what to look for on that site.
+- **When a value arrives escaped:** it checks where in the HTML the value lands before it calls that safe. An
+  escaped value still runs in an `href`, an `onclick` or a `srcdoc`, and one that only loses `<` can close its
+  attribute. The signal names the place: `lands in href="..." of <a>`.
+- **When you spot a function that looks dangerous:** `--sink Renderer.render` (repeat for more) says which of our
+  values reach it and in which argument. It waits for functions that are defined late, and says so when the page
+  never had one by that name.
+- **When the page's CSP stops the page's own code:** the report says so, because then nothing was tested. `--no-csp`
+  shows what that code does where the policy is missing, or once you have a bypass.
+- **When a page is also shown inside an app:** code for `ReactNativeWebView`, `webkit.messageHandlers`, an Android
+  object, WebView2 and the like never runs in a browser. It plays the app, so that code runs, and says which of
+  your values the app is given.
+- **When code starts late:** once the page is quiet it skips the wait on timers of up to four seconds, so what a tag
+  manager or a popup does three seconds after load is tested too.
 - **When pollution looks blocked:** `Object.seal` on a prototype stops new names. The report says which line locks
   it, and tries `Array.prototype` when only `Object.prototype` is locked.
-- **Verification:** `selftest` (102 pages: known bugs, plus safe look-alikes that must stay quiet) and
+- **Will it fire by itself?** The `WHEN` line says "as soon as the page loads" or names the click it needs.
+- **One value can hide another** (`disabled` switches off the code that draws `banner`), so what stayed silent in a
+  group is tried again in other company. What the page reads is learned the same way, in several cuts.
+- **Verification:** `selftest` (130 pages: known bugs, plus safe look-alikes that must stay quiet) and
   `tests/test_niche_xss.py`.
-- **Next to other tools (2026-12-24, offline copies, one browser):** pages where script ran, or the bug was proven.
+- **Next to other tools (2026-12-25, offline copies of the same pages):** pages where script ran, or the bug was proven.
 
-  | Test pages | niche_xss | Dalfox 2.13.0 | Nuclei 3.11.1 |
-  |---|---|---|---|
-  | PortSwigger's own DOM Invader pages (123) | 96, and 8 more reach a sink | 1 | 11, all pollution |
-  | Google's Firing Range, DOM part (99) | 66, and 7 more reach a sink | 0 | 0 |
+  | Test pages | niche_xss | OWASP ZAP 2.17.1 | Dalfox 2.13.0 | Nuclei 3.11.1 |
+  |---|---|---|---|---|
+  | PortSwigger's own DOM Invader pages (123) | 97, and 8 more reach a sink | 25 | 1 | 11, all pollution |
+  | Google's Firing Range, DOM part (99) | 67, and 7 more reach a sink | 16 | 0 | 0 |
 
+  - Every page ZAP found, this tool found too. That wasn't so at first: ZAP had one we called "escaped", an `onclick`
+    built from the hash. Fixing that is where the "escaped for the wrong place" checks come from.
+  - ZAP ran with both XSS rules at full strength and its own browser, without network. It found no pollution,
+    clobbering, `window.name` or path traversal bugs, and 3 of the 30 message bugs.
   - Dalfox also got script running on 40 of the DOM Invader pages by closing the page's `<script>` tag. That is a
     real hole in how the test server prints `x`, but not the DOM bug the page is about. This tool does not test it:
     use a reflected scanner next to it.
   - Nuclei's three DOM templates skipped 3 pages with endless loops. Its 10 "reflected" hits on Firing Range came
     from our local copy, so they are left out.
-  - Offline results hold up live: 9 of 9 links it built from saved copies ran script when opened once on
-    PortSwigger's public pages in a plain Chromium, and the same pages without the payload stayed quiet.
+  - Offline results hold up live: 10 of 10 links it built from saved copies ran script when opened once on the
+    public pages (9 PortSwigger, 1 Google) in a plain Chromium, and the same pages without the payload stayed quiet.
   - DOM Invader itself was not run next to it: it needs Burp, whose licence only Ryushe can accept. PortSwigger
-    says version 3 passes all of its original test cases, so on those pages it is still ahead.
-  - The 19 quiet DOM Invader pages: 3 tell private data to strangers and 2 need a sandboxed copy (both reported,
-    neither counted), 3 use a sink the tester has to name, 2 have a CSP that stops the page's own code, 2 are
-    endless loops, and 7 have nothing to run (escaped, encoded, plain text, or a removed handler).
-  - Firing Range: 17 more need characters Chrome now encodes, and it says so. The last 9 aren't exploitable in a
+    says version 3 passes all of its original test cases. What we can say from our side: of the 123 pages, this tool
+    reports the bug on 114 (2 need `--sink`, 2 need `--no-csp`). The other 9 have nothing to run (escaped, encoded,
+    plain text, a removed handler) or are endless loops a tool has to survive, and it does.
+  - Firing Range: 16 more need characters Chrome now encodes, and it says so. The last 9 aren't exploitable in a
     current Chrome (Flash, old IE, `eval` of an object, a page that only reloads itself).
 - **Owner/scope:** XSS DOM lane; code in `agents/niche_xss/`. `domtaint.py` is the quicker check across many routes.
-- **Last verified:** 2026-12-24.
+- **Last verified:** 2026-12-25.
 
 ## `domtaint.py`
 

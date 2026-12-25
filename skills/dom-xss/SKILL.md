@@ -177,6 +177,6 @@ behavior, and the stop reason.
 ## Scripts
 
 Start with `bbh skills/xss/scripts/niche_xss.py hunt --program <program> --url <url>`: it tries the odd
-sources (pollution, clobbering, messages, server fields, storage, paste) on an offline copy of the page.
+sources (pollution, clobbering, messages, server fields, storage, paste) on an offline copy of the page. `--sink <function>` watches one you name.
 `python3 -P skills/xss/scripts/domtaint.py` is quicker across many routes but doesn't click or pollute; run its
 `selftest` before any zero ([`scripts/README.md`](../xss/scripts/README.md)). A miss from either proves nothing.

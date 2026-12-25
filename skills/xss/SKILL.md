@@ -41,8 +41,8 @@ the mutation method and decides when a vector counts as closed.
 **Don't know where to begin, or out of ideas? Run `niche_xss.py`.** It records
 a page once, then attacks an offline copy for the XSS people forget: prototype
 pollution, DOM clobbering, server fields and live messages drawn as HTML,
-unlinked parameters, `postMessage`, storage, paste. You don't have to remember
-any of them. It tells you which value reached which sink, what's still missing
+unlinked parameters, `postMessage`, storage, paste, text escaped for the wrong
+place, the app around a web view. You don't have to remember any of them. It tells you which value reached which sink, what's still missing
 and what to try next:
 
 ```
@@ -51,7 +51,8 @@ bbh skills/xss/scripts/niche_xss.py hunt --program <program> --url <url>
 
 Put a made-up word in each parameter first (`?q=summerdeal`), so it can follow what
 the server prints. Add `--cdp <endpoint>` to use your logged-in browser, or
-`--har <file>` to send nothing. It can take a few minutes, so run it in the background and keep hunting
+`--har <file>` to send nothing. Found a function in the code that looks dangerous? `--sink Renderer.render`
+says what reaches it. It can take a few minutes, so run it in the background and keep hunting
 by hand. What it finds is a lead until it runs on the live page, and a quiet page
 isn't a clean one: open the dialog, tab or role it hasn't seen and record again.
 Pollution landed but nothing fired? Read the console: your name may crash a

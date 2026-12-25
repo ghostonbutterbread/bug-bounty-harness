@@ -241,10 +241,33 @@ secret-looking query parameters.
   marks, so a value that gets hashed or rebuilt disappears. "Quiet" means these sources, on this recording, did
   not reach a sink. `GUESS` lines rest on a server answer it made up; check those against a real response first.
   A result is a lead until it runs on the live page.
-- **Verification:** `selftest` (61 pages: known bugs, plus safe look-alikes that must stay quiet) and
-  `tests/test_niche_xss.py`. On Google's Firing Range (99 DOM pages we didn't write, 2026-12-24) it flagged 74 and
-  got script running on 66. 17 more need characters Chrome now encodes, and it says so; the last 8 aren't
-  exploitable in a current Chrome (Flash, old IE, a page that only reloads itself).
+- **When a link only picks which address the page asks:** read the `ANSWER` line. It tried answers of its own and
+  says which field (or a plain JavaScript answer) would run script, so you know what to look for on that site.
+- **When pollution looks blocked:** `Object.seal` on a prototype stops new names. The report says which line locks
+  it, and tries `Array.prototype` when only `Object.prototype` is locked.
+- **Verification:** `selftest` (101 pages: known bugs, plus safe look-alikes that must stay quiet) and
+  `tests/test_niche_xss.py`.
+- **Next to other tools (2026-12-24, offline copies, one browser):** pages where script ran, or the bug was proven.
+
+  | Test pages | niche_xss | Dalfox 2.13.0 | Nuclei 3.11.1 |
+  |---|---|---|---|
+  | PortSwigger's own DOM Invader pages (123) | 96, and 8 more reach a sink | 1 | 11, all pollution |
+  | Google's Firing Range, DOM part (99) | 66, and 7 more reach a sink | 0 | 0 |
+
+  - Dalfox also got script running on 40 of the DOM Invader pages by closing the page's `<script>` tag. That is a
+    real hole in how the test server prints `x`, but not the DOM bug the page is about. This tool does not test it:
+    use a reflected scanner next to it.
+  - Nuclei's three DOM templates skipped 3 pages with endless loops. Its 10 "reflected" hits on Firing Range came
+    from our local copy, so they are left out.
+  - Offline results hold up live: 9 of 9 links it built from saved copies ran script when opened once on
+    PortSwigger's public pages in a plain Chromium, and the same pages without the payload stayed quiet.
+  - DOM Invader itself was not run next to it: it needs Burp, whose licence only Ryushe can accept. PortSwigger
+    says version 3 passes all of its original test cases, so on those pages it is still ahead.
+  - The 19 quiet DOM Invader pages: 3 tell private data to strangers and 2 need a sandboxed copy (both reported,
+    neither counted), 3 use a sink the tester has to name, 2 have a CSP that stops the page's own code, 2 are
+    endless loops, and 7 have nothing to run (escaped, encoded, plain text, or a removed handler).
+  - Firing Range: 17 more need characters Chrome now encodes, and it says so. The last 9 aren't exploitable in a
+    current Chrome (Flash, old IE, `eval` of an object, a page that only reloads itself).
 - **Owner/scope:** XSS DOM lane; code in `agents/niche_xss/`. `domtaint.py` is the quicker check across many routes.
 - **Last verified:** 2026-12-24.
 

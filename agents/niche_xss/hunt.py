@@ -308,7 +308,7 @@ class Hunt:
             return got.failed or next((shape_of(e["message"]) for e in self.fresh_errors(got, control)), None)
 
         async def narrow(part: list[str], why: str) -> list[str]:
-            if len(part) == 1:
+            if len(part) < 2:
                 return part
             size = -(-len(part) // 4)
             parts = [part[i:i + size] for i in range(0, len(part), size)]
@@ -322,7 +322,7 @@ class Hunt:
         async def one(part: list[str]) -> list[Result]:
             got = await self.go(make(part))
             why = trouble(got)
-            if not why:
+            if not why or not part:     # with nothing trapped, the link itself upset the page
                 return [got]
             found = await narrow(part, why) if self.splits < SPLITS else []
             if not found:       # several words together, or the page is just unsteady

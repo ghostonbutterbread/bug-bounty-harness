@@ -551,6 +551,15 @@ def test_a_name_that_breaks_the_page_by_existing_is_left_out(chromium, cli):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_a_page_whose_code_uses_no_names_of_its_own_is_still_hunted(chromium, cli, tmp_path):
+    """Nothing to trap and an error on load: the search for the word at fault has no words to split."""
+    page = "<script>if(location.hash)eval(unescape(location.hash.slice(1)))</script>"
+    with site({"/": (page, {})}) as (port, _seen):
+        result = cli("hunt", "--url", f"http://127.0.0.1:{port}/#zqa+", "--out", tmp_path / "out")
+    assert any(s["status"] == "runs" for s in signals_in(tmp_path / "out")), result.stdout + result.stderr
+    assert "which name did that" not in result.stdout
+
+
 def test_a_message_that_needs_a_secret_can_be_retried_but_the_secret_stays_out_of_the_report(chromium, cli, tmp_path):
     token = "a81f0c44d2e94b7fae10c3"
     inner = f"<script>onload=function(){{top.postMessage({{session_token:'{token}',html:'Dear Sam'}},'*')}}</script>"

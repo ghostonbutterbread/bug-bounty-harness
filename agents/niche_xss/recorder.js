@@ -13,13 +13,14 @@
   Object.defineProperty(window, "__nxOn", { value: true });
   const MARK = /zq[a-z]\d+x/g;
   const stringify = JSON.stringify, parse = JSON.parse, S = String;
-  const defProp = Object.defineProperty, getDesc = Object.getOwnPropertyDescriptor;
+  const rawDefine = Object.defineProperty, getDesc = Object.getOwnPropertyDescriptor;
   const keysOf = Object.keys, apply = Reflect.apply, construct = Reflect.construct;
-  const later = window.setTimeout.bind(window);
+  const later = window.setTimeout.bind(window), canGrow = Object.isExtensible;
   const attrGet = Element.prototype.getAttribute, attrSet = Element.prototype.setAttribute;
   const qsa = Document.prototype.querySelectorAll;
   // A record with no prototype, so planted Object.prototype values never leak into it.
   const rec = (o) => { const r = { __proto__: null }; for (const k of keysOf(o)) r[k] = o[k]; return r; };
+  const defProp = (o, k, d) => rawDefine(o, k, rec(d));      // so a polluted "value" or "get" can't break our own work
   const seen = new Set();
   let quiet = 0;                    // >0 while our own code touches the page
   function emit(key, o) {
@@ -41,6 +42,7 @@
   let lastRead = null;              // the planted option the page read last, so an error can name its cause
   let probing = null;               // the message being sent, while we look for one that pollutes
   const cleaned = [];               // sanitizer outputs that carried a mark
+  const out = new Set();            // marks that reached any sink
   // How our <zqi> tag arrived, for this mark only: another field in the same write may be treated differently.
   const OURS = /(<|&(?:lt|#60|#x3c);|%3c)zqi([^<>]{0,60})/gi;
   function arrived(v, m) {
@@ -62,6 +64,7 @@
     if (all.size > 3 && marks[0].startsWith("zqu")) return;
     const at = stack();
     for (const m of all) {
+      out.add(m);
       const i = v.indexOf(m);
       const html = arrived(v, m);
       let edited = null;
@@ -75,7 +78,7 @@
       }
       emit([kind, name, m, html, at.split("\n")[0]].join("|"), {
         t: "sink", kind, name, mark: m, html, stage, press: press || undefined, edited,
-        start: v.trimStart().startsWith(m), template: v.includes(m + "1337") || undefined,
+        start: v.trimStart().startsWith(m) || /^\s*(?:https?:)?\/\/zq-attacker\.invalid\//.test(v), template: v.includes(m + "1337") || undefined,
         near: v.slice(Math.max(0, i - 70), i + 110), stack: at, ...(extra || {}) });
     }
   }
@@ -84,7 +87,7 @@
     if (!d || !d.set || !d.configurable) return;
     defProp(obj, prop, { configurable: true, enumerable: d.enumerable, get: d.get,
       set: function (v) {
-        const k = typeof kindOf === "function" ? kindOf(this) : kindOf;
+        const k = typeof kindOf === "function" ? kindOf(this, v) : kindOf;
         if (k) sink(k, name || obj.constructor.name + "." + prop, v);
         return apply(d.set, this, [v]);
       } });
@@ -104,8 +107,20 @@
   wrapSetter(HTMLIFrameElement.prototype, "srcdoc", "html");
   wrapSetter(HTMLScriptElement.prototype, "text", "js");
   wrapSetter(HTMLScriptElement.prototype, "src", "script-url");
-  wrapSetter(Node.prototype, "textContent", inScript, "script text");
-  wrapSetter(HTMLElement.prototype, "innerText", inScript, "script text");
+  // A script's own text can be set as a whole, node by node, or by changing a node already in it.
+  // An attribute can be set through its own node too.
+  const viaNode = (n, v) => { if (n instanceof Attr) { if (n.ownerElement) onAttr(n.ownerElement, n.name, v); return null; } return inScript(n) || n.nodeType === 3 && inScript(n.parentNode); };
+  for (const p of ["textContent", "nodeValue"]) wrapSetter(Node.prototype, p, viaNode, "script text");
+  wrapSetter(CharacterData.prototype, "data", viaNode, "script text");
+  wrapSetter(Attr.prototype, "value", viaNode);
+  for (const o of [HTMLElement, HTMLScriptElement]) wrapSetter(o.prototype, "innerText", inScript, "script text");
+  wrapSetter(HTMLScriptElement.prototype, "textContent", inScript, "script text");
+  const words = getDesc(Node.prototype, "textContent").get;
+  for (const [o, ps] of [[Node.prototype, ["appendChild", "insertBefore", "replaceChild"]], [Element.prototype, ["append", "prepend", "replaceChildren"]]])
+    for (const p of ps) wrapFn(o, p, function (a) {
+      const k = inScript(this);
+      if (k) for (const n of a) if (typeof n === "string" || n && (n.nodeType === 3 || n.nodeType === 11)) sink(k, "script text", typeof n === "string" ? n : apply(words, n, []));
+    });
   for (const [o, p] of [[HTMLAnchorElement, "href"], [HTMLAreaElement, "href"], [HTMLFormElement, "action"],
     [HTMLButtonElement, "formAction"], [HTMLInputElement, "formAction"], [HTMLIFrameElement, "src"], [window.HTMLFrameElement || HTMLIFrameElement, "src"],
     [HTMLEmbedElement, "src"], [HTMLObjectElement, "data"], [HTMLBaseElement, "href"]])
@@ -115,13 +130,15 @@
   for (const p of ["setHTMLUnsafe"]) wrapFn(Element.prototype, p, (a) => sink("html", p, a[0]));
   wrapFn(Range.prototype, "createContextualFragment", (a) => sink("html", "createContextualFragment", a[0]));
   for (const p of ["write", "writeln"]) wrapFn(Document.prototype, p, (a) => sink("html", "document." + p, a.join("")));
-  wrapFn(window, "eval", (a) => sink("js", "eval", a[0]));
+  // Wrapped, eval() can't see the caller's own variables any more, and code that uses them breaks. Pages that
+  // call it directly keep the real one, and the debugger reports what it is given.
+  if (!C.realEval) wrapFn(window, "eval", (a) => sink("js", "eval", a[0]));
   wrapFn(window, "open", (a) => {
     sink("url", "window.open", a[0]);
     if (/^\s*javascript:/i.test(text(a[0]))) a[1] = "_self";    // run it here, where we can see it and CSP still applies
   });
   for (const p of ["setTimeout", "setInterval"])
-    wrapFn(window, p, (a) => { if (typeof a[0] === "string") sink("js", p + "(string)", a[0]); });
+    wrapFn(window, p, (a) => { if (typeof a[0] === "string") sink("js", p + "(string)", a[0], { due: Number(a[1]) || 0 }); });     // it runs later: the replay has to stay for that
   try {
     const F = window.Function;
     window.Function = new Proxy(F, {
@@ -131,11 +148,18 @@
   } catch (e) {}
   for (const c of ["Worker", "SharedWorker"]) if (window[c])
     window[c] = new Proxy(window[c], { construct(t, a, n) { sink("script-url", "new " + c, a[0]); return construct(t, a, n); } });
-  if (navigator.serviceWorker) wrapFn(ServiceWorkerContainer.prototype, "register", (a) => {
+  if (window.ServiceWorkerContainer) wrapFn(ServiceWorkerContainer.prototype, "register", (a) => {
     sink("script-url", "serviceWorker.register", a[0]);
     emit("sw|" + text(a[0]), { t: "worker", url: text(a[0]) }); });
   wrapFn(CSSStyleSheet.prototype, "insertRule", (a) => sink("css", "insertRule", a[0]));
   wrapFn(CSSStyleSheet.prototype, "replaceSync", (a) => sink("css", "replaceSync", a[0]));
+  // What this page tells other windows. "*" means whoever is there gets it.
+  function told(to, data, target, from, asker) {
+    const t = target && typeof target === "object" ? target.targetOrigin : target;
+    sink("msg-target", "postMessage target", t);
+    let d = ""; try { d = typeof data === "string" ? data : stringify(data); } catch (e) {}
+    if (d) emit("told|" + to + d.replace(/\d+/g, "N").slice(0, 200), { t: "told", to, data: d.slice(0, 3000), target: text(t), from: from || S(location.href).slice(0, 300), asker, stage, stack: stack() });
+  }
   const URLISH = /^(href|xlink:href|src|action|formaction|data|codebase)$/i;
   function onAttr(node, name, value) {
     const n = text(name).toLowerCase();
@@ -147,10 +171,13 @@
   }
   wrapFn(Element.prototype, "setAttribute", function (a) { onAttr(this, a[0], a[1]); });
   wrapFn(Element.prototype, "setAttributeNS", function (a) { onAttr(this, a[1], a[2]); });
+  for (const p of ["setAttributeNode", "setAttributeNodeNS"]) wrapFn(Element.prototype, p, function (a) { onAttr(this, a[0].name, a[0].value); });
   // The location object can't be patched. Watch where it is sent, and stay on the page.
+  // A frame may go where it likes: that is how srcdoc and frames that add a parameter to themselves work.
+  const hold = C.hold && window === window.top;
   if (window.navigation) navigation.addEventListener("navigate", (e) => {
     if (e.navigationType === "traverse") return;
-    if (e.navigationType === "reload") { if (C.hold && e.cancelable) e.preventDefault(); return; }    // some pages reload forever
+    if (e.navigationType === "reload") { if (hold && e.cancelable) e.preventDefault(); return; }    // some pages reload forever
     const to = e.destination.url;
     if (e.hashChange) return;
     const again = to.split(/[?#]/)[0] === location.href.split(/[?#]/)[0];     // a reload or a form sent to itself, not somewhere we chose
@@ -158,7 +185,7 @@
       const path = to.replace(/^[a-z]+:\/\/[^/]*/i, "");
       const lead = /^\/(?:[^?#]*\/)?(zq[a-z]\d+x)/.exec(path);
       if (!again) sink("url", "navigation", to, { start: !!lead && !path.slice(0, lead.index + lead[0].length).includes("?") });
-      if (C.hold && e.cancelable) e.preventDefault();
+      if (hold && e.cancelable) e.preventDefault();
     }
   });
   document.addEventListener("securitypolicyviolation", (e) => {
@@ -188,14 +215,15 @@
   if (ck) defProp(Document.prototype, "cookie", { configurable: true, enumerable: true,
     get() { learn("cookie", "document.cookie"); return apply(ck.get, this, []); },
     set(v) { sink("store", "cookie", v); learn("cookie-name", text(v).split("=")[0].trim()); return apply(ck.set, this, [v]); } });
-  for (const p of ["getAttribute", "hasAttribute"]) wrapFn(Element.prototype, p, (a) => {
-    const n = text(a[0]); if (/^(data-|aria-|x-|ng-|v-|hx-)/i.test(n)) learn("attr", n.toLowerCase(), { stack: stack() }); });
+  const readAttr = (el, n) => { learn("attr", n, { stack: stack() }); learn("tag", el.nodeName.toLowerCase() + " " + n); };
+  for (const p of ["getAttribute", "hasAttribute"]) wrapFn(Element.prototype, p, function (a) {
+    const n = text(a[0]); if (/^(data-|aria-|x-|ng-|v-|hx-)/i.test(n)) readAttr(this, n.toLowerCase()); });
   const ds = getDesc(HTMLElement.prototype, "dataset");
   if (ds) defProp(HTMLElement.prototype, "dataset", { configurable: true, enumerable: true, get() {
-    const real = apply(ds.get, this, []);
+    const real = apply(ds.get, this, []), el = this;
     if (quiet) return real;
     return new Proxy(real, {
-      get(t, k) { if (typeof k === "string") learn("attr", "data-" + k.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()), { stack: stack() }); return t[k]; },
+      get(t, k) { if (typeof k === "string") readAttr(el, "data-" + k.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase())); return t[k]; },
       set(t, k, v) { t[k] = v; return true; } });
   } });
   for (const [o, ps] of [[Document.prototype, ["querySelector", "querySelectorAll"]], [Element.prototype, ["querySelector", "querySelectorAll", "matches", "closest"]]])
@@ -238,10 +266,14 @@
       },
       set(v) { defProp(this, name, { value: v, writable: true, enumerable: true, configurable: true }); } });
   }
+  for (const p of ["seal", "freeze", "preventExtensions"]) wrapFn(Object, p, (a) => {
+    if (a[0] === Object.prototype) emit("lock", { t: "lock", how: p, stage, stack: stack() }); });
   // The writer half: anything that sets this name on the prototype itself is pollution.
   for (const name of ["zqpolluted", "7331"]) defProp(Object.prototype, name, { configurable: true, enumerable: false, get() { return undefined; },
     set(v) {
-      if (this === Object.prototype) emit("pollute|" + name + text(v), { t: "polluted", name, value: text(v).slice(0, 200), stage, stack: stack(), ...(probing || {}) });
+      // Our name was here before the page could lock its prototypes, so ask whether a new one could still get in.
+      const on = this === Object.prototype ? "Object" : this === Array.prototype ? "Array" : "";
+      if (on) emit("pollute|" + on + name + text(v), { t: !canGrow(this) ? "locked" : on === "Array" ? "polluted-list" : "polluted", name, value: text(v).slice(0, 200), stage, stack: stack(), ...(probing || {}) });
       else defProp(this, name, { value: v, writable: true, enumerable: true, configurable: true });
     } });
 
@@ -319,6 +351,17 @@
   for (const n of ["RTCPeerConnection", "webkitRTCPeerConnection"]) if (window[n]) try { defProp(window, n, { configurable: true, writable: true, enumerable: false, value: FakePeer }); } catch (e) {}
   try { delete window.WebTransport; } catch (e) {}
 
+  // An option can hold more options. Give the page an empty object for these and hear what it looks for inside.
+  for (const name of C.deep || []) try {
+    defProp(Object.prototype, name, { configurable: true, enumerable: false,
+      get() { if (quiet || !stack()) return undefined;
+        return new Proxy({}, { get(t, k) { if (typeof k !== "string" || k in t || k in String.prototype || k in Array.prototype || /^(then|toJSON|nodeType|\d+)$/.test(k)) return t[k]; learn("deep", name + "." + k, { stack: stack() }); return undefined; } }); },
+      set(v) { defProp(this, name, { value: v, writable: true, enumerable: true, configurable: true }); } });
+  } catch (e) {}
+  if (window !== window.top) emit("in|" + location.href, { t: "frame", url: S(location.href).slice(0, 2000), sandboxed: window.origin === "null" });
+  // This window is the attacker's page with the real one in a frame. The browser itself decides what gets here.
+  if (C.framer && window === window.top) { window.addEventListener("message", (e) => told("a page that frames it", e.data, "*", e.origin)); defProp(window, "__nxend", { value: () => "{}" }); return; }
+
   // ---------------------------------------------------------------- 3. plant
   const many = (C.pollute || []).length > 1;
   for (const [name, value] of C.pollute || []) {
@@ -342,6 +385,12 @@
   // Message handlers: keep each one so it can be called directly with a shape we control.
   const handlers = [];
   const addL = EventTarget.prototype.addEventListener;
+  const delL = EventTarget.prototype.removeEventListener;
+  EventTarget.prototype.removeEventListener = function (type, fn, opt) {
+    const self = this || window;
+    if (!quiet && type === "message" && self === window) for (const h of handlers) if (h.given === fn) { h.gone = true; emit("gone|" + h.src.slice(0, 300), { t: "handler-gone", index: handlers.indexOf(h) }); }
+    return apply(delL, self, [type, fn, opt]);
+  };
   EventTarget.prototype.addEventListener = function (type, fn, opt) {
     try {
       if (!quiet && fn) {
@@ -359,21 +408,78 @@
     set(v) { if (typeof v === "function") noteHandler(v, "onmessage"); return apply(om.set, window, [v]); } });
   function noteHandler(fn, how) {
     const f = typeof fn === "function" ? fn : fn && typeof fn.handleEvent === "function" ? fn.handleEvent.bind(fn) : null;
-    if (!f || handlers.some((h) => h.fn === f)) return;
+    const known = handlers.find((h) => h.given === fn);
+    if (known) known.gone = false;
+    if (!f || known) return;
     const src = (typeof fn === "function" ? fn : fn.handleEvent).toString();
     // Messages are tested in the main page only. A frame's own handler is a page to hunt by itself.
-    if (window !== window.top) { emit("frame|" + src.slice(0, 300), { t: "frame-handler", url: S(location.href).slice(0, 300) }); return; }
-    handlers.push({ fn: f, src });
+    if (window !== window.top) { emit("frame|" + location.href + src.slice(0, 300), { t: "frame-handler", url: S(location.href).slice(0, 2000), sandboxed: window.origin === "null" }); return; }
+    handlers.push({ fn: f, src, given: fn });
     emit("handler|" + src.slice(0, 300), { t: "handler", index: handlers.length - 1, how, src: src.slice(0, 6000), stack: stack() });
   }
 
+  // Real messages are the best examples of what a handler accepts.
+  const heard = new Map();
+  if (window === window.top) { quiet++; addL.call(window, "message", (e) => {
+    let d = ""; try { d = typeof e.data === "string" ? e.data : stringify(e.data); } catch (x) {}
+    const like = typeof e.data + d.replace(/\d+/g, "N").slice(0, 400);
+    if (d && d.length < 20000 && !/zq[a-z]\d+x/.test(d) && !heard.has(like) && heard.size < 60) heard.set(like, rec({ data: e.data, origin: e.origin }));
+  }, true); quiet--; }
+  // Pretend a stranger framed or opened this page, and keep what the page tells them.
+  if (C.watched && window === window.top) for (const to of ["parent", "opener"]) try {
+    const w = rec({ closed: false, length: 0, focus() {}, close() {}, postMessage(d, t) { told(to, d, t); } });
+    defProp(window, to, { configurable: true, enumerable: true, writable: true, value: w });
+  } catch (e) {}
+
   // Grow a message: call the handler, see which keys it reads, give it those keys, repeat.
-  let current = null;                       // the message a handler is reading right now
-  const realParse = JSON.parse;
+  //
+  // A message is described by a spec: leaf {path: value}, node {paths that are objects}, list {paths that are arrays},
+  // text {paths whose object travels as JSON text}, coded {paths whose value travels as base64}, raw (the whole text).
+  // mode says how it travels: object, json, query or raw, with "+base64" when the whole text is encoded.
+  const wires = new Map();                  // text we sent -> [run, path], so code that parses it later is still recognised
+  const markOf = new Map();                 // mark -> [run, path]
+  const parsed = new WeakMap();             // a URLSearchParams built from our message -> run
+  const realParse = JSON.parse, un64 = window.atob, to64 = (v) => window.btoa(unescape(encodeURIComponent(v)));
+  const start = () => ({ leaf: { __proto__: null }, node: new Set(), list: new Set(), text: new Set(), coded: new Set(), raw: "", real: false });
+  const copy = (a) => ({ leaf: { __proto__: null, ...a.leaf }, node: new Set(a.node), list: new Set(a.list), text: new Set(a.text), coded: new Set(a.coded), raw: a.raw, real: a.real });
+  const pack = (a) => ({ leaf: rec(a.leaf), node: [...a.node], list: [...a.list], text: [...a.text], coded: [...a.coded], raw: a.raw, real: a.real });
+  const unpack = (a) => ({ leaf: { __proto__: null, ...a.leaf }, node: new Set(a.node), list: new Set(a.list), text: new Set(a.text), coded: new Set(a.coded), raw: a.raw, real: a.real });
   JSON.parse = function (s, r) {
-    if (current && s === current.wire) { current.json = true; return build(current.spec, "", current); }
+    if (typeof s === "string" && !quiet) {
+      const at = wires.get(s);
+      if (at && (at[1] || at[0].mode.startsWith("json"))) { at[0].json = true; return at[0].spec.real ? apply(realParse, this, arguments) : build(at[0].spec, at[1], at[0]); }
+      want(s, "json");
+    }
     return apply(realParse, this, arguments);
   };
+  // Comparisons say what a value must look like. Hear them while messages are being tried.
+  let listening = false, last = null;       // last: the run being handled now
+  function want(value, how, arg) {
+    if (!listening || quiet || typeof value !== "string" || value.length > 50000) return;
+    const m = value.match(MARK);
+    if (!m) {
+      if (typeof arg === "string" && arg.length > 2 && value.length > 3 && last && (value === last.from || last.from.endsWith("//" + value))) last.origins.push([how, arg, value !== last.from]);
+      return;
+    }
+    if (typeof arg === "string" && (!arg || arg.length > 200 || /zq[a-z]\d+x/.test(arg))) return;
+    const at = markOf.get(m[0]);
+    if (at) at[0].wants.set(how + "|" + at[1] + "|" + (arg || ""), [at[1], how, arg]);
+  }
+  function listen() {
+    if (listening) return;
+    listening = true;
+    for (const [p, how] of [["startsWith", "start"], ["endsWith", "end"], ["includes", "in"], ["indexOf", "in"], ["split", "split"]]) {
+      const f = String.prototype[p];
+      defProp(String.prototype, p, { value: { [p](...a) { if (typeof a[0] === "string") want(typeof this === "string" ? this : S(this), how, a[0]); return apply(f, this, a); } }[p] });
+    }
+    window.atob = function (v) { want(text(v), "base64"); return apply(un64, window, arguments); };
+    const Q = window.URLSearchParams;
+    window.URLSearchParams = new Proxy(Q, { construct(t, a, n) {
+      const o = construct(t, a, n);
+      if (typeof a[0] === "string" && !quiet) { const at = wires.get(a[0]) || wires.get(a[0].replace(/^[?#]/, "")); if (at && at[0].mode.startsWith("query")) parsed.set(o, at[0]); else want(a[0], "query"); }
+      return o; } });
+    for (const p of ["get", "getAll", "has"]) wrapFn(Q.prototype, p, function (a) { const run = parsed.get(this); if (run && !(a[0] in run.spec.leaf)) run.reads.add(text(a[0])); });
+  }
   function build(spec, path, run) {
     const at = (k) => (path ? path + "." : "") + k;
     return new Proxy({}, {
@@ -382,59 +488,107 @@
         if (k === "toString" || k === "valueOf") { run.asString = true; return () => run.wire; }
         if (k === "toJSON" || k === "then" || k === "constructor" || k === "hasOwnProperty") return Object.prototype[k];
         const p = at(k);
-        if (p in spec.leaf) return spec.leaf[p];
+        if (spec.text.has(p)) { const w = stringify(plain(spec, p)); wires.set(w, [run, p]); return w; }
+        if (p in spec.leaf) return spec.coded.has(p) ? to64(spec.leaf[p]) : spec.leaf[p];
         if (spec.node.has(p)) return build(spec, p, run);
         run.reads.add(p);
         return undefined;
       },
       has(t, k) { const p = at(S(k)); if (p in spec.leaf || spec.node.has(p)) return true; run.reads.add(p); return false; },
       ownKeys() { const o = new Set(); for (const p of [...keysOf(spec.leaf), ...spec.node]) if (!path || p.startsWith(path + ".")) o.add((path ? p.slice(path.length + 1) : p).split(".")[0]); return [...o]; },
-      getOwnPropertyDescriptor(t, k) { const p = at(S(k)); return p in spec.leaf || spec.node.has(p) ? { configurable: true, enumerable: true, value: this.get(t, k) } : undefined; } });
+      getOwnPropertyDescriptor(t, k) { const p = at(S(k)); return p in spec.leaf || spec.node.has(p) ? rec({ configurable: true, enumerable: true, value: this.get(t, k) }) : undefined; } });
   }
   // Who sent it. A stranger's window is never this page's own window, and that is what a careful handler checks.
   // "parent": the page that frames this one. "opener": the page that opened it. "top" can't be faked, so it is this window.
+  // "frame:N": a frame inside this page, which a site that frames this page can send somewhere else.
+  // "sandbox": this page opened from a sandboxed frame, where its own origin is "null" as well.
   const windows = { __proto__: null };
-  for (const seat of ["stranger", "parent", "opener"]) windows[seat] = rec({ postMessage() {}, closed: false, length: 0 });
+  for (const seat of ["stranger", "parent", "opener"]) windows[seat] = rec({ postMessage(d, t) { told("whoever sent it " + (asked || "a message"), d, t, null, last && last.from); }, closed: false, length: 0 });
+  let asked = "";
   windows.top = window;
+  const frames = () => { quiet++; try { return [...apply(qsa, document, ["iframe,frame"])]; } finally { quiet--; } };
   function seated(ev, seat, saw) {
-    defProp(ev, "source", { get: () => { if (saw) saw(); return windows[seat] || windows.stranger; } });
+    const w = /^frame:/.test(seat) ? (frames()[+seat.slice(6)] || {}).contentWindow : windows[seat];
+    defProp(ev, "source", { get: () => { if (saw) saw(); return w || windows.stranger; } });
     return ev;
   }
   function sit(seat) {          // make window.parent or window.opener that same window; returns the way back
+    if (seat === "sandbox") { const o = getDesc(window, "origin"); defProp(window, "origin", { configurable: true, enumerable: true, value: "null", writable: true }); return () => { if (o) defProp(window, "origin", o); }; }
     if (seat !== "parent" && seat !== "opener") return () => {};
     const was = getDesc(window, seat);
     try { defProp(window, seat, { configurable: true, enumerable: true, value: windows[seat], writable: true }); } catch (e) {}
     return () => { try { was ? defProp(window, seat, was) : delete window[seat]; } catch (e) {} };
   }
-  const plain = (spec) => {
+  // The spec as an ordinary value. ``under`` gives only that part of it.
+  function plain(spec, under) {
     const o = {};
     const put = (p, v) => { const ks = p.split("."); let c = o; ks.slice(0, -1).forEach((k) => { c = c[k] = typeof c[k] === "object" && c[k] || {}; }); c[ks[ks.length - 1]] = v; };
-    for (const p of spec.node) put(p, {});
-    for (const p of keysOf(spec.leaf)) put(p, spec.leaf[p]);
-    return o;
-  };
+    for (const p of spec.node) put(p, spec.list.has(p) ? [] : {});
+    for (const p of keysOf(spec.leaf)) put(p, spec.coded.has(p) ? to64(spec.leaf[p]) : spec.leaf[p]);
+    const get = (p) => p.split(".").reduce((c, k) => c && c[k], o);
+    for (const p of [...spec.text].sort((a, b) => b.length - a.length)) if (!under || p !== under && p.startsWith(under + ".")) put(p, stringify(get(p) || {}));
+    return under ? get(under) || {} : spec.list.has("") ? keysOf(o).map((k) => o[k]) : o;
+  }
+  function wireOf(spec, mode) {
+    const how = mode.split("+")[0];
+    let w = how === "raw" ? spec.raw : how === "query" ? new URLSearchParams(rec(spec.leaf)).toString() : stringify(plain(spec));
+    return [w, mode.endsWith("+base64") ? to64(w) : w];
+  }
+  // A real message taken apart, so one field can change while the rest stays as the handler expects it.
+  function takeApart(data) {
+    const flat = (v, path, a) => {
+      if (v && typeof v === "object") { a.node.add(path); if (Array.isArray(v)) a.list.add(path); for (const k of keysOf(v)) flat(v[k], path ? path + "." + k : k, a); if (!path) a.node.delete(""); return; }
+      if (typeof v === "string" && /^\s*[[{]/.test(v)) try { const inner = realParse(v); if (inner && typeof inner === "object") { a.text.add(path); return flat(inner, path, a); } } catch (e) {}
+      const clear = typeof v === "string" && decoded(v);
+      if (clear) a.coded.add(path);
+      a.leaf[path] = clear || v;
+    };
+    const a = start(); a.real = true;
+    if (typeof data !== "string") { flat(data, "", a); return [a, "object"]; }
+    for (const [v, tail] of [[data, ""], [decoded(data), "+base64"]]) {
+      if (!v) continue;
+      try { const o = realParse(v); if (o && typeof o === "object") { flat(o, "", a); return [a, "json" + tail]; } } catch (e) {}
+      if (/^[\w.[\]%-]{1,40}=[^=&]*(&[\w.[\]%-]{1,40}=[^=&]*)*$/.test(v)) { for (const [k, x] of new URLSearchParams(v)) a.leaf[k] = x; return [a, "query" + tail]; }
+      if (tail) { a.raw = v; return [a, "raw" + tail]; }
+    }
+    a.raw = data;
+    return [a, "raw"];
+  }
+  function decoded(v) {
+    if (v.length < 12 || v.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(v)) return "";
+    try { const o = un64.call(window, v); return /^[\x20-\x7e\s]+$/.test(o) ? o : ""; } catch (e) { return ""; }
+  }
   function fire(h, spec, origin, mode, seat) {
-    const run = { reads: new Set(), spec, wire: mode === "json" ? stringify(plain(spec)) : null, origin: false, source: false, json: false, asString: false, threw: null };
-    const data = mode === "raw" ? spec.raw : mode === "json" ? run.wire : build(spec, "", run);
+    const [wire, sent] = mode === "object" ? [null, null] : wireOf(spec, mode);
+    const run = { reads: new Set(), wants: new Map(), origins: [], spec, mode, wire, from: origin, origin: false, source: false, json: false, asString: false, threw: null };
+    if (wire !== null) wires.set(wire, [run, ""]);
+    for (const [p, v] of mode.startsWith("raw") ? [["", spec.raw]] : keysOf(spec.leaf).map((p) => [p, spec.leaf[p]])) for (const m of text(v).match(MARK) || []) markOf.set(m, [run, p]);
+    const data = mode === "object" ? spec.real ? plain(spec) : build(spec, "", run) : sent;
     const ev = new MessageEvent("message", rec({ data: null }));
     defProp(ev, "data", { get: () => data });
     defProp(ev, "origin", { get: () => { run.origin = true; return origin; } });
     seated(ev, seat, () => { run.source = true; });
-    current = run;
+    last = run;
     try { h.fn.call(window, ev); } catch (e) { run.threw = S(e && e.message).slice(0, 120); }
-    current = null;
     return run;
   }
+  const AGAIN = 250;
+  const soon = (ms) => new Promise((r) => later(r, ms));
+  const usual = new Set(Object.getOwnPropertyNames(String.prototype).concat(Object.getOwnPropertyNames(Array.prototype)));
   // C.messages: {literals: {handler index: [...]}, origins: [...], budget}
-  defProp(window, "__nxmessages", { value: (cfg) => {
+  defProp(window, "__nxmessages", { value: async (cfg) => {
     let serial = 0;
     const M = parse(cfg);
-    handlers.forEach((h, hi) => {
+    listen();
+    const examples = [...heard.values()].map((m) => takeApart(m.data));
+    for (const [hi, h] of handlers.entries()) {
+      if (h.gone) continue;
       const lits = M.literals[hi] || [];
       const all = [];
-      const origins = [...M.origins, ...(M.lookalikes[hi] || [])];
       const seats = ["stranger"];
+      const mark = () => "zqm" + (hi * 100000 + ++serial) + "x<zqi>";
       for (const seat of seats) {
+      const origins = seat === "sandbox" ? ["null"] : [...M.origins, ...(M.lookalikes[hi] || [])];
       const verdicts = [], back = sit(seat);
       for (const origin of origins) {
         // A handler that never looks at the origin, or already lets a stranger in, has no check to fool.
@@ -442,45 +596,110 @@
         const [stranger, own] = verdicts;
         if (stranger && !stranger.sawOrigin) break;
         if (own && stranger.best > 0 && own.best <= stranger.best) break;
-        const shapesSeen = [], read = new Set();
+        const shapesSeen = [], read = new Set(), wanted = new Set();
         let spent = 0, best = 0, sawOrigin = false, sawSource = false, left = 0;
-        const queue = [], later = [];     // shapes that reached new code go first
-        const start = () => ({ leaf: { __proto__: null }, node: new Set(), raw: "" });
-        for (const mode of ["object", "json", "raw"]) queue.push([start(), mode]);
+        const queue = [], slow = [], runs = [];     // shapes that reached new code go first
+        const begin = () => { for (const mode of ["object", "json", "raw"]) queue.push([start(), mode]); };
+        begin();
+        for (const l of lits.slice(0, 15)) { const a = start(); a.raw = l; slow.push([a, "raw"]); }       // "hello" may be the whole message
+        let patient = false, waited = 0, counted = false;
         const tried = new Set();
-        const shapes = [];
-        while (queue.length || later.length) {
-          if (spent >= M.budget) { left = queue.length + later.length; break; }
-          const [spec, mode] = queue.shift() || later.shift();
-          const sig = mode + stringify(spec.leaf).replace(MARK, "*") + [...spec.node];
-          if (tried.has(sig)) continue;
-          tried.add(sig);
-          if (mode === "object") shapesSeen.push(spec);
-          if (mode === "raw") spec.raw = "zqm" + (hi * 100000 + ++serial) + "x<zqi>";
-          for (const p of keysOf(spec.leaf)) if (/^zqm\d+x/.test(spec.leaf[p])) spec.leaf[p] = "zqm" + (hi * 100000 + ++serial) + "x<zqi>";
-          spent++;
-          const marks = [mode === "raw" ? spec.raw : null, ...keysOf(spec.leaf).map((p) => spec.leaf[p])].filter((v) => v && /^zqm/.test(v)).map((v) => v.match(MARK)[0]);
-          if (marks.length) emit(null, { t: "message", handler: hi, origin, seat, mode, marks,
-            shape: mode === "raw" ? "MARK" : stringify(plain(spec)).slice(0, 600) });
-          const run = fire(h, spec, origin, mode, seat);
-          sawOrigin = sawOrigin || run.origin; sawSource = sawSource || run.source;
-          if (run.reads.size || mode === "raw" && !run.origin) shapes.push(1);
+        // Each text in a real message becomes ours, first in its place and then behind what was there.
+        for (const [like, mode] of examples) {
+          const spots = mode.startsWith("raw") ? [""] : keysOf(like.leaf).filter((p) => typeof like.leaf[p] === "string");
+          for (const p of spots) for (const way of ["x", "+x", "x+"]) {
+            const a = copy(like), was = p || !mode.startsWith("raw") ? a.leaf[p] : a.raw, v = way === "x" ? "zqm0x<zqi>" : way === "+x" ? was + "zqm0x<zqi>" : "zqm0x<zqi>" + was;
+            if (mode.startsWith("raw")) a.raw = v; else a.leaf[p] = v;
+            (way === "x+" ? slow : queue).push([a, mode]);
+          }
+          shapesSeen.push(like);
+        }
+        // What one run asked for, turned into the next things to send.
+        const harvest = (r) => {
+          const { run, spec, mode } = r, kind = mode.split("+")[0];
           const depth = keysOf(spec.leaf).length + spec.node.size;
           best = Math.max(best, depth + run.reads.size);
-          if (mode === "json" && !run.json || depth > 7) continue;
+          sawOrigin = sawOrigin || run.origin; sawSource = sawSource || run.source;
+          for (const [how, arg, host] of run.origins.splice(0)) {
+            const bare = arg.replace(/^https?:\/\//, "").replace(/^\.|\/.*$/g, "");
+            for (const o of how === "end" ? ["https://zq" + bare] : how === "start" ? [(host || !/^http/.test(arg) ? "https://" + bare : arg.replace(/\/$/, "")) + ".zq-attacker.invalid"] : how === "in" ? ["https://" + bare + ".zq-attacker.invalid"] : [])
+              if (/^https?:\/\/[\w.-]+$/.test(o) && !origins.includes(o)) origins.push(o);
+          }
+          for (const [key, [path, how, arg]] of run.wants) {
+            if (wanted.has(mode + key)) continue;
+            wanted.add(mode + key);
+            const next = (edit, m) => { const a = copy(spec); if (edit(a) !== false) queue.push([a, m || mode]); };
+            if (how === "base64" && !path) { if (!mode.includes("+")) for (const m of ["raw", "json", "query"]) queue.push([start(), m + "+base64"]); }
+            else if (how === "query" && !path) queue.push([start(), "query" + mode.slice(kind.length)]);
+            else if (how === "json" && !path) { if (kind !== "json") queue.push([start(), "json" + mode.slice(kind.length)]); }
+            else if (how === "json") next((a) => { delete a.leaf[path]; a.node.add(path); a.text.add(path); });
+            else if (how === "base64") next((a) => { a.coded.add(path); });
+            else if (arg) {
+              const now = kind === "raw" ? spec.raw : spec.leaf[path];       // keep what an earlier check asked for
+              const forms = how === "start" ? [arg + now] : how === "end" ? [now + arg] : how === "in" ? [now + arg, arg + now]
+                : arg.length < 6 ? ["zqm0x<zqi>" + arg + "zqm0x<zqi>", ...lits.slice(0, 25).map((l) => l + arg + "zqm0x<zqi>")] : [];
+              for (const v of forms) next((a) => { if (kind === "raw") a.raw = v; else a.leaf[path] = v; });
+              // "Does it contain <?" asks a list a different question: is one of its items exactly that. Written as HTML it is text again.
+              if (how === "in" && kind !== "query" && path && !spec.list.has(path.replace(/\.0$/, ""))) next((a) => { delete a.leaf[path]; a.node.add(path); a.list.add(path); a.leaf[path + ".0"] = "zqm0x<zqi>"; a.real = true; });
+              if (how === "in" && /^[<>]$/.test(arg)) next((a) => { if (kind === "raw") a.raw = "zqm0x"; else a.leaf[path] = "zqm0x"; });
+            }
+          }
+          if (spec.real || mode.startsWith("json") && !run.json || depth > 7) return;
           // Everything newly read becomes a mark, a known literal, or a nested object.
-          const fresh = [...run.reads].filter((p) => p.split(".").length <= 5);
-          if (!fresh.length) continue;
+          const fresh = [...run.reads].filter((p) => p.split(".").length <= 5 && !(p in spec.leaf) && !spec.node.has(p) && !(p.includes(".") && usual.has(p.split(".").pop())) && !r.done.has(p));
+          if (!fresh.length) return;
+          fresh.forEach((p) => r.done.add(p));
           const news = fresh.some((p) => !read.has(mode + p));
           fresh.forEach((p) => read.add(mode + p));
-          const grow = (edit) => { const s = { leaf: { __proto__: null, ...spec.leaf }, node: new Set(spec.node), raw: "" }; edit(s); (news ? queue : later).push([s, mode]); };
-          grow((s) => fresh.forEach((p) => { s.leaf[p] = "zqm0x"; }));
+          const grow = (edit) => { const a = copy(spec); edit(a); (news ? queue : slow).push([a, mode]); };
+          grow((a) => fresh.forEach((p) => { a.leaf[p] = "zqm0x<zqi>"; }));
           for (const p of fresh) {
-            if (fresh.length > 1) grow((s) => { s.leaf[p] = "zqm0x"; });
-            for (const l of lits) grow((s) => { s.leaf[p] = l; });
-            grow((s) => { s.node.add(p); });
-            grow((s) => { s.leaf[p] = true; });
+            if (fresh.length > 1) grow((a) => { a.leaf[p] = "zqm0x<zqi>"; });
+            for (const l of lits) grow((a) => { a.leaf[p] = l; });
+            if (kind === "query") continue;
+            grow((a) => { a.node.add(p); });
+            grow((a) => { a.leaf[p] = true; });
           }
+        };
+        for (;;) {
+          if (!queue.length && !slow.length) {     // some handlers do their work a little later; give them that long, once
+            const before = runs.reduce((n, r) => n + r.run.reads.size + r.run.wants.size, 0);
+            await soon(130);
+            if (runs.reduce((n, r) => n + r.run.reads.size + r.run.wants.size, 0) > before) for (const r of runs) harvest(r);
+            if (!queue.length && !slow.length && !best && !counted && runs.some((r) => r.run.json)) {      // it may only look at every so many messages
+              counted = true;
+              for (let i = 0, end = Date.now() + 400; i < AGAIN && Date.now() < end; i++) { const r = { run: fire(h, start(), origin, "json", seat), spec: start(), mode: "json", done: new Set() }; if (r.run.reads.size) { runs.push(r); harvest(r); break; } }
+            }
+            if (!queue.length && !slow.length && !best && !patient) { patient = true; tried.clear(); begin(); }     // or only at the newest one, a moment later
+            if (!queue.length && !slow.length) break;
+          }
+          if (spent >= M.budget) { left = queue.length + slow.length; break; }
+          const [spec, mode] = queue.shift() || slow.shift();
+          const sig = mode + (stringify(spec.leaf) + spec.raw).replace(MARK, "*") + [...spec.node] + "|" + [...spec.text] + "|" + [...spec.coded] + spec.real;
+          if (tried.has(sig)) continue;
+          tried.add(sig);
+          if (mode === "object" && !spec.real) shapesSeen.push(spec);
+          const fresh = (v) => v.replace(/zqm\d+x(<zqi>)?/g, (_, tag) => tag ? mark() : mark().slice(0, -5));
+          if (mode.startsWith("raw")) spec.raw = spec.raw ? fresh(spec.raw) : mark();
+          for (const p of keysOf(spec.leaf)) if (typeof spec.leaf[p] === "string") spec.leaf[p] = fresh(spec.leaf[p]);
+          spent++;
+          const marks = (stringify(spec.leaf) + spec.raw).match(/zqm\d+x/g) || [];
+          const shape = mode.startsWith("raw") ? spec.raw : mode === "object" ? stringify(plain(spec)) : wireOf(spec, mode)[0];
+          if (marks.length) emit(null, { t: "message", handler: hi, origin, seat, mode, marks, spec: pack(spec), shape: shape.slice(0, 1500) });
+          asked = shape.slice(0, 300);
+          const r = { run: fire(h, spec, origin, mode, seat), spec, mode, done: new Set() };
+          runs.push(r);
+          if (patient && waited++ < 40) await soon(90);
+          await null; await null; await null;       // promises the handler left behind run now, while this message is still the latest
+          harvest(r);
+        }
+        // Some handlers only act on every hundredth message. Say the fullest ones again, many times.
+        const mine = runs.filter((r) => /zqm\d+x/.test(stringify(r.spec.leaf) + r.spec.raw));
+        if (best && !mine.some((r) => (stringify(r.spec.leaf) + r.spec.raw).match(MARK).some((m) => out.has(m)))) for (const mode of ["object", "json", "raw"]) {
+          const r = mine.filter((x) => x.mode === mode).sort((x, y) => keysOf(y.spec.leaf).length - keysOf(x.spec.leaf).length)[0];
+          const end = Date.now() + 400;
+          for (let i = 0; r && i < AGAIN && Date.now() < end; i++) fire(h, r.spec, origin, mode, seat);
+          for (const m of r ? (stringify(r.spec.leaf) + r.spec.raw).match(MARK) : []) if (out.has(m)) emit(null, { t: "message-again", mark: m, times: AGAIN });
         }
         // Send every shape again with a __proto__ key at each level: does the handler merge it?
         const poison = (o, v) => { for (const k of keysOf(o)) if (o[k] && typeof o[k] === "object") poison(o[k], v);
@@ -488,7 +707,7 @@
         for (const spec of shapesSeen) {
           const value = "zqmsg" + hi + "_" + origins.indexOf(origin), o = poison(plain(spec), value), wire = stringify(o);
           for (const mode of ["object", "json"]) {
-            probing = { handler: hi, origin, seat, mode, shape: wire.slice(0, 600) };
+            probing = { handler: hi, origin, seat, mode, shape: wire.slice(0, 4000) };
             try { h.fn.call(window, seated(new MessageEvent("message", rec({ data: mode === "json" ? wire : o, origin })), seat)); } catch (e) {}
           }
         }
@@ -498,10 +717,11 @@
       back();
       all.push(...verdicts);
       // It looked at who sent the message, so ask again as the windows an attacker can really be.
-      if (seat === "stranger" && verdicts.some((v) => v.sawSource)) seats.push("parent", "opener", ...(/\btop\b/.test(h.src) ? ["top"] : []));
+      if (seat === "stranger" && verdicts.some((v) => v.sawSource)) seats.push("parent", "opener", ...(/\btop\b/.test(h.src) ? ["top"] : []), ...frames().slice(0, 8).map((_f, i) => "frame:" + i));
+      if (seat === "stranger" && verdicts.some((v) => v.sawOrigin) && /(?:window|self|globalThis)\s*\.\s*origin|[=!(,]\s*origin\b/.test(h.src + (M.near[hi] || ""))) seats.push("sandbox");
       }
       emit(null, { t: "message-summary", handler: hi, verdicts: all });
-    });
+    }
     return handlers.length;
   } });
 
@@ -511,7 +731,15 @@
     if (!h) return false;
     stage = "message";
     sit(M.seat);
-    h.fn.call(window, seated(new MessageEvent("message", rec({ data: M.mode === "object" ? parse(M.data) : M.data, origin: M.origin })), M.seat || "stranger"));
+    let data = M.data;
+    if (M.spec) {
+      const spec = unpack(M.spec), put = (v) => typeof v === "string" ? v.replace(/zqm\d+x(?:<zqi>)?/g, (m) => m.replace("<zqi>", "") === M.mark ? M.text : "x") : v;
+      spec.raw = put(spec.raw);
+      for (const p of keysOf(spec.leaf)) spec.leaf[p] = put(spec.leaf[p]);
+      data = M.mode === "object" ? plain(spec) : wireOf(spec, M.mode)[1];
+      emit(null, { t: "sent", data: M.mode === "object" ? stringify(data) : data });
+    } else if (M.mode === "object") data = parse(M.data);
+    for (let i = 0; i < (M.times || 1); i++) h.fn.call(window, seated(new MessageEvent("message", rec({ data, origin: M.origin })), M.seat || "stranger"));
     return true;
   } });
 
@@ -585,6 +813,8 @@
               for (const e of ["keydown", "keypress", "keyup"]) el.dispatchEvent(new KeyboardEvent(e, rec({ bubbles: true, key: "x" })));
             } else if (!el.value && /^(text|search|number|email|url|tel|textarea)$/i.test(el.type || "")) { quiet++; el.value = el.type === "email" ? "zq@zq.invalid" : el.type === "url" ? "https://zq.invalid/" : "1"; quiet--; }
             for (const e of ["input", "change"]) el.dispatchEvent(new Event(e, rec({ bubbles: true })));
+            if (!/^(checkbox|radio|range|color|SELECT)$/i.test(el.type || el.nodeName) && el.nodeName !== "SELECT")
+              for (const e of ["keydown", "keypress", "keyup"]) el.dispatchEvent(new KeyboardEvent(e, rec({ bubbles: true, cancelable: true, key: "Enter", code: "Enter", keyCode: 13, which: 13 })));
           }
         } catch (e) {}
         await new Promise((r) => later(r, 15));

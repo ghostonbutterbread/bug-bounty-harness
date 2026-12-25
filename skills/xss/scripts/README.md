@@ -207,9 +207,9 @@ secret-looking query parameters.
 ## `niche_xss.py`
 
 - **Purpose:** Find niche XSS and DOM gadgets on one page (prototype pollution, DOM clobbering, postMessage
-  shapes and weak origin checks, API fields and WebSocket messages drawn as HTML, unlinked parameters, storage,
-  window.name, paste, template injection, client-side path traversal, Trusted Types), with ideas for where to
-  start and what to try next.
+  shapes and weak origin checks, frames' own handlers, private data told to any window, API fields, feeds and
+  WebSocket messages drawn as HTML, unlinked parameters, storage, window.name, paste, template injection,
+  client-side path traversal, Trusted Types), with ideas for where to start and what to try next.
 - **How it works:** It records the page once, then replays that recording in Chromium with the network off and
   attacks the copy. The target sees one ordinary page load, so it can press every button and try every shape.
   It watches what the page asks for (options nobody set, parameters nobody linked, message fields, storage keys)
@@ -236,7 +236,8 @@ secret-looking query parameters.
   may crash the page before the sink. The report calls that `CRASHES FIRST` and names the line in the way.
   `report.md` also lists every unset option the page read, with its line.
 - **Coverage:** One page in one state: record again after opening the dialog or tab you care about. A route in the
-  hash (`#/settings`) counts as its own page, and so does a frame with its own message handler. It follows
+  hash (`#/settings`) counts as its own page. Put a made-up word of 8 letters in each parameter
+  (`?q=summerdeal`): that is how it follows a value the server prints into a script. It follows
   marks, so a value that gets hashed or rebuilt disappears. "Quiet" means these sources, on this recording, did
   not reach a sink. `GUESS` lines rest on a server answer it made up; check those against a real response first.
   A result is a lead until it runs on the live page.

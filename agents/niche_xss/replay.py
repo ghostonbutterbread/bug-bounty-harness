@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+import html as htmllib
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from .capture import PUSHED, Entry, Recording
+from .passive import policy
 
 MARK = re.compile(r"zq[a-z]\d+x")
 ATTACKER = "zq-attacker.invalid"
@@ -23,19 +26,26 @@ class Plan:
     """One replay: where the marks go."""
     url: str | None = None
     traps: list[str] = field(default_factory=list)
-    pollute: list[tuple[str, str]] = field(default_factory=list)
+    pollute: list[tuple[str, str | dict]] = field(default_factory=list)
     local: dict[str, str] = field(default_factory=dict)
     session: dict[str, str] = field(default_factory=dict)
     cookies: list[str] = field(default_factory=list)
     window_name: str | None = None
     referrer: str | None = None
     markup: str = ""                    # attacker HTML at the top of <body>
+    elements: dict[str, tuple[str, dict[str, str], str]] = field(default_factory=dict)     # name -> tag, attributes and text of one planted element
+    link: str | None = None             # the link that would do this live, when the replay itself needs none
     fields: dict[tuple[str, str], str] = field(default_factory=dict)   # (response key, json path) -> text to add
+    echo: dict[str, str] = field(default_factory=dict)      # a value the server printed into the page -> what to print instead
+    deep: list[str] = field(default_factory=list)           # unset options to answer with an empty object, to learn what is read from it
+    watched: bool = False               # someone framed or opened this page: keep what it tells them
+    framed: bool = False                # really load it in a frame on the attacker's site
     unseen: bool = False                # plant them so for...in loops don't notice, which no real writer can do
     poison: dict[str, tuple[str, str]] = field(default_factory=dict)   # response key -> a name and value put under __proto__ at every level
     form_names: list[tuple[str, str]] = field(default_factory=list)    # hidden fields added to every form
     replace: bool = False               # fields replace the value rather than extend it
     typed: str = ""                     # put in every text box before the buttons are pressed
+    steer: tuple[str, str, str] | None = None       # a request whose address has this mark gets this answer, of this type
     attacker_json: str = ""             # let our own server answer a hijacked call like the real one at this path would
     paste: str | None = None
     filename: str | None = None
@@ -94,10 +104,27 @@ def marked(value, marks: dict[str, str], replace: bool, path: str = ""):
     return value
 
 
+def options_of(pairs: list[tuple[str, str]]) -> list[tuple[str, str | dict]]:
+    """Options to pollute, with ``a.b`` and ``a.c`` joined into one object ``a``."""
+    out: dict[str, str | dict] = {}
+    for name, text in pairs:
+        at, names = out, name.split(".")
+        for step in names[:-1]:
+            at = at.setdefault(step, {})
+        at[names[-1]] = text
+    return list(out.items())
+
+
+def nested(name: str, text: str) -> tuple[str, str | dict]:
+    """The option ``a.b`` as the name ``a`` and the value ``{b: text}``."""
+    head, _, rest = name.partition(".")
+    return (head, dict([nested(rest, text)])) if rest else (name, text)
+
+
 def poisoned(value, name: str, text: str):
     """The same JSON with a ``__proto__`` key at every level, which JSON.parse keeps as an ordinary key."""
     if isinstance(value, dict):
-        return {**{k: poisoned(v, name, text) for k, v in value.items()}, "__proto__": {name: text}}
+        return {**{k: poisoned(v, name, text) for k, v in value.items()}, "__proto__": dict([nested(name, text)])}
     return [poisoned(v, name, text) for v in value] if isinstance(value, list) else value
 
 
@@ -112,6 +139,77 @@ def with_field(value, path: str, text: str):
     else:
         out[name] = with_field(out.get(name), rest, text) if rest else text
     return out
+
+
+XML_BIT = re.compile(r"<!--.*?-->|<\?.*?\?>|<!\[CDATA\[(?P<raw>.*?)\]\]>|<!DOCTYPE[^>]*>|<(?P<shut>/?)(?P<tag>[\w:.-]+)(?P<attrs>(?:\s+[\w:.-]+\s*=\s*(?:\"[^\"]*\"|'[^']*'))*)\s*(?P<empty>/?)>|(?P<text>[^<]+)", re.S)
+XML_ATTR = re.compile(r"""([\w:.-]+)(\s*=\s*)("[^"]*"|'[^']*')""")
+
+
+def xml_fields(xml: str, change=lambda path, text: None) -> tuple[str, list[tuple[str, str]]]:
+    """Every text and attribute in an XML body as (path, value), and the body with ``change`` applied to them.
+
+    ``change`` gets the plain value and returns a new one, or None to leave it.
+    """
+    at: list[str] = []
+    found: list[tuple[str, str]] = []
+
+    def one(m):
+        if m["raw"] is not None or m["text"] is not None:
+            value = m["raw"] if m["raw"] is not None else htmllib.unescape(m["text"])
+            if not value.strip() or not at:
+                return m.group(0)
+            path = "/".join(at)
+            found.append((path, value))
+            new = change(path, value)
+            return m.group(0) if new is None else htmllib.escape(new, quote=False)
+        if not m["tag"]:
+            return m.group(0)
+        if m["shut"]:
+            if at:
+                at.pop()
+            return m.group(0)
+        at.append(m["tag"])
+
+        def attr(a):
+            path, value = "/".join(at) + "@" + a[1], htmllib.unescape(a[3][1:-1])
+            if a[1].startswith("xmlns"):
+                return a.group(0)
+            found.append((path, value))
+            new = change(path, value)
+            return a.group(0) if new is None else f'{a[1]}{a[2]}"{htmllib.escape(new, quote=True)}"'
+        out = f"<{m['tag']}{XML_ATTR.sub(attr, m['attrs'])}{m['empty']}>"
+        if m["empty"]:
+            at.pop()
+        return out
+    return XML_BIT.sub(one, xml), found
+
+
+def is_xml(e: Entry) -> bool:
+    return bool(re.search(r"\bxml$", e.mime) and "html" not in e.mime and "svg" not in e.mime) or e.is_text and e.text[:80].lstrip().startswith("<?xml")
+
+
+def printed(html: str, value: str) -> list[tuple[int, bool]]:
+    """Where the server printed ``value`` into the page, and whether each place is inside a script."""
+    scripts = [m.span(1) for m in re.finditer(r"<script\b[^>]*>(.*?)</script>", html, re.I | re.S)]
+    whole = re.finditer(rf"(?<![\w-]){re.escape(value)}(?![\w-])", html)
+    return [(m.start(), any(a <= m.start() < b for a, b in scripts)) for m in whole]
+
+
+def print_instead(html: str, echo: dict[str, str]) -> str:
+    """The page as a careful server would print it for another value: escaped for the place it stands in."""
+    for value, text in echo.items():
+        in_script = json.dumps(text)[1:-1].replace("<", "\\u003c").replace(">", "\\u003e").replace("'", "\\u0027").replace("`", "\\u0060")
+        out, at = [], 0
+        for i, script in printed(html, value):
+            out += [html[at:i], in_script if script else htmllib.escape(text, quote=True)]
+            at = i + len(value)
+        html = "".join(out) + html[at:]
+    return html
+
+
+DIRECT_EVAL = re.compile(r"(?<![\w$.])eval\s*\(")
+EVALS_READ = 1000           # from one line of code in one replay; a page can call eval in an endless loop
+OUR_CALL = re.compile(r"\s*__nx(?:click|messages|send|paste|files|end)\(")
 
 
 JSON_TAG = re.compile(r'(<script\b[^>]*\btype=["\']?application/(?:ld\+)?json["\']?[^>]*>)(.*?)(</script>)', re.I | re.S)
@@ -138,6 +236,11 @@ class Replayer:
         # Calls the recording can't answer get a blank object back. Its shape is grown by Hunt.
         self.invented: dict[str, object] = {}
         self.site = ".".join((urlsplit(rec.url).hostname or "").split(".")[-2:])
+        code = [self.document.text, *rec.scripts().values()]
+        self.direct_eval = any(DIRECT_EVAL.search(c) for c in code)
+        rules = policy(self.document)
+        allowed = rules.get("script-src", rules.get("default-src"))
+        self.eval_allowed = allowed is None or "'unsafe-eval'" in allowed
         self._json_hosts = {urlsplit(e.url).hostname for e in rec.entries if "json" in e.mime}
         self._gate = asyncio.Semaphore(pages)
         self._exact: dict[tuple[str, str], list[Entry]] = {}
@@ -155,7 +258,7 @@ class Replayer:
             self.browser = await self._pw.chromium.launch(headless=True, args=[
                 "--no-sandbox", "--host-resolver-rules=MAP * ~NOTFOUND", "--disable-background-networking",
                 "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",       # WebRTC skips both locks; the page gets a stand-in too
-                "--disable-features=IsolateOrigins,site-per-process", "--disable-site-isolation-trials"])
+                "--disable-features=IsolateOrigins,site-per-process,IsolateSandboxedIframes", "--disable-site-isolation-trials"])
         except Exception:
             await self._pw.stop()
             raise
@@ -164,6 +267,12 @@ class Replayer:
     async def __aexit__(self, *exc):
         await self.browser.close()
         await self._pw.stop()
+
+    def beside(self, rec: Recording) -> "Replayer":
+        """The same browser, for another page of the same recording."""
+        other = Replayer(rec, settle=self.settle, longest=self.longest)
+        other.browser, other._gate = self.browser, self._gate
+        return other
 
     def find(self, method: str, url: str, post: str) -> Entry | None:
         bare = url.split("#")[0]
@@ -209,6 +318,8 @@ class Replayer:
             data = e.json()
             if data is not None:
                 return (e.guard + json.dumps(marked(data, marks, plan.replace))).encode()
+            if is_xml(e):
+                return xml_fields(e.text, lambda path, value: None if path not in marks else marks[path] if plan.replace else f"{value} {marks[path]}")[0].encode("utf-8", "replace")
         if key in plan.poison:
             data = e.json()
             if data is not None:
@@ -234,10 +345,15 @@ class Replayer:
                 # < is escaped the way a careful server does it: this tests the page, not the server.
                 return m.group(1) + json.dumps(data).replace("<", "\\u003c") + m.group(3)
             html = JSON_TAG.sub(swap, html)
-        if plan.markup:
-            html, n = re.subn(r"(<body\b[^>]*>)", lambda m: m.group(1) + plan.markup, html, count=1, flags=re.I)
+        if plan.echo:
+            html = print_instead(html, plan.echo)
+        planted = plan.markup + "".join(
+            f"<{tag}" + "".join(f' {k}="{htmllib.escape(v, quote=True)}"' for k, v in attrs.items()) + f">{htmllib.escape(text, quote=True)}</{tag}>"
+            for tag, attrs, text in plan.elements.values())
+        if planted:
+            html, n = re.subn(r"(<body\b[^>]*>)", lambda m: m.group(1) + planted, html, count=1, flags=re.I)
             if not n:
-                html = plan.markup + html
+                html = planted + html
         return html.encode("utf-8", "replace")
 
     async def run(self, plan: Plan) -> Result:
@@ -254,19 +370,24 @@ class Replayer:
 
     async def _run(self, plan: Plan, out: Result) -> None:
         ctx = await self.browser.new_context(service_workers="block", bypass_csp=False)
+        asked: list[asyncio.Task] = []      # code the debugger told us about, being read
         try:
             url = plan.url or self.rec.url
-            config = {"traps": plan.traps, "pollute": plan.pollute, "unseen": plan.unseen, "hold": plan.hold,
+            # Where the page's own rules stop eval, the wrapped one still tells us what it was given.
+            real_eval = self.direct_eval and (self.eval_allowed or not plan.csp)
+            config = {"traps": plan.traps, "pollute": options_of(plan.pollute), "unseen": plan.unseen, "hold": plan.hold,
                       "local": list({**self.rec.storage["local"], **plan.local}.items()),
                       "session": list({**self.rec.storage["session"], **plan.session}.items()),
-                      "cookies": [*filter(None, (c.strip() for c in self.rec.storage.get("cookie", "").split(";"))), *plan.cookies], "formNames": plan.form_names, "typed": plan.typed, "watch": plan.watch, "windowName": plan.window_name}
+                      "cookies": [*filter(None, (c.strip() for c in self.rec.storage.get("cookie", "").split(";"))), *plan.cookies], "formNames": plan.form_names, "typed": plan.typed, "watch": plan.watch, "windowName": plan.window_name,
+                      "deep": plan.deep, "watched": plan.watched, "framer": plan.framed, "realEval": real_eval}
             config["pushed"] = [[e.method, e.url, [[m["event"], m["pre"] + (m["data"] if isinstance(m["data"], str) else json.dumps(m["data"])) + m["post"]]
                                                    for m in json.loads(self._body(e, plan, False))]] for e in self.rec.entries if e.method in PUSHED]
             script = RECORDER.replace("__NX_CONFIG__", json.dumps(config).replace("\u2028", "\\u2028"))
-            await ctx.add_init_script(script)
+            # If our own code stops in some frame, a quiet result there would look like a clean one. Say so.
+            await ctx.add_init_script("try {\n" + script + '\n} catch (e) { window.__nx && window.__nx(JSON.stringify({t: "broken", url: String(location.href).slice(0, 200), message: String(e && e.message || e).slice(0, 200)})); }')
             page = await ctx.new_page()
             cdp = await ctx.new_cdp_session(page)
-            busy = {"at": asyncio.get_running_loop().time(), "talking": 0}     # talking: sockets still repeating what they said
+            busy = {"at": asyncio.get_running_loop().time(), "talking": 0, "due": 0.0, "stage": "load"}     # talking: sockets still repeating what they said
 
             def heard(event):
                 try:
@@ -279,6 +400,10 @@ class Replayer:
                     busy.update(talking=busy["talking"] - 1, at=asyncio.get_running_loop().time())
                     return
                 out.events.append(said)
+                if said.get("due"):
+                    busy["due"] = max(busy["due"], asyncio.get_running_loop().time() + min(said["due"] / 1000, self.longest))
+                if said.get("t") == "broken":
+                    out.failed = f"our recorder stopped in {said['url'].split('?')[0]}: {said['message']}"
                 if said.get("t") == "line":
                     if said["known"]:
                         busy["talking"] += 1
@@ -292,6 +417,31 @@ class Replayer:
                         out.events.append({"t": "sink", "kind": "url", "name": "navigation (javascript:)", "mark": m,
                                            "html": "raw", "start": True, "near": target[:200], "stack": ""})
 
+            async def evaluated(event):
+                """Code with no address was built from text: say so when our text is in it."""
+                source = (await cdp.send("Debugger.getScriptSource", {"scriptId": event["scriptId"]})).get("scriptSource", "")
+                if OUR_CALL.match(source) or "__nxOn" in source:        # a call of ours, or the recorder itself
+                    return
+                lines = [f"{f['functionName'] or '<anonymous>'} ({f['url']}:{f['lineNumber'] + 1}:{f['columnNumber'] + 1})"
+                         for f in (event.get("stackTrace") or {}).get("callFrames", []) if f["url"]]
+                for m in {*MARK.findall(source), *([plan.watch] if plan.watch and plan.watch in source else [])}:
+                    i = source.index(m)
+                    out.events.append({"t": "sink", "kind": "js", "name": "eval", "mark": m, "html": "raw" if "<zqi" in source else "stripped", "stage": busy["stage"],
+                                       "edited": None, "start": source.lstrip().startswith(m), "near": source[max(0, i - 70):i + 110], "stack": "\n".join(lines[:5])})
+
+            by_line: Counter = Counter()
+
+            def compiled(event):
+                if event["url"]:
+                    return
+                top = next((f for f in (event.get("stackTrace") or {}).get("callFrames", []) if f["url"]), None)
+                line = f"{top['url'].split('?')[0]}:{top['lineNumber'] + 1}:{top['columnNumber'] + 1}" if top else "an unknown line"
+                by_line[line] += 1
+                if by_line[line] <= EVALS_READ:
+                    asked.append(asyncio.ensure_future(evaluated(event)))
+                elif by_line[line] == EVALS_READ + 1:
+                    out.events.append({"t": "eval-flood", "at": line})
+
             async def answer(route):
                 busy["at"] = asyncio.get_running_loop().time()
                 request = route.request
@@ -302,11 +452,17 @@ class Replayer:
                     main = request.is_navigation_request() and request.frame == page.main_frame
                 except Exception:
                     main = False   # a new window: it has no frame yet, and it gets closed anyway
+                if plan.pollute and kind in ("fetch", "xhr"):
+                    for m in set(MARK.findall(" ".join(request.headers.values()))):
+                        out.requests.append({"mark": m, "url": target[:300], "method": request.method, "type": kind, "where": "header"})
                 if hits and not main:
                     path = unquote(parts.path)
                     for m in hits:
                         where = "host" if m in (parts.hostname or "") else "path" if m in path else "query"
                         out.requests.append({"mark": m, "url": target[:300], "method": request.method, "type": kind, "where": where})
+                if plan.framed and main:
+                    await route.fulfill(status=200, headers={"content-type": "text/html"}, body=f'<iframe src="{htmllib.escape(url)}" width=1200 height=800></iframe>')
+                    return
                 if (parts.hostname or "").endswith(ATTACKER):
                     m = MARK.search(unquote(target))
                     code = f'window.__nxexec && __nxexec("{m.group(0)}")' if m else ""
@@ -315,8 +471,11 @@ class Replayer:
                     await route.fulfill(status=200, body=code, headers={"content-type": "text/javascript", "access-control-allow-credentials": "true",
                                                                        "access-control-allow-origin": request.headers.get("origin", "*")})
                     return
+                if plan.steer and kind in ("fetch", "xhr") and plan.steer[0] in unquote(target):
+                    await route.fulfill(status=200, body=plan.steer[1], headers={"content-type": plan.steer[2]})
+                    return
                 post = (request.post_data_buffer or b"").decode("utf-8", "replace")
-                entry = self.document if main else self.find(request.method, target, post)
+                entry = self.document if main or plan.framed and target.split("#")[0] == url.split("#")[0] else self.find(request.method, target, post)
                 if entry is None:
                     out.unanswered.append(f"{request.method} {target[:200]}")
                     body = self.invent(request.method, target, post, plan) if kind in ("fetch", "xhr") else None
@@ -333,7 +492,7 @@ class Replayer:
                     headers["content-type"] = f"{entry.mime}; charset=utf-8"
                 if not plan.csp:
                     headers.pop("content-security-policy", None)
-                body = self._body(entry, plan, main)
+                body = self._body(entry, plan, main or entry is self.document)
                 if main and not plan.csp:
                     body = re.sub(rb"<meta[^>]+content-security-policy[^>]*>", b"", body, flags=re.I)
                 await route.fulfill(status=entry.status, headers=headers, body=body)
@@ -345,6 +504,11 @@ class Replayer:
             await cdp.send("Page.enable")
             await cdp.send("Runtime.enable")
             await cdp.send("Runtime.addBinding", {"name": "__nx"})
+            if real_eval:
+                cdp.on("Debugger.scriptParsed", compiled)
+                cdp.on("Debugger.scriptFailedToParse", compiled)
+                await cdp.send("Debugger.enable")
+                await cdp.send("Debugger.setSkipAllPauses", {"skip": True})
             await ctx.route("**/*", answer)
 
             async def call(code: str):
@@ -365,18 +529,24 @@ class Replayer:
                 end = loop.time() + limit
                 while loop.time() < end:
                     await asyncio.sleep(0.1)
-                    if loop.time() - busy["at"] > self.settle and busy["talking"] <= 0:
+                    if loop.time() - max(busy["at"], busy["due"]) > self.settle and busy["talking"] <= 0:
                         return
 
-            await page.goto(url, wait_until="commit", timeout=15000, **({"referer": plan.referrer} if plan.referrer else {}))
+            await page.goto(f"https://{ATTACKER}/" if plan.framed else url, wait_until="commit", timeout=15000, **({"referer": plan.referrer} if plan.referrer else {}))
+            slow = False
             try:
                 await page.wait_for_load_state("load", timeout=self.longest * 1000)
             except Exception:
-                pass  # a request the recording can't answer may hold up load; the checks below still work
+                slow = True  # a request the recording can't answer may hold up load; the checks below still work
             await quiet(self.longest)
+            if slow:        # stuck in an endless loop, or only waiting for something we don't have? A stuck page can't answer
+                await asyncio.wait_for(call("1"), 5)
             if plan.click:
+                busy["stage"] = "click"
                 out.final["clicks"] = json.loads(await call("__nxclick(6000)") or "{}")
                 await quiet(2)
+            if plan.messages is not None or plan.send is not None:
+                busy["stage"] = "message"
             if plan.messages is not None:
                 await call(f"__nxmessages({json.dumps(json.dumps(plan.messages))})")
                 await quiet(2)
@@ -394,7 +564,15 @@ class Replayer:
                 await quiet(1)
             await asyncio.sleep(0.15)
             out.final.update(json.loads(await call("__nxend()")))
+            for problem in await asyncio.gather(*asked, return_exceptions=True):
+                if isinstance(problem, Exception) and "No script" not in str(problem):
+                    raise problem
+            hooked = {e["mark"] for e in out.of("sink") if e["kind"] in ("js", "url") and e["name"] != "eval"}      # Function() and the like say it themselves
+            out.events = [e for e in out.events if not (e["t"] == "sink" and e["name"] == "eval" and real_eval and e["mark"] in hooked)]
         finally:
+            for task in asked:
+                task.cancel()
+            await asyncio.gather(*asked, return_exceptions=True)       # the run is over; what it needed was read above
             try:
                 await ctx.close()
             except Exception:

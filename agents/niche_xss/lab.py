@@ -160,6 +160,7 @@ PAGES |= {
     "/cookie-set": (page("var c=new URLSearchParams(location.search).get('remember');if(c)document.cookie=c"), {}),
     "/safe-cookie": (page("var c=new URLSearchParams(location.search).get('remember');if(c)document.cookie='seen='+encodeURIComponent(c)"), {}),
     "/steer": (page(f"function go(){{var p=location.hash.slice(2);if(!p)return;fetch('/en/view/'+p).then(r=>r.json()).then(function(d){{if(d.next){{location=d.next;return}}{OUT}.innerHTML='<h1>'+d.body+'</h1>'}})}}go()"), {}),
+    "/safe-referrer": (page("var a=document.createElement('a');a.href=document.referrer;document.title=a.hostname"), {}),
     "/in-check": (page(f"function run(o){{if('json' in o){{throw new Error('unexpected json')}}var c={{}};if(c.zqwidgetHtml){{{OUT}.innerHTML=c.zqwidgetHtml}}}}run({{}})"), {}),
     "/sealed": (page(DEEP.replace("GUARD", "") + "deep(location.hash)", head="<script>[Object,Array,String].forEach(function(b){Object.seal(b.prototype)})</script>"), {}),
     "/sealed-list": (page(LISTS + "lists(location.hash)", head="<script>Object.preventExtensions(Object.prototype)</script>"), {}),
@@ -208,7 +209,7 @@ EXPECT |= {
     **{f"/message-{n}": ("", "message", "runs") for n in ("prefix", "base64", "query", "packed", "secret", "list", "late", "sampled", "frame")},
     "/message-frame-closed": ("", "message", "lead"), "/message-null": ("", "message", "lead"), "/message-gone": ("", None, None), "/safe-message-list": ("", None, None),
     **{f"/{n}": ("", "url-value", "runs") for n in ("eval-scope", "eval-direct", "timer-text", "script-text", "attr-node")}, "/cookie-set": ("", "cookie-set", "reaches"), "/safe-cookie": ("", None, None),
-    "/steer": ("", "path-traversal", "reaches"), "/in-check": ("", "proto-gadget", "runs"), "/sealed": ("", None, None), "/sealed-list": ("", "proto-writer", "reaches"),
+    "/steer": ("", "path-traversal", "reaches"), "/in-check": ("", "proto-gadget", "runs"), "/safe-referrer": ("", None, None), "/sealed": ("", None, None), "/sealed-list": ("", "proto-writer", "reaches"),
     "/outer": ("", "message", "runs"), "/outer-link": ("", "url-value", "runs"), "/leak": ("", "message-leak", "told"), "/leak-reply": ("", "message-leak", "told"), "/safe-leak": ("", None, None), "/safe-leak-frame": ("", None, None),
 }
 PAGES["/legacy-user"] = (page("fetch('/api/legacy').then(r=>r.json()).then(d=>{window.L=d.q})"), {"content-security-policy": "base-uri 'none'"})

@@ -1089,8 +1089,10 @@ class Hunt:
             if not ran and blocks:      # something was blocked; it only matters if the payload runs without the policy
                 ran, _ = await self.attempt(h.source, h.kind, csp=False)
                 status = "csp" if ran else status
-            if status == "reaches" and h.kind == "url" and (not h.event.get("start") or h.source.label.startswith("path segment")):     # any relative link has the page's path in it
-                status = "inside"      # part of an address whose start someone else chose
+            if status == "reaches" and h.kind == "url" and (not h.event.get("start") or h.source.label.startswith(("path segment", "document.referrer"))):
+                # Part of an address whose start someone else chose. Any relative link has the page's path in it, and a
+                # referrer always starts with https://, so neither can become javascript:.
+                status = "inside"
             sig = self.describe(h, status)
             if ran:
                 sig.evidence["payload"] = ran.replace("__nxexec", "alert")

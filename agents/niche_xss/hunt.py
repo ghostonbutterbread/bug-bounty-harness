@@ -381,6 +381,13 @@ class Hunt:
         for seed in seeds:
             await self.trapped(lambda t, seed=seed: Plan(url=seed, traps=t, click=True), self.words(), self.base)
         words = self.words()        # without the ones that broke it
+        # One name that upsets the page hides what would have been read after it, and which one wins the race changes from
+        # run to run. Smaller groups, cut the other way, find what that hid.
+        # The names that sound like a sink matter most, so they get groups of their own.
+        if len(words) > 1:
+            sinky = [w for w in words if SINKY.search(w) or re.search(r"style|css|class|action|^on[A-Z]|handler|init|config", w, re.I)] if len(words) > 200 else []
+            again = [part[i::8] for part in (words, sinky) for i in range(8)]
+            await asyncio.gather(*(self.go(Plan(url=seeds[0], traps=group, click=True)) for group in again if group))
         runs = [(seed, words[i:i + TRAPS_PER_RUN]) for i in range(0, len(words) or 1, TRAPS_PER_RUN) for seed in seeds]
         got = await self.invent(runs)
         self.stats.update(words=len(every), trap_runs=len(runs), trap_failures=sum(bool(g.failed) for g in got),

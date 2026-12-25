@@ -191,6 +191,7 @@ PAGES |= {
     # One value switches off the code that uses another, so testing them together sees nothing.
     "/masked-param": (page(f"var p=new URLSearchParams(location.search);if(!p.get('embed')&&!p.get('print')){{var t=p.get('title');if(t){OUT}.innerHTML=t}}"), {}),
     "/masked-gadget": (page(DEEP.replace("GUARD", "") + f"deep(location.search);var o={{}};if(!o.disabled&&!o.silent){OUT}.innerHTML=o.banner||'Welcome'"), {}),
+    "/in-quiet": (page(DEEP.replace("GUARD", "") + f"deep(location.search);(function(o){{if('legacy' in o)return;{OUT}.innerHTML=o.banner||'Welcome'}})({{}})"), {}),
     "/late-start": (page(f"setTimeout(function(){{var q=new URLSearchParams(location.search).get('promo');setTimeout(function(){{if(q){OUT}.innerHTML=q}},1200)}},2500)"), {}),
     "/in-check": (page(f"function run(o){{if('json' in o){{throw new Error('unexpected json')}}var c={{}};if(c.zqwidgetHtml){{{OUT}.innerHTML=c.zqwidgetHtml}}}}run({{}})"), {}),
     "/sealed": (page(DEEP.replace("GUARD", "") + "deep(location.hash)", head="<script>[Object,Array,String].forEach(function(b){Object.seal(b.prototype)})</script>"), {}),
@@ -242,7 +243,7 @@ EXPECT |= {
     "/message-frame-closed": ("", "message", "lead"), "/message-null": ("", "message", "lead"), "/message-gone": ("", None, None), "/safe-message-list": ("", None, None),
     **{f"/{n}": ("", "url-value", "runs") for n in ("eval-scope", "eval-direct", "timer-text", "script-text", "attr-node")}, "/cookie-set": ("", "cookie-set", "reaches"), "/safe-cookie": ("", None, None),
     "/steer": ("", "path-traversal", "reaches"), "/in-check": ("", "proto-gadget", "runs"), "/safe-referrer": ("", None, None), "/late-start": ("", "url-value", "runs"),
-    "/masked-param": ("", "url-value", "runs"), "/masked-gadget": ("", "proto-chain", "runs"),
+    "/masked-param": ("", "url-value", "runs"), "/masked-gadget": ("", "proto-chain", "runs"), "/in-quiet": ("", "proto-chain", "runs"),
     **{f"/{n}?q=tea": ("", "wrong-escape", "runs") for n in ("escaped-href", "escaped-onclick", "escaped-srcdoc", "escaped-tags-only", "escaped-hidden", "escaped-bare", "escaped-script", "escaped-pieces")},
     **{f"/{n}": ("", "wrong-escape", "runs") for n in ("hash-onclick", "escaped-stored-link", "escaped-message")}, "/escaped-gadget": ("", "proto-chain", "runs"),
     **{f"/{n}?q=tea": ("", None, None) for n in ("safe-escaped", "safe-onclick", "safe-href")},

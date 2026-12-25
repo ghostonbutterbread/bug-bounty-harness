@@ -566,7 +566,7 @@ def test_code_that_starts_seconds_after_load_is_tested_too(chromium, cli):
 
 
 def test_one_value_that_switches_off_another_does_not_hide_it(chromium, cli):
-    result = cli("selftest", "/masked-param", "/masked-gadget")
+    result = cli("selftest", "/masked-param", "/masked-gadget", "/in-quiet")
     assert result.returncode == 0, result.stdout + result.stderr
 
 

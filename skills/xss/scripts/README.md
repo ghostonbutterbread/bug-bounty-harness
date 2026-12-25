@@ -261,8 +261,8 @@ secret-looking query parameters.
   it, and tries `Array.prototype` when only `Object.prototype` is locked.
 - **Will it fire by itself?** The `WHEN` line says "as soon as the page loads" or names the click it needs.
 - **One value can hide another** (`disabled` switches off the code that draws `banner`), so what stayed silent in a
-  group is tried again in other company.
-- **Verification:** `selftest` (129 pages: known bugs, plus safe look-alikes that must stay quiet) and
+  group is tried again in other company. What the page reads is learned the same way, in several cuts.
+- **Verification:** `selftest` (130 pages: known bugs, plus safe look-alikes that must stay quiet) and
   `tests/test_niche_xss.py`.
 - **Next to other tools (2026-12-25, offline copies of the same pages):** pages where script ran, or the bug was proven.
 

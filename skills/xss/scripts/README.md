@@ -231,7 +231,8 @@ secret-looking query parameters.
   With `--cdp` it stays in the one tab it opened, and closes it.
 - **Private data:** the recording and the full result stay in `~/.local/state/niche_xss/` on this machine and are
   deleted after 14 days. The report has tokens and account data cut out (`REDACTED`, `…`) and says where the full one is.
-- **Time:** seconds on a small page, one to five minutes on a heavy app. Run it in the background. Stopping it
+- **Time:** under a minute on a small page, a few minutes on most apps, about a quarter of an hour on the heaviest one
+  so far (1,100 replays). Run it in the background. Stopping it
   early still prints what it has proven so far.
 - **When pollution lands and nothing fires:** a polluted name shows up in every `for...in` loop, and one of them
   may crash the page before the sink. The report calls that `CRASHES FIRST` and names the line in the way.

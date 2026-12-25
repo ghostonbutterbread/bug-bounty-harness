@@ -1,0 +1,221 @@
+"""What each niche is, why people miss it, what to try next and when to let go.
+
+``needs`` and ``gives`` are MapStore chain words (agents/gadget_chain.py), so a signal can be
+saved as a gadget and chained with whatever else the program has.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Card:
+    name: str
+    idea: str
+    missed: str
+    next: tuple[str, ...]
+    dead: str
+    needs: str
+    gives: str
+    learn: tuple[str, ...] = ()
+
+
+PP = "https://portswigger.net/web-security/prototype-pollution/client-side"
+CARDS: dict[str, Card] = {
+    "api-field": Card(
+        "Server field drawn as HTML",
+        "The page takes a string from an API response and writes it with innerHTML or similar. If any user can set that "
+        "string, it is stored XSS, and the API being clean JSON hides it from every reflection scanner.",
+        "People test the forms they can see. This works backwards: it changes every field in every response and watches "
+        "which ones become markup, so you learn which field to go and control.",
+        ("Find who can write this field: profile, team, file, tag, invite, import, integration, or an API that skips the UI's checks.",
+         "Save a value with <b>zq</b> in it from an owned account and reload the page as a second owned account.",
+         "If the server strips it, try the other writers of the same field: mobile API, CSV import, SSO profile sync, webhooks."),
+        "Every writer of the field is fixed by the server or staff-only, and you checked the non-UI writers too.",
+        "own-account", "xss"),
+    "url-value": Card(
+        "Link value reaches a sink",
+        "Something in the address (a parameter, the hash or a path segment) ends up in HTML, code or a URL.",
+        "The parameter names come from watching what the page asks for, including names that appear in no link, form or "
+        "wordlist.",
+        ("Open the link in the real browser and confirm it runs there too.",
+         "If the edge blocks it, move the value to the hash when the page reads both: the hash is never sent."),
+        "The live page no longer reads that name, or the value is encoded before the sink on the live build.",
+        "one-click", "xss"),
+    "proto-writer": Card(
+        "Link pollutes Object.prototype",
+        "A URL or query parser writes attacker keys onto Object.prototype, so every object on the page inherits them. "
+        "On its own it does nothing: it needs a gadget that reads an unset option.",
+        "The parser is often a small vendored helper, and many only accept one odd form (numeric keys, #!?, dots).",
+        ("Match it with the option gadgets below. This run already tried every one it found.",
+         "Look at other pages that load the same parser: the gadget only has to exist on one of them."),
+        "Every page that loads this parser was checked and none reads a useful unset option.",
+        "one-click", "prototype-pollution", (PP,)),
+    "proto-gadget": Card(
+        "Unset option reaches a sink",
+        "Code reads an option nobody set, so it looks it up on Object.prototype. Pollute that name and your value lands in "
+        "HTML, a script URL or code.",
+        "Lists of known gadgets only cover known libraries. This traps every missing option the page really reads, "
+        "including in first-party code.",
+        ("Find a writer: a query or hash parser, a deep merge of JSON (saved settings, postMessage, imported config).",
+         "Check older pages and other hosts that share this bundle: one of them may have the writer."),
+        "No page that loads this code has a writer, and nothing merges attacker JSON.",
+        "prototype-pollution", "xss", (PP, "https://github.com/BlackFan/client-side-prototype-pollution")),
+    "proto-chain": Card(
+        "Complete pollution chain",
+        "One link pollutes the prototype and a gadget on the same page turns it into script.",
+        "Both halves look harmless when tested alone.",
+        ("Open the link live. Then load impact-escalation.",),
+        "The live build no longer has one of the halves.", "one-click", "xss", (PP,)),
+    "clobber": Card(
+        "Missing global can be faked with HTML",
+        "The page reads a global (or document property) that doesn't exist. An element with that id or name becomes the "
+        "value, so harmless-looking markup controls code.",
+        "It needs no script and no event handler, so sanitizers that allow id or name let it through.",
+        ("Find somewhere your HTML renders with id or name kept: comments, bios, markdown, rich text, email preview.",
+         "Your element must exist before the code reads the global: check the order on the live page."),
+        "No HTML injection on the page keeps id or name (DOMPurify's SANITIZE_NAMED_PROPS prefixes them).",
+        "html-injection", "xss", ("https://domclob.xyz/",)),
+    "markup-gadget": Card(
+        "Page turns data attributes into HTML",
+        "The page's own code looks for elements by class or data attribute and writes one of their values with a raw HTML "
+        "sink. Plant the element and the page does the injection for you, after the sanitizer has finished.",
+        "Sanitizers allow class and data-* by default (DOMPurify does), so the payload is clean when it is checked.",
+        ("Find a place that renders your HTML and keeps data-* and class.",
+         "If the component starts on load only, look for views that re-scan the page after content arrives."),
+        "Every HTML injection drops data-* and class.",
+        "html-injection", "xss", ("https://github.com/google/security-research-pocs/tree/master/script-gadgets",)),
+    "message": Card(
+        "Message from another window reaches a sink",
+        "A postMessage handler acts on data from a window it didn't verify, or verifies badly.",
+        "The handler ignores messages with the wrong shape, so a quick test looks dead. This grows the shape by watching "
+        "which keys the handler reads.",
+        ("Host the message from an owned page: open or frame the target, then post the shape shown.",
+         "If framing is blocked, use window.open and keep the reference."),
+        "The handler checks the origin properly and nothing you control runs on an allowed origin.",
+        "one-click", "xss"),
+    "storage": Card(
+        "Stored browser value reaches a sink",
+        "The page trusts something in localStorage, sessionStorage or a cookie and writes it into a sink.",
+        "It looks like self-XSS until you find the page that writes it from a link, or a sibling host that can set the cookie.",
+        ("Find the writer: which page puts a link value, message or API field into this key?",
+         "For a cookie, any subdomain you can run script on can set it for the parent domain."),
+        "Every writer stores fixed values only.",
+        "cookie-write", "xss"),
+    "window-name": Card(
+        "Window name or referrer reaches a sink",
+        "window.name survives navigation from any site, and the referrer is whatever page linked here.",
+        "Neither appears in a request, so proxies and server logs never show them.",
+        ("Open the page from an owned page that set window.name first.",),
+        "The value is compared, never written.", "one-click", "xss"),
+    "paste": Card(
+        "Pasted or dropped HTML reaches a sink",
+        "Copying from an attacker's page puts attacker HTML on the clipboard. An editor that inserts text/html itself skips "
+        "the browser's own cleaning.",
+        "Scanners never paste. Rich text editors, chat boxes and comment fields all have their own paste code.",
+        ("Copy from an owned page that sets text/html in a copy handler, then paste into the field.",
+         "Check whether the pasted content is also saved: then it is stored XSS for everyone who views it."),
+        "The editor cleans text/html before inserting it, and the saved copy is clean too.",
+        "victim-action", "xss"),
+    "typed": Card(
+        "Typed text reaches a sink",
+        "A search box, filter or live preview writes what the user types straight into the page as HTML.",
+        "On its own it only hits the person typing, so it gets thrown away. The same code often runs on a value from the link or a saved draft.",
+        ("Look for a parameter that fills this box when the page opens: q, search, query, prefill, message.",
+         "Check whether the text is saved and shown again: recent searches, drafts, a shared view, an admin log."),
+        "Nothing but the keyboard can fill the box, and nobody else ever sees the text.",
+        "victim-action", "xss"),
+    "filename": Card(
+        "File name reaches a sink",
+        "The upload preview or error message writes the chosen file's name as HTML.",
+        "People test the file's contents and the saved name, not the preview drawn before anything is sent.",
+        ("Try the saved name as well: attachments lists, admin review queues and download pages.",),
+        "The name is only written as text, in the preview and everywhere the saved file is listed.",
+        "victim-action", "xss"),
+    "path-traversal": Card(
+        "Link value steers an API request",
+        "A value from the link is placed in the path of a fetch the page makes with the user's session. With ../ it reaches "
+        "a different endpoint, so you choose which response the page trusts.",
+        "Nothing reflects, so it looks like a dead parameter. The bug is in where the request goes.",
+        ("Look for an endpoint on the same origin whose JSON you control: uploads, public profiles, an open redirect.",
+         "If the page renders fields from that response raw, pointing it at your JSON completes the XSS.",
+         "If the request is POST, PUT or DELETE, look at it as request forgery."),
+        "The value is encoded so ../ and %2f both stay inside one segment.",
+        "one-click", "csrf", ("https://blog.doyensec.com/2024/07/02/cspt2csrf.html",)),
+    "template": Card(
+        "Value is evaluated as a template",
+        "A client-side framework compiled text that contains your value, so {{...}} runs.",
+        "The page escapes < and > correctly, so XSS tests pass. The braces are the payload.",
+        ("Use the expression syntax of the framework and version shown to reach a function call.",),
+        "The value is placed after compilation, or inside ng-non-bindable or v-pre.",
+        "one-click", "xss"),
+    "clean-then-edit": Card(
+        "HTML is changed after it was cleaned",
+        "The sanitizer runs, then the code edits, wraps or re-parses its output. The result was never checked.",
+        "Seeing DOMPurify makes people move on. The version matters less than what happens to its output.",
+        ("Read the code between the sanitizer and the sink in the stack shown.",
+         "Aim for what the edit creates: a removed token that joins two halves, or a wrapper that changes how the text parses."),
+        "The edit only touches parts you can't influence.",
+        "own-account", "xss"),
+    "open-policy": Card(
+        "Trusted Types policy lets everything through",
+        "The page turned on Trusted Types and then made a policy that returns its input unchanged. Any code that uses the "
+        "policy has no protection.",
+        "Seeing the header is usually taken to mean DOM XSS is closed.",
+        ("Find who calls the policy (stack shown) and what reaches it.",),
+        "The policy is only ever given fixed strings.", "html-injection", "csp-bypass"),
+    "worker": Card(
+        "Worker script takes instructions from its address",
+        "A service worker or worker is registered with a query string and reads it to decide what to import.",
+        "Worker files are rarely opened, and one bad import controls every page in its scope.",
+        ("Read the worker for importScripts or fetch built from location.",
+         "Look for any way to register it again with your query."),
+        "The worker never reads its own location.", "html-injection", "xss"),
+    "json-as-html": Card(
+        "API answers JSON as a web page",
+        "The response is JSON but its content type is HTML (or missing), so opening the URL directly renders any markup in it.",
+        "Inside the app it is parsed as JSON and looks fine. Nobody opens the API URL in a tab.",
+        ("Put <b>zq</b> in a field this returns and open the URL directly.",
+         "Check it opens with a plain link: no custom header, no POST."),
+        "It needs a header a link can't send, or it is always sent as a download.",
+        "own-account", "xss"),
+    "no-charset": Card(
+        "Page doesn't say its character set",
+        "With no charset the browser guesses. If you control enough bytes you can make it guess ISO-2022-JP, where an "
+        "escape sequence turns a backslash into a yen sign and breaks the page's own quoting.",
+        "The output encoding is correct, so the page looks safe in every normal test.",
+        ("Find two places your text appears on this page, or one inside a quoted script string.",
+         "Put ESC ( J before the character the server escapes with a backslash."),
+        "You control no bytes in the page, or a charset arrives with a meta tag or BOM.",
+        "one-click", "xss", ("https://www.sonarsource.com/blog/encoding-differentials-why-charset-matters/",)),
+    "jsonp": Card(
+        "Callback endpoint returns script you name",
+        "The response starts with a function name taken from the URL. On a host the CSP trusts, that is a script you control.",
+        "It is harmless alone, so it gets skipped. It is the missing piece when CSP blocks an injection.",
+        ("Check whether this host is allowed by script-src on the target pages.",
+         "See which characters the callback name accepts."),
+        "No page's CSP trusts the host, or the name is limited to an existing function.",
+        "html-injection", "csp-bypass"),
+    "base-tag": Card(
+        "One <base> tag moves the page's scripts",
+        "The page loads scripts by relative path and its CSP doesn't limit <base>, so an injected <base href> makes them "
+        "load from your host.",
+        "It needs no event handler and works even when inline script is blocked, if the scripts carry nonces or the CSP allows your host.",
+        ("Your tag must come before the relative script: check where your HTML lands.",),
+        "All scripts after your injection point use absolute URLs, or the sanitizer drops <base>.",
+        "html-injection", "xss"),
+    "cached-nonce": Card(
+        "Cached page reuses its CSP nonce",
+        "The page came from a shared cache with a nonce in it, so everyone gets the same nonce and you can read it first.",
+        "The policy looks perfect. The mistake is in the cache.",
+        ("Fetch the page twice from different sessions and compare the nonce.",),
+        "The nonce changes on every request.", "html-injection", "csp-bypass"),
+    "framework-attrs": Card(
+        "Framework runs attributes in injected HTML",
+        "The page uses a framework that treats ordinary attributes as code (htmx, Alpine, AngularJS, Vue in-DOM templates).",
+        "The sanitizer removes onerror and script, but data-hx-on or ng-* style attributes look harmless to it.",
+        ("Try the data- spelling of the framework's attributes: DOMPurify keeps data-* by default.",
+         "Check the framework scans content added after load."),
+        "Injected HTML loses those attributes, or the framework never processes that part of the page.",
+        "html-injection", "xss", ("https://htmx.org/docs/#security",)),
+}

@@ -35,6 +35,22 @@ and cold start. Observe the current input and render context with an inert
 marker, or trace a plausible consumer from its sink. Do not delay investigation
 of an existing source-to-sink path for a full inventory.
 
+**Don't know where to begin, or out of ideas? Run `niche_xss.py`.** It records
+a page once, then attacks an offline copy for the XSS people forget: prototype
+pollution, DOM clobbering, server fields drawn as HTML, unlinked parameters,
+`postMessage`, storage, paste. You don't have to remember any of them. It tells
+you which value reached which sink, what's still missing and what to try next:
+
+```
+bbh skills/xss/scripts/niche_xss.py hunt --program <program> --url <url>
+```
+
+Add `--cdp <endpoint>` to use your logged-in browser, or `--har <file>` to send
+nothing. It can take a few minutes, so run it in the background and keep hunting
+by hand. What it finds is a lead until it runs on the live page, and a quiet page
+isn't a clean one: open the dialog, tab or role it hasn't seen and record again.
+When you've tried a lead live, tell it with `verdict` so the next run knows.
+
 **Pair:** load `injection-testing-policy` now, before the first payload; it owns
 the mutation method and decides when a vector counts as closed.
 
@@ -364,6 +380,9 @@ resolve with `bbh --print-command <path>`.
   and reports canary → sink with a stack. `scan` takes `--program`. Run `domtaint.py selftest` before
   recording any zero. Both match string canaries: a hit is evidence of a flow; a
   miss isn't evidence of none.
+- `bbh skills/xss/scripts/niche_xss.py`: one page, every odd source at once,
+  offline (see the top of this skill). `ideas` lists what it knows; `try` runs
+  your own payload through a lead without touching the target.
 - `bbh skills/xss/scripts/enforcer_harness.py`: offline fuzzing of an extracted
   custom check in network-off Chromium; `selftest` first
   (`references/technique-packs/custom-enforcer.md`). Outputs go under

@@ -121,6 +121,8 @@ Load first: `general-security-testing-policy`, `live-testing-policy`, `bunny-col
   `injection-testing-policy`, `xss`, `dom-xss`
 Load when you hit: a CSP → `csp-bypass`; a Cloudflare block → `cloudflare-xss`; a CAPTCHA → `captcha-policy`
 Read first: `xss/references/technique-packs/sanitizer-library.md` (recon: DOMPurify 3.1.6 in the search bundle)
+Reuse: `skills/xss/scripts/niche_xss.py` — records the page once and tries the odd XSS sources on an offline copy;
+  start it in the background, then hunt by hand and follow its leads
 What we know: bbh agents/map_store.py query --program acme --family web_bounty --lane web \
   --url "https://app.example/search" --surface xss --intent dedupe; research: none recorded
 Duplicates: crowded, 3 known XSS / 60 duplicates on app.example (2026-12-03). Probably taken (guess): plain

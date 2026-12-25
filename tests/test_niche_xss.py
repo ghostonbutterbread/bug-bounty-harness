@@ -593,6 +593,16 @@ def test_it_plays_the_app_around_the_page(chromium, cli):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_the_report_says_whether_it_fires_by_itself(chromium, cli, tmp_path):
+    page = ("<div id=o></div><a id=a>Go</a><script>var p=new URLSearchParams(location.search);if(p.get('back'))a.href=p.get('back');"
+            "if(p.get('note'))o.innerHTML=p.get('note')</script>")
+    with site({"/": (page, {})}) as (port, _seen):
+        result = cli("hunt", "--url", f"http://127.0.0.1:{port}/?back=tea&note=cup", "--out", tmp_path / "out")
+    fires = {s["source"]: s["evidence"].get("fires") for s in signals_in(tmp_path / "out") if s["status"] == "runs"}
+    assert fires["?note="] == "load" and fires["?back="].startswith("click on"), fires
+    assert "no click on it needed" in result.stdout and "WHEN  after a click on" in result.stdout, result.stdout
+
+
 def test_a_lead_from_inside_an_app_can_be_retried(chromium, cli, tmp_path):
     page = "<script>var n=new URLSearchParams(location.search).get('next');if(n&&window.ReactNativeWebView)ReactNativeWebView.postMessage(JSON.stringify({open:n}))</script>"
     with site({"/": (page, {})}) as (port, _seen):

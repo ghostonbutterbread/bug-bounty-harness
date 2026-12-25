@@ -95,6 +95,8 @@ def block(n: int, s: Signal, tool: str, saved: str) -> list[str]:
         lines.append(f"   USED  {s.evidence['payload'][:200]}")
     if s.evidence.get("needs_step", "").startswith("click on"):
         lines.append(f"   WHEN  after a {s.evidence['needs_step']}")
+    elif s.evidence.get("fires") == "load":
+        lines.append("   WHEN  as soon as the page loads, no click on it needed")
     if s.evidence.get("before"):
         lines.append(f"   BEFORE {s.evidence['before']}")
     if s.combines:

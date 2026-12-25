@@ -375,6 +375,7 @@ class Replayer:
     async def _run(self, plan: Plan, out: Result) -> None:
         ctx = await self.browser.new_context(service_workers="block", bypass_csp=False)
         asked: list[asyncio.Task] = []      # code the debugger told us about, being read
+        busy = {"at": asyncio.get_running_loop().time(), "talking": 0, "due": 0.0, "stage": "load"}     # talking: sockets still repeating what they said
         try:
             url = plan.url or self.rec.url
             # Where the page's own rules stop eval, the wrapped one still tells us what it was given.
@@ -391,7 +392,6 @@ class Replayer:
             await ctx.add_init_script("try {\n" + script + '\n} catch (e) { window.__nx && window.__nx(JSON.stringify({t: "broken", url: String(location.href).slice(0, 200), message: String(e && e.message || e).slice(0, 200)})); }')
             page = await ctx.new_page()
             cdp = await ctx.new_cdp_session(page)
-            busy = {"at": asyncio.get_running_loop().time(), "talking": 0, "due": 0.0, "stage": "load"}     # talking: sockets still repeating what they said
 
             def heard(event):
                 try:
@@ -436,6 +436,8 @@ class Replayer:
             by_line: Counter = Counter()
 
             def compiled(event):
+                if busy["stage"] == "over":      # the page is closing; nobody will read this one
+                    return
                 if event["url"]:
                     return
                 top = next((f for f in (event.get("stackTrace") or {}).get("callFrames", []) if f["url"]), None)
@@ -528,13 +530,14 @@ class Replayer:
                     raise RuntimeError("page script failed: " + str(got["exceptionDetails"].get("exception", {}).get("description", "?"))[:140])
                 return got.get("result", {}).get("value")
 
-            async def quiet(limit: float):
+            async def quiet(limit: float) -> bool:
                 loop = asyncio.get_running_loop()
                 end = loop.time() + limit
                 while loop.time() < end:
                     await asyncio.sleep(0.1)
                     if loop.time() - max(busy["at"], busy["due"]) > self.settle and busy["talking"] <= 0:
-                        return
+                        return True
+                return False
 
             async def skip_waits(rounds: int):
                 """The page is quiet, but some of its code is set to start in a second or three. Start it now."""
@@ -542,7 +545,8 @@ class Replayer:
                     if not await call("window.__nxskip ? __nxskip() : 0"):
                         return
                     busy["at"] = asyncio.get_running_loop().time()
-                    await quiet(2)
+                    if not await quiet(2):
+                        return
 
             await page.goto(f"https://{ATTACKER}/" if plan.framed else url, wait_until="commit", timeout=15000, **({"referer": plan.referrer} if plan.referrer else {}))
             slow = False
@@ -550,15 +554,16 @@ class Replayer:
                 await page.wait_for_load_state("load", timeout=self.longest * 1000)
             except Exception:
                 slow = True  # a request the recording can't answer may hold up load; the checks below still work
-            await quiet(self.longest)
+            settled = await quiet(self.longest)
             if slow:        # stuck in an endless loop, or only waiting for something we don't have? A stuck page can't answer
                 await asyncio.wait_for(call("1"), 5)
-            await skip_waits(3)
+            if settled:         # a page that never rests has no wait to skip
+                await skip_waits(3)
             if plan.click:
                 busy["stage"] = "click"
                 out.final["clicks"] = json.loads(await call("__nxclick(6000)") or "{}")
-                await quiet(2)
-                await skip_waits(1)
+                if await quiet(2):
+                    await skip_waits(1)
             if plan.messages is not None or plan.send is not None:
                 busy["stage"] = "message"
             if plan.messages is not None:
@@ -584,6 +589,7 @@ class Replayer:
             hooked = {e["mark"] for e in out.of("sink") if e["kind"] in ("js", "url") and e["name"] != "eval"}      # Function() and the like say it themselves
             out.events = [e for e in out.events if not (e["t"] == "sink" and e["name"] == "eval" and real_eval and e["mark"] in hooked)]
         finally:
+            busy["stage"] = "over"
             for task in asked:
                 task.cancel()
             await asyncio.gather(*asked, return_exceptions=True)       # the run is over; what it needed was read above

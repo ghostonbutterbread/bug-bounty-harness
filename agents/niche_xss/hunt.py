@@ -117,6 +117,12 @@ def top(stack: str) -> str:
     return re.sub(r"(https?://[^\s?#)]*)[?#][^\s)]*?(:\d+:\d+)", r"\1\2", line)
 
 
+def fired(got: Result, mark: str) -> str:
+    """When our script ran: "load" is all by itself, which is worth more than "click on ..."."""
+    e = next((e for e in got.of("exec") if e["mark"] == mark), None)
+    return "" if e is None else f"click on {e['press']}" if e["stage"] == "click" and e.get("press") else e["stage"]
+
+
 def shape_of(message: str) -> str:
     """An error message without our marks or the names in quotes, so the same failure compares equal."""
     return re.sub(r"'[^']{0,60}'|\"[^\"]{0,60}\"|zq\w+(?:<zqi[^>]*>?|<z\w*)?", "*", message)
@@ -157,6 +163,7 @@ class Hunt:
         self.inside = inside            # this page is a frame of the one being hunted
         self.frames_missed: list[str] = []
         self.floods: set[str] = set()
+        self.fired: dict[tuple[str, str], str] = {}         # source and payload -> when it ran
         self.named_seen: set[str] = set()           # of the functions the tester named, the ones this page has
         self.fragile: set[str] = set()              # names that break the page just by existing: "json" in answers
         self.splits = 0
@@ -1118,7 +1125,8 @@ class Hunt:
             plan = Plan(click=True, csp=csp)
             s.put(plan, text, kind in ("url", "script-url"))
             got = await self.go(plan)
-            if any(e["mark"] == s.mark for e in got.of("exec")):
+            if when := fired(got, s.mark):
+                self.fired[s.mark, text] = when
                 edits = [e["edited"] for e in got.of("sink") if e["mark"] == s.mark and e.get("edited")]
                 if edits:
                     s.note["edited"] = edits[0]
@@ -1197,6 +1205,10 @@ class Hunt:
             sig = self.describe(h, status)
             if ran:
                 sig.evidence["payload"] = ran.replace("__nxexec", "alert")
+                when = self.fired.get((h.source.mark, ran), "")
+                sig.evidence["fires"] = when
+                if when.startswith("click on"):
+                    sig.evidence["needs_step"] = when
                 plan = Plan()
                 h.source.put(plan, sig.evidence["payload"], h.kind in ("url", "script-url"))
                 sig.poc = plan.link or plan.url
@@ -1341,9 +1353,9 @@ class Hunt:
                     plan = Plan(click=True)
                     w.put(plan, h.source.label, text)
                     got = await self.go(plan)
-                    if any(x["mark"] == h.source.mark for x in got.of("exec")):
+                    if when := fired(got, h.source.mark):
                         self.add(Signal("proto-chain", f"{spelled_name(w.how, h.source.label)} runs script through {h.source.label!r} and {h.sink}", "runs", self.where,
-                                        h.source.label, h.sink, {"stack": h.event.get("stack", ""), "needs_word": w.needs, **({"needs_step": f"click on {h.event['press']}"} if h.event.get("stage") == "click" and h.event.get("press") else {}), "payload": text.replace("__nxexec", "alert"),
+                                        h.source.label, h.sink, {"stack": h.event.get("stack", ""), "needs_word": w.needs, "fires": when, **({"needs_step": when} if when.startswith("click on") else {}), "payload": text.replace("__nxexec", "alert"),
                                                                  **({**w.note, "shape": plan.send["data"].replace("__nxexec", "alert")} if plan.send else {})},
                                         poc=plan.url.replace("__nxexec", "alert") if plan.url else None))
                         return

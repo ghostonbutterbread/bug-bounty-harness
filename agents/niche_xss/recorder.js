@@ -339,7 +339,7 @@
   window.addEventListener("unhandledrejection", (e) => {
     const m = S(e.reason && e.reason.message || e.reason); emit("rej|" + m, { t: "error", message: m.slice(0, 200), after: lastRead, stack: thrownAt(e.reason) });
   }, true);
-  defProp(window, "__nxexec", { value: (m) => { const k = (S(m).match(MARK) || [S(m)])[0]; emit("exec|" + k, { t: "exec", mark: k, stage }); } });
+  defProp(window, "__nxexec", { value: (m) => { const k = (S(m).match(MARK) || [S(m)])[0]; emit("exec|" + k, { t: "exec", mark: k, stage, press: press || undefined }); } });
 
   // ---------------------------------------------------------------- 2. learn
   const learn = (what, name, more) => {

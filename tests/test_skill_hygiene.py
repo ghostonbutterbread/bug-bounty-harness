@@ -396,6 +396,7 @@ SKILL_OWNING_POLICY = {
 SKILL_NEXT_POLICY = {
     "electron": ["desktop-mobile-amplifier-policy"],
     "android-adb": ["desktop-mobile-amplifier-policy"],
+    "apk-testing": ["desktop-mobile-amplifier-policy"],
 }
 PAIR_OPENING_LINES = 40
 LOAD_POLICY = r"(load|read)\b[^.;]*`/?{policy}`"

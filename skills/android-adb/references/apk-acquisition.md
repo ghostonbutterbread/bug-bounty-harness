@@ -11,8 +11,11 @@ way and still got only a narrow ChromeOS variant.
 
 ## Routes that work
 
-1. **Owned emulator (preferred).** Install the app from the Play Store on
-   Ryushe's emulator with an owned test Google account, then pull every split:
+1. **Owned emulator (preferred).** If the app is already installed, load
+   `apk-testing` first; that copy is often weeks old. Install or update it
+   through Aurora Store on Ryushe's emulator (it downloads from Google Play; the
+   emulator has no Play Store app). If a Google account is needed, use an owned
+   test one. Then pull every split:
 
    ```bash
    adb -s <selected-serial> shell pm path <package>       # base.apk plus split_config.*.apk

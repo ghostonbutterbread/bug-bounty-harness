@@ -179,7 +179,9 @@ coordinator checks:
   APK (owned emulator Play install plus `adb pull`, or a leased browser) and the
   coordinator confirms that route exists on the worker's host first
   (`android-adb` `references/apk-acquisition.md`); with neither, the slice is
-  blocked, not a mirror-scraping run.
+  blocked, not a mirror-scraping run. The packet also gives the app version and
+  the day it was checked against the store (`apk-testing`), or why the
+  hunt is staying on an older build.
 - **Finding state quoted, not paraphrased.** A packet that asserts a finding's
   state (unsubmitted, duplicate, triaged) quotes the `status` and `submission`
   fields verbatim from `bbh agents/me_ledger.py get --program <program>

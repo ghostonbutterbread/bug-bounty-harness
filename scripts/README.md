@@ -30,6 +30,7 @@ checkout-local interpreter.
 - [Agent Audit](../skills/agent-audit/scripts/README.md)
 - [Analyze Endpoint](../skills/analyze-endpoint/scripts/README.md)
 - [Android ADB](../skills/android-adb/scripts/README.md)
+- [APK Testing](../skills/apk-testing/scripts/README.md)
 - [Bounty Tools categories](../skills/bounty-tools/scripts/README.md)
 - [BountyLens](../skills/bountylens/scripts/README.md)
 - [Chromium Handoff](../skills/chromium-handoff/scripts/README.md)

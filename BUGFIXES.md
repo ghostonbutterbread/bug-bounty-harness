@@ -1353,3 +1353,12 @@ answers so far are lost and nothing says which URLs were requested.
 **Impact:** a very large append is slow but fits the memory budget. The default
 sends live traffic from a command that reads like a local one. Decide whether
 `known` should be the default, and save probe results as they come in.
+
+## `payload-hosting` has a script but no script index
+
+**Location:** `skills/payload-hosting/scripts/` (added in `b6986a52`).
+**Evidence:** seen 2026-12-24 on beta `02724253`: four tests in
+`tests/test_script_policy.py` fail with `FileNotFoundError` on
+`skills/payload-hosting/scripts/README.md`.
+**Impact:** agents can't find `host_payload.py` through the script index, and the
+failures hide any new problem in those four tests.

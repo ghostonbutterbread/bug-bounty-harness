@@ -39,6 +39,8 @@ def page(script: str, body: str = "<div id=out></div>", head: str = "") -> str:
 
 
 OUT = "document.getElementById('out')"
+ESC = ("var esc=function(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;')};"
+       "var q=new URLSearchParams(location.search).get('q')||'';")
 PAGES: dict[str, tuple[str, dict]] = {
     "/field": (page(f"fetch('/api/me?t='+Date.now()).then(r=>r.json()).then(d=>{{{OUT}.innerHTML='<h2>'+d.user.displayName+'</h2>';document.getElementById('b').textContent=d.user.bio}})",
                     "<div id=out></div><div id=b></div>"), {}),
@@ -161,6 +163,32 @@ PAGES |= {
     "/safe-cookie": (page("var c=new URLSearchParams(location.search).get('remember');if(c)document.cookie='seen='+encodeURIComponent(c)"), {}),
     "/steer": (page(f"function go(){{var p=location.hash.slice(2);if(!p)return;fetch('/en/view/'+p).then(r=>r.json()).then(function(d){{if(d.next){{location=d.next;return}}{OUT}.innerHTML='<h1>'+d.body+'</h1>'}})}}go()"), {}),
     "/safe-referrer": (page("var a=document.createElement('a');a.href=document.referrer;document.title=a.hostname"), {}),
+    "/in-app": (page("var u=new URLSearchParams(location.search).get('next');if(window.ReactNativeWebView&&u)window.ReactNativeWebView.postMessage(JSON.stringify({type:'open',url:u}))"), {}),
+    "/in-app-ios": (page("var h=decodeURIComponent(location.hash.slice(1));if(h&&window.webkit&&window.webkit.messageHandlers)window.webkit.messageHandlers.openPage.postMessage({url:h})"), {}),
+    "/in-app-android": (page("var h=decodeURIComponent(location.hash.slice(1));if(typeof ShopAndroid!=='undefined'&&h)ShopAndroid.openPage(h,true)"), {}),
+    "/in-app-only": (page(f"var h=decodeURIComponent(location.hash.slice(1));if(window.flutter_inappwebview)window.flutter_inappwebview.callHandler('ready').then(function(){{{OUT}.innerHTML=h}})"), {}),
+    "/app-link": (page("var u=new URLSearchParams(location.search).get('next');if(u)document.querySelector('#go').href='shopapp://open?url='+encodeURIComponent(u)", body="<a id=go>Open in the app</a>"), {}),
+    "/safe-app": (page("var u=new URLSearchParams(location.search).get('next');if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(JSON.stringify({type:'open',tab:['home','cart'].indexOf(u)}))"), {}),
+    # Escaped, and still wrong for the place.
+    "/escaped-href": (page(f"{ESC}if(q){OUT}.innerHTML='<a href=\"'+esc(q)+'\">Go</a>'"), {}),
+    "/escaped-onclick": (page(f"function pick(){{}}{ESC}if(q){OUT}.innerHTML='<button onclick=\"pick(\\''+esc(q)+'\\')\">Go</button>'"), {}),
+    "/escaped-srcdoc": (page(f"{ESC}if(q){OUT}.innerHTML='<iframe srcdoc=\"'+esc(q)+'\"></iframe>'"), {}),
+    "/escaped-tags-only": (page(f"{ESC}if(q){OUT}.innerHTML='<b title=\"'+q.replace(/</g,'&lt;')+'\">Go</b>'"), {}),
+    "/escaped-hidden": (page(f"{ESC}if(q){OUT}.innerHTML='<input type=hidden name=q value=\"'+q.replace(/</g,'&lt;')+'\">'"), {}),
+    "/escaped-bare": (page(f"{ESC}if(q){OUT}.innerHTML='<b title='+esc(q)+'>Go</b>'"), {}),
+    "/escaped-script": (page(f"{ESC}if(q)document.write('<script>var n=\"'+q.replace(/</g,'&lt;')+'\"<\\/script>')"), {}),
+    "/escaped-pieces": (page(f"{ESC}if(q){{document.write('<a href=\"');document.write(esc(q));document.write('\">Go</a>')}}"), {}),
+    "/hash-onclick": (page(f"function go(){{}}var r=location.hash.slice(1);if(r){OUT}.innerHTML='<b onclick=\"go(\\''+r+'\\')\">Go</b>'"), {}),
+    "/escaped-stored-link": (page(f"{ESC}fetch('/api/link').then(function(r){{return r.json()}}).then(function(p){{{OUT}.innerHTML='<h2>'+esc(p.name)+'</h2><a href=\"'+esc(p.website)+'\">Website</a>'}})"), {}),
+    "/escaped-message": (page(f"{ESC}addEventListener('message',function(e){{if(e.data&&e.data.link){OUT}.innerHTML='<a href=\"'+esc(e.data.link)+'\">Go</a>'}})"), {}),
+    "/escaped-gadget": (page(ESC + DEEP.replace("GUARD", "") + f"deep(location.search);var o={{}};{OUT}.innerHTML='<a href=\"'+esc(o.helpUrl||'/help')+'\">Help</a>'"), {}),
+    "/href-blocklist": (page(f"{ESC}if(q&&!/^javascript:/i.test(q.trim())){{var a=document.createElement('a');a.textContent='Go';a.href=q;{OUT}.append(a)}}"), {}),
+    "/open-blocklist": (page(f"{ESC}if(q&&q.indexOf('javascript:')<0)document.getElementById('b').onclick=function(){{open(q)}}", body="<button id=b>Go</button><div id=out></div>"), {}),
+    "/safe-protocol": (page(f"{ESC}if(q){{var u=new URL(q,location.href);if(/^https?:$/.test(u.protocol))document.getElementById('b').onclick=function(){{open(q)}}}}", body="<button id=b>Go</button><div id=out></div>"), {}),
+    "/safe-escaped": (page(f"{ESC}if(q){OUT}.innerHTML='<b title=\"'+esc(q)+'\">'+esc(q)+'</b><a href=\"/search?x='+encodeURIComponent(q)+'\">Go</a>'"), {}),
+    "/safe-onclick": (page(f"function pick(){{}}{ESC}if(q){OUT}.innerHTML='<button onclick=\"pick('+esc(JSON.stringify(q))+')\">Go</button>'"), {}),
+    "/safe-href": (page(f"{ESC}if(/^https?:[/][/]/i.test(q)){OUT}.innerHTML='<a href=\"'+esc(q)+'\">Go</a>'"), {}),
+    "/late-start": (page(f"setTimeout(function(){{var q=new URLSearchParams(location.search).get('promo');setTimeout(function(){{if(q){OUT}.innerHTML=q}},1200)}},2500)"), {}),
     "/in-check": (page(f"function run(o){{if('json' in o){{throw new Error('unexpected json')}}var c={{}};if(c.zqwidgetHtml){{{OUT}.innerHTML=c.zqwidgetHtml}}}}run({{}})"), {}),
     "/sealed": (page(DEEP.replace("GUARD", "") + "deep(location.hash)", head="<script>[Object,Array,String].forEach(function(b){Object.seal(b.prototype)})</script>"), {}),
     "/sealed-list": (page(LISTS + "lists(location.hash)", head="<script>Object.preventExtensions(Object.prototype)</script>"), {}),
@@ -174,6 +202,7 @@ API = {
     "/api/guarded": (")]}'\n" + json.dumps({"nick": "Sam Lee"}), "application/json"),
     "/api/state": (json.dumps({"nick": "Sam Lee", "status": "active"}), "application/json"),
     "/static/moved2.js": (f"fetch('/api/me').then(r=>r.json()).then(d=>{{{OUT}.innerHTML=d.user.bio}})", "text/javascript"),
+    "/api/link": (json.dumps({"name": "Sam Lee", "website": "https://sam.example/"}), "application/json"),
     "/api/me": (json.dumps({"user": {"id": 7, "displayName": "Sam Lee", "bio": "likes tea", "role": "member"}}), "application/json"),
     "/api/teams": (json.dumps({"items": [{"teamName": "Red team", "id": "t1"}, {"teamName": "Blue team", "id": "t2"}]}), "application/json"),
     "/api/items/v1/7": (json.dumps({"title": "Lamp", "id": 7}), "application/json"),
@@ -209,7 +238,13 @@ EXPECT |= {
     **{f"/message-{n}": ("", "message", "runs") for n in ("prefix", "base64", "query", "packed", "secret", "list", "late", "sampled", "frame")},
     "/message-frame-closed": ("", "message", "lead"), "/message-null": ("", "message", "lead"), "/message-gone": ("", None, None), "/safe-message-list": ("", None, None),
     **{f"/{n}": ("", "url-value", "runs") for n in ("eval-scope", "eval-direct", "timer-text", "script-text", "attr-node")}, "/cookie-set": ("", "cookie-set", "reaches"), "/safe-cookie": ("", None, None),
-    "/steer": ("", "path-traversal", "reaches"), "/in-check": ("", "proto-gadget", "runs"), "/safe-referrer": ("", None, None), "/sealed": ("", None, None), "/sealed-list": ("", "proto-writer", "reaches"),
+    "/steer": ("", "path-traversal", "reaches"), "/in-check": ("", "proto-gadget", "runs"), "/safe-referrer": ("", None, None), "/late-start": ("", "url-value", "runs"),
+    **{f"/{n}?q=tea": ("", "wrong-escape", "runs") for n in ("escaped-href", "escaped-onclick", "escaped-srcdoc", "escaped-tags-only", "escaped-hidden", "escaped-bare", "escaped-script", "escaped-pieces")},
+    **{f"/{n}": ("", "wrong-escape", "runs") for n in ("hash-onclick", "escaped-stored-link", "escaped-message")}, "/escaped-gadget": ("", "proto-chain", "runs"),
+    **{f"/{n}?q=tea": ("", None, None) for n in ("safe-escaped", "safe-onclick", "safe-href")},
+    **{f"/{n}?q=tea": ("", "url-value", "runs") for n in ("href-blocklist", "open-blocklist")}, "/safe-protocol?q=tea": ("", "url-value", "reaches"),
+    "/in-app": ("", "app-bridge", "reaches"), "/in-app-ios": ("", "app-bridge", "reaches"), "/in-app-android": ("", "app-bridge", "reaches"),
+    "/in-app-only": ("", "url-value", "runs"), "/app-link": ("", "app-bridge", "reaches"), "/safe-app": ("", None, None), "/sealed": ("", None, None), "/sealed-list": ("", "proto-writer", "reaches"),
     "/outer": ("", "message", "runs"), "/outer-link": ("", "url-value", "runs"), "/leak": ("", "message-leak", "told"), "/leak-reply": ("", "message-leak", "told"), "/safe-leak": ("", None, None), "/safe-leak-frame": ("", None, None),
 }
 PAGES["/legacy-user"] = (page("fetch('/api/legacy').then(r=>r.json()).then(d=>{window.L=d.q})"), {"content-security-policy": "base-uri 'none'"})

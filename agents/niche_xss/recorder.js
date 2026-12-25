@@ -35,6 +35,7 @@
     return s.split("\n").slice(1).filter((l) => /https?:|file:/.test(l)).slice(0, 5)
       .map((l) => l.trim().replace(/^at /, "").slice(0, 200)).join("\n");
   }
+  const isCode = (v) => /^javascript:/i.test(text(v).replace(/^[\x00-\x20]+|[\t\n\r]/g, ""));     // read it the way a browser does
   const text = (v) => { try { return typeof v === "string" ? v : S(v); } catch (e) { return ""; } };
 
   // ---------------------------------------------------------------- 1. sinks
@@ -54,15 +55,79 @@
     }
     return best;
   }
+  // Where in this HTML does character i stand? Escaping is right or wrong for a place: &#39; is harmless in text, and
+  // is a real quote again by the time an onclick runs. This walks the text the way a browser would. Ask for
+  // later and later places with the same ``walk`` and it goes on from the last tag, so a big page is read once.
+  const walkOf = (v) => ({ at: 0, raw: "", low: v.toLowerCase() });
+  function placeOf(v, i, walk) {
+    const low = walk.low;
+    for (;;) {
+      if (walk.raw) { const end = low.indexOf("</" + walk.raw, walk.at); if (end < 0 || end >= i) return { in: walk.raw }; walk.at = end; walk.raw = ""; }
+      const lt = v.indexOf("<", walk.at);
+      if (lt < 0 || lt >= i) return { in: "" };
+      if (v.startsWith("<!--", lt)) { const end = v.indexOf("-->", lt + 4); if (end < 0 || end >= i) return { in: "comment" }; walk.at = end + 3; continue; }
+      const open = /^<(\/?)([a-z][^\s\/>]{0,60})/i.exec(v.slice(lt, lt + 64));
+      if (!open) { walk.at = lt + 1; continue; }
+      const tag = open[2].toLowerCase();
+      let p = lt + open[0].length;
+      for (;;) {
+        while (p < v.length && /[\s\/]/.test(v[p])) p++;
+        if (p >= i) return { in: "tag", tag, quote: " " };
+        if (v[p] === ">") { p++; break; }
+        const from = p++;
+        while (p < v.length && !/[\s\/>=]/.test(v[p])) p++;
+        if (p > i) return { in: "tag", tag, quote: " " };
+        const name = low.slice(from, p);
+        while (p < v.length && /\s/.test(v[p])) p++;
+        if (v[p] !== "=") continue;
+        p++;
+        while (p < v.length && /\s/.test(v[p])) p++;
+        const quote = v[p] === '"' || v[p] === "'" ? v[p] : "", start = p + quote.length;
+        let end = start;
+        if (quote) end = v.indexOf(quote, start); else while (end < v.length && !/[\s>]/.test(v[end])) end++;
+        if (end < 0 || i < end || start >= v.length) return { in: name, tag, quote, first: /^\s*(javascript:)?\s*$/i.test(v.slice(start, i)) };
+        p = end + quote.length;
+      }
+      if (!open[1] && /^(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)$/.test(tag)) walk.raw = tag;
+      walk.at = p;
+    }
+  }
+  // What a value is, given that place: code, an address, HTML once more, or text in an attribute that a quote would end.
+  function spotOf(p, html, written) {
+    const label = p.in === "tag" ? "a <" + p.tag + "> tag" : p.tag ? p.in + "=" + (p.quote || "") + "..." + (p.quote || "") + " of <" + p.tag + ">" : "<" + p.in + ">";
+    if (p.in === "script" && !p.tag) return written ? { kind: "js", label } : null;       // innerHTML never runs a script
+    if (!p.tag) return null;
+    if (/^on./.test(p.in)) return { kind: "js", label };
+    if (p.in === "srcdoc") return { kind: "html", label, html: html === "encoded" ? html : "raw" };       // reading the attribute undoes the escaping
+    const picture = p.in === "src" ? /^(img|source|video|audio|track|input)$/ : /^(image|use|link)$/;
+    if (URLISH.test(p.in) && !picture.test(p.tag))
+      return p.tag === "script" ? written && p.first ? { kind: "script-url", label } : null : { kind: "url", label, first: p.first };
+    return html === "raw" ? null : { kind: "attr", label, quote: p.quote };
+  }
+  // document.write may hand over one tag in pieces, so remember a tag that is still open.
+  let unfinished = "";
+  const written = (v) => { const all = unfinished + v; unfinished = all.length < 1e5 && placeOf(all, all.length, walkOf(all)).in ? all : ""; };
+  // myapp://open?u=... goes to an app on the phone or desktop, not to a page.
+  const APP_LINK = /^\s*(?!(?:https?|javascript|data|blob|mailto|tel|sms|about|file|wss?|ftp|view-source|chrome):)([a-z][a-z\d+.-]*):\S/i;
   function sink(kind, name, value, extra) {
     if (quiet) return;
     const v = text(value);
+    const app = kind === "url" && APP_LINK.exec(v);
+    if (app && !/^zq/i.test(app[1])) { kind = "bridge"; name = "a " + app[1].toLowerCase() + ": link"; }
     const marks = v.match(MARK) || (C.watch && v.includes(C.watch) ? [C.watch] : null);
     if (!marks) return;
     const all = new Set(marks);
     // Guessed parameter names: a sink holding many of them only copied the whole address.
     if (all.size > 3 && marks[0].startsWith("zqu")) return;
-    const at = stack();
+    const at = stack(), spots = new Map();
+    if (kind === "html") {
+      const lead = name.startsWith("document.") ? unfinished : "", full = lead + v, walk = walkOf(full);
+      for (const f of v.matchAll(marks[0] === C.watch ? new RegExp(C.watch.replace(/[^\w]/g, "\\$&"), "g") : MARK)) {
+        if (/zqi\s+id=$/.test(v.slice(Math.max(0, f.index - 12), f.index))) continue;       // the end of our own tag, cut open by a missing quote
+        const place = placeOf(full, lead.length + f.index, walk), mine = spots.get(f[0]) || [];
+        if (place.in && mine.length < 20) { mine.push([f.index, place]); spots.set(f[0], mine); }
+      }
+    }
     for (const m of all) {
       out.add(m);
       const i = v.indexOf(m);
@@ -76,10 +141,18 @@
               ? "cleaned HTML put inside another parsing context" : null;
         }
       }
-      emit([kind, name, m, html, at.split("\n")[0]].join("|"), {
+      const say = (kind, name, html, i, more) => emit([kind, name, m, html, at.split("\n")[0]].join("|"), {
         t: "sink", kind, name, mark: m, html, stage, press: press || undefined, edited,
         start: v.trimStart().startsWith(m) || /^\s*(?:https?:)?\/\/zq-attacker\.invalid\//.test(v), template: v.includes(m + "1337") || undefined,
-        near: v.slice(Math.max(0, i - 70), i + 110), stack: at, ...(extra || {}) });
+        near: v.slice(Math.max(0, i - 70), i + 110), stack: at, ...(extra || {}), ...(more || {}) });
+      say(kind, name, html, i);
+      const listed = new Set();
+      for (const [j, place] of spots.get(m) || []) {
+        const spot = spotOf(place, html, name.startsWith("document."));
+        if (!spot || listed.has(spot.label)) continue;
+        listed.add(spot.label);
+        say(spot.kind, name + ", in " + spot.label, spot.html || html, j, { spot: spot.label, via: name, quote: spot.quote, start: spot.first !== false });
+      }
     }
   }
   function wrapSetter(obj, prop, kindOf, name) {
@@ -92,13 +165,57 @@
         return apply(d.set, this, [v]);
       } });
   }
-  function wrapFn(obj, prop, before) {
+  function wrapFn(obj, prop, before, after) {
     const f = obj && obj[prop];
     if (typeof f !== "function") return;
-    const w = { [prop](...a) { try { before.call(this, a); } catch (e) {} return apply(f, this, a); } }[prop];
+    const w = { [prop](...a) { try { before.call(this, a); } catch (e) {} const r = apply(f, this, a); if (after) after(r); return r; } }[prop];
     try { defProp(w, "toString", { value: () => f.toString(), enumerable: false }); } catch (e) {}
     const d = getDesc(obj, prop);
-    try { defProp(obj, prop, { configurable: true, writable: true, enumerable: d ? d.enumerable : false, value: w }); } catch (e) {}
+    // A page's own "function f(){}" can't be redefined, only replaced.
+    try { if (d && !d.configurable) obj[prop] = w; else defProp(obj, prop, { configurable: true, writable: true, enumerable: d ? d.enumerable : false, value: w }); } catch (e) {}
+    return obj[prop] === w;
+  }
+  // The object an app puts into its web view, so the page can call native code. It isn't in a normal browser, so code
+  // that uses it never runs there. Ours takes any call and only notes what it was given.
+  const said = (v) => { quiet++; try { return typeof v === "string" ? v : stringify(v) || S(v); } catch (e) { return text(v); } finally { quiet--; } };
+  function bridge(path) {
+    return new Proxy(function () {}, {
+      get: (t, k) => typeof k === "symbol" || /^(then|toJSON|prototype|constructor|valueOf)$/.test(k) ? undefined : k === "toString" ? () => path : bridge(path + "." + k),
+      has: () => true, set: () => true,
+      apply(t, self, a) { for (const v of a) sink("bridge", path + "()", said(v)); return /(callHandler|invoke|exec|request)$/i.test(path) ? Promise.resolve(null) : undefined; } });
+  }
+  for (const path of C.bridge || []) {
+    const [first, ...rest] = path.split(".");
+    try {
+      if (!rest.length) { if (window[first] === undefined) defProp(window, first, { value: bridge(first), writable: true, enumerable: true, configurable: true }); continue; }
+      if (window[first] === undefined) window[first] = {};
+      if (window[first][rest[0]] === undefined) defProp(window[first], rest[0], { value: bridge(first + "." + rest[0]), writable: true, enumerable: true, configurable: true });
+    } catch (e) {}
+  }
+  // A function the tester named. It may be defined late, so look for it whenever new code could have run.
+  if ((C.named || []).length) {
+    const left = new Set(C.named), realEval = window.eval;
+    const look = () => {
+      for (const path of left) {
+        const parts = path.replace(/^window\./, "").split("."), last = parts.pop();
+        let o = window;
+        quiet++;
+        try {
+          if (parts.length) { const head = parts.shift(); o = window[head]; if (o === undefined) o = realEval("typeof " + head + "=='undefined'?undefined:" + head); }
+          for (const p of parts) o = o && o[p];
+          if (!o || typeof o[last] !== "function") continue;
+          const hooked = wrapFn(o, last, (a) => a.forEach((v, i) => sink("named", path + "() argument " + (i + 1), said(v))));
+          left.delete(path);
+          if (!hooked) continue;        // reported as never seen, which is what it was to us
+        } catch (e) { continue; } finally { quiet--; }
+        emit("named|" + path, { t: "named", name: path });
+      }
+      if (!left.size) clearInterval(every);
+    };
+    const every = window.setInterval(look, 20);
+    for (const e of ["readystatechange", "DOMContentLoaded", "load"]) document.addEventListener(e, look, true);
+    window.addEventListener("load", look, true);
+    new MutationObserver(look).observe(document, { childList: true, subtree: true });
   }
   const inScript = (n) => n && n.nodeName === "SCRIPT" ? "js" : n && n.nodeName === "STYLE" ? "css" : null;
   for (const [o, p] of [[Element.prototype, "innerHTML"], [Element.prototype, "outerHTML"],
@@ -129,16 +246,39 @@
   wrapFn(Element.prototype, "insertAdjacentHTML", (a) => sink("html", "insertAdjacentHTML", a[1]));
   for (const p of ["setHTMLUnsafe"]) wrapFn(Element.prototype, p, (a) => sink("html", p, a[0]));
   wrapFn(Range.prototype, "createContextualFragment", (a) => sink("html", "createContextualFragment", a[0]));
-  for (const p of ["write", "writeln"]) wrapFn(Document.prototype, p, (a) => sink("html", "document." + p, a.join("")));
+  for (const p of ["write", "writeln"]) wrapFn(Document.prototype, p, (a) => { const v = a.join(""); sink("html", "document." + p, v); written(v); });
   // Wrapped, eval() can't see the caller's own variables any more, and code that uses them breaks. Pages that
   // call it directly keep the real one, and the debugger reports what it is given.
   if (!C.realEval) wrapFn(window, "eval", (a) => sink("js", "eval", a[0]));
   wrapFn(window, "open", (a) => {
     sink("url", "window.open", a[0]);
-    if (/^\s*javascript:/i.test(text(a[0]))) a[1] = "_self";    // run it here, where we can see it and CSP still applies
+    if (isCode(a[0])) a[1] = "_self";    // run it here, where we can see it and CSP still applies
   });
-  for (const p of ["setTimeout", "setInterval"])
-    wrapFn(window, p, (a) => { if (typeof a[0] === "string") sink("js", p + "(string)", a[0], { due: Number(a[1]) || 0 }); });     // it runs later: the replay has to stay for that
+  // Code that starts a second or three after load (tag managers, delayed popups) would never run before we move on.
+  // So once the page has settled we skip the wait and run what is due next. Not sooner: "not loaded yet? show an
+  // error" must still find a loaded page. Each line of code gets this once, so polling doesn't speed up.
+  const waiting = new Map(), skipped = new Set();
+  let timer = null;
+  wrapFn(window, "setTimeout", (a) => {
+    const due = Number(a[1]) || 0, run = a[0];
+    timer = null;
+    if (typeof run === "string") sink("js", "setTimeout(string)", run, { due });     // it runs later: the replay has to stay for that
+    else if (typeof run === "function" && due > 400 && due <= 4000 && waiting.size < 200) {
+      const at = stack().split("\n")[0], mine = { due, at };
+      if (!at || skipped.has(at)) return;
+      mine.run = () => { if (!waiting.delete(mine.id)) return; apply(run, window, a.slice(2)); };
+      a[0] = mine.run;
+      timer = mine;
+    }
+  }, (id) => { if (timer) { timer.id = id; waiting.set(id, timer); timer = null; } });
+  for (const p of ["clearTimeout", "clearInterval"]) wrapFn(window, p, (a) => { waiting.delete(Number(a[0])); });
+  defProp(window, "__nxskip", { value: () => {
+    const now = [...waiting.values()].sort((x, y) => x.due - y.due);
+    for (const t of now) { skipped.add(t.at); later(t.run, 0); }
+    let n = now.length;
+    for (let i = 0; i < window.length; i++) try { n += window[i].__nxskip(); } catch (e) {}      // another site's frame
+    return n; } });
+  wrapFn(window, "setInterval", (a) => { if (typeof a[0] === "string") sink("js", "setInterval(string)", a[0], { due: Number(a[1]) || 0 }); });
   try {
     const F = window.Function;
     window.Function = new Proxy(F, {
@@ -776,7 +916,7 @@
   // Nothing here reaches a server, so it is safe to press everything.
   defProp(window, "__nxclick", { value: async (ms) => {
     stage = "click";
-    const stop = (e) => { const a = e.target && e.target.closest && e.target.closest("a[href]"); quiet++; const h = a && apply(attrGet, a, ["href"]); quiet--; if (a && !/^(#|javascript:)/i.test(h || "")) e.preventDefault(); };
+    const stop = (e) => { const a = e.target && e.target.closest && e.target.closest("a[href]"); quiet++; const h = a && apply(attrGet, a, ["href"]); quiet--; if (a && !isCode(h) && !text(h).startsWith("#")) e.preventDefault(); };
     quiet++; addL.call(document, "click", stop, true);
     // Attacker markup can add fields to a form, and some code turns field names into object keys.
     for (const form of apply(qsa, document, ["form"])) for (const [name, value] of C.formNames || []) {
@@ -796,7 +936,7 @@
       } catch (e) {}
       quiet--;
       for (const el of order(all)) {
-        quiet++; const live = /^\s*javascript:/i.test(apply(attrGet, el, ["href"]) || apply(attrGet, el, ["xlink:href"]) || "");
+        quiet++; const live = isCode(apply(attrGet, el, ["href"]) || apply(attrGet, el, ["xlink:href"]) || "");
         const key = [el.nodeName, apply(attrGet, el, ["class"]), el.id, el.type || "", el.name || "", live, (el.textContent || "").trim().slice(0, 30)].join("|"); quiet--;
         if (done.has(key)) continue;
         if (Date.now() > end) { skipped++; continue; }

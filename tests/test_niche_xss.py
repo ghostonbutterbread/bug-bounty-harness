@@ -560,6 +560,49 @@ def test_a_page_whose_code_uses_no_names_of_its_own_is_still_hunted(chromium, cl
     assert "which name did that" not in result.stdout
 
 
+def test_code_that_starts_seconds_after_load_is_tested_too(chromium, cli):
+    result = cli("selftest", "/late-start", "/timer-text")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_escaped_for_text_is_not_escaped_for_every_place(chromium, cli):
+    """An address, a handler, a srcdoc or a bare attribute needs something else than text does."""
+    result = cli("selftest", "/escaped-href?q=tea", "/escaped-onclick?q=tea", "/escaped-srcdoc?q=tea", "/escaped-hidden?q=tea", "/escaped-stored-link",
+                 "/href-blocklist?q=tea", "/safe-escaped?q=tea", "/safe-onclick?q=tea", "/safe-href?q=tea")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_page_whose_own_code_its_policy_stops_is_not_called_clean(chromium, cli, tmp_path):
+    page = "<div id=o></div><script>var q=new URLSearchParams(location.search).get('q');if(q)document.getElementById('o').innerHTML=q</script>"
+    with site({"/": (page, {"Content-Security-Policy": "script-src 'self'"})}) as (port, _seen):
+        plain = cli("hunt", "--url", f"http://127.0.0.1:{port}/?q=tea", "--out", tmp_path / "plain")
+        off = cli("hunt", "--url", f"http://127.0.0.1:{port}/?q=tea", "--no-csp", "--out", tmp_path / "off")
+    assert plain.returncode == 3 and "own CSP stops some of its own scripts" in plain.stdout
+    assert [s["status"] for s in signals_in(tmp_path / "off") if s["niche"] == "url-value"] == ["csp"]
+    assert "script runs with the page's CSP switched off" in off.stdout and "Run it again without --no-csp" in off.stdout
+
+
+def test_it_plays_the_app_around_the_page(chromium, cli):
+    """A page inside an app talks to native code through an object no browser has. Ours has it."""
+    result = cli("selftest", "/in-app", "/in-app-ios", "/in-app-android", "/in-app-only", "/app-link", "/safe-app")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_function_the_tester_names_is_a_sink(chromium, cli, tmp_path):
+    """Defined at once, inside an object no window property shows, or by a script that loads later."""
+    late = "window.Renderer={render:function(v){}};"
+    page = ("<script>function showPanel(v){} function tooSoon(v){} let inner={draw:function(v){}};"
+            "var q=new URLSearchParams(location.search).get('tab');if(q){tooSoon(q);onload=function(){inner.draw({html:q})};addEventListener('load',function(){showPanel(q)});"
+            "setTimeout(function(){var s=document.createElement('script');s.src='/late.js';s.onload=function(){Renderer.render(1,q)};document.head.append(s)},50)}</script>")
+    with site({"/": (page, {}), "/late.js": (late, JS)}) as (port, _seen):
+        result = cli("hunt", "--url", f"http://127.0.0.1:{port}/?tab=home", "--out", tmp_path / "out",
+                     "--sink", "showPanel", "--sink", "inner.draw", "--sink", "window.Renderer.render()", "--sink", "nothere", "--sink", "tooSoon")
+    titles = " / ".join(s["title"] for s in signals_in(tmp_path / "out"))
+    for name in ("showPanel() argument 1", "inner.draw() argument 1", "Renderer.render() argument 2"):
+        assert f"is passed to {name}" in titles, titles + result.stdout + result.stderr
+    assert "never had a function called nothere," in result.stdout and "nothing of ours reached tooSoon." in result.stdout
+
+
 def test_a_message_that_needs_a_secret_can_be_retried_but_the_secret_stays_out_of_the_report(chromium, cli, tmp_path):
     token = "a81f0c44d2e94b7fae10c3"
     inner = f"<script>onload=function(){{top.postMessage({{session_token:'{token}',html:'Dear Sam'}},'*')}}</script>"

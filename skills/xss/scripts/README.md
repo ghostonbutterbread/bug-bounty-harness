@@ -209,7 +209,8 @@ secret-looking query parameters.
 - **Purpose:** Find niche XSS and DOM gadgets on one page (prototype pollution, DOM clobbering, postMessage
   shapes and weak origin checks, frames' own handlers, private data told to any window, API fields, feeds and
   WebSocket messages drawn as HTML, unlinked parameters, storage, window.name, paste, template injection,
-  client-side path traversal, Trusted Types), with ideas for where to start and what to try next.
+  client-side path traversal, Trusted Types, text escaped for the wrong place, values handed to the app around a
+  web view), with ideas for where to start and what to try next.
 - **How it works:** It records the page once, then replays that recording in Chromium with the network off and
   attacks the copy. The target sees one ordinary page load, so it can press every button and try every shape.
   It watches what the page asks for (options nobody set, parameters nobody linked, message fields, storage keys)
@@ -243,6 +244,19 @@ secret-looking query parameters.
   A result is a lead until it runs on the live page.
 - **When a link only picks which address the page asks:** read the `ANSWER` line. It tried answers of its own and
   says which field (or a plain JavaScript answer) would run script, so you know what to look for on that site.
+- **When a value arrives escaped:** it checks where in the HTML the value lands before it calls that safe. An
+  escaped value still runs in an `href`, an `onclick` or a `srcdoc`, and one that only loses `<` can close its
+  attribute. The signal names the place: `lands in href="..." of <a>`.
+- **When you spot a function that looks dangerous:** `--sink Renderer.render` (repeat for more) says which of our
+  values reach it and in which argument. It waits for functions that are defined late, and says so when the page
+  never had one by that name.
+- **When the page's CSP stops the page's own code:** the report says so, because then nothing was tested. `--no-csp`
+  shows what that code does where the policy is missing, or once you have a bypass.
+- **When a page is also shown inside an app:** code for `ReactNativeWebView`, `webkit.messageHandlers`, an Android
+  object, WebView2 and the like never runs in a browser. It plays the app, so that code runs, and says which of
+  your values the app is given.
+- **When code starts late:** once the page is quiet it skips the wait on timers of up to four seconds, so what a tag
+  manager or a popup does three seconds after load is tested too.
 - **When pollution looks blocked:** `Object.seal` on a prototype stops new names. The report says which line locks
   it, and tries `Array.prototype` when only `Object.prototype` is locked.
 - **Verification:** `selftest` (102 pages: known bugs, plus safe look-alikes that must stay quiet) and

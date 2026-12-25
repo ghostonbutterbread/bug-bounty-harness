@@ -191,6 +191,17 @@ CARDS: dict[str, Card] = {
          "Aim for what the edit creates: a removed token that joins two halves, or a wrapper that changes how the text parses."),
         "The edit only touches parts you can't influence.",
         "own-account", "xss"),
+    "wrong-escape": Card(
+        "Escaped for HTML, but not for where it lands",
+        "Escaping < and quotes makes a value safe as text. In an href the attack is javascript:, which has nothing to escape. "
+        "In an onclick the browser turns &#39; back into a quote before the code runs. In a srcdoc the escaped text becomes HTML again. "
+        "And a filter that only knows < leaves the quote that ends an attribute.",
+        "Everyone checks if <b> survives, sees &lt;b&gt; and moves on. The question is what this one place needs.",
+        ("Look for the same helper (escapeHtml, _.escape, t()) in every template: each place that puts it in an address, a handler or a script has the same bug.",
+         "If the scheme is checked, try java%09script:, a leading space or control character, and data: in a frame.",
+         "For stored values, find the form that saves this field: a link, website or avatar address is the usual one."),
+        "The code checks the scheme against a list, builds the element with setAttribute and a fixed name, or escapes for code before it escapes for HTML.",
+        "own-account", "xss"),
     "open-policy": Card(
         "Trusted Types policy lets everything through",
         "The page turned on Trusted Types and then made a policy that returns its input unchanged. Any code that uses the "
@@ -230,6 +241,16 @@ CARDS: dict[str, Card] = {
          "See which characters the callback name accepts."),
         "No page's CSP trusts the host, or the name is limited to an existing function.",
         "html-injection", "csp-bypass"),
+    "app-bridge": Card(
+        "Page hands your value to the app around it",
+        "Inside a phone or desktop app, a page can call native code through an object the app puts there "
+        "(ReactNativeWebView, webkit.messageHandlers, an Android object, WebView2) or through a myapp:// link.",
+        "The object doesn't exist in a normal browser, so that code never runs there and scanners see nothing.",
+        ("Find the app that shows this page and read what its side does with the value: open an address, a file, a screen, sign in?",
+         "Ask which pages the app lets near the bridge. If any page on the site may call it, one XSS or open redirect there reaches native code.",
+         "For a myapp:// link, look up which screens take a web address (the app's manifest lists its links)."),
+        "The app only logs the value, or checks it against a fixed list.",
+        "one-click", "other"),
     "base-tag": Card(
         "One <base> tag moves the page's scripts",
         "The page loads scripts by relative path and its CSP doesn't limit <base>, so an injected <base href> makes them "

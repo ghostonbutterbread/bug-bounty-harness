@@ -257,6 +257,8 @@ async def hunt(args) -> int:
     h = None
     try:
         async with Replayer(rec, pages=args.pages) as rp:
+            rp.named = list(dict.fromkeys(n.strip().removeprefix("window.").removesuffix("()") for n in args.sink or [] if n.strip()))
+            rp.no_csp = args.no_csp
             h = Hunt(rec, rp)
             await h.run(saved=write)
     except asyncio.CancelledError:
@@ -425,6 +427,8 @@ def main() -> int:
     s.add_argument("--header", action="append", help="'Name: value' the program wants on our requests; repeat for more")
     s.add_argument("--agent-suffix", default="", help="tag the program wants at the end of the User-Agent")
     s.add_argument("--already-identified", action="store_true", help="your proxy or browser lane already adds the program's tag")
+    s.add_argument("--no-csp", action="store_true", help="act as if the page had no CSP: what its code does where the policy is missing, or once you have a bypass")
+    s.add_argument("--sink", action="append", metavar="FUNCTION", help="a function of the page you think is dangerous, like Renderer.render: say what reaches it. Repeat for more")
     s.add_argument("--out", help="folder for signals.json and report.md")
     s.add_argument("--pages", type=int, default=6, help="replays at once (default 6)")
     s.add_argument("--json", action="store_true")

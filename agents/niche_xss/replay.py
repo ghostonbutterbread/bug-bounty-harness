@@ -46,6 +46,7 @@ class Plan:
     replace: bool = False               # fields replace the value rather than extend it
     typed: str = ""                     # put in every text box before the buttons are pressed
     steer: tuple[str, str, str] | None = None       # a request whose address has this mark gets this answer, of this type
+    bridge: list[str] = field(default_factory=list)         # objects an app would give this page: fake ones that note what they are given
     attacker_json: str = ""             # let our own server answer a hijacked call like the real one at this path would
     paste: str | None = None
     filename: str | None = None
@@ -237,6 +238,8 @@ class Replayer:
         self.invented: dict[str, object] = {}
         self.site = ".".join((urlsplit(rec.url).hostname or "").split(".")[-2:])
         code = [self.document.text, *rec.scripts().values()]
+        self.named: list[str] = []          # functions the tester calls dangerous, like "Renderer.render"
+        self.no_csp = False                 # act as if the page had no policy
         self.direct_eval = any(DIRECT_EVAL.search(c) for c in code)
         rules = policy(self.document)
         allowed = rules.get("script-src", rules.get("default-src"))
@@ -271,6 +274,7 @@ class Replayer:
     def beside(self, rec: Recording) -> "Replayer":
         """The same browser, for another page of the same recording."""
         other = Replayer(rec, settle=self.settle, longest=self.longest)
+        other.named, other.no_csp = self.named, self.no_csp
         other.browser, other._gate = self.browser, self._gate
         return other
 
@@ -374,12 +378,12 @@ class Replayer:
         try:
             url = plan.url or self.rec.url
             # Where the page's own rules stop eval, the wrapped one still tells us what it was given.
-            real_eval = self.direct_eval and (self.eval_allowed or not plan.csp)
+            real_eval = self.direct_eval and (self.eval_allowed or self.no_csp or not plan.csp)
             config = {"traps": plan.traps, "pollute": options_of(plan.pollute), "unseen": plan.unseen, "hold": plan.hold,
                       "local": list({**self.rec.storage["local"], **plan.local}.items()),
                       "session": list({**self.rec.storage["session"], **plan.session}.items()),
                       "cookies": [*filter(None, (c.strip() for c in self.rec.storage.get("cookie", "").split(";"))), *plan.cookies], "formNames": plan.form_names, "typed": plan.typed, "watch": plan.watch, "windowName": plan.window_name,
-                      "deep": plan.deep, "watched": plan.watched, "framer": plan.framed, "realEval": real_eval}
+                      "deep": plan.deep, "watched": plan.watched, "framer": plan.framed, "realEval": real_eval, "bridge": plan.bridge, "named": self.named}
             config["pushed"] = [[e.method, e.url, [[m["event"], m["pre"] + (m["data"] if isinstance(m["data"], str) else json.dumps(m["data"])) + m["post"]]
                                                    for m in json.loads(self._body(e, plan, False))]] for e in self.rec.entries if e.method in PUSHED]
             script = RECORDER.replace("__NX_CONFIG__", json.dumps(config).replace("\u2028", "\\u2028"))
@@ -490,10 +494,10 @@ class Replayer:
                 headers = {k: v for k, v in entry.headers.items() if k not in DROP_HEADERS}
                 if entry.is_text and entry.mime:        # text is served as UTF-8 whatever it was
                     headers["content-type"] = f"{entry.mime}; charset=utf-8"
-                if not plan.csp:
+                if self.no_csp or not plan.csp:
                     headers.pop("content-security-policy", None)
                 body = self._body(entry, plan, main or entry is self.document)
-                if main and not plan.csp:
+                if main and (self.no_csp or not plan.csp):
                     body = re.sub(rb"<meta[^>]+content-security-policy[^>]*>", b"", body, flags=re.I)
                 await route.fulfill(status=entry.status, headers=headers, body=body)
 
@@ -532,6 +536,14 @@ class Replayer:
                     if loop.time() - max(busy["at"], busy["due"]) > self.settle and busy["talking"] <= 0:
                         return
 
+            async def skip_waits(rounds: int):
+                """The page is quiet, but some of its code is set to start in a second or three. Start it now."""
+                for _ in range(rounds):
+                    if not await call("window.__nxskip ? __nxskip() : 0"):
+                        return
+                    busy["at"] = asyncio.get_running_loop().time()
+                    await quiet(2)
+
             await page.goto(f"https://{ATTACKER}/" if plan.framed else url, wait_until="commit", timeout=15000, **({"referer": plan.referrer} if plan.referrer else {}))
             slow = False
             try:
@@ -541,10 +553,12 @@ class Replayer:
             await quiet(self.longest)
             if slow:        # stuck in an endless loop, or only waiting for something we don't have? A stuck page can't answer
                 await asyncio.wait_for(call("1"), 5)
+            await skip_waits(3)
             if plan.click:
                 busy["stage"] = "click"
                 out.final["clicks"] = json.loads(await call("__nxclick(6000)") or "{}")
                 await quiet(2)
+                await skip_waits(1)
             if plan.messages is not None or plan.send is not None:
                 busy["stage"] = "message"
             if plan.messages is not None:

@@ -40,6 +40,10 @@ BY_STATUS = {
     "cleaned": "Don't fight the cleaner. Compare what survives (explain shows it) with what this and other pages read: ids, names, data attributes.",
 }
 STRONG = ("runs", "csp", "raw", "reaches")
+
+
+def have(s: Signal) -> str:
+    return "script runs with the page's CSP switched off; what the policy would do was not checked" if s.evidence.get("policy_off") else HAVE[s.status]
 SHOWN = 5
 
 
@@ -47,7 +51,7 @@ def needs(s: Signal) -> str:
     card = CARDS[s.niche]
     if s.evidence.get("needs_word"):
         return s.evidence["needs_word"]
-    if s.niche in ("clean-then-edit", "template", "path-traversal"):    # these depend on where the text came in
+    if s.niche in ("clean-then-edit", "wrong-escape", "template", "path-traversal"):    # these depend on where the text came in
         if s.source.startswith(("localStorage", "sessionStorage", "cookie ")):
             return "cookie-write"
         return "one-click" if s.source.startswith(("?", "#", "path ", "message ", "window.name", "document.referrer")) else "own-account"
@@ -62,7 +66,7 @@ def first_stack(s: Signal) -> str:
 def block(n: int, s: Signal, tool: str, saved: str) -> list[str]:
     card, host = CARDS[s.niche], urlsplit(s.where).hostname or ""
     lines = [f"{n}. [{s.id}] {TRY[s.status]} - {card.name}", f"   {s.title}" + (f"  ({first_stack(s)})" if first_stack(s) else ""),
-             f"   HAVE  {HAVE[s.status]}" + (f": {', '.join(s.evidence['blocked_by'])}" if s.evidence.get("blocked_by") else "")]
+             f"   HAVE  {have(s)}" + (f": {', '.join(s.evidence['blocked_by'])}" if s.evidence.get("blocked_by") else "")]
     if s.evidence.get("invented"):
         lines.append(f"   GUESS nobody recorded {s.evidence['invented']}, so we made up its answer from the fields the code reads. Look at the real one first"
                      + (": it must leave this field out" if s.niche == "proto-gadget" else ": does it have this field, and who writes it?"))
@@ -130,6 +134,14 @@ def problems(coverage: dict) -> list[str]:
         out.append(f"{sum(coverage['failed_replays'].values())} of {coverage['replays']} replays failed: {coverage['failed_replays']}")
     if coverage.get("eval_floods"):
         out.append(f"the page runs eval over and over at {', '.join(coverage['eval_floods'][:3])}, and only the first {EVALS_READ} pieces of code were read each time")
+    if coverage.get("no_csp"):
+        out.append("this run switched the page's CSP off, so nothing here was checked against it. Run it again without --no-csp")
+    elif coverage.get("own_code_blocked"):
+        out.append("the page's own CSP stops some of its own scripts, so that code never ran and wasn't tested. Add --no-csp to see what it would do where the policy is missing")
+    if coverage.get("named_missing"):
+        out.append(f"this page never had a function called {', '.join(coverage['named_missing'])}, so nothing was measured for it. Check the name, and the state the page was recorded in")
+    if coverage.get("named_quiet"):
+        out.append(f"nothing of ours reached {', '.join(coverage['named_quiet'])}. A call made by the same script that defines the function, before that script ends, can't be seen: read that script by hand")
     if coverage.get("trap_trouble"):
         out.append(f"watching what the page reads upset it, and we couldn't tell which name did that, so options read after that point may be missing: {'; '.join(coverage['trap_trouble'][:2])}")
     if coverage.get("trap_failures"):
@@ -185,7 +197,7 @@ def explain(s: Signal | None, niche: str) -> str:
     if c.learn:
         lines += ["Read more: " + ", ".join(c.learn)]
     if s:
-        lines += ["", f"This one [{s.id}]: {s.title}", f"  {HAVE[s.status]}"]
+        lines += ["", f"This one [{s.id}]: {s.title}", f"  {have(s)}"]
         lines += [f"  {k}: {v if isinstance(v, str) else json.dumps(v)}" for k, v in s.evidence.items() if v]
         lines += [f"  joins with {j}" for j in s.combines] + ([f"  link: {s.poc}"] if s.poc else [])
     return "\n".join(lines)
@@ -212,7 +224,7 @@ def gadget(s: Signal, program: str) -> tuple[list[str], str]:
     at = lambda word: word if word in ("one-click", "own-account", "victim-action", "other") else f"{word}@{host}"  # noqa: E731
     ready = "ready" if s.status == "runs" else "deferred"
     body = "\n".join([
-        f"{s.title} on {s.where}.", "", card.idea, "", f"Offline replay result: {HAVE[s.status]}.",
+        f"{s.title} on {s.where}.", "", card.idea, "", f"Offline replay result: {have(s)}.",
         *([f"Code: {first_stack(s)}"] if first_stack(s) else []), *([f"Message shape: {s.evidence['shape']} ({s.evidence['origin']})"] if s.evidence.get("shape") else []),
         "", "Capability:", f"- grants: {card.gives} on {host} ({s.sink or card.name})", f"- requires: {NEED[needs(s)]}",
         "- crosses: attacker-content->victim-browser", f"- chain_status: {ready}", f"- chain_watch: {NEED[needs(s)]}",

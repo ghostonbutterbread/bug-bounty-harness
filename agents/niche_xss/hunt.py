@@ -13,7 +13,7 @@ from typing import Callable
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 from . import passive
-from .capture import Recording
+from .capture import PUSHED, Recording
 from .cards import CARDS
 from .replay import ATTACKER, MARK, Plan, Replayer, Result, json_tags, leaves, poisoned, response_key
 
@@ -28,9 +28,10 @@ COOKIE_NAME = re.compile(r"cookies?\w{0,20}(?:\.(?:get|read|getItem|getJSON))?\(
 NEVER = {"get", "set", "value", "writable", "enumerable", "configurable", "then", "toJSON", "toString", "valueOf",
          "constructor", "prototype", "length", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable",
          "toLocaleString", "next", "done", "return", "raw", "zqseed", "zqpolluted"}
+DECIDES = re.compile(r"_*(type|typename|kind|event|action|op|cmd|command|method|topic|channel|state|status|mode|variant|role|locale|lang|t|e)", re.I)
 TEXTY = re.compile(r"name|title|desc|bio|about|text|html|content|body|message|comment|label|caption|note|summary|tag|status|reason|headline|subject", re.I)
 SINKY = re.compile(r"html|src|href|url|template|content|text|script|callback|title|body|icon|image|link|code|render|sanitiz", re.I)
-STEP = {"runs": 0, "csp": 1, "raw": 2, "reaches": 3, "cleaned": 4, "lead": 5, "saved": 6, "inside": 7, "encoded": 8, "escaped": 9}
+STEP = {"runs": 0, "csp": 1, "raw": 2, "reaches": 3, "cleaned": 4, "crash": 4, "lead": 5, "saved": 6, "inside": 7, "encoded": 8, "escaped": 9}
 
 
 @dataclass
@@ -288,6 +289,13 @@ class Hunt:
         self.rp.invented = self.answers(guess=False)
         if known > 0:
             self.base = await self.go(Plan(click=True))
+            if self.base.of("error"):       # leaving a field out may be what breaks it; keep whichever answer upsets the page less
+                plain, self.rp.invented = self.rp.invented, self.answers(guess=True)
+                fuller = await self.go(Plan(click=True))
+                if not fuller.failed and len(fuller.of("error")) < len(self.base.of("error")):
+                    self.base = fuller
+                else:
+                    self.rp.invented = plain
             self.stats["invented_answers"] = {k: sorted(p for p in v if p) for k, v in self.fields_read().items()}
         return all_runs
 
@@ -403,15 +411,20 @@ class Hunt:
         path = [self.source("p", "url-value", f"path segment {i} ({parts[i][:40]})", segment(i)) for i in range(1, len(parts)) if parts[i]]
         return [("query parameters", query, 40), ("hash parameters", in_tail, 40), ("whole hash or query", whole, 1), ("path segments", path, 1)]
 
-    def field_sources(self) -> tuple[list[Source], list[Source]]:
-        """Every string the server sent. Free text first: ids and enums break pages more often."""
-        first, rest, seen = [], [], set()
+    def field_sources(self) -> tuple[list[Source], list[Source], list[Source]]:
+        """Every string the server sent: free text, then ids and enums, then the ones that pick a branch.
+
+        Changing ``type`` sends the page down another path without any error, so it is never
+        changed together with the fields that path would have drawn.
+        """
+        first, rest, picks, seen = [], [], [], set()
         bodies = [(response_key(e), e.json()) for e in self.rec.entries if e.body and "javascript" not in e.mime]
         for key, data in [*bodies, *json_tags(self.rec.document.text)]:
             if data is None:
                 continue
             for path, value in leaves(data):
-                if (key, path) in seen or not path:
+                push = key.split(" ")[0] in PUSHED
+                if (key, path) in seen or not path or push and not path.startswith("[].data"):
                     continue
                 seen.add((key, path))
 
@@ -419,8 +432,9 @@ class Hunt:
                     plan.fields[at] = text
                     plan.replace = plan.replace or replace
                 name = path.rsplit(".", 1)[-1]
-                s = self.source("a", "api-field", f"{key} -> {path}", put, endpoint=key, field=path)
-                (first if " " in value.strip() or TEXTY.search(name) else rest).append(s)
+                shown = path.removeprefix("[].data").removeprefix(".") or "the whole message" if push else path
+                s = self.source("a", "pushed" if push else "api-field", f"{key} -> {shown}", put, endpoint=key, field=path)
+                (first if " " in value.strip() else picks if DECIDES.fullmatch(name) or path.endswith("[]") else first if TEXTY.search(name) else rest).append(s)
         for key, paths in self.fields_read().items():     # answers we never saw: every field is a guess
             for path in sorted(paths):
                 if any(p.startswith((path + ".", path + "[]")) for p in paths):
@@ -429,7 +443,7 @@ class Hunt:
                 def put(plan, text, replace, at=(key, path)):
                     plan.fields[at] = text
                 first.append(self.source("a", "api-field", f"{key} -> {path}", put, endpoint=key, field=path, invented=key))
-        return first, rest
+        return first, rest, picks
 
     def option_sources(self) -> list[Source]:
         out = []
@@ -546,14 +560,14 @@ class Hunt:
         """Every stage proves its own hits, then ``saved`` is called, so a run cut short keeps what it found."""
         self.say(f"[*] replaying {self.where} (offline, {len(self.rec.entries)} recorded responses)")
         await self.learn()
-        first, rest = self.field_sources()
+        first, rest, picks = self.field_sources()
         stages: list[tuple[str, Callable]] = [("link values", self.links), ("pollution", self.pollution_writers),
             ("server fields", lambda: self.sweep("server fields (free text)", first, chunk=60)),
             ("messages", self.messages), ("ambient", self.ambient), ("storage", lambda: self.sweep("browser storage", self.storage_sources(), chunk=30)),
             ("clobbering", self.clobber), ("markup", self.markup),
-            ("server ids and urls", lambda: self.sweep("server fields (ids, urls, enums)", rest, chunk=40)),
-            ("unset options", lambda: self.sweep("unset options", self.option_sources(), chunk=25,
-                                                   control=lambda plan: plan.pollute.extend([("zqcalm1", "zqcalm<zqi>"), ("zqcalm2", "zqcalm<zqi>")]))), ("chains", self.chains)]
+            ("server ids and urls", lambda: self.sweep("server fields (ids, urls)", rest, chunk=40)),
+            ("server fields that pick a branch", lambda: self.sweep("server fields (types, states)", picks, chunk=8)),
+            ("unset options", self.options), ("chains", self.chains)]
         self.not_run = [name for name, _ in stages]
         for card, seen, where, evidence in passive.check(self.rec):
             self.add(Signal(card, seen, "lead", where, evidence=evidence))
@@ -567,6 +581,33 @@ class Hunt:
             self.combine()
             saved()
         return self.ranked()
+
+    async def options(self) -> None:
+        def calm(plan):
+            plan.pollute.extend([("zqcalm1", "zqcalm<zqi>"), ("zqcalm2", "zqcalm<zqi>")])
+        sources = self.option_sources()
+        await self.sweep("unset options", sources, chunk=25, control=calm)
+        # A polluted name shows up in every for...in loop, and some loops crash on it before the
+        # option is used. That hides a good sink, so look again with names those loops can't see.
+        reached, broken = {k[0] for k in self.hits}, {u.partition(": ")[2] for u in self.unstable}
+        alone = await self.go(Plan(click=True, pollute=[("zqcalm1", "zqcalm<zqi>")]))
+        always = self.fresh_errors(alone)
+        hidden = [s for s in sources if s.mark not in reached and (always or s.label in broken)]
+        if not hidden:
+            return
+        again = []
+        for s in hidden:
+            def put(plan, text, replace, s=s):
+                s.put(plan, text, replace)
+                plan.unseen = True
+            again.append(self.source("o", "proto-gadget", s.label, put, **s.note, crash=True))
+        await self.sweep("  the same, if loops didn't see them", again, chunk=25, control=calm, base=lambda: Plan(click=True, unseen=True))
+        for s in again:
+            if any(k[0] == s.mark for k in self.hits):      # what stops it when it's planted the way a link would
+                plan = Plan(click=True)
+                next(x for x in hidden if x.label == s.label).put(plan, self.tag(s), False)
+                stop = next(iter(self.fresh_errors(await self.go(plan))), None)
+                s.note["crash"] = f"{stop['message']}, at {(stop.get('stack') or 'an unknown line').splitlines()[0]}" if stop else "no error was seen, so compare the two runs by hand"
 
     async def links(self) -> None:
         await self.guess_names()
@@ -863,7 +904,9 @@ class Hunt:
         if e.get("edited"):
             ev["edited"] = e["edited"]
         if e.get("stage") not in (None, "load"):
-            ev["needs_step"] = e["stage"]
+            ev["needs_step"] = f"{e['stage']} on {e['press']}" if e["stage"] == "click" and e.get("press") else e["stage"]
+        if note.get("crash"):       # it only worked with names hidden from loops, which a link can't do
+            status = "crash"
         if note.get("guarded") and status in ("runs", "csp", "raw", "reaches"):
             status = "lead"
         name = f"unset option {s.label!r}" if s.niche == "proto-gadget" else s.label
@@ -882,7 +925,7 @@ class Hunt:
         order = ("one-click", "html-injection", "cookie-write", "own-account")
         writers = sorted((w for w in self.writers if not w.numeric and not w.note.get("guarded")), key=lambda w: order.index(w.needs))
         gadgets = {h.source.label: h for h in sorted(self.hits.values(), key=lambda h: h.kind != "html")
-                   if h.source.niche == "proto-gadget" and h.kind in ("html", "js", "url", "script-url")}
+                   if h.source.niche == "proto-gadget" and not h.source.note.get("crash") and h.kind in ("html", "js", "url", "script-url")}
 
         async def join(h):
             for w in writers:
@@ -892,7 +935,7 @@ class Hunt:
                     got = await self.go(plan)
                     if any(x["mark"] == h.source.mark for x in got.of("exec")):
                         self.add(Signal("proto-chain", f"{w.how.replace('NAME', h.source.label)} runs script through {h.source.label!r} and {h.sink}", "runs", self.where,
-                                        h.source.label, h.sink, {"stack": h.event.get("stack", ""), "needs_word": w.needs, "payload": text.replace("__nxexec", "alert"),
+                                        h.source.label, h.sink, {"stack": h.event.get("stack", ""), "needs_word": w.needs, **({"needs_step": f"click on {h.event['press']}"} if h.event.get("stage") == "click" and h.event.get("press") else {}), "payload": text.replace("__nxexec", "alert"),
                                                                  **({**w.note, "shape": plan.send["data"].replace("__nxexec", "alert")} if plan.send else {})},
                                         poc=plan.url.replace("__nxexec", "alert") if plan.url else None))
                         return
@@ -901,12 +944,12 @@ class Hunt:
     def combine(self) -> None:
         """Say which signals complete each other on this page."""
         writers = [s for s in self.signals.values() if s.niche == "proto-writer"]
-        inject = [s for s in self.signals.values() if s.niche in ("api-field", "url-value", "message", "storage") and s.status in ("cleaned", "csp", "raw") and "HTML" in s.title]
+        inject = [s for s in self.signals.values() if s.niche in ("api-field", "pushed", "url-value", "message", "storage") and s.status in ("cleaned", "csp", "raw") and "HTML" in s.title]
         for s in self.signals.values():
             s.combines = []
             if s.niche == "path-traversal":
                 for o in self.signals.values():
-                    if o.niche == "api-field" and o.status in ("runs", "csp", "raw") and o.source.startswith(s.sink + " ") \
+                    if o.niche in ("api-field", "pushed") and o.status in ("runs", "csp", "raw") and o.source.startswith(s.sink + " ") \
                             and urlsplit(o.source.split(" ")[1]).path.startswith(s.evidence["prefix"] or "/"):
                         s.combines.append(f"{o.id}: that response's field is drawn as HTML, so JSON you control completes it")
             if s.niche == "storage" and s.status in ("runs", "csp", "raw", "reaches"):
@@ -957,7 +1000,12 @@ class Hunt:
         if numeric and len(numeric) == len(writers) and gadgets:
             out.append(f"{numeric[0].source} only sets numeric names, and the {len(gadgets)} unset options found here have ordinary names. Does any page with this parser read a missing list item, like rows[3]?")
         if writers and not gadgets:
-            out.append("This page can be polluted but reads no useful unset option. Which other pages load the same parser file? Run this on those.")
+            read = self.options_read()
+            crash = [s for s in self.signals.values() if s.status == "crash"]
+            out.append("This page can be polluted" + (f", and {crash[0].source!r} would reach {crash[0].sink}, but the page crashes first. Which route or button gets there without running that line?" if crash
+                       else f" and reads {len(read)} unset options, but none reached a sink here: " + ", ".join(f"{r['name']} ({r['at'] or 'line unknown'})" for r in read[:5])
+                       + ". Read those lines: which one needs a click, a role or a value this recording didn't have?" if read
+                       else ", but this recording read no unset option at all. Record it again with a menu, dialog or other view open, and try other pages that load the same parser file."))
         if gadgets and not writers:
             out.append(f"{len(gadgets)} unset options reach a sink here, with no polluting link. Does anything deep-merge saved settings, imported JSON or a message?")
         cleaned = [s for s in self.signals.values() if s.status == "cleaned" and s.evidence.get("survives")]
@@ -1004,7 +1052,7 @@ class Hunt:
             raise LookupError(f"nothing called {label!r} on this page now")
         return hit
 
-    async def experiment(self, sig_source: str, evidence: dict, payload: str, csp: bool = True) -> dict:
+    async def experiment(self, sig_source: str, evidence: dict, payload: str, csp: bool = True, name: str = "") -> dict:
         """Run one payload of the agent's own in the replay and say exactly what happened."""
         if sig_source.startswith("message to handler"):
             await self.learn()
@@ -1015,6 +1063,16 @@ class Hunt:
             origin = (evidence.get("origin") or "").rpartition("accepts ")[2]
             origin = origin if origin.startswith("http") else f"https://{ATTACKER}"
             plan = Plan(csp=csp, send={"handler": number, "mode": evidence["as"], "origin": origin, "data": data})
+        elif "NAME" in sig_source:      # a way to pollute: it needs the option to set as well
+            await self.learn()
+            if not name:
+                raise LookupError("this one is a way to set an option, so say which with --name. This page looks for: "
+                                  + (", ".join(r["name"] for r in self.options_read()[:15]) or "none that we saw"))
+            plan = Plan(click=True, csp=csp)
+            if sig_source[0] in "#?":
+                plan.url = f"{self.link()}{sig_source.removesuffix('=V').replace('NAME', name)}={quote(payload, safe='')}"
+            else:
+                plan.pollute = [(name, payload)]
         else:
             s = await self.source_named(sig_source)
             plan = Plan(click=True, csp=csp)
@@ -1025,7 +1083,7 @@ class Hunt:
                 "link": plan.url,
                 "sinks": [{k: e[k] for k in ("name", "near", "stack") if k in e} for e in got.of("sink")],
                 "csp_blocked": [{"directive": e["directive"], "blocked": e["blocked"]} for e in got.of("csp")],
-                "errors": [e["message"] for e in got.of("error") if e["message"] not in {b["message"] for b in self.base.of("error")}]}
+                "errors": [e["message"] + (f"  at {e['stack'].splitlines()[0]}" if e.get("stack") else "") for e in got.of("error") if e["message"] not in {b["message"] for b in self.base.of("error")}]}
 
     # ------------------------------------------------------------------ results
     def add(self, s: Signal) -> None:
@@ -1035,14 +1093,24 @@ class Hunt:
 
     def ranked(self) -> list[Signal]:
         # A page fact is only a place to look; something that reached a sink is ahead of it.
-        solo = {"api-field", "url-value", "message", "proto-chain", "template", "clean-then-edit", "window-name", "path-traversal"}
-        return sorted(self.signals.values(), key=lambda s: (STEP[s.status] - 0.5 * bool(s.combines) + 3 * (" failed:" in s.evidence.get("before", "")) + 0.4 * (s.niche not in solo) + 0.3 * bool(s.evidence.get("invented")), s.niche, s.title))
+        solo = {"api-field", "pushed", "url-value", "message", "proto-chain", "template", "clean-then-edit", "window-name", "path-traversal"}
+        return sorted(self.signals.values(), key=lambda s: (STEP[s.status] - 0.5 * bool(s.combines) - (s.niche == "proto-chain") + 3 * (" failed:" in s.evidence.get("before", "")) + 0.4 * (s.niche not in solo) + 0.3 * bool(s.evidence.get("invented")), s.niche, s.title))
+
+    def options_read(self) -> list[dict]:
+        """Every option the page looked for and didn't find, with the line that looked. Sink-like names first."""
+        def at(e):
+            line = re.search(r"([^/\s(]+?)(?:[?#][^\s:)]*)?(:\d+:\d+)", (e.get("stack") or "").split("\n")[0])
+            return line.group(1) + line.group(2) if line else ""
+        reached = {k[0] for k in self.hits}
+        ours = {s.label for s in self.sources.values() if s.niche == "proto-gadget" and s.mark in reached}
+        rows = [{"name": n, "at": at(e), "reached_a_sink": n in ours} for n, e in self.learned.get("option", {}).items()]
+        return sorted(rows, key=lambda r: (not r["reached_a_sink"], not SINKY.search(r["name"])))
 
     def coverage(self) -> dict:
         doc = CARDS  # every niche has a card; the report names what was not tested
         return {"replays": self.rp.runs, "failed_replays": dict(self.failed), "unanswered_requests": dict(self.unanswered.most_common()),
-                "recording_gaps": self.rec.gaps, "stages_not_run": self.not_run, "bodies_missing_from_capture": self.rec.missing_bodies, "broke_the_page_alone": self.unstable,
+                "recording_gaps": self.rec.gaps, "stages_not_run": self.not_run, "bodies_missing_from_capture": self.rec.missing_bodies, "broke_the_page_alone": self.unstable, "unset_options_read": self.options_read(),
                 "nodes": {"live": self.rec.live_nodes, "replay": self.base.final.get("nodes")}, "niches": len(doc), **self.stats,
                 "exhaustive": False,
-                "not_covered": ["values the page hashes or re-encodes", "WebSocket and EventSource messages",
+                "not_covered": ["values the page hashes or re-encodes", "binary WebSocket messages",
                                 "cross-origin frames' own code", "views this recording never loaded", "server-side reflection (use xss_canary_mapper.py)"]}

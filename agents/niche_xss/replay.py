@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from .capture import Entry, Recording
+from .capture import PUSHED, Entry, Recording
 
 MARK = re.compile(r"zq[a-z]\d+x")
 ATTACKER = "zq-attacker.invalid"
@@ -31,6 +31,7 @@ class Plan:
     referrer: str | None = None
     markup: str = ""                    # attacker HTML at the top of <body>
     fields: dict[tuple[str, str], str] = field(default_factory=dict)   # (response key, json path) -> text to add
+    unseen: bool = False                # plant them so for...in loops don't notice, which no real writer can do
     poison: dict[str, tuple[str, str]] = field(default_factory=dict)   # response key -> a name and value put under __proto__ at every level
     form_names: list[tuple[str, str]] = field(default_factory=list)    # hidden fields added to every form
     replace: bool = False               # fields replace the value rather than extend it
@@ -248,21 +249,32 @@ class Replayer:
         ctx = await self.browser.new_context(service_workers="block", bypass_csp=False)
         try:
             url = plan.url or self.rec.url
-            config = {"traps": plan.traps, "pollute": plan.pollute, "hold": plan.hold,
+            config = {"traps": plan.traps, "pollute": plan.pollute, "unseen": plan.unseen, "hold": plan.hold,
                       "local": list({**self.rec.storage["local"], **plan.local}.items()),
                       "session": list({**self.rec.storage["session"], **plan.session}.items()),
                       "cookies": plan.cookies, "formNames": plan.form_names, "typed": plan.typed, "watch": plan.watch, "windowName": plan.window_name}
+            config["pushed"] = [[e.method, e.url, [[m["event"], m["pre"] + (m["data"] if isinstance(m["data"], str) else json.dumps(m["data"])) + m["post"]]
+                                                   for m in json.loads(self._body(e, plan, False))]] for e in self.rec.entries if e.method in PUSHED]
             script = RECORDER.replace("__NX_CONFIG__", json.dumps(config).replace("\u2028", "\\u2028"))
             await ctx.add_init_script(script)
             page = await ctx.new_page()
             cdp = await ctx.new_cdp_session(page)
-            busy = {"at": asyncio.get_running_loop().time()}
+            busy = {"at": asyncio.get_running_loop().time(), "talking": 0}     # talking: sockets still repeating what they said
 
             def heard(event):
                 try:
-                    out.events.append(json.loads(event["payload"]))
+                    said = json.loads(event["payload"])
                 except ValueError:
-                    pass
+                    return
+                if said.get("t") == "said":
+                    busy.update(talking=busy["talking"] - 1, at=asyncio.get_running_loop().time())
+                    return
+                out.events.append(said)
+                if said.get("t") == "line":
+                    if said["known"]:
+                        busy["talking"] += 1
+                    else:
+                        out.unanswered.append(f"{said['kind']} {said['url']}")
 
             def scheduled(event):
                 target = event.get("url", "")
@@ -341,7 +353,7 @@ class Replayer:
                 end = loop.time() + limit
                 while loop.time() < end:
                     await asyncio.sleep(0.1)
-                    if loop.time() - busy["at"] > self.settle:
+                    if loop.time() - busy["at"] > self.settle and busy["talking"] <= 0:
                         return
 
             await page.goto(url, wait_until="commit", timeout=15000, **({"referer": plan.referrer} if plan.referrer else {}))

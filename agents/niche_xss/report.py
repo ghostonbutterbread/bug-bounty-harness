@@ -16,6 +16,7 @@ HAVE = {
     "raw": "your HTML arrives unescaped; no payload ran yet",
     "reaches": "your value gets there; script not shown",
     "cleaned": "it is written as HTML after a cleaner removed the payload",
+    "crash": "it reaches the sink, but polluting this page crashes it first",
     "lead": "seen in the recording; not tested",
     "encoded": "it arrives percent-encoded",
     "saved": "the page saves your value; nothing seen reading it into a sink",
@@ -27,9 +28,10 @@ NEED = {
     "html-injection": "any HTML injection on this page, even a sanitized one", "prototype-pollution": "a link, message or JSON that pollutes the prototype",
     "cookie-write": "something that writes this key from a link, message or sibling host", "victim-action": "the victim types, pastes, drops or picks a file",
 }
-TRY = {"runs": "RUNS", "csp": "BLOCKED BY CSP", "raw": "RAW HTML", "reaches": "REACHES", "cleaned": "CLEANED", "lead": "LEAD", "saved": "SAVED", "inside": "INSIDE A URL", "encoded": "ENCODED", "escaped": "ESCAPED"}
+TRY = {"runs": "RUNS", "csp": "BLOCKED BY CSP", "raw": "RAW HTML", "reaches": "REACHES", "cleaned": "CLEANED", "crash": "CRASHES FIRST", "lead": "LEAD", "saved": "SAVED", "inside": "INSIDE A URL", "encoded": "ENCODED", "escaped": "ESCAPED"}
 # When the status itself decides the next step, it beats the card's first suggestion.
 BY_STATUS = {
+    "crash": "Open the crashing line. Look for a route, button or build that reaches the sink without it; the payload and the sink are already good.",
     "csp": "Only CSP is left. Check this report for a jsonp, base-tag, cached-nonce or open-policy signal, load csp-bypass, and see which hosts the policy trusts.",
     "cleaned": "Don't fight the cleaner. Compare what survives (explain shows it) with what this and other pages read: ids, names, data attributes.",
 }
@@ -61,27 +63,32 @@ def block(n: int, s: Signal, tool: str, saved: str) -> list[str]:
     if s.evidence.get("invented"):
         lines.append(f"   GUESS nobody recorded {s.evidence['invented']}, so we made up its answer from the fields the code reads. Look at the real one first"
                      + (": it must leave this field out" if s.niche == "proto-gadget" else ": does it have this field, and who writes it?"))
+    if s.evidence.get("crash"):
+        lines.append(f"   STOP  {s.evidence['crash']}")
     if s.evidence.get("shape"):
         lines.append(f"   SHAPE {s.evidence['origin']}, sent as {s.evidence['as']}: {re.sub(r'zqm[0-9]+x<zqi>', 'YOUR_HTML', s.evidence['shape'])[:220]}")
     if s.poc:
         lines.append(f"   LINK  {s.poc[:400]}")
     elif s.evidence.get("payload"):
         lines.append(f"   USED  {s.evidence['payload'][:200]}")
+    if s.evidence.get("needs_step", "").startswith("click on"):
+        lines.append(f"   WHEN  after a {s.evidence['needs_step']}")
     if s.evidence.get("before"):
         lines.append(f"   BEFORE {s.evidence['before']}")
     if s.combines:
         lines += [f"   JOIN  {c}" for c in s.combines[:3]]
-    lines.append(f"   NEED  {NEED[needs(s)]}" + (f"; {s.evidence['mapstore']}" if s.evidence.get("mapstore") else ""))
-    lines.append(f"   NEXT  {BY_STATUS.get(s.status, card.next[0])}")
-    if s.status not in ("lead", "encoded") and s.source and s.niche not in ("proto-writer", "path-traversal"):
-        lines.append(f"   TRY   {tool} try {s.id} --from {shlex.quote(saved)} --payload '...'   (offline, no traffic)")
+    joined = s.niche == "proto-gadget" and s.combines and s.status != "crash"
+    lines.append(f"   NEED  {'nothing more: JOIN has the other half' if joined else NEED[needs(s)]}" + (f"; {s.evidence['mapstore']}" if s.evidence.get("mapstore") else ""))
+    lines.append(f"   NEXT  {'Put this name and payload into the JOIN link and open it in the real browser.' if joined else BY_STATUS.get(s.status, card.next[0])}")
+    if s.status not in ("lead", "encoded") and s.source and s.niche != "path-traversal":
+        lines.append(f"   TRY   {tool} try {s.id} --from {shlex.quote(saved)} {'--name OPTION ' if s.niche == 'proto-writer' else ''}--payload '...'   (offline, no traffic)")
     return lines + [f"   host {host}"] if n == 0 else lines
 
 
 def headline(signals: list[Signal], coverage: dict) -> str:
     counts = {k: sum(s.status == k for s in signals) for k in HAVE}
     said = [f"{counts['runs']} run script"]
-    for key, words in (("csp", "stopped only by CSP"), ("raw", "raw HTML"), ("reaches", "reach a sink"), ("lead", "leads")):
+    for key, words in (("csp", "stopped only by CSP"), ("raw", "raw HTML"), ("reaches", "reach a sink"), ("crash", "stopped by a crash"), ("lead", "leads")):
         if counts[key]:
             said.append(f"{counts[key]} {words}")
     return "niche_xss: " + ", ".join(said) + f" | {coverage['replays']} offline replays, nothing sent to the target after recording"
@@ -113,18 +120,22 @@ def problems(coverage: dict) -> list[str]:
     return out
 
 
-def summary(signals: list[Signal], questions: list[str], coverage: dict, tool: str, saved: str) -> str:
+def summary(signals: list[Signal], questions: list[str], coverage: dict, tool: str, saved: str, program: str | None = None) -> str:
+    program = f" --program {program}" if program else ""
     lines = [headline(signals, coverage), ""]
-    top = [s for s in signals if s.status in (*STRONG, "cleaned", "lead")]
-    near = Counter(TRY[s.status] for s in signals if s.status not in (*STRONG, "cleaned", "lead"))
+    listed = (*STRONG, "cleaned", "crash", "lead")
+    top = [s for s in signals if s.status in listed]
+    solid = sum(s.status != "lead" for s in top)
+    full = min(SHOWN, solid) or SHOWN       # page facts get one line each, unless they are all there is
+    near = Counter(TRY[s.status] for s in signals if s.status not in listed)
     if top:
         lines.append("START HERE")
-        for n, s in enumerate(top[:SHOWN], 1):
+        for n, s in enumerate(top[:full], 1):
             lines += block(n, s, tool, saved)
-        if len(top) > SHOWN:
-            lines += ["", f"ALSO ({len(top) - SHOWN} more)"] + [f"   [{s.id}] {TRY[s.status]} {s.title[:150]}" for s in top[SHOWN:SHOWN + 15]]
-            if len(top) > SHOWN + 15:
-                lines.append(f"   showing {SHOWN + 15} of {len(top)}; all of them are in {saved}/report.md")
+        if len(top) > full:
+            lines += ["", f"ALSO ({len(top) - full} more)"] + [f"   [{s.id}] {TRY[s.status]} {s.title[:150]}" for s in top[full:full + 15]]
+            if len(top) > full + 15:
+                lines.append(f"   showing {full + 15} of {len(top)}; all of them are in {saved}/report.md")
     else:
         lines.append("No signal. That covers only what this recording loaded; it does not mean the page is safe.")
     if near:
@@ -135,7 +146,7 @@ def summary(signals: list[Signal], questions: list[str], coverage: dict, tool: s
     if weak:
         lines += ["", "WHAT WEAKENS THIS RESULT"] + [f"   - {w}" for w in weak]
     lines += ["", f"Why each one matters: {tool} explain <id> --from {shlex.quote(saved)}",
-              f"After you try one live:  {tool} verdict <id> worked|failed|blocked --from {shlex.quote(saved)} --program P --why '...'"]
+              f"After you try one live:  {tool} verdict <id> worked|failed|blocked --from {shlex.quote(saved)}{program} --why '...'"]
     best = f"top: [{top[0].id}] {TRY[top[0].status]} {top[0].title[:140]}" if top else "top: no signal"
     return "\n".join([*lines, best])
 
@@ -158,6 +169,11 @@ def markdown(signals: list[Signal], questions: list[str], coverage: dict) -> str
              "Everything here was seen in an offline replay. Confirm in a real browser before calling it a finding.", ""]
     for s in signals:
         lines += [f"## [{s.id}] {TRY[s.status]}: {s.title}", "", "```text", explain(s, s.niche), "```", ""]
+    read = coverage.get("unset_options_read") or []
+    if read:
+        lines += ["## Unset options this page reads", "", "Pollution can set any of these. The line is where the page looked for it.", ""]
+        lines += [f"- `{r['name']}` {r['at'] or '(line unknown)'}{' - reaches a sink' if r['reached_a_sink'] else ''}" for r in read] + [""]
+    coverage = {k: v for k, v in coverage.items() if k != "unset_options_read"}
     lines += ["## Questions", ""] + [f"- {q}" for q in questions] + ["", "## Coverage", "", "```json", json.dumps(coverage, indent=1), "```", ""]
     return "\n".join(lines)
 

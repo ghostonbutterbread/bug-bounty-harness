@@ -261,3 +261,65 @@ def test_the_recording_is_private(chromium, cli, tmp_path):
         cli("hunt", "--url", f"http://127.0.0.1:{port}/", "--out", tmp_path / "out")
     kept = list((tmp_path / "state/niche_xss/recordings").glob("*.har"))
     assert len(kept) == 1 and kept[0].stat().st_mode & 0o077 == 0
+
+
+# --- messages the server pushes
+
+def _har(*entries) -> dict:
+    page = {"request": {"method": "GET", "url": "https://app.example/"},
+            "response": {"status": 200, "headers": [{"name": "content-type", "value": "text/html; charset=utf-8"}],
+                         "content": {"text": "<p>hi</p>", "size": 9, "mimeType": "text/html"}}}
+    return {"log": {"entries": [page, *entries]}}
+
+
+def test_pushed_messages_are_read_from_a_har_and_survive_saving(tmp_path):
+    socket = {"request": {"method": "GET", "url": "wss://app.example/ws?t=1"}, "response": {"status": 101},
+              "_webSocketMessages": [{"type": "send", "opcode": 1, "data": "2"}, {"type": "receive", "opcode": 1, "data": '42["event",{"name":"Sam"}]'},
+                                     {"type": "receive", "opcode": 1, "data": "3"}, {"type": "receive", "opcode": 2, "data": "AAEC"}]}
+    events = {"request": {"method": "GET", "url": "https://app.example/events"},
+              "response": {"status": 200, "headers": [{"name": "content-type", "value": "text/event-stream"}],
+                           "content": {"text": ": ping\n\nevent: note\ndata: {\"text\":\ndata: \"done\"}\n\ndata: bye\n\n"}}}
+    path = tmp_path / "a.har"
+    path.write_text(json.dumps(_har(socket, events)))
+    rec = capture.from_har(path, None)
+    capture.save(rec, tmp_path / "b.har")
+    for read in (rec, capture.from_har(tmp_path / "b.har", None)):
+        heard = {e.method: e.json() for e in read.entries if e.method in capture.PUSHED}
+        assert heard["WS"] == [{"event": "message", "pre": "42", "data": ["event", {"name": "Sam"}], "post": ""},
+                               {"event": "message", "pre": "", "data": "3", "post": ""}]
+        assert heard["SSE"] == [{"event": "note", "pre": "", "data": {"text": "done"}, "post": ""},
+                                {"event": "message", "pre": "", "data": "bye", "post": ""}]
+
+
+def test_live_messages_are_recorded_and_attacked(chromium, cli):
+    result = cli("selftest", "/live", "/live-events", "/safe-live")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+# --- pollution that crashes the page before the good part
+
+def test_an_option_that_crashes_the_page_first_is_named_with_the_line_that_stops_it(chromium, cli, tmp_path):
+    out = tmp_path / "out"
+    with lab.serve() as (base, _server):
+        result = cli("hunt", "--url", base + "/proto-crash", "--out", out)
+    assert "CRASHES FIRST" in result.stdout and "STOP  Cannot convert undefined or null to object, at el (" in result.stdout, result.stdout
+    assert {"badge"} <= {row["name"] for row in json.loads((out / "signals.json").read_text())["coverage"]["unset_options_read"]}
+    way_in = next(s for s in signals_in(out) if s["niche"] == "proto-writer")
+    unnamed = cli("try", way_in["id"], "--from", out, "--payload", "x")
+    assert unnamed.returncode == 1 and "--name" in unnamed.stderr and "badge" in unnamed.stderr
+    named = cli("try", way_in["id"], "--from", out, "--name", "badge", "--payload", "<img src=x onerror=alert(1)>")
+    assert named.stdout.startswith("DID NOT RUN") and "page error: Cannot convert" in named.stdout
+    # A page on this machine has no program, and its verdict is still remembered.
+    assert cli("verdict", way_in["id"], "failed", "--from", out, "--why", "crashes in el()").returncode == 0
+    assert "crashes in el()" in (out / "verdicts.jsonl").read_text()
+
+
+def test_polluting_a_name_the_browser_reads_does_not_stop_our_own_clicks(chromium):
+    async def run():
+        with lab.serve() as (base, _server):
+            rec = await capture.live(base + "/return-click", settle=0.2)
+            async with Replayer(rec, pages=1, settle=0.15) as rp:
+                from agents.niche_xss.replay import Plan
+                return await rp.run(Plan(click=True, pollute=[(n, "zqo1x") for n in ("view", "detail", "bubbles", "screenX")]))
+    got = asyncio.run(run())
+    assert not got.failed and got.final["clicks"]["pressed"] > 0

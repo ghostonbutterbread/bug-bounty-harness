@@ -65,7 +65,6 @@ without hunting the provider.
 | A sanitizer or HTML/markdown renderer library (DOMPurify and the like) is named in JS, a bundle, a manifest or a response | [`technique-packs/sanitizer-library.md`](../xss/references/technique-packs/sanitizer-library.md); pin its version before testing it |
 | Sanitizer output gets concatenated, edited, or reparsed before the sink | [`payload-engineering/mechanism-ideation.md`](../xss/references/payload-engineering/mechanism-ideation.md) |
 | A template compiler, custom element, SVG/XML, import map, service worker, or WASM handles the value | [`payload-engineering/client-interpreters.md`](../xss/references/payload-engineering/client-interpreters.md) |
-| You have half of a chain: a gadget with no way to pollute or clobber it, or the reverse | `bbh skills/xss/scripts/niche_xss.py hunt` on the page: it looks for both halves and joins them |
 | A `postMessage` handler, SSE/WebSocket event, or prototype-pollution gadget feeds the sink | [`payload-engineering/derived-consumers.md`](../xss/references/payload-engineering/derived-consumers.md) |
 | Trusted Types or a CSP nonce or hash is the acting control | [`payload-engineering/defense-edges.md`](../xss/references/payload-engineering/defense-edges.md); `csp-bypass` for the effective policy |
 | A home-grown sanitizer, URL validator, or `postMessage` origin check with readable source | [`technique-packs/custom-enforcer.md`](../xss/references/technique-packs/custom-enforcer.md) |
@@ -177,13 +176,7 @@ behavior, and the stop reason.
 
 ## Scripts
 
-`bbh skills/xss/scripts/niche_xss.py hunt --program <program> --url <url>` is the
-one to start with on a JavaScript-heavy page. It records the page once and tries
-the odd sources on an offline copy: options nobody set, clobbered globals, message
-shapes, server fields, storage, paste. Then it names the sink each one reached and
-what's missing. Run it in the background; it can take a few minutes.
-
-`python3 -P skills/xss/scripts/domtaint.py` reports canary → sink with a stack
-from a real browser; run its `selftest` before recording any zero
-([`scripts/README.md`](../xss/scripts/README.md)). A miss isn't evidence of no
-flow.
+Start with `bbh skills/xss/scripts/niche_xss.py hunt --program <program> --url <url>`: it tries the odd
+sources (pollution, clobbering, messages, server fields, storage, paste) on an offline copy of the page.
+`python3 -P skills/xss/scripts/domtaint.py` is quicker across many routes; run its `selftest` before recording
+any zero ([`scripts/README.md`](../xss/scripts/README.md)). A miss from either isn't evidence of no flow.

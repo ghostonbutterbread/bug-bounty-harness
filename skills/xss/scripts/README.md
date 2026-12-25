@@ -18,7 +18,7 @@ Canonical home for deterministic helper scripts that support the XSS skill.
 | `~/Shared/tools/cdp/coverage_join.py` | DOM | **which of those sinks actually ran**, on which route | yes |
 | `xss_canary_mapper.py` | reflected | did the canary come back **in the response**, in what HTML context | yes |
 | `domtaint.py` | DOM | did the canary reach a **JS sink at runtime**, from what call stack | yes |
-| `niche_xss.py` | DOM | **where do I begin, and what haven't I thought of**: unset options, clobbered globals, server fields drawn as HTML, message shapes, storage, paste, pollution, and which halves join into a chain | one page load; none with `--har` or `--flows` |
+| `niche_xss.py` | DOM | **where do I begin, and what haven't I thought of**: unset options, clobbered globals, server fields and live messages drawn as HTML, message shapes, storage, paste, pollution, and which halves join into a chain | one page load; none with `--har` or `--flows` |
 | `enforcer_harness.py` | offline | does an **extracted custom check** let an executable node through a chosen sink | no: Chromium runs with networking off; requests are blocked and recorded |
 
 Run them in that order; each narrows the input to the next. The join is what turns two
@@ -207,7 +207,7 @@ secret-looking query parameters.
 ## `niche_xss.py`
 
 - **Purpose:** Find niche XSS and DOM gadgets on one page (prototype pollution, DOM clobbering, postMessage
-  shapes and weak origin checks, API fields drawn as HTML, unlinked parameters, storage, window.name, paste,
+  shapes and weak origin checks, API fields and WebSocket messages drawn as HTML, unlinked parameters, storage, window.name, paste,
   template injection, client-side path traversal, Trusted Types), with ideas for where to start and what to try next.
 - **How it works:** It records the page once, then replays that recording in Chromium with the network off and
   attacks the copy. The target sees one ordinary page load, so it can press every button and try every shape.
@@ -215,9 +215,10 @@ secret-looking query parameters.
   and plants a mark in exactly those places, so nobody has to remember the list.
 - **Inputs:** `--program <program> --url <url>`; add `--cdp <endpoint>` to record from a logged-in browser. Or send
   nothing: `--har <file>` or `--flows <file>` with `--url`. `--header` or `--agent-suffix` for the tag a program
-  wants; it refuses to load the page when the saved rules ask for one and it's missing.
+  wants; it refuses to load the page when the saved rules ask for one and it's missing. A page on this machine
+  needs no `--program`.
 - **Runner:** `bbh skills/xss/scripts/niche_xss.py hunt ...`. Then, on a result's id: `explain`, `try` (your own
-  payload, offline), `verdict` (what happened live; the next hunt shows it), `gadget --save` (into MapStore).
+  payload, offline; for a way to pollute, add `--name <option>`), `verdict` (what happened live; the next hunt shows it), `gadget --save` (into MapStore).
   `ideas` lists every niche in a line each. `selftest [page ...]` runs the lab.
 - **Outputs:** a short summary on stdout, plus `report.md` and `signals.json` in `<lane-root>/xss/niche/<page>/`.
   Exits 0 when the hunt finished, 3 when it finished with gaps (it names them), 1 when nothing was tested, 2 for
@@ -226,6 +227,9 @@ secret-looking query parameters.
   `~/.local/state/niche_xss/` on this machine and is deleted after 14 days.
 - **Time:** seconds on a small page, one to five minutes on a heavy app. Run it in the background. Stopping it
   early still prints what it has proven so far.
+- **When pollution lands and nothing fires:** a polluted name shows up in every `for...in` loop, and one of them
+  may crash the page before the sink. The report calls that `CRASHES FIRST` and names the line in the way.
+  `report.md` also lists every unset option the page read, with its line.
 - **Coverage:** One page in one state: record again after opening the dialog or tab you care about. It follows
   marks, so a value that gets hashed or rebuilt disappears. "Quiet" means these sources, on this recording, did
   not reach a sink. `GUESS` lines rest on a server answer it made up; check those against a real response first.

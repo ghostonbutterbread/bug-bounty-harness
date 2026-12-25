@@ -35,10 +35,13 @@ and cold start. Observe the current input and render context with an inert
 marker, or trace a plausible consumer from its sink. Do not delay investigation
 of an existing source-to-sink path for a full inventory.
 
+**Pair:** load `injection-testing-policy` now, before the first payload; it owns
+the mutation method and decides when a vector counts as closed.
+
 **Don't know where to begin, or out of ideas? Run `niche_xss.py`.** It records
 a page once, then attacks an offline copy for the XSS people forget: prototype
-pollution, DOM clobbering, server fields drawn as HTML, unlinked parameters,
-`postMessage`, storage, paste. You don't have to remember any of them. It tells
+pollution, DOM clobbering, server fields and live messages drawn as HTML,
+unlinked parameters, `postMessage`, storage, paste. You don't have to remember any of them. It tells
 you which value reached which sink, what's still missing and what to try next:
 
 ```
@@ -49,10 +52,9 @@ Add `--cdp <endpoint>` to use your logged-in browser, or `--har <file>` to send
 nothing. It can take a few minutes, so run it in the background and keep hunting
 by hand. What it finds is a lead until it runs on the live page, and a quiet page
 isn't a clean one: open the dialog, tab or role it hasn't seen and record again.
+Pollution landed but nothing fired? Read the console: your name may crash a
+`for...in` loop before the sink.
 When you've tried a lead live, tell it with `verdict` so the next run knows.
-
-**Pair:** load `injection-testing-policy` now, before the first payload; it owns
-the mutation method and decides when a vector counts as closed.
 
 ## Value and chains
 

@@ -5,6 +5,8 @@ scanner all use it. It only ever listens on this machine.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import http.server
 import json
 import threading
@@ -79,11 +81,15 @@ PAGES: dict[str, tuple[str, dict]] = {
     "/return-click": (page("document.getElementById('b').onclick=function(){location.href=new URLSearchParams(location.search).get('returnUrl')||'#done'}", "<button id=b>Continue</button>"), {}),
     "/param-regex": (page(f"var m=/[?&]promo_text=([^&]*)/.exec(location.search);if(m){OUT}.innerHTML='Deal: '+decodeURIComponent(m[1])"), {}),
     "/param-loop": (page(f"location.hash.slice(1).split('&').forEach(function(p){{p=p.split('=');if(p[0]==='welcomeName'){OUT}.innerHTML='Hi '+decodeURIComponent(p[1])}})"), {}),
+    "/proto-crash": (page(DEEP.replace("GUARD", "") + f"var q=deep(location.hash);function el(t,a){{var e=document.createElement(t);for(var k in a||{{}})if(Object.prototype.hasOwnProperty.call(a,k))e.setAttribute(k,a[k]);return e}}document.getElementById('t').onclick=function(){{Promise.resolve().then(function(){{var o={{tone:'a'}},d=el('div',o),b=el('b');b.textContent='Saved';if(o.badge)d.insertAdjacentHTML('afterbegin','<i>'+o.badge+'</i>');d.appendChild(b);{OUT}.appendChild(d)}})}}", "<button id=t>Save</button><div id=out></div>"), {}),
     "/typed": (page(f"document.getElementById('q').addEventListener('keyup',function(){{{OUT}.innerHTML='Results for '+this.value}})", "<input id=q><div id=out></div>"), {}),
     "/fetch-host": (page(f"var u=location.hash.slice(1);if(u)fetch(u).then(r=>r.text()).then(t=>{{{OUT}.innerHTML=t}})"), {}),
     "/search-eval": (page("var s=location.search.slice(1);if(s)setTimeout('x='+s,1)"), {}),
     "/cookie": (page(f"function lookupCookie(n){{var m=document.cookie.split('; ').find(c=>c.startsWith(n+'='));return m?m.slice(n.length+1):''}}{OUT}.innerHTML=lookupCookie('bannerMsg')"), {}),
     "/message-regex": (page(f"addEventListener('message',function(e){{if(!/^https:\\/\\/app.partner.example/.test(e.origin))return;{OUT}.innerHTML=e.data}})"), {}),
+    "/live": (page(f"var s=new WebSocket(location.origin.replace('http','ws')+'/ws/room?t='+Date.now());s.onmessage=function(e){{var m=JSON.parse(e.data.slice(2))[1];if(m.kind=='chat'){OUT}.innerHTML+='<p><b>'+m.from.name+'</b></p>'}}"), {}),
+    "/live-events": (page(f"new EventSource('/events').addEventListener('note',function(e){{{OUT}.innerHTML=JSON.parse(e.data).text}})"), {}),
+    "/safe-live": (page(f"var s=new WebSocket(location.origin.replace('http','ws')+'/ws/room');s.addEventListener('message',function(e){{var m=JSON.parse(e.data.slice(2))[1];{OUT}.textContent=m.from.name}})"), {}),
     # Safe twins: the same code written properly. Nothing here may be reported as working.
     "/safe-field": (page(f"fetch('/api/me').then(r=>r.json()).then(d=>{{{OUT}.textContent=d.user.displayName}})"), {}),
     "/safe-param": (page(f"var v=new URLSearchParams(location.search).get('note')||'';{OUT}.innerHTML='<b>'+v.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;')+'</b>'"), {}),
@@ -111,7 +117,8 @@ EXPECT: dict[str, tuple[str, str | None, str | None]] = {
     "/cart": ("", "proto-gadget", "runs"), "/swatch": ("", "proto-gadget", "runs"), "/form-chain": ("", "proto-chain", "runs"), "/message-merge": ("", "proto-chain", "runs"),
     "/json-merge": ("", "proto-writer", "reaches"), "/return-click": ("", "url-value", "runs"), "/safe-merge": ("", None, None),
     "/param-regex": ("", "url-value", "runs"), "/param-loop": ("", "url-value", "runs"),
-    "/typed": ("", "typed", "runs"), "/fetch-host": ("", "path-traversal", "runs"), "/search-eval": ("", "url-value", "runs"), "/cookie": ("", "storage", "runs"), "/message-regex": ("", "message", "runs"),
+    "/live": ("", "pushed", "runs"), "/live-events": ("", "pushed", "runs"), "/safe-live": ("", None, None),
+    "/proto-crash": ("", "proto-gadget", "crash"), "/typed": ("", "typed", "runs"), "/fetch-host": ("", "path-traversal", "runs"), "/search-eval": ("", "url-value", "runs"), "/cookie": ("", "storage", "runs"), "/message-regex": ("", "message", "runs"),
     "/policy": ("", "open-policy", "lead"), "/base": ("", "base-tag", "lead"), "/cached": ("", "cached-nonce", "lead"),
     "/jsonp-user": ("", "jsonp", "lead"), "/charset": ("", "no-charset", "lead"), "/legacy-user": ("", "json-as-html", "lead"),
     "/clean-ok": ("", None, None), "/safe-field": ("", None, None), "/safe-param": ("", None, None), "/safe-proto": ("", None, None),
@@ -121,14 +128,21 @@ PAGES["/legacy-user"] = (page("fetch('/api/legacy').then(r=>r.json()).then(d=>{w
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def do_GET(self):
         parts = urlsplit(self.path)
         status, headers = 200, {"content-type": HTML}
+        if parts.path == "/ws/room":
+            self.server.seen.append(self.path)
+            return self.chat()
         if parts.path in PAGES:
             body, extra = PAGES[parts.path]
             headers.update(extra)
         elif parts.path in API:
             body, headers["content-type"] = API[parts.path]
+        elif parts.path == "/events":
+            body, headers["content-type"] = 'event: note\ndata: {"text": "Backup finished"}\n\n', "text/event-stream"
         elif parts.path == "/feed":
             from urllib.parse import parse_qs
             body = parse_qs(parts.query).get("cb", ["cb"])[0] + '({"ok":1})'
@@ -143,6 +157,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
         self.server.seen.append(self.path)
+
+    def chat(self):
+        """Just enough WebSocket to say one socket.io style message."""
+        key = self.headers.get("Sec-WebSocket-Key", "") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        self.send_response(101)
+        for k, v in (("Upgrade", "websocket"), ("Connection", "Upgrade"), ("Sec-WebSocket-Accept", base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())):
+            self.send_header(k, v)
+        self.end_headers()
+        said = b'42["event",{"kind":"chat","from":{"name":"Sam","id":"u7"},"text":"hi"}]'
+        self.wfile.write(bytes([0x81, len(said)]) + said)
+        self.wfile.flush()
+        self.rfile.read(1)      # until the page goes away
+        self.close_connection = True
 
     def log_message(self, *args):
         pass

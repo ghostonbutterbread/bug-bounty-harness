@@ -23,6 +23,9 @@ press every button. A result is a lead until it runs in a real browser on the li
   niche_xss.py gadget 864f307d --from DIR --program acme [--save]
   niche_xss.py selftest                         # prove it still finds what it should
 
+A page on this machine needs no --program. The recording always goes to ~/.local/state/niche_xss
+(it can hold account data), wherever --out points; a report never contains it.
+
 Exit status: 0 the hunt finished, 1 nothing was tested, 3 it finished with gaps (listed), 2 usage.
 """
 from __future__ import annotations
@@ -162,18 +165,22 @@ def file_of(rec: capture.Recording, s: Signal) -> str:
 def look_back(args, rec: capture.Recording, signals: list[Signal], here: Path) -> list[str]:
     """What we already know: verdicts on these same signals, and what these same script files gave us elsewhere."""
     trees = [PRIVATE / "reports"]
+    past: dict[str, dict] = {}
+    try:        # a page on this machine has no program, so its verdicts sit next to the report
+        past = {row["niche_signal"]: row for row in map(json.loads, (here / "verdicts.jsonl").read_text().splitlines())}
+    except FileNotFoundError:
+        pass
     if args.program:
         from agents.attempts import iter_lane_attempts
         from agents.storage_resolver import resolve_storage
         layout = resolve_storage(args.program, lane=args.lane, create=False)
-        past: dict[str, dict] = {}
         for row in iter_lane_attempts(layout.lane_root, having="niche_signal"):
             past[row["niche_signal"]] = row          # the newest verdict wins; streams are in time order
-        for s in signals:
-            row = past.get(s.id)
-            if row:
-                s.evidence["before"] = f"{str(row.get('timestamp') or row.get('ts') or '')[:10]} {row.get('outcome')}: {row.get('reason') or 'no reason given'}"
         trees += [p for p in Path(layout.family_root).glob(f"*/{args.lane}/xss/niche")]
+    for s in signals:
+        row = past.get(s.id)
+        if row:
+            s.evidence["before"] = f"{str(row.get('timestamp') or row.get('ts') or '')[:10]} {row.get('outcome')}: {row.get('reason') or 'no reason given'}"
     loaded = {hashlib.sha256(e.body).hexdigest()[:16]: e.url for e in rec.entries if e.body and "javascript" in e.mime}
     found, damaged = {}, 0
     for path in (p for tree in trees for p in tree.glob("*/signals.json") if p.parent.resolve() != here.resolve()):
@@ -243,7 +250,7 @@ async def hunt(args) -> int:
     except Exception as exc:  # the hunt stands on its own; say the lookup was skipped
         print(f"[!] earlier verdicts and reports were not checked: {type(exc).__name__}: {str(exc)[:160]}", file=sys.stderr)
     signals, questions, coverage, data = write()
-    print(json.dumps(data) if args.json else report.summary(signals, questions, coverage, TOOL, str(where)))
+    print(json.dumps(data) if args.json else report.summary(signals, questions, coverage, TOOL, str(where), args.program))
     return 3 if report.problems(coverage) else 0
 
 
@@ -269,7 +276,7 @@ async def attempt(args) -> int:
     async with Replayer(rec) as rp:
         h = Hunt(rec, rp, say=lambda _s: None)
         try:
-            got = await h.experiment(s.source, s.evidence, marked, csp=not args.no_csp)
+            got = await h.experiment(s.source, s.evidence, marked, csp=not args.no_csp, name=args.name)
         except (LookupError, RuntimeError) as exc:
             return fail(str(exc))
     if got["failed"]:
@@ -325,8 +332,15 @@ def gadget(args) -> int:
 
 
 def verdict(args) -> int:
-    from agents.attempts import append_attempt, resolve_attempts_path
     data, s = load(args)
+    if not args.program:
+        if not on_this_machine(data["url"]):
+            return fail("give --program, so this is saved with that program's other attempts", 2)
+        with (Path(args.dir) / "verdicts.jsonl").open("a") as fh:
+            fh.write(json.dumps({"niche_signal": s.id, "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"), "outcome": args.result, "reason": args.why}) + "\n")
+        print(f"saved {args.result} for [{s.id}] in {args.dir}/verdicts.jsonl. The next hunt with this --out shows it.")
+        return 0
+    from agents.attempts import append_attempt, resolve_attempts_path
     run = args.run_id or f"niche-xss-{time.strftime('%Y%m%d')}"
     path = resolve_attempts_path(args.program, run_id=run, lane=args.lane)
     row = append_attempt(path, {
@@ -387,6 +401,7 @@ def main() -> int:
     s.add_argument("id")
     s.add_argument("--from", dest="dir", required=True)
     s.add_argument("--payload", required=True, help="alert(), prompt(), confirm() or print() is how it knows the payload ran")
+    s.add_argument("--name", default="", help="for a signal that pollutes the prototype: the option to set")
     s.add_argument("--no-csp", action="store_true")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=lambda a: asyncio.run(attempt(a)))
@@ -407,7 +422,7 @@ def main() -> int:
     s.add_argument("id")
     s.add_argument("result", choices=("worked", "failed", "blocked", "inconclusive"))
     s.add_argument("--from", dest="dir", required=True)
-    s.add_argument("--program", required=True)
+    s.add_argument("--program", help="not needed for a page on this machine")
     s.add_argument("--why", required=True, help="one line: what you saw")
     s.add_argument("--payload", help="what you sent, if not the one in the report")
     s.add_argument("--run-id")

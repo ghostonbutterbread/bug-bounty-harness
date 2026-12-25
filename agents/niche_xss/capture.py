@@ -84,6 +84,26 @@ class Recording:
                 if "javascript" in e.mime or urlsplit(e.url).path.endswith((".js", ".mjs"))}
 
 
+PUSHED = ("WS", "SSE")      # stand-in methods for what a WebSocket or an event stream sent the page
+FRAME = re.compile(r"\A([^\[{]{0,40}?)([\[{].*[\]}])([^\]}]{0,8})\Z", re.S)
+
+
+def pushed(kind: str, url: str, messages: list[tuple[str, str]]) -> Entry:
+    """All the text one socket or stream sent, as one JSON entry: [{event, pre, data, post}].
+
+    ``pre`` and ``post`` are the wrapping some libraries put around the JSON (42[...] in socket.io).
+    """
+    out = []
+    for event, text in messages:
+        found = FRAME.match(text)
+        try:
+            pre, data, post = (found.group(1), json.loads(found.group(2)), found.group(3)) if found else ("", text, "")
+        except ValueError:
+            pre, data, post = "", text, ""
+        out.append({"event": event, "pre": pre, "data": data, "post": post})
+    return Entry(kind, url, 101, {"content-type": "application/json"}, json.dumps(out).encode())
+
+
 MOST_LOADS = 8
 
 # A bot check answers 200 with a real page, so a hunt on it would look like a clean result.
@@ -125,6 +145,17 @@ def _clean(headers) -> dict[str, str]:
     return out
 
 
+def stream(text: str) -> list[tuple[str, str]]:
+    """(event name, data) for each message in a text/event-stream body."""
+    out = []
+    for block in re.split(r"\r?\n\r?\n", text):
+        rows = [line.partition(":") for line in block.splitlines()]
+        data = [value.removeprefix(" ") for name, _, value in rows if name == "data"]
+        if data:
+            out.append((next((v.strip() for n, _, v in rows if n == "event"), "message"), "\n".join(data)))
+    return out
+
+
 def from_har(path: Path, url: str | None) -> Recording:
     opener = gzip.open if path.suffix == ".gz" else open
     try:
@@ -134,6 +165,10 @@ def from_har(path: Path, url: str | None) -> Recording:
         raise CaptureError(f"{path} is not a readable HAR: {type(exc).__name__}: {exc}") from exc
     entries, lost = [], 0
     for item in log.get("entries", []):
+        heard = [("message", m.get("data") or "") for m in item.get("_webSocketMessages") or [] if m.get("type") == "receive" and m.get("opcode", 1) == 1]
+        if heard:
+            entries.append(pushed("WS", (item.get("request") or {}).get("url", ""), heard))
+            continue
         request, response = item.get("request") or {}, item.get("response") or {}
         content = response.get("content") or {}
         body = content.get("text") or ""
@@ -148,8 +183,9 @@ def from_har(path: Path, url: str | None) -> Recording:
         headers = _clean((h.get("name"), h.get("value")) for h in response.get("headers") or [])
         if "content-type" not in headers and content.get("mimeType") and not log.get("_niche"):
             headers["content-type"] = content["mimeType"]
-        entries.append(Entry(request.get("method", "GET"), request.get("url", ""), int(response["status"]),
-                             headers, data, (request.get("postData") or {}).get("text") or ""))
+        entry = Entry(request.get("method", "GET"), request.get("url", ""), int(response["status"]),
+                      headers, data, (request.get("postData") or {}).get("text") or "")
+        entries.append(pushed("SSE", entry.url, stream(entry.text)) if entry.mime == "text/event-stream" else entry)
     if not entries:
         raise CaptureError(f"{path} holds no answered requests")
     ours = log.get("_niche") or {}
@@ -216,7 +252,18 @@ async def live(url: str, *, limiter=None, in_scope=lambda u: True, cdp: str | No
             ctx = await browser.new_context(ignore_https_errors=bool(proxy))
         page = await ctx.new_page()
         # A service worker's own requests skip page routes, so they would go out without our tag.
-        await (await ctx.new_cdp_session(page)).send("Network.setBypassServiceWorker", {"bypass": True})
+        watch = await ctx.new_cdp_session(page)
+        await watch.send("Network.enable")
+        await watch.send("Network.setBypassServiceWorker", {"bypass": True})
+        # What the server pushes: chat, presence, notifications. Only read, never sent.
+        lines: dict[str, tuple[str, str]] = {}
+        heard: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        watch.on("Network.webSocketCreated", lambda e: lines.update({e["requestId"]: ("WS", e["url"])}))
+        watch.on("Network.requestWillBeSent", lambda e: lines.update({e["requestId"]: ("SSE", e["request"]["url"])}) if e.get("type") == "EventSource" else None)
+        watch.on("Network.webSocketFrameReceived", lambda e: heard.setdefault(lines[e["requestId"]], []).append(("message", e["response"]["payloadData"]))
+                 if e["requestId"] in lines and e["response"]["opcode"] == 1 else None)
+        watch.on("Network.eventSourceMessageReceived", lambda e: heard.setdefault(lines[e["requestId"]], []).append((e.get("eventName") or "message", e["data"]))
+                 if e["requestId"] in lines else None)
         loads, enough = 0, asyncio.Event()
 
         async def pass_on(route):
@@ -296,6 +343,7 @@ async def live(url: str, *, limiter=None, in_scope=lambda u: True, cdp: str | No
                                          await answer.body(), request.post_data or ""))
                 except (Error, UnicodeDecodeError):
                     lost += 1
+            entries += [pushed(kind, where, messages) for (kind, where), messages in heard.items()]
         finally:
             await page.close()
             if not cdp:

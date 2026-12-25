@@ -37,7 +37,7 @@
   const text = (v) => { try { return typeof v === "string" ? v : S(v); } catch (e) { return ""; } };
 
   // ---------------------------------------------------------------- 1. sinks
-  let stage = "load";
+  let stage = "load", press = "";   // press: the last thing we clicked
   let lastRead = null;              // the planted option the page read last, so an error can name its cause
   let probing = null;               // the message being sent, while we look for one that pollutes
   const cleaned = [];               // sanitizer outputs that carried a mark
@@ -63,7 +63,7 @@
         }
       }
       emit([kind, name, m, html, at.split("\n")[0]].join("|"), {
-        t: "sink", kind, name, mark: m, html, stage, edited,
+        t: "sink", kind, name, mark: m, html, stage, press: press || undefined, edited,
         start: v.trimStart().startsWith(m), template: v.includes(m + "1337") || undefined,
         near: v.slice(Math.max(0, i - 70), i + 110), stack: at, ...(extra || {}) });
     }
@@ -154,11 +154,12 @@
     if (e.disposition === "enforce")
       emit("csp|" + e.effectiveDirective + "|" + e.blockedURI, { t: "csp", directive: e.effectiveDirective, blocked: S(e.blockedURI).slice(0, 120) });
   }, true);
+  const thrownAt = (x) => { try { return S(x && x.stack || "").split("\n").filter((l) => /https?:/.test(l)).slice(0, 3).map((l) => l.trim().replace(/^at /, "").slice(0, 200)).join("\n"); } catch (e) { return ""; } };
   window.addEventListener("error", (e) => {
-    if (e.message) emit("err|" + e.message + "|" + lastRead, { t: "error", message: S(e.message).slice(0, 200), after: lastRead });
+    if (e.message) emit("err|" + e.message + "|" + lastRead, { t: "error", message: S(e.message).slice(0, 200), after: lastRead, stack: thrownAt(e.error) || S(e.filename) + ":" + e.lineno + ":" + e.colno });
   }, true);
   window.addEventListener("unhandledrejection", (e) => {
-    const m = S(e.reason && e.reason.message || e.reason); emit("rej|" + m, { t: "reject", message: m.slice(0, 200) });
+    const m = S(e.reason && e.reason.message || e.reason); emit("rej|" + m, { t: "error", message: m.slice(0, 200), after: lastRead, stack: thrownAt(e.reason) });
   }, true);
   defProp(window, "__nxexec", { value: (m) => { const k = (S(m).match(MARK) || [S(m)])[0]; emit("exec|" + k, { t: "exec", mark: k, stage }); } });
 
@@ -219,7 +220,9 @@
             more = { own: [], invented: S(this.zqblank).split("|")[0] };
           }
         }
-        learn(what, more.of ? more.of + "." + name : name, { ...more, stack: stack() });
+        const at = stack();
+        if (!at && what === "option") return undefined;      // the browser read it from a call of ours
+        learn(what, more.of ? more.of + "." + name : name, { ...more, stack: at });
         return undefined;
       },
       set(v) { defProp(this, name, { value: v, writable: true, enumerable: true, configurable: true }); } });
@@ -259,18 +262,53 @@
     emit("tt|" + a[0], { t: "tt", name: S(a[0]), open, stack: stack() });
   });
 
+  // Sockets and event streams can't reach a server from here. Stand in for them and say again
+  // what the real ones said while the page was recorded.
+  const pushedTo = (kind, url) => {
+    let u; try { u = new URL(url, location.href); } catch (e) { return null; }
+    if (kind === "WS") u.protocol = u.protocol.replace(/^http/, "ws");
+    const bare = (x) => S(x).split("?")[0].replace(/\/$/, ""), all = (C.pushed || []).filter((p) => p[0] === kind);
+    return all.find((p) => p[1] === u.href) || all.find((p) => bare(p[1]) === bare(u.href)) || null;
+  };
+  class Line extends EventTarget {
+    constructor(kind, url) {
+      super();
+      const says = pushedTo(kind, url);
+      this.url = S(new URL(url, location.href)); this.readyState = 0;
+      emit("line|" + kind + url, { t: "line", kind, url: this.url.slice(0, 200), known: !!says });
+      later(() => {
+        if (this.readyState) return;
+        if (!says) { this.readyState = kind === "WS" ? 3 : 2; this.fire(new Event("error")); if (kind === "WS") this.fire(new CloseEvent("close", rec({ code: 1006 }))); return; }
+        this.readyState = 1; this.fire(new Event("open"));
+        later(() => emit(null, { t: "said" }), 5 * says[2].length + 25);
+        says[2].forEach(([event, data], i) => later(() => { if (this.readyState === 1) this.fire(new MessageEvent(event, rec({ data, origin: new URL(this.url).origin }))); }, 5 * i + 20));
+      }, 10);
+    }
+    fire(e) { const f = this["on" + e.type]; if (typeof f === "function") try { f.call(this, e); } catch (x) { later(() => { throw x; }); } this.dispatchEvent(e); }
+    close() { if (this.readyState < 2) { this.readyState = this.CLOSED; if (this.CLOSED === 3) later(() => this.fire(new CloseEvent("close", rec({ code: 1000, wasClean: true })))); } }
+  }
+  class FakeSocket extends Line {
+    constructor(url, protocols) { super("WS", url); this.protocol = S([].concat(protocols || "")[0] || ""); this.extensions = ""; this.bufferedAmount = 0; this.binaryType = "blob"; }
+    send() { if (this.readyState === 0) throw new DOMException("Still in CONNECTING state.", "InvalidStateError"); }
+  }
+  class FakeStream extends Line { constructor(url, o) { super("SSE", url); this.withCredentials = !!(o && o.withCredentials); } }
+  for (const [name, F, states] of [["WebSocket", FakeSocket, ["CONNECTING", "OPEN", "CLOSING", "CLOSED"]], ["EventSource", FakeStream, ["CONNECTING", "OPEN", "CLOSED"]]]) {
+    states.forEach((s, i) => { for (const o of [F, F.prototype]) defProp(o, s, { value: i, enumerable: true }); });
+    try { defProp(F, "name", { value: name }); defProp(window, name, { configurable: true, writable: true, enumerable: false, value: F }); } catch (e) {}
+  }
+
   // ---------------------------------------------------------------- 3. plant
   const many = (C.pollute || []).length > 1;
   for (const [name, value] of C.pollute || []) {
     // Alone, plant it exactly as real pollution would. In a group, also note who read it.
     if (many) {
-      try { defProp(Object.prototype, name, { configurable: true, enumerable: true, get() { if (!quiet) lastRead = name; return value; },
+      try { defProp(Object.prototype, name, { configurable: true, enumerable: !C.unseen, get() { if (!quiet) lastRead = name; return value; },
         set(v) { if (this !== Object.prototype) defProp(this, name, { value: v, writable: true, enumerable: true, configurable: true }); } }); } catch (e) {}
       continue;
     }
-    try { Object.prototype[name] = value; } catch (e) {}
+    if (!C.unseen) try { Object.prototype[name] = value; } catch (e) {}
     if (!Object.hasOwn(Object.prototype, name) || getDesc(Object.prototype, name).value !== value)
-      try { defProp(Object.prototype, name, { value, writable: true, enumerable: true, configurable: true }); } catch (e) {}
+      try { defProp(Object.prototype, name, { value, writable: true, enumerable: !C.unseen, configurable: true }); } catch (e) {}
   }
   if (C.windowName && window === window.top) window.name = C.windowName;
   quiet++;
@@ -339,7 +377,7 @@
   function fire(h, spec, origin, mode) {
     const run = { reads: new Set(), spec, wire: mode === "json" ? stringify(plain(spec)) : null, origin: false, source: false, json: false, asString: false, threw: null };
     const data = mode === "raw" ? spec.raw : mode === "json" ? run.wire : build(spec, "", run);
-    const ev = new MessageEvent("message", { data: null });
+    const ev = new MessageEvent("message", rec({ data: null }));
     defProp(ev, "data", { get: () => data });
     defProp(ev, "origin", { get: () => { run.origin = true; return origin; } });
     defProp(ev, "source", { get: () => { run.source = true; return window; } });
@@ -409,7 +447,7 @@
           const value = "zqmsg" + hi + "_" + origins.indexOf(origin), o = poison(plain(spec), value), wire = stringify(o);
           for (const mode of ["object", "json"]) {
             probing = { handler: hi, origin, mode, shape: wire.slice(0, 600) };
-            try { h.fn.call(window, new MessageEvent("message", { data: mode === "json" ? wire : o, origin, source: window })); } catch (e) {}
+            try { h.fn.call(window, new MessageEvent("message", rec({ data: mode === "json" ? wire : o, origin, source: window }))); } catch (e) {}
           }
         }
         probing = null;
@@ -425,7 +463,7 @@
     const M = parse(cfg), h = handlers[M.handler];
     if (!h) return false;
     stage = "message";
-    const ev = new MessageEvent("message", { data: M.mode === "object" ? parse(M.data) : M.data, origin: M.origin, source: window });
+    const ev = new MessageEvent("message", rec({ data: M.mode === "object" ? parse(M.data) : M.data, origin: M.origin, source: window }));
     h.fn.call(window, ev);
     return true;
   } });
@@ -442,8 +480,8 @@
         const dt = new DataTransfer(); dt.setData("text/html", html); dt.setData("text/plain", html);
         const el = t === document ? document.body : t;
         if (el && el.focus) el.focus();
-        el.dispatchEvent(type === "paste" ? new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true })
-          : new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+        el.dispatchEvent(type === "paste" ? new ClipboardEvent("paste", rec({ clipboardData: dt, bubbles: true, cancelable: true }))
+          : new DragEvent("drop", rec({ dataTransfer: dt, bubbles: true, cancelable: true })));
         n++;
       } catch (e) {}
     }
@@ -454,9 +492,9 @@
     stage = "file";
     quiet++; const inputs = apply(qsa, document, ["input[type=file]"]); quiet--;
     for (const i of inputs) try {
-      const dt = new DataTransfer(); dt.items.add(new File(["zq"], name, { type: "image/png" }));
+      const dt = new DataTransfer(); dt.items.add(new File(["zq"], name, rec({ type: "image/png" })));
       i.files = dt.files;
-      for (const e of ["input", "change"]) i.dispatchEvent(new Event(e, { bubbles: true }));
+      for (const e of ["input", "change"]) i.dispatchEvent(new Event(e, rec({ bubbles: true })));
     } catch (e) {}
     return inputs.length;
   } });
@@ -488,16 +526,18 @@
         if (done.has(key)) continue;
         if (Date.now() > end) { skipped++; continue; }
         done.add(key);
+        quiet++; const said = (apply(attrGet, el, ["aria-label"]) || (el.textContent || "").trim().replace(/\s+/g, " ") || apply(attrGet, el, ["placeholder"]) || apply(attrGet, el, ["title"]) || el.id || "").slice(0, 40);
+        press = `${el.nodeName.toLowerCase()}${said ? ` "${said}"` : ""}`; quiet--;
         try {
-          for (const e of ["mouseover", "mouseenter", "focus"]) el.dispatchEvent(new MouseEvent(e, { bubbles: true }));
-          if (el.click) el.click(); else el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+          for (const e of ["mouseover", "mouseenter", "focus"]) el.dispatchEvent(new MouseEvent(e, rec({ bubbles: true })));
+          if (el.click) el.click(); else el.dispatchEvent(new MouseEvent("click", rec({ bubbles: true, cancelable: true })));
           pressed++;
           if (/^(INPUT|SELECT|TEXTAREA)$/.test(el.nodeName) && !/^(submit|button|image|reset)$/i.test(el.type || "")) {
             if (C.typed && !/^(checkbox|radio|range|color|date|month|week|time|datetime-local)$/i.test(el.type || "") && el.nodeName !== "SELECT") {
               quiet++; el.value = C.typed; quiet--;
-              for (const e of ["keydown", "keypress", "keyup"]) el.dispatchEvent(new KeyboardEvent(e, { bubbles: true, key: "x" }));
+              for (const e of ["keydown", "keypress", "keyup"]) el.dispatchEvent(new KeyboardEvent(e, rec({ bubbles: true, key: "x" })));
             } else if (!el.value && /^(text|search|number|email|url|tel|textarea)$/i.test(el.type || "")) { quiet++; el.value = el.type === "email" ? "zq@zq.invalid" : el.type === "url" ? "https://zq.invalid/" : "1"; quiet--; }
-            for (const e of ["input", "change"]) el.dispatchEvent(new Event(e, { bubbles: true }));
+            for (const e of ["input", "change"]) el.dispatchEvent(new Event(e, rec({ bubbles: true })));
           }
         } catch (e) {}
         await new Promise((r) => later(r, 15));

@@ -33,6 +33,17 @@ CARDS: dict[str, Card] = {
          "If the server strips it, try the other writers of the same field: mobile API, CSV import, SSO profile sync, webhooks."),
         "Every writer of the field is fixed by the server or staff-only, and you checked the non-UI writers too.",
         "own-account", "xss"),
+    "pushed": Card(
+        "Live message drawn as HTML",
+        "The server pushes a message over a WebSocket or event stream (chat, presence, notifications, live edits) and the page "
+        "writes part of it as HTML. If another user's text travels in that field, their screen runs it with no click.",
+        "Nobody sees sockets in a request list, and proxies can't scan them. The live path often draws the same message with "
+        "different code than the page load does, so the text can be safe after a refresh and unsafe the moment it arrives.",
+        ("Find what makes the server push this message: another user typing, renaming themselves, joining, commenting, uploading.",
+         "Do that from a second owned account with <b>zq</b> in the field while the first one has the page open. Don't refresh.",
+         "Compare with the message after a refresh. If only the live one is raw, say so: it shows two different renderers."),
+        "Only the server itself writes the field, or it is raw only for the person who sent it.",
+        "own-account", "xss"),
     "url-value": Card(
         "Link value reaches a sink",
         "Something in the address (a parameter, the hash or a path segment) ends up in HTML, code or a URL.",
@@ -47,7 +58,8 @@ CARDS: dict[str, Card] = {
         "A URL or query parser writes attacker keys onto Object.prototype, so every object on the page inherits them. "
         "On its own it does nothing: it needs a gadget that reads an unset option.",
         "The parser is often a small vendored helper, and many only accept one odd form (numeric keys, #!?, dots).",
-        ("Match it with the option gadgets below. This run already tried every one it found.",
+        ("Look for an unset option that ends up in HTML, a script address or code. Every one this recording read was already tried.",
+         "Nothing fires? Read the console: a polluted name shows up in for...in loops and can crash the page before the sink.",
          "Look at other pages that load the same parser: the gadget only has to exist on one of them."),
         "Every page that loads this parser was checked and none reads a useful unset option.",
         "one-click", "prototype-pollution", (PP,)),

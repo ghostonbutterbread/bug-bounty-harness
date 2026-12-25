@@ -570,6 +570,30 @@ def test_one_value_that_switches_off_another_does_not_hide_it(chromium, cli):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_a_port_skips_the_checks_on_ordinary_messages(chromium, cli, tmp_path):
+    result = cli("selftest", "/port-taken", "/port-handed", "/broadcast", "/leak-port", "/leak-port-handed",
+                 "/safe-port-checked", "/safe-port-self", "/safe-port-partner", "/safe-leak-port")
+    assert result.returncode == 0, result.stdout + result.stderr
+    with lab.serve() as (base, _server):
+        for page, how in (("/port-taken", "a port you send along"), ("/port-handed", "a port this page gives away")):
+            out = tmp_path / page[1:]
+            shown = cli("hunt", "--url", base + page, "--out", out).stdout
+            assert "OVER  " + how in shown, shown
+            hit = next(s for s in signals_in(out) if s["niche"] == "message" and s["status"] == "runs")
+            tried = cli("try", hit["id"], "--from", out, "--payload", "<img src=x onerror=alert(1)>")      # the port has to be passed again
+            assert tried.stdout.startswith("RAN"), tried.stdout + tried.stderr
+
+
+def test_code_in_a_worker_and_a_real_click(chromium, cli):
+    result = cli("selftest", "/worker-echo", "/worker-eval", "/worker-import", "/worker-blob", "/safe-worker", "/real-click", "/real-message")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_link_that_picks_the_server_is_seen_when_the_request_never_leaves(chromium, cli):
+    result = cli("selftest", "/fetch-bare-host", "/fetch-api-host", "/safe-fetch-host", "/socket-host", "/beacon")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_escaped_for_text_is_not_escaped_for_every_place(chromium, cli):
     """An address, a handler, a srcdoc or a bare attribute needs something else than text does."""
     result = cli("selftest", "/escaped-href?q=tea", "/escaped-onclick?q=tea", "/escaped-srcdoc?q=tea", "/escaped-hidden?q=tea", "/escaped-stored-link",

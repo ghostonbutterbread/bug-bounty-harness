@@ -42,7 +42,7 @@ the mutation method and decides when a vector counts as closed.
 a page once, then attacks an offline copy for the XSS people forget: prototype
 pollution, DOM clobbering, server fields and live messages drawn as HTML,
 unlinked parameters, `postMessage`, storage, paste, text escaped for the wrong
-place, the app around a web view. You don't have to remember any of them. It tells you which value reached which sink, what's still missing
+place, ports and workers, the app around a web view. You don't have to remember any of them. It tells you which value reached which sink, what's still missing
 and what to try next:
 
 ```

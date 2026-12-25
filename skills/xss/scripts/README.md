@@ -253,6 +253,15 @@ secret-looking query parameters.
   never had one by that name.
 - **When the page's CSP stops the page's own code:** the report says so, because then nothing was tested. `--no-csp`
   shows what that code does where the policy is missing, or once you have a bypass.
+- **When windows talk over a port:** a page checks who sends it a message and forgets to check who holds the port. It
+  takes a port the page gives away with `"*"`, or sends one along, then grows the messages on that line. The `OVER` line
+  says how to get the port. `BroadcastChannel` handlers are leads: only pages on that origin can speak there.
+- **When a link picks the server:** in `fetch('https://' + region + '.api...')` a test value makes the address
+  impossible, so no request ever leaves. It looks at what the page asks for, tries a server of its own, and says
+  whether that answer runs.
+- **When work happens in a worker:** it sees `eval`, `importScripts` and string timers in there too. Script in a worker
+  has no `alert()` or page, but its requests carry the visitor's cookies.
+- **When a button checks for a real click** (`isTrusted`), it is told yes, as a person's click would be.
 - **When a page is also shown inside an app:** code for `ReactNativeWebView`, `webkit.messageHandlers`, an Android
   object, WebView2 and the like never runs in a browser. It plays the app, so that code runs, and says which of
   your values the app is given.
@@ -263,7 +272,7 @@ secret-looking query parameters.
 - **Will it fire by itself?** The `WHEN` line says "as soon as the page loads" or names the click it needs.
 - **One value can hide another** (`disabled` switches off the code that draws `banner`), so what stayed silent in a
   group is tried again in other company. What the page reads is learned the same way, in several cuts.
-- **Verification:** `selftest` (130 pages: known bugs, plus safe look-alikes that must stay quiet) and
+- **Verification:** `selftest` (151 pages: known bugs, plus safe look-alikes that must stay quiet) and
   `tests/test_niche_xss.py`.
 - **Next to other tools (2026-12-25, offline copies of the same pages):** pages where script ran, or the bug was proven.
 
@@ -272,6 +281,8 @@ secret-looking query parameters.
   | PortSwigger's own DOM Invader pages (123) | 97, and 8 more reach a sink | 25 | 1 | 11, all pollution |
   | Google's Firing Range, DOM part (99) | 67, and 7 more reach a sink | 16 | 0 | 0 |
 
+  - Each page got five minutes. One of the 97 (`postmessage-performance-eval`, 2,000 evals a load) needs four and a
+    half, so on a busy machine it runs out of time.
   - Every page ZAP found, this tool found too. That wasn't so at first: ZAP had one we called "escaped", an `onclick`
     built from the hash. Fixing that is where the "escaped for the wrong place" checks come from.
   - ZAP ran with both XSS rules at full strength and its own browser, without network. It found no pollution,
@@ -283,7 +294,8 @@ secret-looking query parameters.
     from our local copy, so they are left out.
   - Offline results hold up live: 10 of 10 links it built from saved copies ran script when opened once on the
     public pages (9 PortSwigger, 1 Google) in a plain Chromium, and the same pages without the payload stayed quiet.
-  - DOM Invader itself was not run next to it: it needs Burp, whose licence only Ryushe can accept. PortSwigger
+  - DOM Invader itself was not run next to it: it needs Burp, whose licence only Ryushe can accept. The pages, the
+    results and a runner for its command API are ready in `~/.local/state/niche_xss/bench/` (see `README.md` there). PortSwigger
     says version 3 passes all of its original test cases. What we can say from our side: of the 123 pages, this tool
     reports the bug on 114 (2 need `--sink`, 2 need `--no-csp`). The other 9 have nothing to run (escaped, encoded,
     plain text, a removed handler) or are endless loops a tool has to survive, and it does.

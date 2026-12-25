@@ -286,13 +286,42 @@
       construct(t, a, n) { sink("js", "new Function()", a.join(",")); return construct(t, a, n); } });
     defProp(F.prototype, "constructor", { value: window.Function, configurable: true, writable: true });
   } catch (e) {}
+  // A worker is a page without a document. C.inWorker goes in front of its code and tells us what reaches a sink in there.
   for (const c of ["Worker", "SharedWorker"]) if (window[c])
-    window[c] = new Proxy(window[c], { construct(t, a, n) { sink("script-url", "new " + c, a[0]); return construct(t, a, n); } });
+    window[c] = new Proxy(window[c], { construct(t, a, n) {
+      sink("script-url", "new " + c, a[0]);
+      quiet++;
+      try {
+        const url = new URL(text(a[0]), document.baseURI).href;
+        if (url.startsWith("blob:")) {
+          const ask = new XMLHttpRequest(); ask.open("GET", url, false); ask.send();
+          a = [URL.createObjectURL(new Blob([C.inWorker + ask.responseText], rec({ type: "text/javascript" }))), ...a.slice(1)];
+        } else emit("worker|" + url, { t: "worker-script", url });
+      } catch (e) {} finally { quiet--; }
+      return construct(t, a, n); } });
+  if (window === window.top && window.BroadcastChannel) try {
+    const line = new BroadcastChannel("zq-worker");
+    line.onmessage = ({ data: d }) => {
+      if (d.exec) return window.__nxexec(d.exec, "worker");
+      const at = S(d.stack).split("\n").filter((l) => /https?:/.test(l)).slice(0, 5).map((l) => l.trim().replace(/^at /, "").replace(/:1:(\d+)(?=\)?$)/, (_m, col) => ":1:" + Math.max(1, col - C.inWorker.length))).join("\n");
+      sink(d.kind, d.name, d.value, { worker: true, stack: at });
+    };
+  } catch (e) {}
   if (window.ServiceWorkerContainer) wrapFn(ServiceWorkerContainer.prototype, "register", (a) => {
     sink("script-url", "serviceWorker.register", a[0]);
     emit("sw|" + text(a[0]), { t: "worker", url: text(a[0]) }); });
   wrapFn(CSSStyleSheet.prototype, "insertRule", (a) => sink("css", "insertRule", a[0]));
   wrapFn(CSSStyleSheet.prototype, "replaceSync", (a) => sink("css", "replaceSync", a[0]));
+  // Who a request goes to. Our mark makes most host names impossible, so such a request never leaves: note it when it is asked for.
+  function asks(how, url) {
+    if (quiet) return;
+    const v = text(url), host = /^\s*(?:[a-z]+:)?\/\/[^\/?#]*/i.exec(v);
+    for (const m of host ? new Set(host[0].match(MARK) || []) : []) emit("ask|" + how + m, { t: "ask", mark: m, how, url: v.slice(0, 300), stack: stack() });
+  }
+  wrapFn(window, "fetch", (a) => asks("fetch", a[0] && a[0].url || a[0]));
+  wrapFn(XMLHttpRequest.prototype, "open", (a) => asks("XMLHttpRequest", a[1]));
+  if (navigator.sendBeacon) wrapFn(Navigator.prototype, "sendBeacon", (a) => asks("sendBeacon", a[0]));
+  window.Request = new Proxy(window.Request, { construct(t, a, n) { asks("fetch", a[0] && a[0].url || a[0]); return construct(t, a, n); } });
   // What this page tells other windows. "*" means whoever is there gets it.
   function told(to, data, target, from, asker) {
     const t = target && typeof target === "object" ? target.targetOrigin : target;
@@ -339,7 +368,7 @@
   window.addEventListener("unhandledrejection", (e) => {
     const m = S(e.reason && e.reason.message || e.reason); emit("rej|" + m, { t: "error", message: m.slice(0, 200), after: lastRead, stack: thrownAt(e.reason) });
   }, true);
-  defProp(window, "__nxexec", { value: (m) => { const k = (S(m).match(MARK) || [S(m)])[0]; emit("exec|" + k, { t: "exec", mark: k, stage, press: press || undefined }); } });
+  defProp(window, "__nxexec", { value: (m, where) => { const k = (S(m).match(MARK) || [S(m)])[0]; emit("exec|" + k, { t: "exec", mark: k, stage, press: press || undefined, worker: where === "worker" || undefined }); } });
 
   // ---------------------------------------------------------------- 2. learn
   const learn = (what, name, more) => {
@@ -456,6 +485,7 @@
   class Line extends EventTarget {
     constructor(kind, url) {
       super();
+      asks(kind === "WS" ? "WebSocket" : "EventSource", url);
       const says = pushedTo(kind, url);
       this.url = S(new URL(url, location.href)); this.readyState = 0;
       emit("line|" + kind + url, { t: "line", kind, url: this.url.slice(0, 200), known: !!says });
@@ -528,34 +558,74 @@
   const delL = EventTarget.prototype.removeEventListener;
   EventTarget.prototype.removeEventListener = function (type, fn, opt) {
     const self = this || window;
-    if (!quiet && type === "message" && self === window) for (const h of handlers) if (h.given === fn) { h.gone = true; emit("gone|" + h.src.slice(0, 300), { t: "handler-gone", index: handlers.indexOf(h) }); }
-    return apply(delL, self, [type, fn, opt]);
+    if (!quiet && type === "message" && (self === window || onLine(self))) for (const h of handlers) if (h.given === fn) { h.gone = true; emit("gone|" + h.src.slice(0, 300), { t: "handler-gone", index: handlers.indexOf(h) }); }
+    return apply(delL, self, [type, checked.get(fn) || fn, opt]);
   };
   EventTarget.prototype.addEventListener = function (type, fn, opt) {
     try {
       if (!quiet && fn) {
         const T = S(type), self = this || window;
         if (T === "message" && self === window) noteHandler(fn, "addEventListener");
+        else if (T === "message" && onLine(self)) noteHandler(fn, "addEventListener", self);
+        // Our presses aren't a person's, and some code asks. Theirs would be, so say yes.
+        if (/^(click|dblclick|mouse|pointer|touch|key|input|change|submit|focus)/.test(T) && typeof fn === "function" && /\bisTrusted\b/.test(fn.toString())) {
+          const theirs = fn;
+          if (!checked.has(fn)) checked.set(fn, function (e) { return apply(theirs, this, [trusted(e)]); });
+          fn = checked.get(fn);
+        }
         if (/^(click|mousedown|mouseup|pointerdown|touchstart)$/.test(T) && self instanceof Element && self !== document.body && self !== document.documentElement) clickers.add(self);
         if (/^(paste|drop|beforeinput)$/.test(T)) { learn("event", T); drops.push([T, self]); }
       }
     } catch (e) {}
     return apply(addL, this || window, [type, fn, opt]);
   };
-  const drops = [], clickers = new Set();
+  const drops = [], clickers = new Set(), checked = new WeakMap();
+  const trusted = (e) => new Proxy(e, {
+    get(t, k) { if (k === "isTrusted") return true; const v = t[k]; return typeof v === "function" ? v.bind(t) : v; },
+    set(t, k, v) { t[k] = v; return true; } });
+  // Private lines. Whoever holds one end of a port can talk to the other end without any of the checks the page makes
+  // on ordinary messages. A page gives an end away with "*", or takes one a stranger sent along (e.ports[0]).
+  // A BroadcastChannel is only heard on its own origin.
+  const twin = new WeakMap(), reach = new WeakMap(), early = new WeakMap();
+  const onLine = (x) => window.MessagePort && x instanceof MessagePort || window.BroadcastChannel && x instanceof BroadcastChannel;
+  const Channel = window.MessageChannel;
+  if (Channel) window.MessageChannel = new Proxy(Channel, { construct(t, a, n) { const c = construct(t, a, n); twin.set(c.port1, c.port2); twin.set(c.port2, c.port1); return c; } });
+  if (window.MessagePort) wrapFn(MessagePort.prototype, "postMessage", function (a) {
+    if (quiet) return;
+    const how = reach.get(this);
+    if (how && how.ignore) return;
+    if (how) told(how.first ? "whoever sent it " + how.first.shape + " and a port" : how.seat, a[0], "*", null, how.first && how.first.origin);
+    else early.set(this, [...(early.get(this) || []), a[0]].slice(-20));       // said before the other end was given away: still read by whoever gets it
+  });
+  function handedOut(to, t, transfer) {
+    const opts = t && typeof t === "object" ? t : null, target = opts ? opts.targetOrigin : t;
+    if (text(target) !== "*") return;
+    for (const p of (opts ? opts.transfer : transfer) || []) {
+      const mine = twin.get(p);
+      if (!mine || reach.has(mine)) continue;
+      reach.set(mine, { seat: to });
+      emit("port|" + to, { t: "port-given", to, stack: stack() });
+      for (const d of early.get(mine) || []) told(to, d, "*");
+    }
+  }
+  for (const c of [window.MessagePort, window.BroadcastChannel]) {
+    const d = c && getDesc(c.prototype, "onmessage");
+    if (d && d.set) defProp(c.prototype, "onmessage", { configurable: true, enumerable: true, get: d.get,
+      set(v) { if (!quiet && typeof v === "function") noteHandler(v, "onmessage", this); return apply(d.set, this, [v]); } });
+  }
   const om = getDesc(window, "onmessage");
   if (om && om.set) defProp(window, "onmessage", { configurable: true, enumerable: true, get: om.get,
     set(v) { if (typeof v === "function") noteHandler(v, "onmessage"); return apply(om.set, window, [v]); } });
-  function noteHandler(fn, how) {
+  function noteHandler(fn, how, port) {
     const f = typeof fn === "function" ? fn : fn && typeof fn.handleEvent === "function" ? fn.handleEvent.bind(fn) : null;
-    const known = handlers.find((h) => h.given === fn);
+    const src = f ? (typeof fn === "function" ? fn : fn.handleEvent).toString() : "", given = port && reach.get(port);
+    const known = handlers.find((h) => h.given === fn && (!port || h.port === port) || given && given.first && h.port && h.src === src);      // it takes a new port from every message we send
     if (known) known.gone = false;
-    if (!f || known) return;
-    const src = (typeof fn === "function" ? fn : fn.handleEvent).toString();
+    if (!f || known || given && given.ignore) return;
     // Messages are tested in the main page only. A frame's own handler is a page to hunt by itself.
     if (window !== window.top) { emit("frame|" + location.href + src.slice(0, 300), { t: "frame-handler", url: S(location.href).slice(0, 2000), sandboxed: window.origin === "null" }); return; }
-    handlers.push({ fn: f, src, given: fn });
-    emit("handler|" + src.slice(0, 300), { t: "handler", index: handlers.length - 1, how, src: src.slice(0, 6000), stack: stack() });
+    handlers.push({ fn: f, src, given: fn, port });
+    emit("handler|" + !!port + src.slice(0, 300), { t: "handler", index: handlers.length - 1, how, src: src.slice(0, 6000), stack: stack(), port: port ? port instanceof MessagePort ? "port" : "channel " + port.name : undefined });
   }
 
   // Real messages are the best examples of what a handler accepts.
@@ -567,7 +637,7 @@
   }, true); quiet--; }
   // Pretend a stranger framed or opened this page, and keep what the page tells them.
   if (C.watched && window === window.top) for (const to of ["parent", "opener"]) try {
-    const w = rec({ closed: false, length: 0, focus() {}, close() {}, postMessage(d, t) { told(to, d, t); } });
+    const w = rec({ closed: false, length: 0, focus() {}, close() {}, postMessage(d, t, given) { told(to, d, t); handedOut(to, t, given); } });
     defProp(window, to, { configurable: true, enumerable: true, writable: true, value: w });
   } catch (e) {}
 
@@ -698,18 +768,28 @@
     if (v.length < 12 || v.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(v)) return "";
     try { const o = un64.call(window, v); return /^[\x20-\x7e\s]+$/.test(o) ? o : ""; } catch (e) { return ""; }
   }
+  // An event as the page would get it. Asked for its ports, it has one, as a stranger's message can.
+  function eventFor(h, data, origin, seat, run) {
+    const ev = new MessageEvent("message", rec({ data: null }));
+    defProp(ev, "data", { get: () => data });
+    if (h.port) return /\bisTrusted\b/.test(h.src) ? trusted(ev) : ev;
+    defProp(ev, "origin", { get: () => { run.origin = true; return origin; } });
+    let ports = null;
+    if (Channel) defProp(ev, "ports", { get: () => {
+      if (!ports) { const c = new Channel(); reach.set(c.port2, run.first ? { seat, first: run.first } : { ignore: true }); ports = [c.port2]; h.tookPort = true; }
+      return ports; } });
+    seated(ev, seat, () => { run.source = true; });
+    return /\bisTrusted\b/.test(h.src) ? trusted(ev) : ev;
+  }
   function fire(h, spec, origin, mode, seat) {
     const [wire, sent] = mode === "object" ? [null, null] : wireOf(spec, mode);
     const run = { reads: new Set(), wants: new Map(), origins: [], spec, mode, wire, from: origin, origin: false, source: false, json: false, asString: false, threw: null };
     if (wire !== null) wires.set(wire, [run, ""]);
     for (const [p, v] of mode.startsWith("raw") ? [["", spec.raw]] : keysOf(spec.leaf).map((p) => [p, spec.leaf[p]])) for (const m of text(v).match(MARK) || []) markOf.set(m, [run, p]);
     const data = mode === "object" ? spec.real ? plain(spec) : build(spec, "", run) : sent;
-    const ev = new MessageEvent("message", rec({ data: null }));
-    defProp(ev, "data", { get: () => data });
-    defProp(ev, "origin", { get: () => { run.origin = true; return origin; } });
-    seated(ev, seat, () => { run.source = true; });
+    run.first = { handler: handlers.indexOf(h), origin, seat, mode, spec: pack(spec), shape: (wire === null ? stringify(plain(spec)) : sent).replace(MARK, "x").slice(0, 300) };
     last = run;
-    try { h.fn.call(window, ev); } catch (e) { run.threw = S(e && e.message).slice(0, 120); }
+    try { h.fn.call(h.port || window, eventFor(h, data, origin, seat, run)); } catch (e) { run.threw = S(e && e.message).slice(0, 120); }
     return run;
   }
   const AGAIN = 250;
@@ -723,12 +803,16 @@
     const examples = [...heard.values()].map((m) => takeApart(m.data));
     for (const [hi, h] of handlers.entries()) {
       if (h.gone) continue;
-      const lits = M.literals[hi] || [];
+      // A line nobody outside can speak on is the page talking to itself.
+      const way = h.port && (reach.get(h.port) || (h.port instanceof MessagePort ? null : { seat: "stranger", channel: h.port.name }));
+      if (h.port && !way) { emit(null, { t: "message-summary", handler: hi, verdicts: [], own: true }); continue; }
+      const via = way ? { first: way.first, channel: way.channel, src: h.src.slice(0, 300) } : undefined;
+      const lits = M.literals[hi] || way && way.first && M.literals[way.first.handler] || [];
       const all = [];
-      const seats = ["stranger"];
+      const seats = [way ? way.seat : "stranger"];
       const mark = () => "zqm" + (hi * 100000 + ++serial) + "x<zqi>";
       for (const seat of seats) {
-      const origins = seat === "sandbox" ? ["null"] : [...M.origins, ...(M.lookalikes[hi] || [])];
+      const origins = way ? [way.first ? way.first.origin : way.channel !== undefined ? M.origins[1] : M.origins[0]] : seat === "sandbox" ? ["null"] : [...M.origins, ...(M.lookalikes[hi] || [])];
       const verdicts = [], back = sit(seat);
       for (const origin of origins) {
         // A handler that never looks at the origin, or already lets a stranger in, has no check to fool.
@@ -825,7 +909,7 @@
           spent++;
           const marks = (stringify(spec.leaf) + spec.raw).match(/zqm\d+x/g) || [];
           const shape = mode.startsWith("raw") ? spec.raw : mode === "object" ? stringify(plain(spec)) : wireOf(spec, mode)[0];
-          if (marks.length) emit(null, { t: "message", handler: hi, origin, seat, mode, marks, spec: pack(spec), shape: shape.slice(0, 1500) });
+          if (marks.length) emit(null, { t: "message", handler: hi, origin, seat, mode, marks, spec: pack(spec), shape: shape.slice(0, 1500), via });
           asked = shape.slice(0, 300);
           const r = { run: fire(h, spec, origin, mode, seat), spec, mode, done: new Set() };
           runs.push(r);
@@ -847,8 +931,8 @@
         for (const spec of shapesSeen) {
           const value = "zqmsg" + hi + "_" + origins.indexOf(origin), o = poison(plain(spec), value), wire = stringify(o);
           for (const mode of ["object", "json"]) {
-            probing = { handler: hi, origin, seat, mode, shape: wire.slice(0, 4000) };
-            try { h.fn.call(window, seated(new MessageEvent("message", rec({ data: mode === "json" ? wire : o, origin })), seat)); } catch (e) {}
+            probing = { handler: hi, origin, seat, mode, shape: wire.slice(0, 4000), via };
+            try { h.fn.call(h.port || window, eventFor(h, mode === "json" ? wire : o, origin, seat, {})); } catch (e) {}
           }
         }
         probing = null;
@@ -860,17 +944,25 @@
       if (seat === "stranger" && verdicts.some((v) => v.sawSource)) seats.push("parent", "opener", ...(/\btop\b/.test(h.src) ? ["top"] : []), ...frames().slice(0, 8).map((_f, i) => "frame:" + i));
       if (seat === "stranger" && verdicts.some((v) => v.sawOrigin) && /(?:window|self|globalThis)\s*\.\s*origin|[=!(,]\s*origin\b/.test(h.src + (M.near[hi] || ""))) seats.push("sandbox");
       }
+      if (h.tookPort) await soon(60);        // it may start listening on our port a moment later
       emit(null, { t: "message-summary", handler: hi, verdicts: all });
     }
     return handlers.length;
   } });
 
   // One exact message, the way a real attacker page would send it.
-  defProp(window, "__nxsend", { value: (cfg) => {
-    const M = parse(cfg), h = handlers[M.handler];
-    if (!h) return false;
+  defProp(window, "__nxsend", { value: async (cfg) => {
+    const M = parse(cfg), first = M.via && M.via.first;
+    let h = handlers[M.handler];
     stage = "message";
     sit(M.seat);
+    if (first) {        // the message that hands over our port, then ours on that port
+      const from = handlers[first.handler], before = handlers.length;
+      if (!from) return false;
+      fire(from, unpack(first.spec), first.origin, first.mode, first.seat);
+      for (let i = 0; i < 20 && !(h = handlers.slice(before).find((x) => x.port && x.src.startsWith(M.via.src))); i++) await soon(25);
+    }
+    if (!h) return false;
     let data = M.data;
     if (M.spec) {
       const spec = unpack(M.spec), put = (v) => typeof v === "string" ? v.replace(/zqm\d+x(?:<zqi>)?/g, (m) => m.replace("<zqi>", "") === M.mark ? M.text : "x") : v;
@@ -879,7 +971,7 @@
       data = M.mode === "object" ? plain(spec) : wireOf(spec, M.mode)[1];
       emit(null, { t: "sent", data: M.mode === "object" ? stringify(data) : data });
     } else if (M.mode === "object") data = parse(M.data);
-    for (let i = 0; i < (M.times || 1); i++) h.fn.call(window, seated(new MessageEvent("message", rec({ data, origin: M.origin })), M.seat || "stranger"));
+    for (let i = 0; i < (M.times || 1); i++) h.fn.call(h.port || window, eventFor(h, data, M.origin, M.seat || "stranger", {}));
     return true;
   } });
 

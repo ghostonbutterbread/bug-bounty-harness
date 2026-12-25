@@ -249,6 +249,9 @@ class Hunt:
         for m in got.final.get("math", []):
             if m in self.sources:
                 self.hits.setdefault((m, "template", "page text"), Hit(self.sources[m], "template", "page text", "raw", {"near": "{{191*7}} came out as 1337", "stack": ""}))
+        for e in got.of("ask"):
+            if e["mark"] in self.sources:
+                self.hits.setdefault((e["mark"], "request", e["how"]), Hit(self.sources[e["mark"]], "request", e["how"], "reaches", {"near": e["url"], "stack": e["stack"], "url": e["url"], "host": True}))
         for r in got.requests:
             s = self.sources.get(r["mark"])
             if not s:
@@ -257,7 +260,7 @@ class Hunt:
                 self.hits.setdefault((s.mark, "header", r["method"]), Hit(s, "header", r["method"], "reaches", {"near": r["url"], "stack": ""}))
             elif r["where"] == "path" and s.label.startswith("path segment") and r["type"] == "script":
                 continue            # the browser itself looks up "app.js" next to the page's address
-            elif r["where"] == "path" and r["type"] in ("fetch", "xhr"):
+            elif r["where"] == "path" and r["type"] in ("fetch", "xhr", "ping"):
                 self.hits.setdefault((s.mark, "request", r["method"]), Hit(s, "request", r["method"], "reaches", {"near": r["url"], "stack": "", **r}))
             elif r["type"] == "script" and r["where"] in ("host", "path"):
                 self.hits.setdefault((s.mark, "script-url", "script request"), Hit(s, "script-url", "script request", "reaches", {"near": r["url"], "stack": ""}))
@@ -989,22 +992,25 @@ class Hunt:
         """Strings the handler and the code around it use: message types, actions, allowed hosts."""
         found = Counter(next(g for g in m if g) for m in LITERAL.findall(self.code_around(src)) if any(m))
         inside = {next(g for g in m if g) for m in LITERAL.findall(src) if any(m)}
-        return sorted((w for w in found if re.fullmatch(r"[\w:./@*-]{1,60}", w)), key=lambda w: w not in inside)
+        return sorted((w for w in found if re.fullmatch(r"[\w:./@*?!-]{1,60}", w)), key=lambda w: w not in inside)
 
-    async def messages(self) -> None:
-        if not self.handlers:
+    async def messages(self, handlers: dict[int, dict] | None = None) -> None:
+        """Grow the messages each handler accepts. ``handlers`` given: only those, on ports the page hands to whoever framed or opened it."""
+        handed = handlers is not None
+        handlers = self.handlers if handlers is None else handlers
+        if not handlers:
             self.say(f"  {'window messages':<34}     0 handlers")
             return
         own = "{0.scheme}://{0.netloc}".format(urlsplit(self.rec.url))
         lits, alike, near = {}, {}, {}
-        for i, h in self.handlers.items():
+        for i, h in handlers.items():
             words = self.near_literals(h["src"])
             hosts = {re.sub(r"^https?://", "", w).strip("/*.") for w in words if re.fullmatch(r"(?:https?://)?[\w*-]*\.?[\w-]+\.[a-z]{2,}/?", w)} | {self.host}
             hosts |= {m.lower() for m in re.findall(rf"(?:[\w-]+\.)+{TLD}\b", h["src"].replace("\\", ""))}   # also inside a regex
             lits[i] = [w for w in words if not re.match(r"https?://", w)][:40]
             alike[i] = [o for host in sorted(hosts) for o in (f"https://{host}.{ATTACKER}", f"https://zq{host}", f"https://{host.replace('.', 'z', 1)}", f"http://{host}")] + ["null"]
             near[i] = self.code_around(h["src"])
-        plan = Plan(messages={"literals": lits, "lookalikes": alike, "near": near, "origins": [f"https://{ATTACKER}", own], "budget": 400})
+        plan = Plan(messages={"literals": lits, "lookalikes": alike, "near": near, "origins": [f"https://{ATTACKER}", own], "budget": 400, "handed": handed}, watched=handed)
         self.rp.longest += 30
         got = await self.go(plan)
         self.rp.longest -= 30
@@ -1012,6 +1018,17 @@ class Hunt:
         again = {e["mark"]: e["times"] for e in got.of("message-again")}
         reached: dict[tuple, list] = {}
         attacker, framed = f"https://{ATTACKER}", passive.frameable(self.rec.document)
+
+        def line(e) -> dict:
+            """How the other end of a private line gets into a stranger's hands."""
+            via = e.get("via")
+            if not via:
+                return {}
+            if "channel" in via:
+                return {"line": f"BroadcastChannel {via['channel']!r}. Only pages on this origin can speak on it, so first find one that passes your text along"}
+            if via.get("first"):
+                return {"line": f"a port you send along: w.postMessage({via['first']['shape']}, '*', [c.port2]), then talk on c.port1. No origin is checked on a port"}
+            return {"line": f"a port this page gives away with \"*\": take e.ports[0] from the message it sends its {e['seat']}, then talk on that"}
 
         def trust(e):
             kind, _, number = e["seat"].partition(":")
@@ -1021,7 +1038,7 @@ class Hunt:
             origin = "any origin" if e["origin"] == attacker else "only its own origin" if e["origin"] == own else f"weak check, accepts {e['origin']}"
             closed = kind in ("parent", "top", "frame", "sandbox") and not framed
             return {"origin": f"{seat}{' (and its headers forbid framing)' if closed else ''}; {origin}" if seat else origin,
-                    "guarded": e["origin"] == own or closed or kind == "sandbox", "seat": e["seat"], "sent_from": e["origin"]}
+                    "guarded": e["origin"] == own or closed or kind == "sandbox", "seat": e["seat"], "sent_from": e["origin"], **line(e), **({"via": e["via"]} if e.get("via") else {}), "handed": handed}
 
         def easiest(e):      # what a stranger can really do first; then any site before a weak check, any window before a certain one
             return trust(e)["guarded"], {attacker: 0, own: 2}.get(e["origin"], 1), SEATS.index(e["seat"].split(":")[0])
@@ -1033,10 +1050,11 @@ class Hunt:
             msg, e = min(ways, key=lambda way: easiest(way[0]))
 
             def put(plan, text, _r, msg=msg, mark=e["mark"]):
-                plan.send = {"handler": msg["handler"], "mode": msg["mode"], "origin": msg["origin"], "seat": msg["seat"], "spec": msg["spec"], "mark": mark, "text": text, "times": again.get(mark, 1)}
+                plan.send = {"handler": msg["handler"], "mode": msg["mode"], "origin": msg["origin"], "seat": msg["seat"], "spec": msg["spec"], "mark": mark, "text": text, "times": again.get(mark, 1), "via": msg.get("via")}
+                plan.watched = plan.watched or handed
             s = Source("message", f"message to handler {handler}", put, e["mark"],
                        {**trust(msg), "shape": msg["shape"], "as": msg["mode"], "spec": msg["spec"], "mark": e["mark"], "copied": msg["spec"]["real"], "times": again.get(e["mark"], 0),
-                        "handler": self.handlers.get(handler, {}).get("stack", "")})
+                        "handler": handlers.get(handler, {}).get("stack", "")})
             self.sources[s.mark] = s
             self.hits[(s.mark, kind, sink)] = Hit(s, kind, sink, e["html"], e)
         merges: dict[int, dict] = {}
@@ -1046,7 +1064,8 @@ class Hunt:
         for handler, e in merges.items():
             def pollute(plan, name, text, e=e):
                 data = re.sub(r'\{"zqpolluted":"zqmsg[\d_-]+"\}', lambda _m: json.dumps(dict([nested(name, text)])), e["shape"])
-                plan.send = {"handler": e["handler"], "mode": e["mode"], "origin": e["origin"], "seat": e["seat"], "data": data}
+                plan.send = {"handler": e["handler"], "mode": e["mode"], "origin": e["origin"], "seat": e["seat"], "data": data, "via": e.get("via")}
+                plan.watched = plan.watched or handed
             self.writers.append(Writer(f"message to handler {handler}", pollute, e, "one-click", note={**trust(e), "shape": e["shape"], "as": e["mode"]}))
         for e in got.of("told"):
             self.told(e)
@@ -1055,7 +1074,7 @@ class Hunt:
         cut = sum(v["left"] for v in summaries)
         if not got.failed and not got.of("message-summary") and not got.of("handler-gone"):
             self.failed["the message test gave no answer"] += 1
-        self.say(f"  {'window messages':<34} {len(self.handlers):>5} handlers  {sum(v['spent'] for v in summaries)} messages  {len(reached):>3} reached a sink"
+        self.say(f"  {'ports it hands out' if handed else 'window messages':<34} {len(handlers):>5} handlers  {sum(v['spent'] for v in summaries)} messages  {len(reached):>3} reached a sink"
                  + (f"  {len(merges)} pollute the prototype" if merges else "") + (f"  ({cut} shapes left untried)" if cut else ""))
 
     async def frames(self) -> None:
@@ -1109,6 +1128,8 @@ class Hunt:
         for got in await asyncio.gather(*(self.go(p) for p in plans)):
             for e in got.of("told"):
                 self.told(e)
+            if got.of("port-given") and (any(e["to"] == "opener" for e in got.of("port-given")) or passive.frameable(self.rec.document)):
+                await self.messages({e["index"]: e for e in got.of("handler") if e.get("port") == "port"})
 
     def told(self, e: dict) -> None:
         """One message this page sent out. It matters when a stranger may read it and it holds something private."""
@@ -1211,7 +1232,7 @@ class Hunt:
                 status = "inside"
             sig = self.describe(h, status)
             if ran:
-                sig.evidence["payload"] = ran.replace("__nxexec", "alert")
+                sig.evidence["payload"] = ran.replace("__nxexec", "fetch" if h.event.get("worker") else "alert")
                 when = self.fired.get((h.source.mark, ran), "")
                 sig.evidence["fires"] = when
                 if when.startswith("click on"):
@@ -1260,11 +1281,11 @@ class Hunt:
         return {t: [a for a in names if a != "title"] for t, names in (got.final.get("kept") or {}).items()}
 
     async def traversal(self, h: Hit) -> None:
-        plain = urlsplit(h.event["url"]).path
+        plain, host = urlsplit(h.event["url"]).path, h.event.get("host")
         # A page that drops the first character ("#/x" read as "x") leaves the mark without its z.
         prefix = plain.partition(h.source.mark[1:])[0].removesuffix("z").rstrip("/")
         escaped = []
-        for text, how in ((f"../../{h.source.mark}", "../"), (f"..%2f..%2f{h.source.mark}", "..%2f"), (f"..\\..\\{h.source.mark}", "..\\")):
+        for text, how in () if host else ((f"../../{h.source.mark}", "../"), (f"..%2f..%2f{h.source.mark}", "..%2f"), (f"..\\..\\{h.source.mark}", "..\\")):
             plan = Plan()
             h.source.put(plan, text, True)
             got = await self.go(plan)
@@ -1273,16 +1294,22 @@ class Hunt:
                 if r["mark"] == h.source.mark and r["type"] in ("fetch", "xhr") and prefix and not path.startswith(prefix):
                     escaped.append(how)
                     break
-        for text in (f"https://{ATTACKER}/{h.source.mark}", f"//{ATTACKER}/{h.source.mark}"):
+        article, best = "an" if h.sink[0] in "AEIOUX" else "a", None
+        for text in (*((f"{ATTACKER}/{h.source.mark}", f"{ATTACKER}/{h.source.mark}?") if host else ()), f"https://{ATTACKER}/{h.source.mark}", f"//{ATTACKER}/{h.source.mark}"):
             plan = Plan(click=True, attacker_json=prefix)
             h.source.put(plan, text, True)
             got = await self.go(plan)
             if any(r["mark"] == h.source.mark and (urlsplit(r["url"]).hostname or "").endswith(ATTACKER) for r in got.requests):
                 ran = any(e["mark"] == h.source.mark for e in got.of("exec"))
-                self.add(Signal("path-traversal", f"{h.source.label} picks the server a {h.sink} request goes to" + (", and its answer is drawn as HTML" if ran else ""),
+                best = Signal("path-traversal", f"{h.source.label} picks the server {article} {h.sink} request goes to" + (", and its answer is drawn as HTML" if ran else ""),
                                 "runs" if ran else "reaches", self.where, h.source.label, f"{h.sink} host",
-                                {"request": f"{h.sink} {h.event['url']}", "payload": text, "prefix": prefix, "stack": h.event.get("stack", "")}, poc=plan.url))
-                return
+                                {"request": f"{h.sink} {h.event['url']}", "payload": text, "prefix": prefix, "stack": h.event.get("stack", "")}, poc=plan.url)
+                if ran:
+                    break
+        if best:
+            return self.add(best)
+        if host:        # it lands in the host name, but something there keeps it from being ours
+            return self.add(self.describe(h, "encoded"))
         answer = await self.steered(h) if escaped else {}
         sig = Signal("path-traversal", f"{h.source.label} sets the path of a {h.sink} request" + (f", and {' or '.join(escaped)} climbs out of it" if escaped else ""),
                      "reaches" if escaped else "encoded", self.where, h.source.label, h.sink,
@@ -1321,6 +1348,7 @@ class Hunt:
         spot = e.get("spot")
         niche = "clean-then-edit" if e.get("edited") or s.note.get("edited") else "template" if h.kind == "template" else "wrong-escape" if spot and h.html != "raw" or spot and h.kind == "html" else s.niche
         verb = {"html": "is written as HTML", "js": "is run as code", "url": "becomes a link or address", "script-url": "picks a script to load" if e.get("start", True) else "becomes part of a script's address",
+                "request": f"is part of the server name a {h.sink} request could go to",
                 "css": "is written as CSS", "css-url": "picks a stylesheet", "header": "adds headers to the page's own requests", "msg-target": "picks which site may read this page's messages",
                 "bridge": f"is handed to the app around the page through {h.sink}", "named": f"is passed to {h.sink}", "store": "is saved in the browser", "template": "is evaluated as a template", "attr": ""}[h.kind]
         if spot:
@@ -1328,6 +1356,8 @@ class Hunt:
                                          "script-url": ", which loads a script"}.get(h.kind, "")
         note = {k: v for k, v in s.note.items() if v}
         ev = {"near": e.get("near", ""), "stack": e.get("stack", ""), **note}
+        if e.get("worker"):
+            ev["in_worker"] = "it runs in a worker: no alert() and no page to change there, but fetch() goes out from this site with the visitor's cookies"
         if e.get("edited"):
             ev["edited"] = e["edited"]
         if e.get("stage") not in (None, "load"):
@@ -1523,7 +1553,7 @@ class Hunt:
             number = int(sig_source.rsplit(" ", 1)[1])
             if "spec" not in evidence:
                 raise LookupError("this one merges a message into an object. Use --name with the option to set, on the signal that names it")
-            plan = Plan(csp=csp, send={"handler": number, "mode": evidence["as"], "origin": evidence["sent_from"], "seat": evidence["seat"],
+            plan = Plan(csp=csp, watched=bool(evidence.get("handed")), send={"via": evidence.get("via"), "handler": number, "mode": evidence["as"], "origin": evidence["sent_from"], "seat": evidence["seat"],
                                        "spec": evidence["spec"], "mark": evidence["mark"], "text": payload, "times": evidence.get("times") or 1})
         elif "NAME" in sig_source:      # a way to pollute: it needs the option to set as well
             await self.learn()

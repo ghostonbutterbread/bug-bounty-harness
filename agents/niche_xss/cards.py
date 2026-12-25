@@ -200,7 +200,7 @@ CARDS: dict[str, Card] = {
         ("Look for the same helper (escapeHtml, _.escape, t()) in every template: each place that puts it in an address, a handler or a script has the same bug.",
          "If the scheme is checked, try java%09script:, a leading space or control character, and data: in a frame.",
          "For stored values, find the form that saves this field: a link, website or avatar address is the usual one."),
-        "The code checks the scheme against a list, builds the element with setAttribute and a fixed name, or escapes for code before it escapes for HTML.",
+        "The code only lets listed schemes (https:, mailto:) through, or escapes for code before it escapes for HTML.",
         "own-account", "xss"),
     "open-policy": Card(
         "Trusted Types policy lets everything through",

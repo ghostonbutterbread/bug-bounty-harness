@@ -255,7 +255,7 @@ class Hunt:
             elif r["type"] == "script" and r["where"] in ("host", "path"):
                 self.hits.setdefault((s.mark, "script-url", "script request"), Hit(s, "script-url", "script request", "reaches", {"near": r["url"], "stack": ""}))
 
-    async def sweep(self, what: str, sources: list[Source], *, chunk: int, split: bool = True,
+    async def sweep(self, what: str, sources: list[Source], *, chunk: int, split: bool = True, twice: bool = True,
                     control: Callable[[Plan], None] | None = None, base: Callable[[], Plan] = lambda: Plan(click=True)) -> None:
         """Try many sources per replay, pressing everything. If that breaks the page, split until the culprit is alone.
 
@@ -305,6 +305,21 @@ class Hunt:
         while again:
             batch, again[:] = list(again), []
             await asyncio.gather(*(one(batch[i:i + chunk]) for i in range(0, len(batch), chunk)))
+        # One value can quietly switch off the code that uses another: "disabled" hides "banner". So whatever stayed
+        # silent gets a second go in other company, or alone when there are few.
+        reached, broken = {k[0] for k in self.hits}, set(self.unstable)
+        silent = [s for s in sources if s.mark not in reached and f"{what}: {s.label}" not in broken]
+        if twice and split and chunk > 1 and len(sources) > 1 and silent:
+            groups = max(min(len(silent), 12), -(-len(silent) // chunk))
+
+            async def once_more(group):
+                nonlocal ran
+                plan = base()
+                for s in group:
+                    s.put(plan, self.tag(s, s.niche == "url-value"), False)
+                self.note(await self.go(plan))
+                ran += 1
+            await asyncio.gather(*(once_more(silent[i::groups]) for i in range(groups)))
         self.say(f"  {what:<34} {len(sources):>5} tried  {ran:>3} replays  {sum(k[0] in marks for k in self.hits):>3} reached a sink  {time.time() - began:4.0f}s")
 
     # ------------------------------------------------------------------ learning
@@ -669,10 +684,10 @@ class Hunt:
         # querySelector only sees the first match, so begin with one element per selector that has every attribute.
         # Code that picks one attribute over another needs them apart, so do that next.
         everything = self.markup_sources(shapes, joined=True)
-        await self.sweep("  what their attributes feed", [s for s in everything if s.note["selector"] not in upset], chunk=1500)
+        await self.sweep("  what their attributes feed", [s for s in everything if s.note["selector"] not in upset], chunk=1500, twice=False)
         reached = {self.sources[k[0]].label for k in self.hits if self.sources[k[0]].niche == "markup-gadget"}
         everything = self.markup_sources(shapes)
-        await self.sweep("  the same, one at a time", [s for s in everything if s.note["selector"] not in upset and s.label not in reached], chunk=1500)
+        await self.sweep("  the same, one at a time", [s for s in everything if s.note["selector"] not in upset and s.label not in reached], chunk=1500, twice=False)
         for sel in sorted(upset):
             await self.sweep(f"  {sel[:28]} (upsets the page)", [s for s in everything if s.note["selector"] == sel], chunk=1500, split=False)
 
@@ -800,7 +815,7 @@ class Hunt:
                 s.put(plan, text, replace)
                 plan.unseen = True
             again.append(self.source("o", "proto-gadget", s.label, put, **s.note, crash=True))
-        await self.sweep("  the same, if loops didn't see them", again, chunk=25, control=calm, base=lambda: Plan(click=True, unseen=True))
+        await self.sweep("  the same, if loops didn't see them", again, chunk=25, twice=False, control=calm, base=lambda: Plan(click=True, unseen=True))
         for s in again:
             if any(k[0] == s.mark for k in self.hits):      # what stops it when it's planted the way a link would
                 plan = Plan(click=True)
@@ -924,7 +939,7 @@ class Hunt:
         await self.sweep("missing document properties", self.clobber_sources(on_document, document=True), chunk=20)
         reached = {self.sources[k[0]].label for k in self.hits if self.sources[k[0]].niche == "clobber"}
         again = [*self.clobber_sources([*names, *inner], web=True), *self.clobber_sources(on_document, document=True, web=True)]
-        await self.sweep("  the same, as a web address", [s for s in again if s.label not in reached], chunk=40, control=lambda plan: None, base=lambda: Plan(click=True, traps=others[:TRAPS_PER_RUN]))
+        await self.sweep("  the same, as a web address", [s for s in again if s.label not in reached], chunk=40, twice=False, control=lambda plan: None, base=lambda: Plan(click=True, traps=others[:TRAPS_PER_RUN]))
 
     async def ambient(self) -> None:
         def name(plan, text, _r):

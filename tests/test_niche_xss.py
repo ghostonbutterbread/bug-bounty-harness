@@ -565,6 +565,11 @@ def test_code_that_starts_seconds_after_load_is_tested_too(chromium, cli):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_one_value_that_switches_off_another_does_not_hide_it(chromium, cli):
+    result = cli("selftest", "/masked-param", "/masked-gadget")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_escaped_for_text_is_not_escaped_for_every_place(chromium, cli):
     """An address, a handler, a srcdoc or a bare attribute needs something else than text does."""
     result = cli("selftest", "/escaped-href?q=tea", "/escaped-onclick?q=tea", "/escaped-srcdoc?q=tea", "/escaped-hidden?q=tea", "/escaped-stored-link",

@@ -210,6 +210,13 @@ def print_instead(html: str, echo: dict[str, str]) -> str:
 
 DIRECT_EVAL = re.compile(r"(?<![\w$.])eval\s*\(")
 EVALS_READ = 1000           # from one line of code in one replay; a page can call eval in an endless loop
+# Goes in front of a worker's code: what reaches a sink in there, told to the page over a channel of our own.
+IN_WORKER = """(()=>{const line=new BroadcastChannel("zq-worker"),S=String,mark=/zq[a-z]\\d+x/,say=(o)=>{try{line.postMessage(o)}catch(e){}};
+const saw=(kind,name,v)=>{const s=S(v);if(mark.test(s))say({kind,name:name+" in a worker",value:s.slice(0,5000),stage:"",stack:S(new Error().stack)})};
+self.__nxexec=(m)=>say({exec:S(m)});const run=self.eval;self.eval=function(c){saw("js","eval",c);return run(c)};
+const load=self.importScripts;if(load)self.importScripts=function(...a){for(const u of a)saw("script-url","importScripts",u);return load.apply(self,a)};
+for(const n of["setTimeout","setInterval"]){const f=self[n];self[n]=function(c,...a){if(typeof c==="string")saw("js",n+"(string)",c);return f.call(self,c,...a)}}
+const F=self.Function;self.Function=new Proxy(F,{apply(t,o,a){saw("js","Function()",a.join(","));return Reflect.apply(t,o,a)},construct(t,a,n){saw("js","new Function()",a.join(","));return Reflect.construct(t,a,n)}})})();""".replace("\n", "")
 OUR_CALL = re.compile(r"\s*__nx(?:click|messages|send|paste|files|end)\(")
 
 
@@ -239,6 +246,7 @@ class Replayer:
         self.site = ".".join((urlsplit(rec.url).hostname or "").split(".")[-2:])
         code = [self.document.text, *rec.scripts().values()]
         self.named: list[str] = []          # functions the tester calls dangerous, like "Renderer.render"
+        self.workers: set[str] = set()      # addresses the page starts workers from
         self.no_csp = False                 # act as if the page had no policy
         self.direct_eval = any(DIRECT_EVAL.search(c) for c in code)
         rules = policy(self.document)
@@ -274,7 +282,7 @@ class Replayer:
     def beside(self, rec: Recording) -> "Replayer":
         """The same browser, for another page of the same recording."""
         other = Replayer(rec, settle=self.settle, longest=self.longest)
-        other.named, other.no_csp = self.named, self.no_csp
+        other.named, other.no_csp, other.workers = self.named, self.no_csp, self.workers
         other.browser, other._gate = self.browser, self._gate
         return other
 
@@ -384,7 +392,7 @@ class Replayer:
                       "local": list({**self.rec.storage["local"], **plan.local}.items()),
                       "session": list({**self.rec.storage["session"], **plan.session}.items()),
                       "cookies": [*filter(None, (c.strip() for c in self.rec.storage.get("cookie", "").split(";"))), *plan.cookies], "formNames": plan.form_names, "typed": plan.typed, "watch": plan.watch, "windowName": plan.window_name,
-                      "deep": plan.deep, "watched": plan.watched, "framer": plan.framed, "realEval": real_eval, "bridge": plan.bridge, "named": self.named}
+                      "deep": plan.deep, "watched": plan.watched, "framer": plan.framed, "realEval": real_eval, "bridge": plan.bridge, "named": self.named, "inWorker": IN_WORKER}
             config["pushed"] = [[e.method, e.url, [[m["event"], m["pre"] + (m["data"] if isinstance(m["data"], str) else json.dumps(m["data"])) + m["post"]]
                                                    for m in json.loads(self._body(e, plan, False))]] for e in self.rec.entries if e.method in PUSHED]
             script = RECORDER.replace("__NX_CONFIG__", json.dumps(config).replace("\u2028", "\\u2028"))
@@ -406,9 +414,13 @@ class Replayer:
                 out.events.append(said)
                 if said.get("due"):
                     busy["due"] = max(busy["due"], asyncio.get_running_loop().time() + min(said["due"] / 1000, self.longest))
+                if said.get("t") == "worker-script":
+                    self.workers.add(said["url"].split("?")[0].split("#")[0])
                 if said.get("t") == "broken":
                     out.failed = f"our recorder stopped in {said['url'].split('?')[0]}: {said['message']}"
                 if said.get("t") == "line":
+                    for m in MARK.findall(unquote(said["url"])) if ATTACKER in said["url"] else ():
+                        out.requests.append({"mark": m, "url": said["url"], "method": said["kind"], "type": "socket", "where": "path"})
                     if said["known"]:
                         busy["talking"] += 1
                     else:
@@ -471,7 +483,7 @@ class Replayer:
                     return
                 if (parts.hostname or "").endswith(ATTACKER):
                     m = MARK.search(unquote(target))
-                    code = f'window.__nxexec && __nxexec("{m.group(0)}")' if m else ""
+                    code = f'self.__nxexec && __nxexec("{m.group(0)}")' if m else ""
                     if m and kind in ("fetch", "xhr"):
                         code = self.lure(m.group(0), plan.attacker_json)
                     await route.fulfill(status=200, body=code, headers={"content-type": "text/javascript", "access-control-allow-credentials": "true",
@@ -501,6 +513,8 @@ class Replayer:
                 body = self._body(entry, plan, main or entry is self.document)
                 if main and (self.no_csp or not plan.csp):
                     body = re.sub(rb"<meta[^>]+content-security-policy[^>]*>", b"", body, flags=re.I)
+                if kind == "script" and target.split("?")[0] in self.workers:
+                    body = IN_WORKER.encode() + body
                 await route.fulfill(status=entry.status, headers=headers, body=body)
 
             cdp.on("Runtime.bindingCalled", heard)

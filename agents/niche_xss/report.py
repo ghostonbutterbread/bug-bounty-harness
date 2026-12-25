@@ -85,6 +85,10 @@ def block(n: int, s: Signal, tool: str, saved: str) -> list[str]:
         lines.append("   ONLY  lists get the name. It counts where the code reads a missing field from a list, like an API that answers [] when it expected an object")
     if s.evidence.get("crash"):
         lines.append(f"   STOP  {s.evidence['crash']}")
+    if s.evidence.get("line"):
+        lines.append(f"   OVER  {s.evidence['line']}")
+    if s.evidence.get("in_worker"):
+        lines.append(f"   WHERE {s.evidence['in_worker']}")
     if s.evidence.get("shape"):
         lines.append(f"   SHAPE {s.evidence['origin']}, sent as {s.evidence['as']}: {re.sub(r'zqm[0-9]+x(<zqi>)?', 'YOUR_TEXT', s.evidence['shape'])[:220]}")
     if s.evidence.get("times"):

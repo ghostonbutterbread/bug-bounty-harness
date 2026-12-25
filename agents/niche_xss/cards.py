@@ -104,6 +104,7 @@ CARDS: dict[str, Card] = {
         "which keys the handler reads, what it compares them with and how it unpacks them. A frame's own handler gets skipped even more often.",
         ("Host the message from an owned page: open or frame the target, then post the shape shown.",
          "If framing is blocked, use window.open and keep the reference.",
+         "Says OVER a port? Get the port first, the way that line shows, then post the shape on it. Pages check who sends them a message and forget to check who holds the port.",
          "Says it only accepts a frame inside the page? Frame the page, then point that inner frame at your own site: the window stays the same one.",
          "Refuses <? Send a list: [\"<img ...>\"].includes(\"<\") is false, and written as HTML the list is text again. The same goes for indexOf."),
         "The handler checks the origin properly and nothing you control runs on an allowed origin.",

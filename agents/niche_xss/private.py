@@ -1,6 +1,7 @@
 """Take account data out of what a hunt writes to shared folders. The full version stays in the private one."""
 from __future__ import annotations
 
+import json
 import re
 from urllib.parse import unquote
 
@@ -63,9 +64,53 @@ def around(near: str) -> str:
     return ("…" if before and kept != before else "") + text(kept + (ours.group(0) if ours else marks[0].group(0)) + closing) + ("…" if end[len(closing):] else "")
 
 
+SECRET = re.compile(r"token|secret|passw|pwd|api_?key|jwt|credential", re.I)
+PLAIN = re.compile(r"[A-Za-z][A-Za-z_:./-]{0,30}")       # the words a program sends: "open", "widget:render"
+
+
+def pairs(data) -> list[tuple[str, str]]:
+    """Every (name, text) in some JSON."""
+    if isinstance(data, dict):
+        return [p for k, v in data.items() for p in ([(str(k), v)] if isinstance(v, str) else pairs(v))]
+    return [p for v in data for p in pairs(v)] if isinstance(data, list) else []
+
+
+def names_in(message: str) -> list[str]:
+    """The names of private-looking values in a message: tokens, codes, e-mail addresses."""
+    try:
+        data = json.loads(message)
+    except ValueError:
+        data = message
+    found = [k for k, v in pairs(data) if v and not OURS.search(v) and (
+        JWT.search(v) or random_looking(v) or EMAIL.fullmatch(v) or NAMES.search(k) and (not PLAIN.fullmatch(v) or len(v) > 5 and SECRET.search(k)))]
+    linked = [name for url in URL.findall(message) for _, name, said in PAIR.findall(url) if said and not OURS.search(said) and NAMES.search(unquote(name))]
+    whole = [] if pairs(data) else ["a token"] if JWT.search(message) or random_looking(message) else ["an e-mail address"] if EMAIL.fullmatch(message) else []
+    return list(dict.fromkeys(found + linked + whole))
+
+
+def copied(value, key: str = ""):
+    """A message the page really got. What we put in it and the plain words that steer the code stay."""
+    if isinstance(value, dict):
+        return {k: copied(v, str(k)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [copied(v, key) for v in value]
+    if not isinstance(value, str) or not value:
+        return value
+    try:
+        data = json.loads(value)
+        if isinstance(data, (dict, list)):
+            return json.dumps(copied(data))
+    except ValueError:
+        pass
+    ours = OURS.search(value)
+    return value[ours.start():] if ours and MARK.search(value) else value if PLAIN.fullmatch(value) and not NAMES.search(key) else GONE
+
+
 def clean(value, key: str = ""):
     """The same data with nothing private in it. Running it twice changes nothing more."""
     if isinstance(value, dict):
+        if value.get("copied"):
+            value = {**value, **{k: copied(value[k]) for k in ("shape", "said", "spec") if k in value}}
         return {text(str(k)): clean(v, str(k)) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [clean(v, key) for v in value]

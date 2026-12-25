@@ -499,3 +499,155 @@ def test_the_newest_verdict_wins_whatever_its_run_is_called(chromium, cli, progr
         cli("verdict", found, "worked", "--from", out, "--program", "acme", "--why", "it fired", "--run-id", "aa-run")
         cli("hunt", "--program", "acme", "--url", url, "--out", out)
     assert "worked: it fired" in next(s for s in signals_in(out) if s["id"] == found)["evidence"]["before"]
+
+
+# --- the ideas checked against DOM Invader's own test pages
+
+def test_it_works_out_what_a_message_has_to_look_like(chromium, cli):
+    """A fixed start and end, base64, a query string, JSON inside JSON, a list where a text was expected, a late handler."""
+    pages = ["/message-prefix", "/message-base64", "/message-query", "/message-packed", "/message-list", "/message-late", "/message-sampled",
+             "/safe-message-list", "/message-gone"]
+    result = cli("selftest", *pages)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_places_scanners_miss_and_their_safe_twins(chromium, cli):
+    pages = ["/news", "/safe-news", "/echo?promo=summerdeal", "/safe-echo?promo=summerdeal", "/proto-nested", "/define", "/clobber-base", "/markup-first",
+             "/outer", "/leak", "/safe-leak", "/safe-leak-frame", "/leak-reply"]
+    result = cli("selftest", *pages)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_code_that_uses_its_own_variables_and_script_built_piece_by_piece(chromium, cli):
+    """Direct eval keeps its scope, script text set through a node counts, and a frame is a page of its own."""
+    result = cli("selftest", "/eval-scope", "/eval-direct", "/timer-text", "/script-text", "/attr-node", "/cookie-set", "/safe-cookie", "/outer-link")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_locked_prototype_is_not_reported_as_pollution(chromium, cli, tmp_path):
+    """Object.seal stops new names. The hunt stays quiet about them and says which line locks the page."""
+    result = cli("selftest", "/sealed", "/sealed-list")
+    assert result.returncode == 0, result.stdout + result.stderr
+    out = tmp_path / "out"
+    with lab.serve() as (base, _server):
+        done = cli("hunt", "--url", base + "/sealed", "--out", out)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not [s for s in signals_in(out) if s["niche"] == "proto-writer"]
+    assert "Object.seal(Object.prototype)" in (out / "report.md").read_text()
+
+
+def test_a_steered_answer_says_which_fields_would_run_script(chromium, cli, tmp_path):
+    out = tmp_path / "out"
+    with lab.serve() as (base, _server):
+        done = cli("hunt", "--url", base + "/steer", "--out", out)
+    assert done.returncode == 0, done.stdout + done.stderr
+    [lead] = [s for s in signals_in(out) if s["niche"] == "path-traversal"]
+    assert {"`next`", "`body`"} <= set(lead["evidence"]["answer"])
+
+
+def test_a_name_that_breaks_the_page_by_existing_is_left_out(chromium, cli):
+    """A trap makes "json" in options true. The hunt has to find that word and carry on without it."""
+    result = cli("selftest", "/in-check")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_page_whose_code_uses_no_names_of_its_own_is_still_hunted(chromium, cli, tmp_path):
+    """Nothing to trap and an error on load: the search for the word at fault has no words to split."""
+    page = "<script>if(location.hash)eval(unescape(location.hash.slice(1)))</script>"
+    with site({"/": (page, {})}) as (port, _seen):
+        result = cli("hunt", "--url", f"http://127.0.0.1:{port}/#zqa+", "--out", tmp_path / "out")
+    assert any(s["status"] == "runs" for s in signals_in(tmp_path / "out")), result.stdout + result.stderr
+    assert "which name did that" not in result.stdout
+
+
+def test_a_message_that_needs_a_secret_can_be_retried_but_the_secret_stays_out_of_the_report(chromium, cli, tmp_path):
+    token = "a81f0c44d2e94b7fae10c3"
+    inner = f"<script>onload=function(){{top.postMessage({{session_token:'{token}',html:'Dear Sam'}},'*')}}</script>"
+    page = ("<div id=out></div><iframe src=/inner></iframe><script>addEventListener('message',function(e){"
+            f"if(e.data&&e.data.session_token==='{token[:11]}'+'{token[11:]}')out.innerHTML=e.data.html}})</script>")
+    with site({"/": (page, {}), "/inner": (inner, {})}) as (port, _seen):
+        out = tmp_path / "out"
+        result = cli("hunt", "--url", f"http://127.0.0.1:{port}/", "--out", out)
+    found = next(s for s in signals_in(out) if s["niche"] == "message")
+    assert found["status"] == "runs", result.stdout + result.stderr
+    assert any(s["niche"] == "message-leak" and "session_token" in s["title"] for s in signals_in(out))
+    shown = result.stdout + "".join(p.read_text() for p in out.iterdir())
+    assert token not in shown and "Dear Sam" not in shown
+    again = cli("try", found["id"], "--from", out, "--payload", "<img src=x onerror=alert(1)>")
+    assert again.stdout.startswith("RAN"), again.stdout + again.stderr
+
+
+def test_a_value_the_server_printed_is_reported_as_a_guess(chromium, cli, tmp_path):
+    with lab.serve() as (base, _server):
+        result = cli("hunt", "--url", base + "/echo?promo=summerdeal", "--out", tmp_path / "out")
+        short = cli("hunt", "--url", base + "/echo?promo=abc", "--out", tmp_path / "out2")
+    assert "GUESS the server printed the value of promo" in result.stdout, result.stdout + result.stderr
+    assert "/echo?promo=" in next(s["poc"] for s in signals_in(tmp_path / "out") if s["status"] == "runs")
+    assert "too short to follow" in short.stdout
+
+
+def test_a_page_that_hides_a_parameter_in_its_own_link_is_asked_about(chromium, cli, tmp_path):
+    with site({"/shop/": ("<a href='index.html?coupon=welcome10'>Try it</a><a href='/other?x=1'>No</a><p>hi</p>", {})}) as (port, _seen):
+        result = cli("hunt", "--url", f"http://127.0.0.1:{port}/shop/", "--out", tmp_path / "out")
+    assert "links to itself" in result.stdout and "coupon=" in result.stdout and "other?x" not in result.stdout
+
+
+def test_our_recorder_stopping_in_a_frame_is_a_failed_replay_not_a_quiet_one(chromium, monkeypatch):
+    from agents.niche_xss import replay
+    monkeypatch.setattr(replay, "RECORDER", "((C) => { if (window !== window.top) throw new Error('no luck'); })(__NX_CONFIG__);" + replay.RECORDER)
+
+    async def run():
+        with site({"/": ("<p>x</p><iframe src=/in></iframe>", {}), "/in": ("<p>y</p>", {})}) as (port, _seen):
+            rec = await capture.live(f"http://127.0.0.1:{port}/", settle=0.2)
+        async with Replayer(rec, settle=0.15) as rp:
+            return await rp.run(Plan())
+    assert "our recorder stopped in" in (asyncio.run(run()).failed or "")
+
+
+def test_a_page_that_runs_eval_over_and_over_is_reported_not_read_forever(chromium, monkeypatch):
+    from agents.niche_xss import replay, report
+    from agents.niche_xss.hunt import Hunt
+    monkeypatch.setattr(replay, "EVALS_READ", 5)
+
+    async def run():
+        with site({"/": ("<script>var x='';for(var i=0;i<20;i++)eval('x+='+i)</script>", {})}) as (port, _seen):
+            rec = await capture.live(f"http://127.0.0.1:{port}/", settle=0.2)
+        async with Replayer(rec, settle=0.15) as rp:
+            hunt = Hunt(rec, rp, say=lambda _s: None)
+            await hunt.learn()
+            return hunt.coverage()
+    assert any("runs eval over and over" in p for p in report.problems(asyncio.run(run())))
+
+
+def test_a_policy_in_a_meta_tag_counts_too():
+    from agents.niche_xss.capture import Entry
+    from agents.niche_xss.passive import policy
+    page = Entry("GET", "https://a.example/", 200, {"content-type": "text/html", "content-security-policy": "img-src 'self'"},
+                 body=b"<meta http-equiv=Content-Security-Policy content=\"script-src 'self'\"><p>x</p>")
+    assert policy(page)["script-src"] == ["'self'"] and policy(page)["img-src"] == ["'self'"]
+
+
+def test_xml_fields_can_be_read_and_replaced_without_breaking_the_rest():
+    from agents.niche_xss.replay import xml_fields
+    feed = '<?xml version="1.0"?><!DOCTYPE rss><rss v="2"><item id="7"><title>A &amp; b</title><t><![CDATA[<b>x</b>]]></t><empty/></item></rss>'
+    same, found = xml_fields(feed)
+    assert same == feed
+    assert found == [("rss@v", "2"), ("rss/item@id", "7"), ("rss/item/title", "A & b"), ("rss/item/t", "<b>x</b>")]
+    changed, _ = xml_fields(feed, lambda path, value: "<i>&" if path == "rss/item/t" else None)
+    assert "<t>&lt;i&gt;&amp;</t>" in changed and "<title>A &amp; b</title>" in changed
+
+
+@pytest.mark.parametrize("said, names", [
+    ('{"kind":"ready","access_token":"a81f0c44d2e94b7fae10c3"}', ["access_token"]), ('{"user":{"email":"sam@corp.example"}}', ["email"]),
+    ('{"kind":"ready","status_code":"success"}', []), ('{"type":"resize","height":"300"}', []),
+    ("message from https://a.example/?secret=supersecret", ["secret"]), ("eyJhbGciOiJI.eyJzdWIiOiIx.sig", ["a token"]), ("hello", [])])
+def test_only_private_looking_values_count_as_a_leak(said, names):
+    assert private.names_in(said) == names
+
+
+def test_a_copied_message_keeps_our_part_and_the_words_that_steer_the_code():
+    row = {"copied": True, "shape": '{"action":"setHTML","name":"Sam Lee","token":"supersecret","html":"zqm4x<zqi>"}',
+           "spec": {"leaf": {"token": "supersecret", "html": "zqm4x<zqi>"}, "raw": ""}}
+    once = private.clean(row)
+    assert json.loads(once["shape"]) == {"action": "setHTML", "name": private.GONE, "token": private.GONE, "html": "zqm4x<zqi>"}
+    assert once["spec"]["leaf"] == {"token": private.GONE, "html": "zqm4x<zqi>"} and private.clean(once) == once

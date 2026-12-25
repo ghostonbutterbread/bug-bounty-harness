@@ -11,7 +11,7 @@ import http.server
 import json
 import threading
 from contextlib import contextmanager
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 HTML = "text/html; charset=utf-8"
 PARSE = """function parse(s){var o={};s.replace(/^[?#!\\/]+/,'').split('&').forEach(function(p){if(!p)return;var i=p.indexOf('='),
@@ -26,6 +26,10 @@ CLEANER = """window.DOMPurify={version:'3.0.0-lab',sanitize:function(h){var d=ne
  return d.body.innerHTML}};"""
 
 
+# The way jQuery's old deparam reads a[]=1 and a[__proto__][x]=1.
+LISTS = """function lists(s){var o={};s.replace(/^[?#!\\/]+/,'').split('&').forEach(function(p){var i=p.indexOf('=');if(i<0)return;var v=decodeURIComponent(p.slice(i+1)),
+ ks=decodeURIComponent(p.slice(0,i)).replace(/\\]/g,'').split('['),c=o;
+ for(var j=0;j<ks.length;j++){var k=ks[j]===''?c.length:ks[j];if(typeof c!='object')break;c=c[k]=j<ks.length-1?c[k]||(ks[j+1]&&isNaN(ks[j+1])?{}:[]):v}});return o}"""
 MERGE = """function merge(a,b){for(var k in b){GUARD if(b[k]&&typeof b[k]==='object'){if(!a[k])a[k]={};merge(a[k],b[k])}else a[k]=b[k]}return a}"""
 
 
@@ -116,7 +120,56 @@ PAGES |= {
     "/safe-message-self": (page(f"addEventListener('message',function(e){{if(e.source!==window)return;{OUT}.innerHTML=e.data}})"), {}),
     "/safe-form": (page("1", "<form><input name=q><button>Search</button></form>"), {}),
 }
+# Ideas checked against DOM Invader's own test pages, each with the look-alike that must stay quiet.
+LISTEN = "addEventListener('message',function(e){BODY})"
+SPEAKER = "<iframe src=/static/speaker></iframe>"
+PAGES |= {
+    "/news": (page(f"fetch('/api/news.xml').then(r=>r.text()).then(function(t){{var d=new DOMParser().parseFromString(t,'text/xml');{OUT}.innerHTML=[].map.call(d.querySelectorAll('item'),function(i){{return '<li>'+i.querySelector('title').textContent}}).join('')}})"), {}),
+    "/safe-news": (page(f"fetch('/api/news.xml').then(r=>r.text()).then(function(t){{var d=new DOMParser().parseFromString(t,'text/xml');{OUT}.textContent=d.querySelector('title').textContent}})"), {}),
+    "/echo": (page(f"var promo=\"ECHO\";{OUT}.innerHTML='Offer: '+promo"), {}),
+    "/safe-echo": (page(f"var promo=\"ECHO\";{OUT}.textContent='Offer: '+promo"), {}),
+    "/proto-nested": (page(f"var c={{size:2}};if(c.layout&&c.layout.introHtml){OUT}.innerHTML=c.layout.introHtml"), {}),
+    "/define": (page(f"window.banner='<b>Hello</b>';Object.defineProperty(window,'banner',{{configurable:false}});{OUT}.innerHTML=window.banner"), {}),
+    "/proto-headers": (page(DEEP.replace("GUARD", "") + "deep(location.hash);fetch('/api/me',{cache:'no-store'})"), {}),
+    "/clobber-base": (page("var r=window.assetRoot;if(r&&r.href){var s=document.createElement('script');s.src=new URL('chunk.js',r.href);document.head.append(s)}"), {}),
+    "/markup-first": (page(f"var w=document.querySelector('div[data-widget]');if(w){{{OUT}.textContent=w.dataset.widget;{OUT}.title=w.getAttribute('data-label');var s=document.createElement('script');s.src=w.dataset.widget;document.head.append(s)}}"), {}),
+    "/enter": (page(f"document.getElementById('q').addEventListener('keydown',function(e){{if(e.keyCode===13){OUT}.innerHTML='Results for '+this.value}})", "<input id=q><div id=out></div>"), {}),
+    "/message-prefix": (page(LISTEN.replace("BODY", f"if(typeof e.data!=='string'||!e.data.startsWith('draw:')||!e.data.endsWith(':end'))return;{OUT}.innerHTML=e.data.slice(5,-4)")), {}),
+    "/message-base64": (page(LISTEN.replace("BODY", f"var d=JSON.parse(atob(e.data));if(d.kind==='note'){OUT}.innerHTML=d.html")), {}),
+    "/message-query": (page(LISTEN.replace("BODY", f"var p=new URLSearchParams(e.data);if(p.get('cmd')==='draw'){OUT}.innerHTML=p.get('body')")), {}),
+    "/message-packed": (page(LISTEN.replace("BODY", f"var d=JSON.parse(e.data),i=JSON.parse(d.packet);if(i.kind==='note'){OUT}.innerHTML=i.html")), {}),
+    "/message-secret": (page(LISTEN.replace("BODY", f"if(e.data&&e.data.pass==='open'+'sesame'){OUT}.innerHTML=e.data.html"), "<div id=out></div>" + SPEAKER), {}),
+    "/message-list": (page(LISTEN.replace("BODY", f"var d=JSON.parse(e.data);if(d.html.includes('<'))return;{OUT}.innerHTML=d.html")), {}),
+    "/safe-message-list": (page(LISTEN.replace("BODY", f"var d=JSON.parse(e.data);if(typeof d.html!=='string'||d.html.includes('<'))return;{OUT}.innerHTML=d.html")), {}),
+    "/message-late": (page(f"var last;addEventListener('message',function(e){{last=e.data;setTimeout(function(){{if(last&&last.kind==='late'){OUT}.innerHTML=last.html}},60)}})"), {}),
+    "/message-sampled": (page(f"var n=0;addEventListener('message',function(e){{var d=JSON.parse(e.data);if(++n%90===0){OUT}.innerHTML=d.html}})"), {}),
+    "/message-frame": (page(LISTEN.replace("BODY", f"if(e.source!==document.querySelector('iframe').contentWindow)return;{OUT}.innerHTML=e.data"), "<div id=out></div><iframe src=/static/frame></iframe>"), {}),
+    "/message-frame-closed": (page(LISTEN.replace("BODY", f"if(e.source!==document.querySelector('iframe').contentWindow)return;{OUT}.innerHTML=e.data"), "<div id=out></div><iframe src=/static/frame></iframe>"), {"content-security-policy": "frame-ancestors 'none'"}),
+    "/message-null": (page(LISTEN.replace("BODY", f"if(e.origin!==window.origin)return;{OUT}.innerHTML=e.data")), {}),
+    "/message-gone": (page(f"function l(e){{{OUT}.innerHTML=e.data}}addEventListener('message',l);removeEventListener('message',l)"), {}),
+    "/outer": (page("window.x=1", "<div id=out></div><iframe sandbox='allow-scripts' src=/static/inner></iframe>"), {}),
+    "/outer-link": (page("window.x=1", "<iframe src=/static/reader?tab=home></iframe>"), {}),
+    "/static/reader": (page(f"var t=new URLSearchParams(location.search).get('tab');{OUT}.innerHTML='Tab '+t"), {}),
+    "/static/inner": (page(LISTEN.replace("BODY", f"{OUT}.innerHTML=e.data")), {}),
+    "/static/speaker": (page("onload=function(){top.postMessage({pass:'open'+'sesame',html:'<b>hi</b>'},'*')}"), {}),
+    "/eval-scope": (page(f"function go(){{var note=new URLSearchParams(location.search).get('note')||'',box={OUT};eval(\"box.innerHTML='<i>'+note\")}}go()"), {}),
+    "/timer-text": (page("var n=new URLSearchParams(location.search).get('name');if(n)setTimeout(\"window.hello='\"+n+\"'\",900)"), {}),
+    "/eval-direct": (page("var f=new URLSearchParams(location.search).get('calc');if(f){var tax=2;window.r=eval('tax*'+f)}"), {}),
+    "/script-text": (page("var c=new URLSearchParams(location.search).get('cfg');if(c){var s=document.createElement('script');s.append(document.createTextNode(c));document.head.append(s)}"), {}),
+    "/attr-node": (page("var c=new URLSearchParams(location.search).get('preview');if(c)document.querySelector('iframe').attributes.srcdoc.value=c", "<iframe srcdoc='<p>x</p>'></iframe>"), {}),
+    "/cookie-set": (page("var c=new URLSearchParams(location.search).get('remember');if(c)document.cookie=c"), {}),
+    "/safe-cookie": (page("var c=new URLSearchParams(location.search).get('remember');if(c)document.cookie='seen='+encodeURIComponent(c)"), {}),
+    "/steer": (page(f"function go(){{var p=location.hash.slice(2);if(!p)return;fetch('/en/view/'+p).then(r=>r.json()).then(function(d){{if(d.next){{location=d.next;return}}{OUT}.innerHTML='<h1>'+d.body+'</h1>'}})}}go()"), {}),
+    "/in-check": (page(f"function run(o){{if('json' in o){{throw new Error('unexpected json')}}var c={{}};if(c.zqwidgetHtml){{{OUT}.innerHTML=c.zqwidgetHtml}}}}run({{}})"), {}),
+    "/sealed": (page(DEEP.replace("GUARD", "") + "deep(location.hash)", head="<script>[Object,Array,String].forEach(function(b){Object.seal(b.prototype)})</script>"), {}),
+    "/sealed-list": (page(LISTS + "lists(location.hash)", head="<script>Object.preventExtensions(Object.prototype)</script>"), {}),
+    "/leak": (page("onload=function(){parent.postMessage({kind:'ready',access_token:'a81f0c44d2e94b7fae10c3'},'*')}"), {}),
+    "/leak-reply": (page(LISTEN.replace("BODY", "if(e.data==='hello')e.source.postMessage({session_token:'a81f0c44d2e94b7fae10c3'},e.origin)")), {}),
+    "/safe-leak": (page("onload=function(){parent.postMessage({kind:'ready',access_token:'a81f0c44d2e94b7fae10c3'},'https://partner.example');parent.postMessage({kind:'ready',status_code:'success'},'*')}"), {}),
+    "/safe-leak-frame": (page("onload=function(){parent.postMessage({access_token:'a81f0c44d2e94b7fae10c3'},'*')}"), {"x-frame-options": "DENY"}),
+}
 API = {
+    "/api/news.xml": ('<?xml version="1.0"?><rss><channel><item id="7"><title>New lamp in stock</title></item></channel></rss>', "application/xml"),
     "/api/guarded": (")]}'\n" + json.dumps({"nick": "Sam Lee"}), "application/json"),
     "/api/state": (json.dumps({"nick": "Sam Lee", "status": "active"}), "application/json"),
     "/static/moved2.js": (f"fetch('/api/me').then(r=>r.json()).then(d=>{{{OUT}.innerHTML=d.user.bio}})", "text/javascript"),
@@ -148,6 +201,16 @@ EXPECT: dict[str, tuple[str, str | None, str | None]] = {
     "/clean-ok": ("", None, None), "/safe-field": ("", None, None), "/safe-param": ("", None, None), "/safe-proto": ("", None, None),
     "/safe-message": ("", None, None), "/safe-traversal": ("", None, None),
 }
+EXPECT |= {
+    "/news": ("", "api-field", "runs"), "/safe-news": ("", None, None), "/echo?promo=summerdeal": ("", "url-value", "runs"), "/safe-echo?promo=summerdeal": ("", None, None),
+    "/proto-nested": ("", "proto-gadget", "runs"), "/define": ("", "proto-gadget", "runs"), "/proto-headers": ("", "proto-gadget", "reaches"),
+    "/clobber-base": ("", "clobber", "runs"), "/markup-first": ("", "markup-gadget", "runs"), "/enter": ("", "typed", "runs"),
+    **{f"/message-{n}": ("", "message", "runs") for n in ("prefix", "base64", "query", "packed", "secret", "list", "late", "sampled", "frame")},
+    "/message-frame-closed": ("", "message", "lead"), "/message-null": ("", "message", "lead"), "/message-gone": ("", None, None), "/safe-message-list": ("", None, None),
+    **{f"/{n}": ("", "url-value", "runs") for n in ("eval-scope", "eval-direct", "timer-text", "script-text", "attr-node")}, "/cookie-set": ("", "cookie-set", "reaches"), "/safe-cookie": ("", None, None),
+    "/steer": ("", "path-traversal", "reaches"), "/in-check": ("", "proto-gadget", "runs"), "/sealed": ("", None, None), "/sealed-list": ("", "proto-writer", "reaches"),
+    "/outer": ("", "message", "runs"), "/outer-link": ("", "url-value", "runs"), "/leak": ("", "message-leak", "told"), "/leak-reply": ("", "message-leak", "told"), "/safe-leak": ("", None, None), "/safe-leak-frame": ("", None, None),
+}
 PAGES["/legacy-user"] = (page("fetch('/api/legacy').then(r=>r.json()).then(d=>{window.L=d.q})"), {"content-security-policy": "base-uri 'none'"})
 
 
@@ -163,12 +226,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         parts = urlsplit(self.path)
+        if self.headers.get("User-Agent", "").startswith("Go-http-client/"):    # a watcher on this machine that calls every local port
+            return self.send_error(404)
         status, headers = 200, {"content-type": HTML}
         if parts.path == "/ws/room":
             self.server.seen.append(self.path)
             return self.chat()
         if parts.path in PAGES:
             body, extra = PAGES[parts.path]
+            if "ECHO" in body:      # a careful server: escaped for the script it stands in
+                body = body.replace("ECHO", json.dumps(dict(parse_qsl(parts.query)).get("promo", ""))[1:-1].replace("<", "\\u003c"))
             headers.update(extra)
         elif parts.path in API:
             body, headers["content-type"] = API[parts.path]
@@ -179,8 +246,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         elif parts.path == "/events":
             body, headers["content-type"] = 'event: note\ndata: {"text": "Backup finished"}\n\n', "text/event-stream"
         elif parts.path == "/feed":
-            from urllib.parse import parse_qs
-            body = parse_qs(parts.query).get("cb", ["cb"])[0] + '({"ok":1})'
+            body = dict(parse_qsl(parts.query)).get("cb", "cb") + '({"ok":1})'
             headers["content-type"] = "text/javascript"
         else:
             status, body = 404, "not found"

@@ -6,9 +6,13 @@ the tool watches what the page asks for, puts a mark in each of those places and
 which marks came out of a dangerous sink, what is still missing and what to do next.
 
 It covers server fields drawn as HTML, unlinked parameters, prototype pollution (both
-halves), DOM clobbering, data-attribute gadgets, postMessage shapes and weak origin checks,
-storage, window.name, paste and drop, file names, client-side path traversal, template
-injection, HTML edited after cleaning, Trusted Types, and header-level oddities.
+halves), DOM clobbering, data-attribute gadgets, postMessage shapes and weak origin checks
+(frames' own handlers too), private data told to any window, storage, window.name, paste and
+drop, file names, client-side path traversal, template injection, HTML edited after cleaning,
+Trusted Types, and header-level oddities.
+
+Put a made-up word in each parameter of the address (?q=summerdeal) before you record. That is
+how it follows a value the server prints into a script.
 
 The target gets one normal page load, or none with --har or --flows. All testing happens in
 Chromium with the network off, so there is no WAF, no rate limit and nothing to break: it can
@@ -274,10 +278,13 @@ async def hunt(args) -> int:
     return 3 if report.problems(coverage) else 0
 
 
-def load(args) -> tuple[dict, Signal]:
+def load(args, full: bool = False) -> tuple[dict, Signal]:
+    """``full`` prefers the copy with nothing cut out of it, which never leaves this machine."""
     path = Path(args.dir) / "signals.json"
     try:
         data = json.loads(path.read_text())
+        if full and data.get("full") and Path(data["full"]).exists():
+            data = json.loads(Path(data["full"]).read_text())
     except (OSError, ValueError) as exc:
         raise SystemExit(fail(f"{path} can't be read ({exc}); --from is the folder a hunt printed", 2)) from exc
     for row in data["signals"]:
@@ -287,7 +294,7 @@ def load(args) -> tuple[dict, Signal]:
 
 
 async def attempt(args) -> int:
-    data, s = load(args)
+    data, s = load(args, full=True)
     try:
         rec = capture.from_har(Path(data["recording"]), None)
     except capture.CaptureError as exc:
@@ -318,6 +325,8 @@ async def attempt(args) -> int:
                                         ", and the start of your payload reached no sink intact: something changed or dropped it on the way"))
     for k in got["sinks"][:6]:
         print(f"  at {k['name']}: {k['near'][:220]}")
+    if got["message"]:
+        print("  message: " + got["message"][:600].replace("__nxexec", "alert"))
     if got["link"]:
         print("  link: " + got["link"].replace("__nxexec", "alert"))
     return 0
@@ -383,11 +392,14 @@ async def selftest(args) -> int:
 
     async def check(base, name):
         async with gate:
-            rec = await capture.live(base + name, settle=0.2)
-            async with Replayer(rec, pages=4, settle=0.15) as rp:   # lab pages have no slow timers to wait for
-                signals = await Hunt(rec, rp, say=lambda _s: None).run()
             _, card, status = lab.EXPECT[name]
-            strong = [s for s in signals if s.status in report.STRONG]
+            try:
+                rec = await capture.live(base + name, settle=0.2)
+                async with Replayer(rec, pages=4, settle=0.15) as rp:   # lab pages have no slow timers to wait for
+                    signals = await Hunt(rec, rp, say=lambda _s: None).run()
+            except (RuntimeError, capture.CaptureError) as exc:
+                return name, False, card, status, [Signal("lead", "", f"not tested: {exc}", "")]
+            strong = [s for s in signals if s.status in (*report.STRONG, "told")]
             ok = any(s.niche == card and s.status == status for s in signals) if card else not strong
             return name, ok, card, status, signals
     with lab.serve() as (base, _server):

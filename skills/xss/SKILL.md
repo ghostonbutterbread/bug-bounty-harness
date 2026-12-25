@@ -49,8 +49,9 @@ and what to try next:
 bbh skills/xss/scripts/niche_xss.py hunt --program <program> --url <url>
 ```
 
-Add `--cdp <endpoint>` to use your logged-in browser, or `--har <file>` to send
-nothing. It can take a few minutes, so run it in the background and keep hunting
+Put a made-up word in each parameter first (`?q=summerdeal`), so it can follow what
+the server prints. Add `--cdp <endpoint>` to use your logged-in browser, or
+`--har <file>` to send nothing. It can take a few minutes, so run it in the background and keep hunting
 by hand. What it finds is a lead until it runs on the live page, and a quiet page
 isn't a clean one: open the dialog, tab or role it hasn't seen and record again.
 Pollution landed but nothing fired? Read the console: your name may crash a

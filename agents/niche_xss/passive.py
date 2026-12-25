@@ -20,6 +20,12 @@ def directives(csp: str) -> dict[str, list[str]]:
     return out
 
 
+def policy(page: Entry) -> dict[str, list[str]]:
+    """The page's whole CSP, from the header and from a meta tag."""
+    meta = re.search(r"<meta[^>]+content-security-policy[^>]+content=(\"|')(.*?)\1", page.text, re.I | re.S)
+    return directives(page.headers.get("content-security-policy", "") + (";" + meta.group(2) if meta else ""))
+
+
 def same_site(a: str, b: str) -> bool:
     return a.split(".")[-2:] == b.split(".")[-2:]
 
@@ -38,8 +44,7 @@ def check(rec: Recording) -> Iterator[tuple[str, str, str, dict]]:
     host = urlsplit(rec.url).hostname or ""
     html = page.text
     csp = page.headers.get("content-security-policy", "")
-    meta = re.search(r"<meta[^>]+content-security-policy[^>]+content=(\"|')(.*?)\1", html, re.I | re.S)
-    rules = directives(csp + (";" + meta.group(2) if meta else ""))
+    rules = policy(page)
 
     for e in rec.entries:
         where = urlsplit(e.url)

@@ -101,11 +101,33 @@ CARDS: dict[str, Card] = {
         "Message from another window reaches a sink",
         "A postMessage handler acts on data from a window it didn't verify, or verifies badly.",
         "The handler ignores messages with the wrong shape, so a quick test looks dead. This grows the shape by watching "
-        "which keys the handler reads.",
+        "which keys the handler reads, what it compares them with and how it unpacks them. A frame's own handler gets skipped even more often.",
         ("Host the message from an owned page: open or frame the target, then post the shape shown.",
-         "If framing is blocked, use window.open and keep the reference."),
+         "If framing is blocked, use window.open and keep the reference.",
+         "Says it only accepts a frame inside the page? Frame the page, then point that inner frame at your own site: the window stays the same one.",
+         "Refuses <? Send a list: [\"<img ...>\"].includes(\"<\") is false, and written as HTML the list is text again. The same goes for indexOf."),
         "The handler checks the origin properly and nothing you control runs on an allowed origin.",
         "one-click", "xss"),
+    "message-leak": Card(
+        "Page tells private data to any window",
+        "The page posts a token, code, address or profile with the target \"*\", or answers whoever asks. Any site that frames or "
+        "opens it gets the data. The same data is often the secret another handler asks for before it does something.",
+        "People test what a page accepts and forget what it says. The message goes out before anyone sends anything, so "
+        "you only see it if you are the parent or the opener.",
+        ("From an owned page, frame or open the target, log every message, and check that the data is the victim's own.",
+         "See which handler on this site wants that value: a leaked token can unlock a message sink that looked guarded."),
+        "The data is public, or it only goes to a fixed origin that no one else can use.",
+        "one-click", "other"),
+    "cookie-set": Card(
+        "Link can set any cookie",
+        "The page writes your whole text to document.cookie, so you pick the cookie's name, value, path and domain. On its own that "
+        "is no script, but it is the missing half of every bug that needs a cookie planted first.",
+        "It looks like harmless bookkeeping, so it is read as 'saves a preference' and dropped.",
+        ("Look for a cookie some page draws, trusts or sends to a sink: this hunt's storage signals on any page of the site, then MapStore.",
+         "Try a session or CSRF cookie of your own with ; domain=.example.com. Session fixation and CSRF bypass both start here.",
+         "A very long or repeated cookie can lock a victim out of the site. Note it, don't do it."),
+        "The name is fixed in code, or nothing on the site or its subdomains reads a cookie you could choose.",
+        "one-click", "cookie-write"),
     "storage": Card(
         "Stored browser value reaches a sink",
         "The page trusts something in localStorage, sessionStorage or a cookie and writes it into a sink.",
@@ -149,7 +171,7 @@ CARDS: dict[str, Card] = {
         "A value from the link is placed in the path of a fetch the page makes with the user's session. With ../ it reaches "
         "a different endpoint, so you choose which response the page trusts.",
         "Nothing reflects, so it looks like a dead parameter. The bug is in where the request goes.",
-        ("Look for an endpoint on the same origin whose JSON you control: uploads, public profiles, an open redirect.",
+        ("Find an address on the same site that answers with your text where ANSWER says: uploads, public profiles, a callback= endpoint, or a redirect to a host you control.",
          "If the page renders fields from that response raw, pointing it at your JSON completes the XSS.",
          "If the request is POST, PUT or DELETE, look at it as request forgery."),
         "The value is encoded so ../ and %2f both stay inside one segment.",

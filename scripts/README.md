@@ -36,6 +36,7 @@ checkout-local interpreter.
 - [Chromium Handoff](../skills/chromium-handoff/scripts/README.md)
 - [Chromium Test](../skills/chromium-test/scripts/README.md)
 - [Nebula Browser Lane](../skills/nebula-browser-lane/scripts/README.md)
+- [Payload Hosting](../skills/payload-hosting/scripts/README.md)
 - [Proxy Curl](../skills/proxy-curl/scripts/README.md)
 - [Stack to Program](../skills/stack-to-program/scripts/README.md)
 - [Temporary Email](../skills/temporary-email/scripts/README.md)

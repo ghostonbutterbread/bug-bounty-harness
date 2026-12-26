@@ -414,8 +414,7 @@
         else if (this === undefined || this === null || typeof this !== "object" && typeof this !== "function") return undefined;
         else if (this instanceof Node || typeof HTMLCollection !== "undefined" && this instanceof HTMLCollection) {
           const id = planted(this instanceof HTMLCollection ? this[0] : this);
-          if (!id) return undefined;
-          what = "nested"; more = { of: id };
+          if (id) { what = "nested"; more = { of: id }; } else what = "element";
         } else {
           let own = [];
           try { own = keysOf(this).slice(0, 12); } catch (e) {}
@@ -429,7 +428,7 @@
           }
         }
         const at = stack();
-        if (!at && what === "option") return undefined;      // the browser read it from a call of ours
+        if (!at && (what === "option" || what === "element")) return undefined;      // the browser read it from a call of ours
         learn(what, more.of ? more.of + "." + name : name, { ...more, stack: at });
         return undefined;
       },

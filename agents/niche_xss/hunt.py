@@ -30,7 +30,9 @@ COOKIE_NAME = re.compile(r"cookies?\w{0,20}(?:\.(?:get|read|getItem|getJSON))?\(
 NEVER = {"get", "set", "value", "writable", "enumerable", "configurable", "then", "toJSON", "toString", "valueOf",
          "constructor", "prototype", "length", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable",
          "toLocaleString", "next", "done", "return", "raw", "zqseed", "zqpolluted"}
-# Of those, the ones an answer really uses as a field. They can't be trapped, so they are tried one by one.
+# Answered with an object, these make a library think it is in Node and leave the page alone.
+MODULES = {"module", "exports", "define", "require", "process", "global"}
+# Of NEVER, the ones an answer really uses as a field. They can't be trapped, so they are tried one by one.
 UNTRAPPED_FIELDS = ("next", "value", "raw", "return")
 # Objects that only exist when a page runs inside an app, and names apps commonly give their own.
 APP_BRIDGES = {"ReactNativeWebView": "a React Native app", "webkit.messageHandlers": "an iPhone or Mac app", "flutter_inappwebview": "a Flutter app",
@@ -630,13 +632,23 @@ class Hunt:
                 first.append(self.source("a", "api-field", f"{key} -> {path}", put, endpoint=key, field=path, invented=key))
         return first, rest, picks
 
-    def option_sources(self, kind: str = "option") -> list[Source]:
+    def unset(self) -> dict[str, tuple[str, dict]]:
+        """Every name pollution could supply: name -> (what the page looked for it on, the read). A missing global, or a missing
+        property of ``document`` or an element, is looked up on Object.prototype just like a missing option is."""
+        out: dict[str, tuple[str, dict]] = {}
+        for kind, on in (("option", ""), ("global", "window"), ("document", "document"), ("element", "an element")):
+            for name, e in self.learned.get(kind, {}).items():
+                if name not in NEVER:
+                    out.setdefault(name, (on, e))
+        return out
+
+    def option_sources(self, deep: bool = False) -> list[Source]:
         """``deep`` ones live inside another option (``layout.introHtml``), so the two are never planted together."""
         out = []
-        for name, e in self.learned.get(kind, {}).items():
+        for name, (on, e) in ({n: ("", e) for n, e in self.learned.get("deep", {}).items()} if deep else self.unset()).items():
             def put(plan, text, _replace, name=name):
                 plan.pollute.append((name, text))
-            out.append(self.source("o", "proto-gadget", name, put, read_at=e.get("stack", ""), beside=e.get("own", []), invented=e.get("invented", "")))
+            out.append(self.source("o", "proto-gadget", name, put, read_at=e.get("stack", ""), read_on=on, beside=e.get("own", []), invented=e.get("invented", "")))
         # Names read by one file break together, so keep them together, the site's own code first.
         def order(s):
             at = re.search(r"https?://([^/\s:]+)[^\s?#]*", s.note["read_at"].split("\n")[0])
@@ -814,11 +826,11 @@ class Hunt:
         def calm(plan):
             plan.pollute.extend([("zqcalm1", "zqcalm<zqi>"), ("zqcalm2", "zqcalm<zqi>")])
         import asyncio
-        names = list(self.learned.get("option", {}))
+        names = [n for n in self.unset() if n not in MODULES]
         if names:       # an option can hold more options, and code only asks for those once it has the first one
             await asyncio.gather(*(self.go(Plan(click=True, deep=names[i:i + 40])) for i in range(0, len(names), 40)))
         await self.built_in()
-        await self.sweep("options inside options", self.option_sources("deep"), chunk=25, control=calm)
+        await self.sweep("options inside options", self.option_sources(deep=True), chunk=25, control=calm)
         sources = self.option_sources()
         await self.sweep("unset options", sources, chunk=25, control=calm)
         # A polluted name shows up in every for...in loop, and some loops crash on it before the
@@ -1373,7 +1385,8 @@ class Hunt:
             status = "crash"
         if note.get("guarded") and status in ("runs", "csp", "raw", "reaches"):
             status = "lead"
-        name = f"unset option {s.label!r}" if s.niche == "proto-gadget" else s.label
+        on = note.get("read_on")
+        name = s.label if s.niche != "proto-gadget" else f"unset {on}.{s.label}" if on in ("window", "document") else f"unset {s.label!r} of an element" if on else f"unset option {s.label!r}"
         return Signal(niche, f"{name} {verb}", status, self.where, s.label, h.sink, ev)
 
     def add_writers(self) -> None:
@@ -1418,6 +1431,13 @@ class Hunt:
                 for s in rest:
                     self.signals = {k: v for k, v in self.signals.items() if v is not s}
         writers = [s for s in self.signals.values() if s.niche == "proto-writer"]
+        if not writers:     # plain HTML can fake the same global, and that needs less. One lead, not two
+            faked = {s.source: s for s in self.signals.values() if s.niche == "clobber"}
+            for key, s in list(self.signals.items()):
+                twin = faked.get(f"{s.evidence.get('read_on')}.{s.source}") if s.niche == "proto-gadget" else None
+                if twin and STEP[twin.status] <= STEP[s.status]:
+                    twin.evidence["also"] = "prototype pollution can supply this name too"
+                    del self.signals[key]
         inject = [s for s in self.signals.values() if s.niche in ("api-field", "pushed", "url-value", "message", "storage") and s.status in ("cleaned", "csp", "raw") and "HTML" in s.title]
         for s in self.signals.values():
             s.combines = []
@@ -1534,7 +1554,7 @@ class Hunt:
         self.option_sources()
         if "." in label and re.fullmatch(r"[\w$.-]+", label):       # an option inside an option
             self.learned.setdefault("deep", {}).setdefault(label, {})
-            self.option_sources("deep")
+            self.option_sources(deep=True)
         self.storage_sources()
         shapes = self.shapes()
         self.markup_sources(shapes)

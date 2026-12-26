@@ -347,9 +347,44 @@ async def gate(page, watch, session, *, own: bool, headers: dict[str, str], suff
     tagged = agent if not suffix or suffix in agent else f"{agent} {suffix}"
     marks = bool(label or suffix)
 
+    async def checked(send, event, asked: dict[str, str], rest: list[str]):
+        """While a socket is being labelled, the browser puts the label on the page's calls too, and asks other sites whether that
+        is allowed. They must not hear of it, and the call must not fail for it."""
+        request, reply = event["request"], {"requestId": event["requestId"]}
+
+        def allow(names):
+            return {"name": "Access-Control-Allow-Headers", "value": ", ".join(names)}
+        if "responseStatusCode" in event:       # their answer to the page's own question: add that our label is fine
+            names = [h["value"] for h in event.get("responseHeaders") or [] if h["name"].lower() == "access-control-allow-headers"]
+            others = [h for h in event.get("responseHeaders") or [] if h["name"].lower() != "access-control-allow-headers"]
+            await send("Fetch.continueResponse", {**reply, "responseCode": event["responseStatusCode"], "responseHeaders": [*others, allow([*names, *label])]})
+        elif "responseErrorReason" in event:
+            await send("Fetch.continueRequest", reply)
+        elif not rest and asked["access-control-request-method"] in ("GET", "HEAD", "POST"):       # only our label made it ask
+            await send("Fetch.fulfillRequest", {**reply, "responseCode": 204, "responseHeaders": [
+                {"name": "Access-Control-Allow-Origin", "value": asked.get("origin", "*")}, {"name": "Access-Control-Allow-Credentials", "value": "true"}, allow(label)]})
+        else:
+            sent = {k: v for k, v in request["headers"].items() if k.lower() != "access-control-request-headers"} | ({"Access-Control-Request-Headers": ",".join(rest)} if rest else {})
+            request["headers"] = sent
+            await label_and_send(send, event, {**reply, "interceptResponse": True})
+
+    async def label_and_send(send, event, reply):
+        request = event["request"]
+        if marks:
+            sent = {k: v for k, v in request["headers"].items() if k.lower() not in label and not (suffix and k.lower() == "user-agent")}
+            ours = in_scope(request["url"])
+            sent |= dict(label.values()) if ours else {}
+            sent |= {"User-Agent": tagged if ours else agent} if suffix else {}
+            reply["headers"] = [{"name": k, "value": v} for k, v in sent.items()]
+        await send("Fetch.continueRequest", reply)
+
     async def pass_on(send, event):
         request, reply = event["request"], {"requestId": event["requestId"]}
         try:
+            asked = {k.lower(): v for k, v in request["headers"].items()} if request["method"] == "OPTIONS" else {}
+            names = [n.strip() for n in asked.get("access-control-request-headers", "").split(",") if n.strip()]
+            if "access-control-request-method" in asked and ("responseStatusCode" in event or "responseErrorReason" in event or any(n.lower() in label for n in names)):
+                return await checked(send, event, asked, [n for n in names if n.lower() not in label])
             if event["resourceType"] == "Document" and not event.get("redirectedRequestId"):
                 loads[event["frameId"]] += 1
                 if loads[event["frameId"]] > MOST_LOADS:        # it reloads itself forever; don't let that hammer the site
@@ -357,13 +392,7 @@ async def gate(page, watch, session, *, own: bool, headers: dict[str, str], suff
                         enough.set()
                     await send("Fetch.fulfillRequest", {**reply, "responseCode": 204})     # "nothing new": the browser stays on the page it has
                     return
-            if marks:
-                sent = {k: v for k, v in request["headers"].items() if k.lower() not in label and not (suffix and k.lower() == "user-agent")}
-                ours = in_scope(request["url"])
-                sent |= dict(label.values()) if ours else {}
-                sent |= {"User-Agent": tagged if ours else agent} if suffix else {}
-                reply["headers"] = [{"name": k, "value": v} for k, v in sent.items()]
-            await send("Fetch.continueRequest", reply)
+            await label_and_send(send, event, reply)
         except Exception as exc:
             if re.search(r"closed|Invalid InterceptionId|detached|not found", str(exc), re.I):
                 return      # the request ended before we answered

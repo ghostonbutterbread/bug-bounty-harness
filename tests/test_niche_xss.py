@@ -194,6 +194,22 @@ def test_the_tag_goes_on_every_in_scope_request_and_nowhere_else(chromium, cli, 
         assert "x-bug-bounty" not in low and "tester" not in low["user-agent"]
 
 
+def test_labelling_a_socket_never_tells_other_sites_or_breaks_the_calls_to_them(chromium, cli, program, tmp_path):
+    """The socket never connects, so the label stays switched on for the whole page for about three seconds."""
+    page = ("<script>new WebSocket('ws://app.localhost:1/never');const o='http://cdn.localhost:{port}',say=(n,p)=>p.then(r=>r.text()).then(()=>fetch('/ok-'+n),()=>fetch('/no-'+n));"
+            "setTimeout(()=>{const J={method:'POST',headers:{'content-type':'application/json'},body:'{}'};"
+            "say('simple',fetch(o+'/simple'));say('json',fetch(o+'/json',J));say('delete',fetch(o+'/delete',{method:'DELETE'}));say('refused',fetch(o+'/refused',J))},500)</script>")
+    anyone = {"Access-Control-Allow-Origin": "*"}
+    with site({"/": (page, {}), "/simple": ("1", anyone), "/json": ("1", {**anyone, "Access-Control-Allow-Headers": "content-type"}),
+               "/delete": ("1", {**anyone, "Access-Control-Allow-Methods": "DELETE"}), "/refused": ("1", anyone)}) as (port, seen):
+        result = cli("hunt", "--program", "acme", "--url", f"http://app.localhost:{port}/", "--header", "X-Bug-Bounty: tester", "--out", tmp_path / "out")
+    assert result.returncode in (0, 3), result.stderr
+    theirs = [(h["method"], path) for host, path, h in seen if host == "cdn.localhost"]
+    assert sorted(theirs) == [("DELETE", "/delete"), ("GET", "/simple"), ("OPTIONS", "/delete"), ("OPTIONS", "/json"), ("OPTIONS", "/refused"), ("POST", "/json")]
+    assert not [h for host, _p, h in seen if host == "cdn.localhost" and "bug-bounty" in str(h).lower()]
+    assert {path for host, path, _h in seen if host == "app.localhost"} >= {"/ok-simple", "/ok-json", "/ok-delete", "/no-refused"}
+
+
 # --- a run that didn't test anything says so
 
 def test_a_missing_or_wrong_capture_is_not_a_clean_page(cli, tmp_path):

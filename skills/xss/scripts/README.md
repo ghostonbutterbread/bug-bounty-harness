@@ -220,8 +220,8 @@ secret-looking query parameters.
   wants; it refuses to load the page when the saved rules ask for one and it's missing. A page on this machine
   needs no `--program`.
 - **Runner:** `bbh skills/xss/scripts/niche_xss.py hunt ...`. Then, on a result's id: `explain`, `try` (your own
-  payload, offline; for a way to pollute, add `--name <option>`), `verdict` (what happened live; the next hunt
-  shows it), `gadget --save` (into MapStore).
+  payload, offline; for a way to pollute, add `--name <option>`), `page` (prints a page to host, see below),
+  `verdict` (what happened live; the next hunt shows it), `gadget --save` (into MapStore).
   `ideas` lists every niche in a line each. `selftest [page ...]` runs the lab.
 - **Outputs:** a short summary on stdout, plus `report.md` and `signals.json` in `<lane-root>/xss/niche/<page>/`.
   Exits 0 when the hunt finished, 3 when it finished with gaps (it names them), 1 when nothing was tested, 2 for
@@ -256,6 +256,12 @@ secret-looking query parameters.
 - **When windows talk over a port:** a page checks who sends it a message and forgets to check who holds the port. It
   takes a port the page gives away with `"*"`, or sends one along, then grows the messages on that line. The `OVER` line
   says how to get the port. `BroadcastChannel` handlers are leads: only pages on that origin can speak there.
+- **When no link can do it:** a message, `window.name` or the referrer needs a page of yours. `page <id> --from <dir> >
+  attack.html` writes it, with the exact message that worked in the replay. It frames the page where the headers allow
+  that, opens it from a button otherwise, and says so when the headers stop both.
+- **When a page only trusts its own origin:** `e.origin === window.origin` is true for any site that opens the page from a
+  sandboxed frame, because both are then `"null"`. The replay really runs the page that way. Script there gets no cookies or
+  storage, but it reads the whole page as the signed-in visitor sees it. It takes `Cross-Origin-Opener-Policy` and a ban on framing together to stop it.
 - **When a link picks the server:** in `fetch('https://' + region + '.api...')` a test value makes the address
   impossible, so no request ever leaves. It looks at what the page asks for, tries a server of its own, and says
   whether that answer runs.
@@ -272,7 +278,7 @@ secret-looking query parameters.
 - **Will it fire by itself?** The `WHEN` line says "as soon as the page loads" or names the click it needs.
 - **One value can hide another** (`disabled` switches off the code that draws `banner`), so what stayed silent in a
   group is tried again in other company. What the page reads is learned the same way, in several cuts.
-- **Verification:** `selftest` (151 pages: known bugs, plus safe look-alikes that must stay quiet) and
+- **Verification:** `selftest` (157 pages: known bugs, plus safe look-alikes that must stay quiet) and
   `tests/test_niche_xss.py`.
 - **Next to other tools (2026-12-25, offline copies of the same pages):** pages where script ran, or the bug was proven.
 

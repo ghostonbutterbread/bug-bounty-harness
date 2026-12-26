@@ -97,6 +97,8 @@ class Writer:
 
 LIBRARY = re.compile(r"jquery|bootstrap|react|angular|vue|lodash|polyfill|vendor|moment|swiper|slick|gsap|core-js|webpack-runtime", re.I)
 LISTY = {"map", "forEach", "filter", "reduce", "find", "some", "every", "slice", "join", "concat", "flatMap", "entries", "sort", "push"}
+SANDBOXED = ("script here has no origin. It reads and changes this page as the signed-in visitor sees it, tokens in the page too, but it gets no cookies "
+             "or storage, and the site's API won't answer it like its own page. Show what the page itself gives away")
 SEATS = ("stranger", "opener", "parent", "top", "frame", "sandbox")     # who sent the message, easiest for an attacker first
 FORMS = ("__proto__[NAME]", "__proto__.NAME", "constructor[prototype][NAME]", "constructor.prototype.NAME")
 
@@ -151,7 +153,8 @@ def payloads(kind: str, mark: str, quote: str = "") -> list[str]:
         # Addresses encode some quotes and not others, so say the same thing three ways.
         bare, tick = f"__nxexec(/{mark}/)", f"__nxexec(`{mark}`)"
         return [run, bare, tick, *(p for r in (bare, tick) for p in (f"'-{r}-'", f"\"-{r}-\"", f"';{r};//", f"\";{r};//", f");{r};//")), f"`-{bare}-`",
-                f"{run}//", f";{run}//", f"={run}//", f"text:{run}"]       # between a fixed start and end, and as one entry of an object
+                f"{run}//", f";{run}//", f"={run}//", f"text:{run}",       # between a fixed start and end, and as one entry of an object
+                f"\n{run}//"]       # behind a // on the same line, like the one in a whole address that is run as code
     if kind == "template":
         return [f"{mark}{{{{constructor.constructor(\"{run}\")()}}}}", f"{mark}{{{{$on.constructor(\"{run}\")()}}}}"]
     return []
@@ -1017,7 +1020,7 @@ class Hunt:
         sent = {m: e for e in got.of("message") for m in e["marks"]}
         again = {e["mark"]: e["times"] for e in got.of("message-again")}
         reached: dict[tuple, list] = {}
-        attacker, framed = f"https://{ATTACKER}", passive.frameable(self.rec.document)
+        attacker, framed, opened = f"https://{ATTACKER}", passive.frameable(self.rec.document), passive.openable(self.rec.document)
 
         def line(e) -> dict:
             """How the other end of a private line gets into a stranger's hands."""
@@ -1034,11 +1037,13 @@ class Hunt:
             kind, _, number = e["seat"].partition(":")
             seat = {"parent": "only from a page that frames this one", "top": "only from a page that frames this one", "opener": "only from the window that opened this one",
                     "frame": f"only from frame {number} inside this page, which a site that frames this page can point at itself",
-                    "sandbox": "only when this page runs in a sandboxed frame, where both origins are \"null\". Script there gets no cookies or storage of the site"}.get(kind)
+                    "sandbox": "only when a sandboxed frame opens this page, which makes both origins \"null\""}.get(kind)
             origin = "any origin" if e["origin"] == attacker else "only its own origin" if e["origin"] == own else f"weak check, accepts {e['origin']}"
-            closed = kind in ("parent", "top", "frame", "sandbox") and not framed
-            return {"origin": f"{seat}{' (and its headers forbid framing)' if closed else ''}; {origin}" if seat else origin,
-                    "guarded": e["origin"] == own or closed or kind == "sandbox", "seat": e["seat"], "sent_from": e["origin"], **line(e), **({"via": e["via"]} if e.get("via") else {}), "handed": handed}
+            shut = "its headers forbid framing" if kind in ("parent", "top", "frame") and not framed else "its opener policy cuts it off from windows that open it" if kind == "opener" and not opened \
+                else "its headers forbid framing and cut it off from windows that open it" if not framed and not opened else ""
+            return {"origin": (f"{seat}; {origin}" if seat else origin) + (f", but {shut}" if shut else ""),
+                    **({"sandboxed": SANDBOXED} if kind == "sandbox" else {}),
+                    "guarded": e["origin"] == own or bool(shut), "seat": e["seat"], "sent_from": e["origin"], **line(e), **({"via": e["via"]} if e.get("via") else {}), "handed": handed}
 
         def easiest(e):      # what a stranger can really do first; then any site before a weak check, any window before a certain one
             return trust(e)["guarded"], {attacker: 0, own: 2}.get(e["origin"], 1), SEATS.index(e["seat"].split(":")[0])
@@ -1051,7 +1056,7 @@ class Hunt:
 
             def put(plan, text, _r, msg=msg, mark=e["mark"]):
                 plan.send = {"handler": msg["handler"], "mode": msg["mode"], "origin": msg["origin"], "seat": msg["seat"], "spec": msg["spec"], "mark": mark, "text": text, "times": again.get(mark, 1), "via": msg.get("via")}
-                plan.watched = plan.watched or handed
+                plan.watched, plan.sandboxed = plan.watched or handed, msg["seat"] == "sandbox"
             s = Source("message", f"message to handler {handler}", put, e["mark"],
                        {**trust(msg), "shape": msg["shape"], "as": msg["mode"], "spec": msg["spec"], "mark": e["mark"], "copied": msg["spec"]["real"], "times": again.get(e["mark"], 0),
                         "handler": handlers.get(handler, {}).get("stack", "")})
@@ -1065,7 +1070,7 @@ class Hunt:
             def pollute(plan, name, text, e=e):
                 data = re.sub(r'\{"zqpolluted":"zqmsg[\d_-]+"\}', lambda _m: json.dumps(dict([nested(name, text)])), e["shape"])
                 plan.send = {"handler": e["handler"], "mode": e["mode"], "origin": e["origin"], "seat": e["seat"], "data": data, "via": e.get("via")}
-                plan.watched = plan.watched or handed
+                plan.watched, plan.sandboxed = plan.watched or handed, e["seat"] == "sandbox"
             self.writers.append(Writer(f"message to handler {handler}", pollute, e, "one-click", note={**trust(e), "shape": e["shape"], "as": e["mode"]}))
         for e in got.of("told"):
             self.told(e)
@@ -1226,6 +1231,8 @@ class Hunt:
                 if spot and not ran:
                     return
                 status = "csp" if ran else status
+            if h.source.note.get("sandboxed") and not ran and not blocks:
+                status = "lead"         # the check was fooled, but this page doesn't work without an origin
             if status == "reaches" and h.kind == "url" and (not h.event.get("start") or h.source.label.startswith(("path segment", "document.referrer"))):
                 # Part of an address whose start someone else chose. Any relative link has the page's path in it, and a
                 # referrer always starts with https://, so neither can become javascript:.
@@ -1553,7 +1560,7 @@ class Hunt:
             number = int(sig_source.rsplit(" ", 1)[1])
             if "spec" not in evidence:
                 raise LookupError("this one merges a message into an object. Use --name with the option to set, on the signal that names it")
-            plan = Plan(csp=csp, watched=bool(evidence.get("handed")), send={"via": evidence.get("via"), "handler": number, "mode": evidence["as"], "origin": evidence["sent_from"], "seat": evidence["seat"],
+            plan = Plan(csp=csp, watched=bool(evidence.get("handed")), sandboxed=evidence["seat"] == "sandbox", send={"via": evidence.get("via"), "handler": number, "mode": evidence["as"], "origin": evidence["sent_from"], "seat": evidence["seat"],
                                        "spec": evidence["spec"], "mark": evidence["mark"], "text": payload, "times": evidence.get("times") or 1})
         elif "NAME" in sig_source:      # a way to pollute: it needs the option to set as well
             await self.learn()

@@ -14,12 +14,13 @@ import threading
 import time
 import urllib.request
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
-from agents.niche_xss import capture, lab, private, report
+from agents.niche_xss import attack_page, capture, lab, private, report
 from agents.niche_xss.cards import CARDS
 from agents.niche_xss.hunt import Hunt
 from agents.niche_xss.replay import Plan, Replayer
@@ -511,6 +512,11 @@ def test_it_works_out_what_a_message_has_to_look_like(chromium, cli):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_who_can_really_send_the_message_is_worked_out_from_the_headers(chromium, cli):
+    result = cli("selftest", "/message-null", "/message-null-framed", "/message-null-cut", "/message-null-storage", "/message-shut", "/message-opened", "/eval-referrer")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_places_scanners_miss_and_their_safe_twins(chromium, cli):
     pages = ["/news", "/safe-news", "/echo?promo=summerdeal", "/safe-echo?promo=summerdeal", "/proto-nested", "/define", "/clobber-base", "/markup-first",
              "/outer", "/leak", "/safe-leak", "/safe-leak-frame", "/leak-reply"]
@@ -669,6 +675,49 @@ def test_a_message_that_needs_a_secret_can_be_retried_but_the_secret_stays_out_o
     assert token not in shown and "Dear Sam" not in shown
     again = cli("try", found["id"], "--from", out, "--payload", "<img src=x onerror=alert(1)>")
     assert again.stdout.startswith("RAN"), again.stdout + again.stderr
+
+
+def test_the_attack_page_it_writes_works_from_another_site_in_a_plain_browser(chromium, cli, tmp_path):
+    """No replay and no recorder here: the lab as the live site, our page on a second one."""
+    from playwright.sync_api import sync_playwright
+    pages = {"/message": "", "/message-null": "Open", "/message-null-framed": "", "/message-opened": "Open", "/message-frame": "", "/message-sampled": "", "/name": "", "/eval-referrer": ""}
+    with lab.serve() as (base, _server):
+        def prepare(page):
+            out = tmp_path / page[1:]
+            shown = cli("hunt", "--url", base + page, "--out", out).stdout
+            hit = next(s for s in signals_in(out) if s["status"] == "runs" and s["source"].startswith(attack_page.SOURCES))
+            assert f"PAGE  " in shown and f"page {hit['id']} --from" in shown, shown
+            made = cli("page", hit["id"], "--from", out)
+            assert made.returncode == 0 and "Host it" in made.stderr, made.stderr
+            return made.stdout
+        with ThreadPoolExecutor(3) as pool:
+            made = dict(zip(pages, pool.map(prepare, pages)))
+        assert "sandbox=" in made["/message-null-framed"] and "sandbox=" not in made["/message"]
+        with site({page: (html, {}) for page, html in made.items()}) as (port, _seen), sync_playwright() as p:
+            browser = p.chromium.launch(args=["--no-sandbox"])
+            for page, button in pages.items():
+                context, said = browser.new_context(), []
+                context.on("dialog", lambda d: (said.append(d.page.url), d.dismiss()))      # an alert, in whichever window it was
+                tab = context.new_page()
+                tab.goto(f"http://attacker.localhost:{port}{page}", wait_until="commit")
+                if button:
+                    (tab.frame_locator("iframe") if "sandbox=" in made[page] else tab).get_by_text(button).click()
+                for _ in range(80):
+                    if said:
+                        break
+                    tab.wait_for_timeout(100)
+                assert said, f"{page} did nothing:\n{made[page]}"
+                context.close()
+            browser.close()
+
+
+def test_there_is_no_attack_page_where_nothing_can_reach_the_window(chromium, cli, tmp_path):
+    with lab.serve() as (base, _server):
+        shown = cli("hunt", "--url", base + "/message-shut", "--out", tmp_path / "out").stdout
+    hit = next(s for s in signals_in(tmp_path / "out") if s["niche"] == "message")
+    assert "forbid framing and cut it off" in hit["evidence"]["origin"] and "PAGE  " not in shown, shown
+    made = cli("page", hit["id"], "--from", tmp_path / "out", "--payload", "<img src=x onerror=alert(1)>")
+    assert made.returncode == 1 and not made.stdout and "nothing can send it a message" in made.stderr, made.stdout + made.stderr
 
 
 def test_a_value_the_server_printed_is_reported_as_a_guess(chromium, cli, tmp_path):

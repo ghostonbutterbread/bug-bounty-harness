@@ -57,6 +57,7 @@ by hand. What it finds is a lead until it runs on the live page, and a quiet pag
 isn't a clean one: open the dialog, tab or role it hasn't seen and record again.
 Pollution landed but nothing fired? Read the console: your name may crash a
 `for...in` loop before the sink.
+A message or `window.name` lead can't be a link, so it has a `PAGE` line: that prints the page to host.
 When you've tried a lead live, tell it with `verdict` so the next run knows.
 
 ## Value and chains

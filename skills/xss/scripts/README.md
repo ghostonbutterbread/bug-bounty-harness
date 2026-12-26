@@ -300,6 +300,9 @@ secret-looking query parameters.
   - **Where we're ahead:** values already saved in cookies and browser storage (it doesn't plant those by itself, so a person
     using it by hand would find some), JSON messages that need a field name, and gadgets in Vue, Angular, Knockout and
     Bootstrap, which it points at but doesn't prove.
+  - **How much that lead depends on the setup:** of the 33 Firing Range pages where we went further, 20 read saved cookies or
+    storage. Some of DOM Invader's scans also never finished on 23 pages (mostly ones that call `document.write`), which could
+    hide a proof on 12. Give it all of those and it's 99 to 85, and 68 to 59.
   - **What this doesn't show:** these are two public test sets, and one was written by DOM Invader's makers. We fixed our tool on
     these pages, so real sites are the better test. One page's helper file is missing from the copy
     (`augmented-dom-import-scripts`), so don't count it against DOM Invader. We also couldn't get it to report the two custom-sink

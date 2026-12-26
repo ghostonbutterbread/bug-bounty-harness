@@ -8,7 +8,7 @@ import shlex
 from collections import Counter
 from urllib.parse import urlsplit
 
-from . import private
+from . import attack_page, private
 from .cards import CARDS
 from .hunt import Signal, top
 from .replay import EVALS_READ
@@ -72,6 +72,8 @@ def block(n: int, s: Signal, tool: str, saved: str) -> list[str]:
                      + (": it must leave this field out" if s.niche == "proto-gadget" else ": does it have this field, and who writes it?"))
     if s.evidence.get("echo"):
         lines.append(f"   GUESS the server printed the value of {s.evidence['echo']} into the page, and we took it to escape < \" ' the usual way. Send those characters once and compare")
+    if s.evidence.get("also"):
+        lines.append(f"   ALSO  {s.evidence['also']}")
     if s.evidence.get("read_by"):
         lines.append(f"   WHO   {s.evidence['read_by']} reads it, so the page's code never names it")
     for key, word in (("in_frame", "FRAME"), ("sandboxed", "NOTE ")):
@@ -105,6 +107,8 @@ def block(n: int, s: Signal, tool: str, saved: str) -> list[str]:
         lines.append(f"   BEFORE {s.evidence['before']}")
     if s.combines:
         lines += [f"   JOIN  {c}" for c in s.combines[:3]]
+    if attack_page.possible(s):
+        lines.append(f"   PAGE  {tool} page {s.id} --from {shlex.quote(saved)} > attack.html   (a ready page to host that does this)")
     joined = s.niche == "proto-gadget" and s.combines and s.status != "crash"
     lines.append(f"   NEED  {'nothing more: JOIN has the other half' if joined else NEED[needs(s)]}" + (f"; {s.evidence['mapstore']}" if s.evidence.get("mapstore") else ""))
     lines.append(f"   NEXT  {'Put this name and payload into the JOIN link and open it in the real browser.' if joined else BY_STATUS.get(s.status, card.next[0])}")

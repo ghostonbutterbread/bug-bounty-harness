@@ -38,6 +38,14 @@ def frameable(page: Entry) -> bool:
     return page.headers.get("x-frame-options", "").strip().lower() not in ("deny", "sameorigin")
 
 
+def openable(page: Entry) -> bool:
+    """Does another site that opens this page keep hold of its window? Browsers ignore this header on plain http."""
+    at = urlsplit(page.url)
+    if at.scheme != "https" and at.hostname not in ("localhost", "127.0.0.1"):
+        return True
+    return page.headers.get("cross-origin-opener-policy", "").partition(";")[0].strip().lower() in ("", "unsafe-none")
+
+
 def check(rec: Recording) -> Iterator[tuple[str, str, str, dict]]:
     """Yield (card, what was seen, where, evidence)."""
     page = rec.document

@@ -21,6 +21,7 @@ press every button. A result is a lead until it runs in a real browser on the li
   niche_xss.py hunt --program acme --url https://app.acme.com/settings [--cdp http://127.0.0.1:9222]
   niche_xss.py hunt --har capture.har --url https://app.acme.com/settings
   niche_xss.py try 864f307d --from DIR --payload '<img src=x onerror=alert(1)>'
+  niche_xss.py page 864f307d --from DIR > attack.html    # to host: for messages, window.name, the referrer
   niche_xss.py explain 864f307d --from DIR      # or a niche name: explain clobber
   niche_xss.py ideas                            # every niche in one line each
   niche_xss.py verdict 864f307d failed --from DIR --program acme --why "server strips <"
@@ -53,7 +54,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from agents.niche_xss import capture, private, report  # noqa: E402
+from agents.niche_xss import attack_page, capture, private, report  # noqa: E402
 from agents.niche_xss.cards import CARDS  # noqa: E402
 from agents.niche_xss.hunt import Hunt, Signal  # noqa: E402
 from agents.niche_xss.replay import Replayer  # noqa: E402
@@ -336,6 +337,29 @@ async def attempt(args) -> int:
     return 0
 
 
+async def page(args) -> int:
+    """The page to host, with the exact message the replay sent."""
+    data, s = load(args, full=True)
+    payload = args.payload or s.evidence.get("payload") or ""
+    if not payload:
+        return fail("no payload ran here by itself, so say which one to put in the page with --payload", 2)
+    try:
+        rec, message = capture.from_har(Path(data["recording"]), None), None
+        if s.source.startswith("message to handler"):
+            async with Replayer(rec) as rp:
+                got = await Hunt(rec, rp, say=lambda _s: None).experiment(s.source, s.evidence, payload)
+            if got["failed"] or got["message"] is None:
+                return fail(f"the message couldn't be sent again offline ({got['failed'] or 'its handler is gone'}), so there is nothing to put in the page")
+            message = got["message"]
+        print(attack_page.build(s, rec.document, payload, message), end="")
+    except capture.CaptureError as exc:
+        return fail(f"{exc}. Recordings are kept {KEEP_DAYS} days; run the hunt again")
+    except (LookupError, RuntimeError) as exc:
+        return fail(str(exc))
+    print("Host it, open it in the browser of a test account, and click if it shows a button. It can hold values copied from the recording, so read it before you share it.", file=sys.stderr)
+    return 0
+
+
 def explain(args) -> int:
     if args.id in CARDS:
         print(report.explain(None, args.id))
@@ -443,6 +467,11 @@ def main() -> int:
     s.add_argument("--no-csp", action="store_true")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=lambda a: asyncio.run(attempt(a)))
+    s = sub.add_parser("page", help="print a ready page to host for a message, window.name or referrer finding")
+    s.add_argument("id")
+    s.add_argument("--from", dest="dir", required=True, help="folder a hunt printed")
+    s.add_argument("--payload", help="put this in it instead of the payload that ran")
+    s.set_defaults(func=lambda a: asyncio.run(page(a)))
     s = sub.add_parser("explain", help="why a signal or niche matters, what to try, when to drop it")
     s.add_argument("id")
     s.add_argument("--from", dest="dir")

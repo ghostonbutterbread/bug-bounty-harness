@@ -30,7 +30,9 @@ COOKIE_NAME = re.compile(r"cookies?\w{0,20}(?:\.(?:get|read|getItem|getJSON))?\(
 NEVER = {"get", "set", "value", "writable", "enumerable", "configurable", "then", "toJSON", "toString", "valueOf",
          "constructor", "prototype", "length", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable",
          "toLocaleString", "next", "done", "return", "raw", "zqseed", "zqpolluted"}
-# Of those, the ones an answer really uses as a field. They can't be trapped, so they are tried one by one.
+# Answered with an object, these make a library think it is in Node and leave the page alone.
+MODULES = {"module", "exports", "define", "require", "process", "global"}
+# Of NEVER, the ones an answer really uses as a field. They can't be trapped, so they are tried one by one.
 UNTRAPPED_FIELDS = ("next", "value", "raw", "return")
 # Objects that only exist when a page runs inside an app, and names apps commonly give their own.
 APP_BRIDGES = {"ReactNativeWebView": "a React Native app", "webkit.messageHandlers": "an iPhone or Mac app", "flutter_inappwebview": "a Flutter app",
@@ -97,6 +99,8 @@ class Writer:
 
 LIBRARY = re.compile(r"jquery|bootstrap|react|angular|vue|lodash|polyfill|vendor|moment|swiper|slick|gsap|core-js|webpack-runtime", re.I)
 LISTY = {"map", "forEach", "filter", "reduce", "find", "some", "every", "slice", "join", "concat", "flatMap", "entries", "sort", "push"}
+SANDBOXED = ("script here has no origin. It reads and changes this page as the signed-in visitor sees it, tokens in the page too, but it gets no cookies "
+             "or storage, and the site's API won't answer it like its own page. Show what the page itself gives away")
 SEATS = ("stranger", "opener", "parent", "top", "frame", "sandbox")     # who sent the message, easiest for an attacker first
 FORMS = ("__proto__[NAME]", "__proto__.NAME", "constructor[prototype][NAME]", "constructor.prototype.NAME")
 
@@ -151,7 +155,8 @@ def payloads(kind: str, mark: str, quote: str = "") -> list[str]:
         # Addresses encode some quotes and not others, so say the same thing three ways.
         bare, tick = f"__nxexec(/{mark}/)", f"__nxexec(`{mark}`)"
         return [run, bare, tick, *(p for r in (bare, tick) for p in (f"'-{r}-'", f"\"-{r}-\"", f"';{r};//", f"\";{r};//", f");{r};//")), f"`-{bare}-`",
-                f"{run}//", f";{run}//", f"={run}//", f"text:{run}"]       # between a fixed start and end, and as one entry of an object
+                f"{run}//", f";{run}//", f"={run}//", f"text:{run}",       # between a fixed start and end, and as one entry of an object
+                f"\n{run}//"]       # behind a // on the same line, like the one in a whole address that is run as code
     if kind == "template":
         return [f"{mark}{{{{constructor.constructor(\"{run}\")()}}}}", f"{mark}{{{{$on.constructor(\"{run}\")()}}}}"]
     return []
@@ -627,13 +632,23 @@ class Hunt:
                 first.append(self.source("a", "api-field", f"{key} -> {path}", put, endpoint=key, field=path, invented=key))
         return first, rest, picks
 
-    def option_sources(self, kind: str = "option") -> list[Source]:
+    def unset(self) -> dict[str, tuple[str, dict]]:
+        """Every name pollution could supply: name -> (what the page looked for it on, the read). A missing global, or a missing
+        property of ``document`` or an element, is looked up on Object.prototype just like a missing option is."""
+        out: dict[str, tuple[str, dict]] = {}
+        for kind, on in (("option", ""), ("global", "window"), ("document", "document"), ("element", "an element")):
+            for name, e in self.learned.get(kind, {}).items():
+                if name not in NEVER:
+                    out.setdefault(name, (on, e))
+        return out
+
+    def option_sources(self, deep: bool = False) -> list[Source]:
         """``deep`` ones live inside another option (``layout.introHtml``), so the two are never planted together."""
         out = []
-        for name, e in self.learned.get(kind, {}).items():
+        for name, (on, e) in ({n: ("", e) for n, e in self.learned.get("deep", {}).items()} if deep else self.unset()).items():
             def put(plan, text, _replace, name=name):
                 plan.pollute.append((name, text))
-            out.append(self.source("o", "proto-gadget", name, put, read_at=e.get("stack", ""), beside=e.get("own", []), invented=e.get("invented", "")))
+            out.append(self.source("o", "proto-gadget", name, put, read_at=e.get("stack", ""), read_on=on, beside=e.get("own", []), invented=e.get("invented", "")))
         # Names read by one file break together, so keep them together, the site's own code first.
         def order(s):
             at = re.search(r"https?://([^/\s:]+)[^\s?#]*", s.note["read_at"].split("\n")[0])
@@ -811,11 +826,11 @@ class Hunt:
         def calm(plan):
             plan.pollute.extend([("zqcalm1", "zqcalm<zqi>"), ("zqcalm2", "zqcalm<zqi>")])
         import asyncio
-        names = list(self.learned.get("option", {}))
+        names = [n for n in self.unset() if n not in MODULES]
         if names:       # an option can hold more options, and code only asks for those once it has the first one
             await asyncio.gather(*(self.go(Plan(click=True, deep=names[i:i + 40])) for i in range(0, len(names), 40)))
         await self.built_in()
-        await self.sweep("options inside options", self.option_sources("deep"), chunk=25, control=calm)
+        await self.sweep("options inside options", self.option_sources(deep=True), chunk=25, control=calm)
         sources = self.option_sources()
         await self.sweep("unset options", sources, chunk=25, control=calm)
         # A polluted name shows up in every for...in loop, and some loops crash on it before the
@@ -1017,7 +1032,7 @@ class Hunt:
         sent = {m: e for e in got.of("message") for m in e["marks"]}
         again = {e["mark"]: e["times"] for e in got.of("message-again")}
         reached: dict[tuple, list] = {}
-        attacker, framed = f"https://{ATTACKER}", passive.frameable(self.rec.document)
+        attacker, framed, opened = f"https://{ATTACKER}", passive.frameable(self.rec.document), passive.openable(self.rec.document)
 
         def line(e) -> dict:
             """How the other end of a private line gets into a stranger's hands."""
@@ -1034,11 +1049,13 @@ class Hunt:
             kind, _, number = e["seat"].partition(":")
             seat = {"parent": "only from a page that frames this one", "top": "only from a page that frames this one", "opener": "only from the window that opened this one",
                     "frame": f"only from frame {number} inside this page, which a site that frames this page can point at itself",
-                    "sandbox": "only when this page runs in a sandboxed frame, where both origins are \"null\". Script there gets no cookies or storage of the site"}.get(kind)
+                    "sandbox": "only when a sandboxed frame opens this page, which makes both origins \"null\""}.get(kind)
             origin = "any origin" if e["origin"] == attacker else "only its own origin" if e["origin"] == own else f"weak check, accepts {e['origin']}"
-            closed = kind in ("parent", "top", "frame", "sandbox") and not framed
-            return {"origin": f"{seat}{' (and its headers forbid framing)' if closed else ''}; {origin}" if seat else origin,
-                    "guarded": e["origin"] == own or closed or kind == "sandbox", "seat": e["seat"], "sent_from": e["origin"], **line(e), **({"via": e["via"]} if e.get("via") else {}), "handed": handed}
+            shut = "its headers forbid framing" if kind in ("parent", "top", "frame") and not framed else "its opener policy cuts it off from windows that open it" if kind == "opener" and not opened \
+                else "its headers forbid framing and cut it off from windows that open it" if not framed and not opened else ""
+            return {"origin": (f"{seat}; {origin}" if seat else origin) + (f", but {shut}" if shut else ""),
+                    **({"sandboxed": SANDBOXED} if kind == "sandbox" else {}),
+                    "guarded": e["origin"] == own or bool(shut), "seat": e["seat"], "sent_from": e["origin"], **line(e), **({"via": e["via"]} if e.get("via") else {}), "handed": handed}
 
         def easiest(e):      # what a stranger can really do first; then any site before a weak check, any window before a certain one
             return trust(e)["guarded"], {attacker: 0, own: 2}.get(e["origin"], 1), SEATS.index(e["seat"].split(":")[0])
@@ -1051,7 +1068,7 @@ class Hunt:
 
             def put(plan, text, _r, msg=msg, mark=e["mark"]):
                 plan.send = {"handler": msg["handler"], "mode": msg["mode"], "origin": msg["origin"], "seat": msg["seat"], "spec": msg["spec"], "mark": mark, "text": text, "times": again.get(mark, 1), "via": msg.get("via")}
-                plan.watched = plan.watched or handed
+                plan.watched, plan.sandboxed = plan.watched or handed, msg["seat"] == "sandbox"
             s = Source("message", f"message to handler {handler}", put, e["mark"],
                        {**trust(msg), "shape": msg["shape"], "as": msg["mode"], "spec": msg["spec"], "mark": e["mark"], "copied": msg["spec"]["real"], "times": again.get(e["mark"], 0),
                         "handler": handlers.get(handler, {}).get("stack", "")})
@@ -1065,7 +1082,7 @@ class Hunt:
             def pollute(plan, name, text, e=e):
                 data = re.sub(r'\{"zqpolluted":"zqmsg[\d_-]+"\}', lambda _m: json.dumps(dict([nested(name, text)])), e["shape"])
                 plan.send = {"handler": e["handler"], "mode": e["mode"], "origin": e["origin"], "seat": e["seat"], "data": data, "via": e.get("via")}
-                plan.watched = plan.watched or handed
+                plan.watched, plan.sandboxed = plan.watched or handed, e["seat"] == "sandbox"
             self.writers.append(Writer(f"message to handler {handler}", pollute, e, "one-click", note={**trust(e), "shape": e["shape"], "as": e["mode"]}))
         for e in got.of("told"):
             self.told(e)
@@ -1226,6 +1243,8 @@ class Hunt:
                 if spot and not ran:
                     return
                 status = "csp" if ran else status
+            if h.source.note.get("sandboxed") and not ran and not blocks:
+                status = "lead"         # the check was fooled, but this page doesn't work without an origin
             if status == "reaches" and h.kind == "url" and (not h.event.get("start") or h.source.label.startswith(("path segment", "document.referrer"))):
                 # Part of an address whose start someone else chose. Any relative link has the page's path in it, and a
                 # referrer always starts with https://, so neither can become javascript:.
@@ -1366,7 +1385,8 @@ class Hunt:
             status = "crash"
         if note.get("guarded") and status in ("runs", "csp", "raw", "reaches"):
             status = "lead"
-        name = f"unset option {s.label!r}" if s.niche == "proto-gadget" else s.label
+        on = note.get("read_on")
+        name = s.label if s.niche != "proto-gadget" else f"unset {on}.{s.label}" if on in ("window", "document") else f"unset {s.label!r} of an element" if on else f"unset option {s.label!r}"
         return Signal(niche, f"{name} {verb}", status, self.where, s.label, h.sink, ev)
 
     def add_writers(self) -> None:
@@ -1411,6 +1431,13 @@ class Hunt:
                 for s in rest:
                     self.signals = {k: v for k, v in self.signals.items() if v is not s}
         writers = [s for s in self.signals.values() if s.niche == "proto-writer"]
+        if not writers:     # plain HTML can fake the same global, and that needs less. One lead, not two
+            faked = {s.source: s for s in self.signals.values() if s.niche == "clobber"}
+            for key, s in list(self.signals.items()):
+                twin = faked.get(f"{s.evidence.get('read_on')}.{s.source}") if s.niche == "proto-gadget" else None
+                if twin and STEP[twin.status] <= STEP[s.status]:
+                    twin.evidence["also"] = "prototype pollution can supply this name too"
+                    del self.signals[key]
         inject = [s for s in self.signals.values() if s.niche in ("api-field", "pushed", "url-value", "message", "storage") and s.status in ("cleaned", "csp", "raw") and "HTML" in s.title]
         for s in self.signals.values():
             s.combines = []
@@ -1527,7 +1554,7 @@ class Hunt:
         self.option_sources()
         if "." in label and re.fullmatch(r"[\w$.-]+", label):       # an option inside an option
             self.learned.setdefault("deep", {}).setdefault(label, {})
-            self.option_sources("deep")
+            self.option_sources(deep=True)
         self.storage_sources()
         shapes = self.shapes()
         self.markup_sources(shapes)
@@ -1553,7 +1580,7 @@ class Hunt:
             number = int(sig_source.rsplit(" ", 1)[1])
             if "spec" not in evidence:
                 raise LookupError("this one merges a message into an object. Use --name with the option to set, on the signal that names it")
-            plan = Plan(csp=csp, watched=bool(evidence.get("handed")), send={"via": evidence.get("via"), "handler": number, "mode": evidence["as"], "origin": evidence["sent_from"], "seat": evidence["seat"],
+            plan = Plan(csp=csp, watched=bool(evidence.get("handed")), sandboxed=evidence["seat"] == "sandbox", send={"via": evidence.get("via"), "handler": number, "mode": evidence["as"], "origin": evidence["sent_from"], "seat": evidence["seat"],
                                        "spec": evidence["spec"], "mark": evidence["mark"], "text": payload, "times": evidence.get("times") or 1})
         elif "NAME" in sig_source:      # a way to pollute: it needs the option to set as well
             await self.learn()

@@ -39,6 +39,7 @@ class Plan:
     echo: dict[str, str] = field(default_factory=dict)      # a value the server printed into the page -> what to print instead
     deep: list[str] = field(default_factory=list)           # unset options to answer with an empty object, to learn what is read from it
     watched: bool = False               # someone framed or opened this page: keep what it tells them
+    sandboxed: bool = False             # really run it the way a page opened from a sandboxed frame runs: no origin, no cookies, no storage
     framed: bool = False                # really load it in a frame on the attacker's site
     unseen: bool = False                # plant them so for...in loops don't notice, which no real writer can do
     poison: dict[str, tuple[str, str]] = field(default_factory=dict)   # response key -> a name and value put under __proto__ at every level
@@ -510,6 +511,8 @@ class Replayer:
                     headers["content-type"] = f"{entry.mime}; charset=utf-8"
                 if self.no_csp or not plan.csp:
                     headers.pop("content-security-policy", None)
+                if plan.sandboxed and main:
+                    headers["content-security-policy"] = ", ".join(filter(None, [headers.get("content-security-policy"), "sandbox allow-scripts allow-popups allow-modals"]))
                 body = self._body(entry, plan, main or entry is self.document)
                 if main and (self.no_csp or not plan.csp):
                     body = re.sub(rb"<meta[^>]+content-security-policy[^>]*>", b"", body, flags=re.I)

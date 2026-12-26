@@ -284,17 +284,30 @@ secret-looking query parameters.
   `tests/test_niche_xss.py`.
 - **Next to other tools (2026-12-25, offline copies of the same pages):** pages where script ran, or the bug was proven.
 
-  | Test pages | niche_xss | OWASP ZAP 2.17.1 | Dalfox 2.13.0 | Nuclei 3.11.1 |
-  |---|---|---|---|---|
-  | PortSwigger's own DOM Invader pages (123) | 97, and 8 more reach a sink | 25 | 1 | 11, all pollution |
-  | Google's Firing Range, DOM part (99) | 67, and 7 more reach a sink | 16 | 0 | 0 |
+  | Test pages | niche_xss | DOM Invader 3.5.8 (Burp 2026.12.4) | OWASP ZAP 2.17.1 | Dalfox 2.13.0 | Nuclei 3.11.1 |
+  |---|---|---|---|---|---|
+  | PortSwigger's own DOM Invader pages (123) | 99, and 11 more reported | 84, and 24 more reported | 25 | 1 | 11, all pollution |
+  | Google's Firing Range, DOM part (99) | 68, and 7 more reported | 37, and 26 more reported | 16 | 0 | 0 |
 
-  - Each page got five minutes. One of the 97 (`postmessage-performance-eval`, 2,000 evals a load) needs four and a
-    half, so on a busy machine it runs out of time.
-  - Every page ZAP found, this tool found too. That wasn't so at first: ZAP had one we called "escaped", an `onclick`
-    built from the hash. Fixing that is where the "escaped for the wrong place" checks come from.
-  - ZAP ran with both XSS rules at full strength and its own browser, without network. It found no pollution,
-    clobbering, `window.name` or path traversal bugs, and 3 of the 30 message bugs.
+  - **How DOM Invader was run:** through its own command API, with every job it has and again with plainer settings. Its
+    proofs got the help a person would give: its markup was planted, its pages hosted and clicked, and the fields and
+    options it named were answered or polluted. It didn't get `--sink`-style hints beyond what it found itself.
+  - **What it did better, now ours too:** a page that trusts its own origin (the null-origin trick), and pollution that
+    supplies a missing property of `document`. Both are in the list above.
+  - **What it reports and we don't:** 20 pages. On 16 of them Chrome encodes the characters the bug needs, and we say so
+    instead. The other four are another encoded path, an `eval` of an object (does nothing), an escaped value, and a frame's
+    own address with nothing private in it.
+  - **Where we're ahead:** values already saved in cookies and browser storage (it doesn't plant those by itself, so a person
+    using it by hand would find some), JSON messages that need a field name, and gadgets in Vue, Angular, Knockout and
+    Bootstrap, which it points at but doesn't prove.
+  - **What this doesn't show:** these are two public test sets, and one was written by DOM Invader's makers. We fixed our tool on
+    these pages, so real sites are the better test. One page's helper file is missing from the copy
+    (`augmented-dom-import-scripts`), so don't count it against DOM Invader. We also couldn't get it to report the two custom-sink
+    pages with the function named, which may be our settings; ours needs `--sink` there.
+  - Each page got five minutes. One of the 99 (`postmessage-performance-eval`, 2,000 evals a load) needs almost all of it,
+    so on a busy machine it runs out of time.
+  - Every page ZAP found, this tool found too. ZAP ran with both XSS rules at full strength and its own browser, without
+    network. It found no pollution, clobbering, `window.name` or path traversal bugs, and 3 of the 30 message bugs.
   - Dalfox also got script running on 40 of the DOM Invader pages by closing the page's `<script>` tag. That is a
     real hole in how the test server prints `x`, but not the DOM bug the page is about. This tool does not test it:
     use a reflected scanner next to it.
@@ -302,13 +315,8 @@ secret-looking query parameters.
     from our local copy, so they are left out.
   - Offline results hold up live: 10 of 10 links it built from saved copies ran script when opened once on the
     public pages (9 PortSwigger, 1 Google) in a plain Chromium, and the same pages without the payload stayed quiet.
-  - DOM Invader itself was not run next to it: it needs Burp, whose licence only Ryushe can accept. The pages, the
-    results and a runner for its command API are ready in `~/.local/state/niche_xss/bench/` (see `README.md` there). PortSwigger
-    says version 3 passes all of its original test cases. What we can say from our side: of the 123 pages, this tool
-    reports the bug on 114 (2 need `--sink`, 2 need `--no-csp`). The other 9 have nothing to run (escaped, encoded,
-    plain text, a removed handler) or are endless loops a tool has to survive, and it does.
-  - Firing Range: 16 more need characters Chrome now encodes, and it says so. The last 9 aren't exploitable in a
-    current Chrome (Flash, old IE, `eval` of an object, a page that only reloads itself).
+  - To run it again: the pages, the results and a runner for each tool are in `~/.local/state/niche_xss/bench/` (see
+    `README.md` there).
 - **Owner/scope:** XSS DOM lane; code in `agents/niche_xss/`. `domtaint.py` is the quicker check across many routes.
 - **Last verified:** 2026-12-25.
 

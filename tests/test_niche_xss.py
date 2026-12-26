@@ -517,6 +517,16 @@ def test_who_can_really_send_the_message_is_worked_out_from_the_headers(chromium
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_pollution_also_supplies_missing_globals_and_missing_properties_of_the_page(chromium, cli, tmp_path):
+    result = cli("selftest", "/proto-global", "/proto-document", "/proto-element", "/safe-global")
+    assert result.returncode == 0, result.stdout + result.stderr
+    page = "<div id=out></div><script>if(window.bannerMarkup)out.innerHTML=bannerMarkup</script>"
+    with site({"/": (page, {})}) as (port, _seen):
+        cli("hunt", "--url", f"http://127.0.0.1:{port}/", "--out", tmp_path / "out")
+    found = [s for s in signals_in(tmp_path / "out") if s["status"] == "runs"]
+    assert [s["niche"] for s in found] == ["clobber"] and "pollution" in found[0]["evidence"]["also"]       # nothing pollutes here, so one lead, not two
+
+
 def test_places_scanners_miss_and_their_safe_twins(chromium, cli):
     pages = ["/news", "/safe-news", "/echo?promo=summerdeal", "/safe-echo?promo=summerdeal", "/proto-nested", "/define", "/clobber-base", "/markup-first",
              "/outer", "/leak", "/safe-leak", "/safe-leak-frame", "/leak-reply"]

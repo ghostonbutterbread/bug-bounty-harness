@@ -72,6 +72,8 @@ def block(n: int, s: Signal, tool: str, saved: str) -> list[str]:
                      + (": it must leave this field out" if s.niche == "proto-gadget" else ": does it have this field, and who writes it?"))
     if s.evidence.get("echo"):
         lines.append(f"   GUESS the server printed the value of {s.evidence['echo']} into the page, and we took it to escape < \" ' the usual way. Send those characters once and compare")
+    if s.evidence.get("also"):
+        lines.append(f"   ALSO  {s.evidence['also']}")
     if s.evidence.get("read_by"):
         lines.append(f"   WHO   {s.evidence['read_by']} reads it, so the page's code never names it")
     for key, word in (("in_frame", "FRAME"), ("sandboxed", "NOTE ")):

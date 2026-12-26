@@ -273,12 +273,14 @@ secret-looking query parameters.
   your values the app is given.
 - **When code starts late:** once the page is quiet it skips the wait on timers of up to four seconds, so what a tag
   manager or a popup does three seconds after load is tested too.
+- **What pollution can supply:** not only missing options. `window.bannerHtml`, `document.URLUnencoded` and
+  `element.tipHtml` are looked up on `Object.prototype` too when nobody set them, so those are tried as well.
 - **When pollution looks blocked:** `Object.seal` on a prototype stops new names. The report says which line locks
   it, and tries `Array.prototype` when only `Object.prototype` is locked.
 - **Will it fire by itself?** The `WHEN` line says "as soon as the page loads" or names the click it needs.
 - **One value can hide another** (`disabled` switches off the code that draws `banner`), so what stayed silent in a
   group is tried again in other company. What the page reads is learned the same way, in several cuts.
-- **Verification:** `selftest` (157 pages: known bugs, plus safe look-alikes that must stay quiet) and
+- **Verification:** `selftest` (161 pages: known bugs, plus safe look-alikes that must stay quiet) and
   `tests/test_niche_xss.py`.
 - **Next to other tools (2026-12-25, offline copies of the same pages):** pages where script ran, or the bug was proven.
 

@@ -11,7 +11,7 @@ halves), DOM clobbering, data-attribute gadgets, postMessage shapes and weak ori
 drop, file names, client-side path traversal, template injection, HTML edited after cleaning,
 Trusted Types, and header-level oddities.
 
-Put a made-up word in each parameter of the address (?q=summerdeal) before you record. That is
+Put summerdeal in each parameter of the address (?q=summerdeal) before you record. That is
 how it follows a value the server prints into a script.
 
 The target gets one normal page load, or none with --har or --flows. All testing happens in
@@ -171,17 +171,18 @@ def look_back(args, rec: capture.Recording, signals: list[Signal], here: Path) -
             if str(row.get("timestamp") or "") >= str(past.get(row["niche_signal"], {}).get("timestamp") or ""):
                 past[row["niche_signal"]] = row
         said, unread = script_leads.verdicts(Path(layout.lane_root) / "legwork")     # given through legwork.py
-        for lead, rows in said.items():
-            if rows[-1]["at"] >= str(past.get(lead, {}).get("timestamp") or ""):
-                past[lead] = {"timestamp": rows[-1]["at"], "outcome": rows[-1]["result"], "reason": rows[-1]["why"], "saw": rows[-1].get("saw")}
+        for s in (s for s in signals if s.id in said):
+            now = script_leads.verdict_on(script_leads.of_signal(s), said)
+            row = now or said[s.id][-1]
+            if row["at"] >= str(past.get(s.id, {}).get("timestamp") or ""):
+                past[s.id] = {"timestamp": row["at"], "outcome": row["result"], "reason": row["why"], "changed": now is None}
         if unread:
             print(f"[!] {unread} saved verdicts could not be read, so something settled may look new here", file=sys.stderr)
         trees += [*Path(layout.family_root).glob(f"*/{args.lane}/xss/niche"), *Path(layout.family_root).glob(f"*/{args.lane}/legwork/niche-xss/*/*")]
     for s in signals:
         row = past.get(s.id)
         if row:
-            other = script_leads.changed(row, script_leads.of_signal(s))
-            s.evidence["before"] = (f"{str(row.get('timestamp') or row.get('ts') or '')[:10]} {row.get('outcome')}{', but it has changed since' if other else ''}: "
+            s.evidence["before"] = (f"{str(row.get('timestamp') or row.get('ts') or '')[:10]} {row.get('outcome')}{', but it has changed since' if row.get('changed') else ''}: "
                                     f"{row.get('reason') or 'no reason given'}")
     loaded = {hashlib.sha256(e.body).hexdigest()[:16]: e.url for e in rec.entries if e.body and "javascript" in e.mime}
     found, damaged = {}, 0

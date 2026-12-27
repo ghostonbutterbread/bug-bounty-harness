@@ -138,7 +138,7 @@ Rules:
 - **Inputs:** `node msglisteners.js <dir-of-js-files>` — a directory of already-pulled
   `.js` bodies. Requires `@babel/parser`, `traverse` and `generator`; a global
   `npm install -g webcrack` has them. Without them it exits 1 and says so.
-- **Outputs:** one row per listener (file, target class, gate verdict, handler location)
+- **Outputs:** one row per listener (file, target class, gate verdict, `at=` line and column, `code=` a fingerprint of the handler)
   plus counters `files`, `parse_fail`, `unreadable`, `notjs_css`, `listen_literal`, `listen_var`,
   `onmessage`. CSS batches misnamed `.js` are reported as `notjs_css`, never as parse
   failures. Handlers that are member expressions or wrapper-built resolve as
@@ -239,8 +239,8 @@ secret-looking query parameters.
   may crash the page before the sink. The report calls that `CRASHES FIRST` and names the line in the way.
   `report.md` also lists every unset option the page read, with its line.
 - **Coverage:** One page in one state: record again after opening the dialog or tab you care about. A route in the
-  hash (`#/settings`) counts as its own page. Put a made-up word of 8 letters in each parameter
-  (`?q=summerdeal`): that is how it follows a value the server prints into a script. It follows
+  hash (`#/settings`) counts as its own page. Put `summerdeal` in each parameter
+  (`?q=summerdeal`; another word works, but gives the page's leads other ids): that is how it follows a value the server prints into a script. It follows
   marks, so a value that gets hashed or rebuilt disappears. "Quiet" means these sources, on this recording, did
   not reach a sink. `GUESS` lines rest on a server answer it made up; check those against a real response first.
   A result is a lead until it runs on the live page.

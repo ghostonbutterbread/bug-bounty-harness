@@ -33,10 +33,13 @@ WORDS = ("have", "need", "next")
 SPEC = {"reader", "in", "named", "rows", "only", "what", "same", "raw", *WORDS}  # what a table row may say
 
 
-# Values that let someone in, by the name in front of them or by their shape. agents/attempts.py catches more names than these.
-SECRET = re.compile(r"""((?:token|secret|passw(?:or)?d|pwd|api[_-]?key|jwt|credentials?|session(?:[_-]?id)?|\bsid|cookie|auth(?:orization)?)["']?\s*[:=]\s*["']?)"""
-                    r"""(?=[^\s"',;&}]*\d|[^\s"',;&}]{20})[^\s"',;&}]{6,}""", re.I)
-COOKIES = re.compile(r"""\b((?:set-)?cookie|(?:proxy-)?authorization|x-[\w-]*(?:key|token|auth)[\w-]*)(["']?\s*:\s*["']?)[^\r\n"'|]+""", re.I)
+# Values that let someone in: by the name in front of them, by how a header or a sentence says them, or by their shape.
+SECRET = re.compile(r"""(?<![\w.-])([\w.-]*(?:token|secret|passw(?:or)?d|pwd|(?:api|access)[_-]?key|jwt|credentials?|sess(?:ion)?(?:[_-]?id)?|sid|csrf|xsrf|nonce|auth)|x-[\w-]*(?:key|token|auth)[\w-]*)"""
+                    r"""(\\*["']?)(\s*[:=](?!=)\s*\\*["']?)([^\s"'\\,;&}<>]+)""", re.I)
+COOKIES = re.compile(r"""(?<![\w-])((?:set-)?cookie\\*["']?\s*:\s*\\*["']?)([\w.-]+=[^\r\n"'\\]*)""", re.I)
+LOGIN = re.compile(r"""(?<![\w-])((?:proxy-)?authorization\\*["']?\s*[:=]\s*\\*["']?)((?:basic|bearer|token|digest|negotiate|apikey|jwt|aws4[\w-]*)\s+)?([^\r\n"'\\]+)""", re.I)
+SAID = re.compile(r"""\b(passw(?:or)?d|pwd|pw|passcode|otp|pin|code)(\s+(?:(?:is|was)\s+)?|\s*[:=]\s*)([^\s"',;]{6,})""", re.I)
+IN_ADDRESS = re.compile(r"(\b[a-z][a-z\d+.-]*://)[^/?#\s@]*@", re.I)
 SHAPES = re.compile(r"\b(?:(?:sk|pk|rk)_(?:live|test)_\w{8,}|gh[pousr]_\w{16,}|github_pat_\w{16,}|glpat-[\w-]{16,}|xox[a-z]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|ya29\.[\w.-]{16,}|sk-[\w-]{20,})")
 
 
@@ -92,17 +95,45 @@ def _clip(value: object, size: int = VALUE_CHARS) -> str:
     return said if len(said) <= size else said[:size] + "…"
 
 
+def _hide(part: str) -> str:
+    """Take out what opens an account, and leave the sentence around it: a verdict's reason is worth keeping."""
+    from agents.niche_xss.private import GONE
+
+    def pairs(m):
+        kept = "path domain samesite max-age expires".split()
+        return m.group(1) + re.sub(r"([\w.-]+)=([^;\s]+)", lambda c: c.group(0) if c.group(1).lower() in kept else f"{c.group(1)}={GONE}", m.group(2))
+
+    def login(m):
+        head, scheme, value = m.group(1), m.group(2) or "", m.group(3)
+        first, space, rest = value.partition(" ")
+        if scheme.lower().startswith(("digest", "aws4")):
+            return f"{head}{scheme}{GONE}"
+        coded = len(first) >= 6 and re.search(r"\d|[a-z][A-Z]|=$", first) or len(first) >= 20
+        return f"{head}{scheme}{GONE}{space}{rest}" if coded else m.group(0)
+
+    def named(m):
+        name, closed, sep, value = m.groups()
+        if "(" in value or re.fullmatch(r"[A-Za-z_$]+(?:\.[A-Za-z_$]+)+", value):
+            return m.group(0)       # code that handles one, not one
+        data = closed or "=" in sep     # `token=x` and `"token": "x"` hold a value. `the token: expired` is a sentence
+        secret = len(value) >= 3 if data else len(value) >= 6 and (re.search(r"\d", value) or len(value) >= 20)
+        return f"{name}{closed}{sep}{GONE}" if secret else m.group(0)
+
+    def said(m):
+        word, between, value = m.groups()
+        number = word.lower() in ("otp", "pin", "code", "passcode")
+        secret = re.match(r"\d{6,8}\b", value) if number else re.search(r"[\d!@#$%^&*]", value)
+        return f"{word}{between}{GONE}" if secret else m.group(0)
+    part = SAID.sub(said, SECRET.sub(named, LOGIN.sub(login, COOKIES.sub(pairs, part))))
+    return IN_ADDRESS.sub(rf"\1{GONE}@", SHAPES.sub(GONE, part))
+
+
 def safe(text: str) -> str:
     """No logins, tokens or email addresses. Our own `xss@app.example.com` looks like an address and stays."""
     from agents.gadget_chain import CAPABILITIES
     from agents.niche_xss import private
-    from agents.attempts import redact_attempt_value
     ours = re.compile(rf"(?<![\w.+-])((?:{'|'.join(map(re.escape, CAPABILITIES))})@[\w*.-]+)")
-
-    def clean(part: str) -> str:
-        part = SHAPES.sub(private.GONE, COOKIES.sub(rf"\1\2{private.GONE}", part))
-        return private.text(redact_attempt_value(SECRET.sub(rf"\1{private.GONE}", part)))
-    return "".join(part if n % 2 else clean(part) for n, part in enumerate(ours.split(text)))
+    return "".join(part if n % 2 else private.text(_hide(part)) for n, part in enumerate(ours.split(text)))
 
 
 def _json(path: Path) -> object:
@@ -150,27 +181,38 @@ def _rows(answer: Answer, spec: dict) -> Found:
 
 
 def _chains(answer: Answer, spec: dict) -> Found:
-    """`map_store.py unlocked`: a waiting gadget, and what we already have that feeds it."""
-    text = answer.text()
-    total = re.search(r"^Unlocked \(.*\): (\d+)$", text, re.M)
-    if not total:
-        raise Unreadable("it has no line that counts the chains")
-    cards = re.findall(r"^- (.+)\n  Path: (.+)\n  Needs: (.+)\n((?:  Supplied by: .+\n?)*)", text, re.M)
-    listed = len(re.findall(r"^\d+\. ", text.partition("\nDetails:")[0], re.M))
-    if int(total.group(1)) and len(cards) < max(listed, 1):
-        raise Unreadable(f"it lists {listed or total.group(1)} chains, and {len(cards)} could be read")
+    """`map_store.py unlocked --json`: a waiting gadget, and what we already have that feeds it."""
+    from agents.gadget_chain import format_gives
+    data = _json(answer.file("out.txt"))
     command = f"bbh agents/map_store.py chain-result {answer.where()}"
-    for title, path, _, fed in cards:
-        suppliers = re.findall(r"^  Supplied by: (.+) \[([^\[\]]+)\] ", fed, re.M)
-        pairs = [f"--supplier {shlex.quote(by)} --waiter {shlex.quote(path)}" for _, by in suppliers]
-        close = {} if not pairs else {
-            "worked": f"{command} {pairs[0]} --result proven --reason WHY",
-            "failed": f"{command} {pairs[0]} --result dead --reason WHY --wake 'WHAT WOULD REOPEN IT'"}
-        yield (path, *(by for _, by in suppliers)), title, {
-            "basis": "",
-            "have": "fed by " + "; ".join(_clip(name) for name, _ in suppliers) if suppliers else "every piece is saved",
-            "more": [f"bbh agents/map_store.py show {answer.where()} {shlex.quote(path)}"],
-            "store": {**close, **({"dropped": close["failed"]} if close else {})}}
+    try:
+        for row in data["shown"]:
+            fed = [(one["title"], one["path"]) for one in row.get("suppliers") or []]
+            pairs = [f"--supplier {shlex.quote(by)} --waiter {shlex.quote(row['path'])}" for _, by in fed]
+            close = {} if not pairs else {
+                "worked": f"{command} {pairs[0]} --result proven --reason WHY",
+                "failed": f"{command} {pairs[0]} --result dead --reason WHY --wake 'WHAT WOULD REOPEN IT'"}
+            sure = "host-confirmed" if row["host_confirmed"] else "possible, a host is missing"
+            yield (row["path"], *(by for _, by in fed)), f"{row['title']} [{row.get('surface') or 'gadget'}] ({sure}) gives {format_gives(row.get('gives') or []) or 'nothing named'}", {
+                # MapStore reopens a dead chain when one of its cards changes, and says when it was ruled out before.
+                "basis": (row.get("ruled_out_before") or {}).get("timestamp", ""),
+                "have": "fed by " + "; ".join(_clip(name) for name, _ in fed) if fed else "every piece is saved",
+                "more": [f"bbh agents/map_store.py show {answer.where()} {shlex.quote(row['path'])}"],
+                "store": {**close, **({"dropped": close["failed"]} if close else {})}}
+        titles = {row["path"]: row["title"] for row in data["shown"]}
+        for one in data["folded"]:
+            count, nowhere = len(one["chains"]), one["why"] == "no-host"
+            yield ("folded", one["path"], one["why"]), f"{count} possible chains hang on one card: {one['title']}", {
+                "basis": one["why"], "have": "; ".join(f"{side} {' + '.join(terms)}" for side, terms in one["terms"].items()),
+                "need": "the host this card is about" if nowhere else "the host each of those chains needs it on",
+                "next": "Look up where it works and put that host on the card. Then unlocked-chains lists the ones that hold."
+                        if nowhere else "Pick one, put the host it needs on it, and run unlocked-chains again.",
+                "more": [f"bbh agents/map_store.py show {answer.where()} {shlex.quote(one['path'])}",
+                         *(f"bbh agents/map_store.py show {answer.where()} {shlex.quote(path)}   ({_clip(titles.get(path, 'one of the chains'))})" for path in one["chains"][:5])]}
+        if data["has_more"]:
+            raise Unreadable(f"it listed {len(data['shown'])} chains and left the rest out")
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise Unreadable(f"its answer isn't laid out as expected ({type(exc).__name__}: {exc})") from exc
 
 
 def _gadgets(answer: Answer, spec: dict) -> Found:
@@ -196,15 +238,20 @@ def _gadgets(answer: Answer, spec: dict) -> Found:
 
 
 def _saved_leads(answer: Answer, spec: dict) -> Found:
-    """`leads.py search --rank`: status, surface, title, path and impact, with tabs between them."""
-    for line in filter(str.strip, answer.text().splitlines()):
-        cells = line.split("\t")
-        if len(cells) < 4:
-            raise Unreadable(f"this isn't a lead: {_clip(line)}")
-        title, path = cells[2], cells[3]
-        command = f"bbh agents/leads.py update-status {answer.where()} --path {shlex.quote(path)} --reason WHY --status"
-        yield (path,), title, {"have": f"saved lead, {cells[0]}", "more": [f"bbh agents/leads.py show {answer.where()} {shlex.quote(path)}"],
-                               "basis": "", "store": {"worked": f"{command} archived", "failed": f"{command} failed", "dropped": f"{command} archived"}}
+    """`leads.py search --rank --json`: the open lead cards, best first."""
+    from agents.leads import OPEN_LEAD_STATUSES
+    rows = _json(answer.file("out.txt"))
+    try:
+        for row in rows:
+            command = f"bbh agents/leads.py update-status {answer.where()} --path {shlex.quote(row['path'])} --reason WHY --status"
+            past = [one["status"] for one in row.get("status_history") or []]
+            # Closing the card is part of a verdict. Only opening it again makes it a new question.
+            opened = sum(old not in OPEN_LEAD_STATUSES and new in OPEN_LEAD_STATUSES for old, new in zip(past, past[1:]))
+            yield (row["path"],), row["title"], {
+                "have": f"saved lead, {row['status']}", "more": [f"bbh agents/leads.py show {answer.where()} {shlex.quote(row['path'])}"],
+                "basis": opened, "store": {"worked": f"{command} archived", "failed": f"{command} failed", "dropped": f"{command} archived"}}
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise Unreadable(f"its answer isn't laid out as expected ({type(exc).__name__}: {exc})") from exc
 
 
 def of_signal(s) -> Lead:
@@ -213,7 +260,7 @@ def of_signal(s) -> Lead:
     from agents.niche_xss.cards import CARDS
     what = _clip(f"{report.TRY[s.status]} {s.title}", WHAT_CHARS)
     return Lead(s.id, "niche-xss", what, report.have(s), report.NEED[report.needs(s)], report.BY_STATUS.get(s.status, CARDS[s.niche].next[0]),
-                _id(private.steady(what), *sorted(map(private.text, (s.evidence.get("gaps") or {}).values()))))
+                _id(re.sub(r"([?&](?:v|ver|version|hash|h|t|ts|cb|_)=)[^&#\s]+", r"\1N", private.steady(what)), *sorted(map(private.text, (s.evidence.get("gaps") or {}).values()))))
 
 
 def _niche(answer: Answer, spec: dict) -> Found:
@@ -312,29 +359,27 @@ READERS: dict[str, Callable[[Answer, dict], Found]] = {
 def read(answer: Answer, spec: dict) -> list[Lead]:
     """The leads in one answer, in the script's own order. Raises Unreadable when they can't be told apart.
 
-    Two that look the same to us and read differently both stay, each with an id. Two that read the same are one, and it says so."""
-    leads: dict[str, Lead] = {}
-    times: dict[str, int] = {}
-    alike: dict[str, list[str]] = {}
+    Two that look the same to us and read differently both stay, and get an id from how they read: which of them came first
+    can change, and a verdict must not move to the other one. Two that read the same are one, and it says so."""
+    found: dict[str, dict[str, Lead]] = {}
+    times: dict[tuple[str, str], int] = {}
     try:
         for same, what, more in READERS[spec.get("reader", "rows")](answer, spec):
             more = {**{word: spec[word] for word in WORDS if word in spec and "{" not in spec[word]}, **more}
             basis = more.pop("basis", what)
             made = Lead(more.pop("id", "") or _id(answer.job, *same), answer.job, _clip(what, WHAT_CHARS), **more)
             made.have, made.need, made.now = _clip(made.have), _clip(made.need), made.now or _id(basis)
-            words = alike.setdefault(made.id, [])
-            if made.what not in words:
-                words.append(made.what)
-            if words.index(made.what):
-                made.id = _id(made.id, words.index(made.what))
-            leads.setdefault(made.id, made)
-            times[made.id] = times.get(made.id, 0) + 1
+            found.setdefault(made.id, {}).setdefault(made.what, made)
+            times[made.id, made.what] = times.get((made.id, made.what), 0) + 1
     except OSError as exc:
         raise Unreadable(f"{exc.strerror or type(exc).__name__}: {exc.filename}") from exc
-    for name, count in times.items():
-        if count > 1:
-            leads[name].have = f"{count} times in its report; {leads[name].have}"
-    return list(leads.values())
+    for name, alike in found.items():
+        for what, lead in alike.items():
+            if times[name, what] > 1:
+                lead.have = f"{times[name, what]} times in its report; {lead.have}"
+            if len(alike) > 1:
+                lead.id = _id(name, what)
+    return [lead for alike in found.values() for lead in alike.values()]
 
 
 def keep(folder: Path, leads: list[Lead]) -> None:
@@ -371,13 +416,9 @@ def record(folder: Path, lead: Lead, result: str, why: str, *, url: str = "", at
     return row
 
 
-def changed(row: dict, lead: Lead) -> bool:
-    """Whether the lead isn't what it was when this verdict was given."""
-    return bool(row.get("saw") and lead.now and row["saw"] != lead.now)
-
-
-def settled(lead: Lead, past: dict[str, list[dict]]) -> bool:
-    return lead.id in past and not changed(past[lead.id][-1], lead)
+def verdict_on(lead: Lead, past: dict[str, list[dict]]) -> dict | None:
+    """The last verdict on the lead as it is now. One on what it was before it changed doesn't count."""
+    return next((row for row in reversed(past.get(lead.id, [])) if not (row.get("saw") and lead.now and row["saw"] != lead.now)), None)
 
 
 def verdicts(folder: Path) -> tuple[dict[str, list[dict]], int]:

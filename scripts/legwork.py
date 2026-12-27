@@ -116,6 +116,7 @@ class Result:
     ended: float = 0
     record: dict = field(default_factory=dict)
     reused: bool = False    # an earlier result, shown in place of a new run
+    older: bool = False     # a later run answered the same question, and not all of it
 
     @property
     def url(self) -> str:
@@ -554,8 +555,8 @@ def card(number: int, lead: script_leads.Lead, shared: dict[str, str], past: dic
 
 def list_leads(result: Result, leads: list[script_leads.Lead], past: dict[str, list[dict]], args: argparse.Namespace) -> list[str]:
     """The open leads of one result, then the ones somebody already settled."""
-    fresh = [lead for lead in leads if not script_leads.settled(lead, past)]
-    settled = [lead for lead in leads if script_leads.settled(lead, past)]
+    said = {lead.id: script_leads.verdict_on(lead, past) for lead in leads}
+    fresh, settled = [lead for lead in leads if not said[lead.id]], [lead for lead in leads if said[lead.id]]
     lines = [f"    LEADS: {len(fresh)} open" + (f", {len(settled)} settled" if settled else "")]
     if result.job.leads.get("raw") and result.job.leads.get("reader") == "niche-xss":
         fresh = []  # its own output lists them, with the same ids
@@ -566,7 +567,7 @@ def list_leads(result: Result, leads: list[script_leads.Lead], past: dict[str, l
         lines += card(number, lead, shared, past)
     if len(fresh) > LEADS_SHOWN:
         lines.append(f"    showing {LEADS_SHOWN} of {len(fresh)} open; the rest: bbh scripts/legwork.py leads {whose(args)} --job {result.job.name}")
-    lines += [f"    settled [{lead.id}] {clip(lead.what)[:100]}: {ended(past[lead.id][-1])}" for lead in settled[:LEADS_SHOWN]]
+    lines += [f"    settled [{lead.id}] {clip(lead.what)[:100]}: {ended(said[lead.id])}" for lead in settled[:LEADS_SHOWN]]
     if len(settled) > LEADS_SHOWN:
         lines.append(f"    and {len(settled) - LEADS_SHOWN} more settled")
     return lines
@@ -602,6 +603,8 @@ def describe(result: Result, args: argparse.Namespace) -> str:
         if not job.leads.get("raw"):
             lines.append(f"    its own output: {out}")
             return "\n".join(lines + notes(result))
+    if job.leads and not leads and not trouble and status in ("finished", "gaps") and "--json" in PART.sub("", job.run):
+        return "\n".join(lines + [f"    LEADS: none; its own output: {out}"] + notes(result))
     total, top = 0, deque(maxlen=-job.show if job.show < 0 else None)
     if out.is_file():
         with open(out, encoding="utf-8", errors="replace") as handle:
@@ -625,6 +628,8 @@ def notes(result: Result) -> list[str]:
     lines = []
     if result.status in ("gaps", "failed") and result.job.read != "err.txt" and (result.folder / "err.txt").stat().st_size:
         lines.append(f"    what it said about that: {result.folder / 'err.txt'}")
+    if result.status == "gaps" and result.job.leads:
+        lines.append("    It didn't get to everything, so a lead from an earlier run that isn't here may still hold: `legwork.py leads` lists those too.")
     if result.job.touches == "payloads":
         lines.append("    This sent payloads: whoever ran it logs it as an Attempt (scripts/append_attempt.py) if the script didn't.")
     return lines
@@ -848,16 +853,18 @@ def results(args: argparse.Namespace) -> int:
 def newest_runs(jobs: dict[str, Job], args: argparse.Namespace, answered: bool = False) -> tuple[list[Result], int]:
     """The newest run of every question about a page (or the program), and how many folders have no record.
 
-    ``answered`` is for reading leads: the newest run that got to its end, and any that were cut off after it.
+    ``answered`` is for reading leads, newest first: a run that got to everything, and before it any that didn't. What those
+    don't list may still be there.
     """
     from agents.niche_xss.private import link
     base, page = lane_folder(args.program, args.lane, args.family), link(args.url or "")
+    enough = ("finished",) if answered else ("finished", "gaps")
     asked: dict[tuple, list[Result]] = {}
     unreadable = 0
     for job in jobs.values():
         for home in sorted((base / job.name).glob("*")) if (base / job.name).is_dir() else []:
             tries = [read_run(job, folder) for folder in runs(home)[:None if answered else 1]]
-            whole = next((n for n, r in enumerate(tries) if r and r.status in ("finished", "gaps")), len(tries))
+            whole = next((n for n, r in enumerate(tries) if r and r.status in enough), len(tries))
             unreadable += sum(r is None or answered and not r.record for r in tries[:whole])   # one from before a good one doesn't matter
             for result in filter(None, tries):
                 about_class, same_page = result.record.get("class", ""), not page or result.url == page
@@ -867,10 +874,15 @@ def newest_runs(jobs: dict[str, Job], args: argparse.Namespace, answered: bool =
     for tries in asked.values():        # a changed script or input has a folder of its own, so one question can have several
         tries.sort(key=lambda result: result.started, reverse=True)
         if answered:
-            whole = next((n for n, r in enumerate(tries) if r.status in ("finished", "gaps")), len(tries))
-            found += [r for r in tries[:whole + 1] if r.status in ("finished", "gaps", "cut off")]
+            whole = next((n for n, r in enumerate(tries) if r.status in enough), len(tries))
+            told = [r for r in tries[:whole + 1] if r.status in ("finished", "gaps", "cut off")]
+            for older in told[1:]:
+                older.older = True
+            found += told
         else:
             found.append(tries[0])
+    if answered:
+        found.sort(key=lambda result: result.started, reverse=True)
     return found, unreadable
 
 
@@ -881,7 +893,7 @@ def every_lead(args: argparse.Namespace) -> tuple[list[tuple[Result, list[script
     unknown = [name for name in args.job if name not in wanted]
     if unknown:
         raise Usage(f"no leads from {', '.join(unknown)}; there are from: {', '.join(name for name, job in jobs.items() if job.leads)}")
-    found, trouble, seen = [], [], set()
+    found, trouble, seen = [], [], {}
     answers, unreadable = newest_runs(wanted, args, answered=True)
     if unreadable:
         trouble.append(f"{unreadable} run folders without a readable run.json in {lane_folder(args.program, args.lane, args.family)}")
@@ -889,21 +901,31 @@ def every_lead(args: argparse.Namespace) -> tuple[list[tuple[Result, list[script
         leads, why = leads_in(result, args)
         if why and result.status != "cut off":
             trouble.append(f"{result.job.name} ({why})")
-        new = [lead for lead in leads if lead.id not in seen]
-        seen |= {lead.id for lead in new}
+        # Of one question, only the newest answer counts. Two questions can both be right about one lead, and then both show.
+        about = (result.job.name, result.record.get("question"), result.record.get("class", ""), result.url)
+        new = [lead for lead in leads if all(about != other and lead.now != now for other, now in seen.get(lead.id, []))]
+        for lead in new:
+            seen.setdefault(lead.id, []).append((about, lead.now))
         if new:
             found.append((result, new))
     return found, trouble
 
 
-def the_lead(args: argparse.Namespace) -> tuple[Result, script_leads.Lead]:
-    """One lead by its id, from the newest run that has it. A packet can be older than the newest run, so all of them count.
+def lanes_with_runs(args: argparse.Namespace) -> list[str]:
+    """The lanes to look for a lead in: the one that was given, or all of this program's."""
+    if args.lane:
+        return [args.lane]
+    beside = lane_folder(args.program, "web", args.family).parent.parent.glob("*/legwork")
+    return list(dict.fromkeys(["web", *(lane for job in load()[0].values() for lane in job.lanes), *sorted(folder.parent.name for folder in beside)]))
 
-    Without --lane it looks in every lane, and ``args.lane`` is where it was."""
+
+def the_lead(args: argparse.Namespace) -> list[tuple[Result, script_leads.Lead]]:
+    """One lead by its id, once for every way it has read, newest first. A packet can be older than the newest run, so all runs count.
+
+    ``args.lane`` becomes the lane it was in."""
     wanted = args.id.strip("[]").lower()
     jobs, _ = load()
-    lanes = [args.lane] if args.lane else list(dict.fromkeys(["web", *(lane for job in jobs.values() for lane in job.lanes)]))
-    trouble = []
+    lanes, trouble, found = lanes_with_runs(args), [], {}
     for args.lane in lanes:
         base = lane_folder(args.program, args.lane, args.family)
         for job in (job for job in jobs.values() if job.leads and (base / job.name).is_dir()):
@@ -913,10 +935,29 @@ def the_lead(args: argparse.Namespace) -> tuple[Result, script_leads.Lead]:
                 if why and result.status != "cut off" and job.name not in trouble:
                     trouble.append(job.name)
                 for lead in leads:
-                    if lead.id == wanted:
-                        return result, lead
+                    if lead.id == wanted and all(lead.now != other.now for _, other in found.get(args.lane, [])):
+                        found.setdefault(args.lane, []).append((result, lead))
+    if len(found) > 1:
+        raise Usage(f"{wanted} is in {len(found)} lanes, each with its own verdicts. Say which one: " + " or ".join(f"--lane {lane}" for lane in found))
+    for args.lane, versions in found.items():
+        return versions
     raise Usage(f"no lead {wanted} in any result for {args.program} ({' or '.join(lanes)}). List them: bbh scripts/legwork.py leads "
                 + f"--program {shlex.quote(args.program)} --lane {lanes[0]}" + (f". Some answers couldn't be read: {', '.join(trouble)}" if trouble else ""))
+
+
+def the_one_tested(args: argparse.Namespace, versions: list[tuple[Result, script_leads.Lead]], past: dict[str, list[dict]]) -> tuple[Result, script_leads.Lead]:
+    """Which version of a lead a verdict is about. If it changed and we can't tell which one was tested, ask instead of guessing."""
+    if args.saw:
+        named = [one for one in versions if one[1].now == args.saw]
+        if not named:
+            raise Usage(f"{args.id} never read like that; --saw is one of: {', '.join(lead.now for _, lead in versions)}")
+        return named[0]
+    still_open = [one for one in versions if not script_leads.verdict_on(one[1], past)]
+    if len(still_open) < 2:
+        return (still_open or versions)[0]
+    raise Usage("\n".join([f"{args.id} changed between two runs, and nothing is saved yet. Which one did you test? Add its --saw:",
+                           *(f"  --saw {lead.now}  ({clock(result.ended or result.started)}) {lead.what}" + (f". HAVE {clip(lead.have)}" if lead.have else "")
+                             for result, lead in still_open)]))
 
 
 def leads(args: argparse.Namespace) -> int:
@@ -929,18 +970,20 @@ def leads(args: argparse.Namespace) -> int:
     past, damaged = saved_verdicts(args)
     found, trouble = every_lead(args)
     total = sum(len(some) for _, some in found)
-    settled = sum(script_leads.settled(lead, past) for _, some in found for lead in some)
-    stuck = sum(script_leads.settled(lead, past) and past[lead.id][-1]["result"] == "blocked" for _, some in found for lead in some)
+    said = [script_leads.verdict_on(lead, past) for _, some in found for lead in some]
+    settled, stuck = sum(row is not None for row in said), sum(row is not None and row["result"] == "blocked" for row in said)
     print(f"{heading(args.program, args.class_name, args.url or '').replace('Script results', 'Script leads')}: {total - settled} open, {settled} settled"
           + (f" ({stuck} blocked: --all says what would bring them back)" if stuck and not args.all else ""))
     for result, some in sorted(found, key=lambda item: item[0].url):
-        fresh = [lead for lead in some if not script_leads.settled(lead, past)]
+        fresh = [lead for lead in some if not script_leads.verdict_on(lead, past)]
         shown = some if args.all else fresh[:LEADS_SHOWN * 2]
         if not shown:
             continue
-        print(f"\n### {result.job.name}, {result.url or 'whole program'} ({clock(result.ended or result.started)}): {len(fresh)} open")
+        print(f"\n### {result.job.name}, {result.url or 'whole program'} ({clock(result.ended or result.started)}): {len(fresh)} open"
+              + (", from an earlier run: the newer one didn't get to everything" if result.older else ""))
         for lead in shown:
-            print(f"- [{lead.id}] {lead.what}" + (f"\n    {'' if script_leads.settled(lead, past) else 'before it changed: '}{ended(past[lead.id][-1])}" if lead.id in past else ""))
+            now = script_leads.verdict_on(lead, past)
+            print(f"- [{lead.id}] {lead.what}" + (f"\n    {'' if now else 'before it changed: '}{ended(now or past[lead.id][-1])}" if lead.id in past else ""))
         if len(shown) < len(fresh):
             print(f"  showing {len(shown)} of {len(fresh)}; all of them: --all")
     if trouble:
@@ -962,13 +1005,16 @@ def saved_verdicts(args: argparse.Namespace) -> tuple[dict[str, list[dict]], int
 
 def one_lead(args: argparse.Namespace) -> int:
     from agents.attempts import iter_lane_attempts
-    result, lead = the_lead(args)
+    versions = the_lead(args)
+    result, lead = versions[0]
     past, damaged = saved_verdicts(args)
     print(f"[{lead.id}] {lead.what}\nfrom {lead.job}, {result.url or 'whole program'}, {clock(result.ended or result.started)}")
     print(*(f"{word.upper():<5}{getattr(lead, word)}" for word in script_leads.WORDS if getattr(lead, word)), sep="\n")
     print(*(f"MORE {command}" for command in lead.more), f"READ {result.folder}", sep="\n")
+    for older, was in versions[1:]:
+        print(f"WAS  {was.what} ({clock(older.ended or older.started)}, --saw {was.now})" + (f". HAVE {clip(was.have)}" if was.have else ""))
     for row in past.get(lead.id, []):
-        print(f"THEN {ended(row)}" + (f" (Attempt {row['attempt']})" if row.get("attempt") else "") + (". It has changed since" if script_leads.changed(row, lead) else ""))
+        print(f"THEN {ended(row)}" + (f" (Attempt {row['attempt']})" if row.get("attempt") else "") + ("" if script_leads.verdict_on(lead, {lead.id: [row]}) else ". It has changed since"))
     tries = [row for name in ("lead", "niche_signal") for row in iter_lane_attempts(lane_folder(args.program, args.lane, args.family).parent, having=name)
              if row[name] == lead.id]
     for row in sorted(tries, key=lambda row: str(row.get("timestamp", ""))):
@@ -984,7 +1030,8 @@ def verdict(args: argparse.Namespace) -> int:
         raise Usage("dropped means nothing was sent; you tried it, so use worked, failed or blocked")
     if not args.why.strip():
         raise Usage("--why is empty; say why, so the next hunter doesn't have to find out again")
-    result, lead = the_lead(args)
+    versions = the_lead(args)
+    result, lead = the_one_tested(args, versions, saved_verdicts(args)[0])
     attempt = args.attempt
     if args.payload:
         from agents.attempts import append_attempt, resolve_attempts_path
@@ -996,7 +1043,8 @@ def verdict(args: argparse.Namespace) -> int:
         attempt = str(row.get("attempt_id") or row.get("event_id") or "")
     script_leads.record(lane_folder(args.program, args.lane, args.family), lead, args.result, args.why, url=result.url,
                         attempt=attempt, agent=args.agent, run_id=args.run_id)
-    print(f"saved: [{lead.id}] {args.result}. Every later run and packet shows it.")
+    print(f"saved: [{lead.id}] {args.result}, on: {lead.what}. Every later run and packet shows it."
+          + (f" It has read differently too, so if that isn't the one you tested, say which with --saw: {', '.join(one.now for _, one in versions if one is not lead)}" if len(versions) > 1 else ""))
     if attempt:
         print(f"Attempt: {attempt}")
     elif args.result != "dropped":
@@ -1085,6 +1133,7 @@ def build_parser() -> argparse.ArgumentParser:
     made.add_argument("id", help="the id between [brackets]")
     made.add_argument("result", choices=list(script_leads.RESULTS), help="; ".join(f"{name}: {text}" for name, text in script_leads.RESULTS.items()))
     made.add_argument("--why", required=True, help="what you saw, or for blocked: what would bring it back")
+    made.add_argument("--saw", default="", help="which version of the lead you tested, if it changed; the command asks when it matters")
     made.add_argument("--payload", default="", help="what you sent; logs it as an Attempt too")
     made.add_argument("--attempt", default="", help="the Attempt you already logged for it")
     made.add_argument("--agent", default="", help="who you are")

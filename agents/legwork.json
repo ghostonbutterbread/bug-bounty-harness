@@ -15,12 +15,12 @@
   "gaps": "Exit codes that mean part of it was done. Default 3.",
   "saved": "Inputs that spare it the page load. With one of these it sends nothing.",
   "empty": "What it prints on stderr when nothing is stored yet, for a lookup that exits with an error then.",
-  "leads": "How to pick the leads out of its answer, so each gets an id and a verdict. Leave it out for a script that prints facts. `in` is the JSON report in the run's folder (or `named`, a pattern for the path it printed), `rows` the list in it, `only` a field a row must have, `what` a row in words with {field} names, `same` the fields that make it the same lead next time ({page} is the page, {given} what --with said). `have`, `need` and `next` say what we hold, what is missing and what to do. `raw`: true also shows its own output. An answer with another shape needs a `reader` in agents/script_leads.py.",
+  "leads": "How to pick the leads out of its answer, so each gets an id and a verdict. Leave it out for a script that prints facts. `in` is the JSON report in the run's folder (or `named`, a pattern for the path it printed), `rows` the list in it, `only` a field a row must have, `what` a row in words with {field} names, `same` the fields that make it the same lead next time, without anything that moves, like a line number ({page} is the page, {given} what --with said). `have`, `need` and `next` say what we hold, what is missing and what to do. `raw`: true also shows its own output. An answer with another shape needs a `reader` in agents/script_leads.py.",
   "instead": "Another command for when we have that input, such as a HAR. Its options follow the same rules."
  },
  "jobs": {
   "unlocked-chains": {
-   "run": "agents/map_store.py unlocked --program {program} --family {family} --lane {lane} --limit 100000 [--class {class}] [--host {host}]",
+   "run": "agents/map_store.py unlocked --program {program} --family {family} --lane {lane} --limit 100000 --json [--class {class}] [--host {host}]",
    "gives": "Finished chains for this class and host: a waiting gadget and the thing we already have that feeds it. Prove these first.",
    "classes": [
     "*"
@@ -46,7 +46,7 @@
    }
   },
   "ranked-leads": {
-   "run": "agents/leads.py search --program {program} --family {family} --lane {lane} --rank [--class {class}]",
+   "run": "agents/leads.py search --program {program} --family {family} --lane {lane} --rank --json [--class {class}]",
    "gives": "Open leads for this class, best first.",
    "classes": [
     "*"

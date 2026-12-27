@@ -71,7 +71,7 @@ and what to try next. To run it by itself, with all its options:
 bbh skills/xss/scripts/niche_xss.py hunt --program <program> --url <url>
 ```
 
-Put a made-up word in each parameter first (`?q=summerdeal`), so it can follow what
+Put `summerdeal` in each parameter first (`?q=summerdeal`), so it can follow what
 the server prints. Add `--cdp <endpoint>` to use your logged-in browser, or
 `--har <file>` to send nothing. Found a function in the code that looks dangerous? `--sink Renderer.render`
 says what reaches it. It can take a few minutes, so run it in the background and keep hunting

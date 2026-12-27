@@ -141,8 +141,10 @@
               ? "cleaned HTML put inside another parsing context" : null;
         }
       }
-      const say = (kind, name, html, i, more) => emit([kind, name, m, html, at.split("\n")[0]].join("|"), {
-        t: "sink", kind, name, mark: m, html, stage, press: press || undefined, edited,
+      // Written in one piece with someone else's text, which can close a tag ours sits in, or leave one open.
+      const among = all.size > 1 || name.startsWith("document.") || undefined;
+      const say = (kind, name, html, i, more) => emit([kind, name, m, html, among, at.split("\n")[0]].join("|"), {
+        t: "sink", kind, name, mark: m, html, among, stage, press: press || undefined, edited,
         start: v.trimStart().startsWith(m) || /^\s*(?:https?:)?\/\/zq-attacker\.invalid\//.test(v), template: v.includes(m + "1337") || undefined,
         near: v.slice(Math.max(0, i - 70), i + 110), stack: at, ...(extra || {}), ...(more || {}) });
       say(kind, name, html, i);
@@ -1068,7 +1070,8 @@
           nodes++;
           if (n.nodeName === "ZQI") raw.add(n.id);
           const kid = apply(attrGet, n, ["data-zqkeep"]) || apply(attrGet, n, ["title"]);
-          if (kid && /^zqk/.test(kid)) kept[n.nodeName.toLowerCase()] = [...n.attributes].map((a) => a.name);
+          const whose = kid && /^zqk(\d+)$/.exec(kid);
+          if (whose) (kept[whose[1]] = kept[whose[1]] || {})[n.nodeName.toLowerCase()] = [...n.attributes].map((a) => a.name);
           if (n.shadowRoot) walk(n.shadowRoot);
         }
       };

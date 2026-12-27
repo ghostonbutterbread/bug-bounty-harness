@@ -4,6 +4,7 @@ Where it can be done without a browser or a target, the answers read here are wr
 script that changes its output breaks these tests and not a hunt.
 """
 import json
+import shlex
 import shutil
 import subprocess
 import sys
@@ -80,10 +81,35 @@ def tool(root: Path, script: str, command: str, *words: str) -> str:
 
 
 def test_chains(leads_of, saved) -> None:
-    [lead] = leads_of("unlocked-chains", tool(saved, "agents/map_store.py", "unlocked"))
-    assert lead.what.startswith("Email change skips the code") and "Note body | drawn as HTML" in lead.have
+    [lead] = leads_of("unlocked-chains", tool(saved, "agents/map_store.py", "unlocked", "--json"))
+    assert lead.what == "Email change skips the code [xss] (host-confirmed) gives ato" and "Note body | drawn as HTML" in lead.have
     assert lead.need and "between accounts you own" in lead.next
     assert "chain-result" in lead.store["failed"] and "--supplier" in lead.store["failed"] and "--result proven" in lead.store["worked"]
+
+
+def test_a_dead_chain_that_the_store_opens_again_is_open_here_too(leads_of, saved, tmp_path) -> None:
+    root = tmp_path / "maps"
+    shutil.copytree(saved, root)
+
+    def read() -> list[script_leads.Lead]:
+        return leads_of("unlocked-chains", tool(root, "agents/map_store.py", "unlocked", "--json"))
+    [before] = read()
+    words = shlex.split(before.store["failed"].replace("WHY", "'it asks for the code again'").replace("WHAT WOULD REOPEN IT", "a new build"))
+    tool(root, "agents/map_store.py", "chain-result", *words[words.index("--supplier"):])
+    assert read() == []
+    tool(root, "agents/map_store.py", "chain", "--path", words[words.index("--waiter") + 1], "--needs", "xss@*.acme.test", "--reason", "any page will do")
+    [after] = read()
+    assert after.id == before.id and after.now != before.now
+
+
+def test_chains_folded_onto_one_card_are_a_lead_of_their_own(leads_of) -> None:
+    """The store lists chains one by one, except when they all hang on one missing host."""
+    data = {"has_more": False, "shown": [], "folded": [{"path": "xss/a/index.md", "title": "Note body is drawn as HTML", "why": "no-host", "terms": {"gives": ["xss"]},
+                                                       "chains": [f"ato/{n}/index.md" for n in range(4)]}]}
+    [lead] = leads_of("unlocked-chains", json.dumps(data))
+    assert lead.what == "4 possible chains hang on one card: Note body is drawn as HTML" and "host" in lead.need and "xss/a/index.md" in lead.more[0]
+    with pytest.raises(script_leads.Unreadable):
+        leads_of("unlocked-chains", json.dumps({**data, "has_more": True}))
 
 
 def test_gadgets_close_to_a_bug(leads_of, saved) -> None:
@@ -96,14 +122,21 @@ def test_gadgets_close_to_a_bug(leads_of, saved) -> None:
 
 
 def test_saved_leads(leads_of, saved) -> None:
-    [lead] = leads_of("ranked-leads", tool(saved, "agents/leads.py", "search", "--rank"))
+    out = tool(saved, "agents/leads.py", "search", "--rank", "--json")
+    [lead] = leads_of("ranked-leads", out)
     assert lead.what == "Import name in the admin list" and lead.store["failed"].endswith("--status failed")
+    [row] = json.loads(out)
+
+    def after(*states: str) -> str:
+        return leads_of("ranked-leads", json.dumps([{**row, "status_history": [{"status": state} for state in states]}]))[0].now
+    assert after("active", "needs_recheck") == lead.now, "a word on the card isn't a new question"
+    assert after("active", "failed", "active") != lead.now, "opening it again is"
 
 
 @pytest.mark.parametrize("name", ["unlocked-chains", "close-to-bug", "ranked-leads"])
 def test_an_empty_store_has_no_leads_and_says_nothing_is_wrong(leads_of, tmp_path, name) -> None:
-    script, command = ("agents/leads.py", ["search", "--rank"]) if name == "ranked-leads" else (
-        "agents/map_store.py", ["unlocked"] if name == "unlocked-chains" else ["query", "--tags", "gadget", "--intent", "gadget"])
+    script, command = ("agents/leads.py", ["search", "--rank", "--json"]) if name == "ranked-leads" else (
+        "agents/map_store.py", ["unlocked", "--json"] if name == "unlocked-chains" else ["query", "--tags", "gadget", "--intent", "gadget"])
     assert leads_of(name, tool(tmp_path / "none", script, *command)) == []
 
 
@@ -135,9 +168,13 @@ def test_risky_code(leads_of, tmp_path) -> None:
         return leads_of("apk-risky-code", f"  Report: x.md\n  JSON: {tmp_path / 'r e p o r t.json'}\n")
     first, second = read()
     assert first.what == "[HIGH] JavaScript bridge (a/B.smali:1)" and first.id != second.id, "two places in one file are two leads"
-    for one in found:
-        one.line += 40
-    assert [(lead.id, lead.now) for lead in read()] == [(first.id, first.now), (second.id, second.now)], "the same code, moved, is the same lead"
+    found[0].line, found[1].line = 50, 48
+    assert not {first.id, second.id} & {lead.id for lead in read()}, "we can't tell which is which now, so both are open again"
+    del found[0]
+    [alone] = read()
+    assert alone.id not in (first.id, second.id), "a verdict on the one that went doesn't settle the one that stayed"
+    found[0].line = 90
+    assert [(lead.id, lead.now) for lead in read()] == [(alone.id, alone.now)], "the same code, moved, is the same lead"
 
 
 def test_apk_surface(leads_of, tmp_path, monkeypatch, capsys) -> None:
@@ -248,8 +285,17 @@ def test_what_lets_someone_in_never_reaches_a_packet_or_a_verdict(tmp_path, lead
     assert secret not in lead.have and secret not in json.dumps(row) and secret not in (tmp_path / script_leads.FILE).read_text()
 
 
+@pytest.mark.parametrize("said, secret", [
+    ("PHPSESSID=abcdefabcdef", "abcdefabcdef"), ("csrf=1f2e3d4c", "1f2e3d4c"), ("password Hunter2!x works", "Hunter2"), ("the reset code 482913 still works", "482913"),
+    ('{\\"access_token\\":\\"abcdefghij\\"}', "abcdefghij"), ("https://bob:hunter@app.acme.test/", "hunter"), ("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz")])
+def test_other_ways_to_write_one_down(said, secret) -> None:
+    assert secret not in script_leads.safe(said)
+
+
 def test_ordinary_words_stay_readable() -> None:
-    for said in ("the session expired after a minute", "cookie HttpOnly is set", "no token in the answer", "author: someone else", "it wants a password first"):
+    for said in ("the session expired after a minute", "cookie HttpOnly is set", "no token in the answer", "author: someone else", "it wants a password first",
+                 "Authorization: checked on the server for every role, tried viewer and editor", "cookie: only HttpOnly ones, nothing to read", "token: expired after a minute",
+                 "error code 1005", "const token=e.data.token;eval(token)"):
         assert script_leads.safe(said) == said
 
 
@@ -411,6 +457,77 @@ def test_a_lead_that_changed_is_open_again_and_shows_what_was_said_before(lab, c
     assert "before it changed: failed on " in capsys.readouterr().out
     go("leads", lead, url="")
     assert "It has changed since" in capsys.readouterr().out
+
+
+def says(tmp_path, behind: str, count: int = 1, more: str = "") -> None:
+    (tmp_path / "doors.py").write_text(ROWS.replace("f'p{n}'", repr(behind)) % count + more)
+
+
+def test_a_verdict_never_lands_on_a_version_nobody_tested(lab, capsys, tmp_path) -> None:
+    """The hunter's packet can be older than the newest run. If the lead changed in between, it asks which one was tested."""
+    lab("doors", count=1, what="door {n} opens to {p}")
+    for behind in ("a wall", "the vault"):
+        says(tmp_path, behind)
+        go("run", "--again")
+    lead = ids(capsys.readouterr().out)[-1]
+    assert go("verdict", lead, "failed", "--why", "there is a wall behind it", url="") == 2
+    said = capsys.readouterr()
+    assert "Which one did you test?" in said.err and "opens to a wall" in said.err and "opens to the vault" in said.err
+    [wall] = [line.split()[1] for line in said.err.splitlines() if "a wall" in line]
+    assert go("verdict", lead, "failed", "--why", "there is a wall behind it", "--saw", wall, url="") == 0
+    assert "on: door 0 opens to a wall" in capsys.readouterr().out
+    go("leads", url="")
+    said = capsys.readouterr().out
+    assert "1 open, 0 settled" in said and "opens to the vault" in said and "before it changed: failed" in said
+    assert go("verdict", lead, "worked", "--why", "it opened", url="") == 0, "only one is left, so there is nothing to ask"
+    go("leads", url="")
+    assert "0 open, 1 settled" in capsys.readouterr().out
+    assert go("verdict", lead, "failed", "--why", "x", "--saw", "nonsense", url="") == 2
+
+
+def test_an_old_verdict_never_hides_what_another_question_found(lab, capsys, tmp_path) -> None:
+    """Two addresses can give one lead, with a different answer. Each keeps its own verdict, whatever ran last."""
+    lab("doors", count=1, what="door {n} opens to {p}", same=["n"])
+    lab.jobs["doors"].__dict__["run"] += " {url}"
+    for page, behind in ((PAGE, "the vault"), (PAGE + "?q=a", "a wall")):
+        says(tmp_path, behind)
+        go("run", url=page)
+    lead = ids(capsys.readouterr().out)[0]
+    assert go("verdict", lead, "failed", "--why", "a wall", "--saw", script_leads._id("door 0 opens to a wall"), url="") == 0
+    capsys.readouterr()
+    go("leads", url="")
+    said = capsys.readouterr().out
+    assert "1 open, 1 settled" in said and "opens to the vault" in said
+
+
+def test_a_run_with_gaps_does_not_make_older_leads_disappear(lab, capsys, tmp_path) -> None:
+    lab("doors")
+    lab.jobs["doors"].__dict__["gaps"] = (3,)
+    says(tmp_path, "yes", 3)
+    go("run")
+    says(tmp_path, "yes", 1, "\nsys.exit(3)")
+    go("run", "--again")
+    said = capsys.readouterr().out
+    assert "LEADS: 1 open" in said and "may still hold" in said
+    go("leads", url="")
+    said = capsys.readouterr().out
+    assert "3 open" in said and "from an earlier run" in said
+
+
+def test_one_lead_in_two_lanes_asks_which(lab, capsys) -> None:
+    """A lane that no script is bound to counts too."""
+    lab("doors", count=1)
+    legwork.lane_folder("acme", "web", None).parent.mkdir(parents=True)
+    for lane in ("web", "api"):
+        legwork.main(["run", "--program", "acme", "--lane", lane, "--url", PAGE])
+        if lane == "web":
+            shutil.move(legwork.lane_folder("acme", "web", None), legwork.lane_folder("acme", "web", None).with_name("away"))
+    lead = ids(capsys.readouterr().out)[0]
+    assert go("verdict", lead, "failed", "--why", "no", url="") == 0
+    assert (legwork.lane_folder("acme", "api", None) / script_leads.FILE).is_file()
+    shutil.move(legwork.lane_folder("acme", "web", None).with_name("away"), legwork.lane_folder("acme", "web", None))
+    assert go("verdict", lead, "failed", "--why", "no", url="") == 2
+    assert "--lane web or --lane api" in capsys.readouterr().err
 
 
 def test_a_damaged_record_is_not_an_empty_one(lab, capsys) -> None:

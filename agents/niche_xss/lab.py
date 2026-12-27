@@ -134,13 +134,21 @@ PAGES |= {
 LISTEN = "addEventListener('message',function(e){BODY})"
 SPEAKER = "<iframe src=/static/speaker></iframe>"
 PAGES |= {
-    "/wording": (page(f"var w=JSON.parse(document.getElementById('__NEXT_DATA__').textContent).props._nextI18Next.initialI18nStore.en.common;{OUT}.innerHTML=Object.keys(w).map(function(k){{return '<li>'+w[k]}}).join('')",
+    "/wording": (page(f"var w=JSON.parse(document.getElementById('__NEXT_DATA__').textContent).props._nextI18Next.initialI18nStore.en.common;Object.keys(w).forEach(function(k){{var li=document.createElement('li');{OUT}.append(li);li.innerHTML=w[k]}})",
         "<div id=out></div><script id=__NEXT_DATA__ type=application/json>" + json.dumps({"props": {"_nextI18Next": {"initialI18nStore": {"en": {"common": {f"line{i:02}": f"Line {i} of the site" for i in range(30)}}}}}}) + "</script>"), {}),
     # The same line of code draws them all: some go through a filter, and here one of them is escaped differently.
     "/wording-mixed": (page(WORDS + f"{OUT}.innerHTML=Object.keys(w).map(function(k){{return '<li>'+(k<'line09'?w[k].replace(/on\\w+=/g,'x='):w[k])}}).join('')", "<div id=out></div>" + SENTENCES), {}),
     "/wording-escaped": (page("var full=function(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;')},half=function(s){return s.replace(/</g,'&lt;')};"
         + WORDS + f"{OUT}.innerHTML=Object.keys(w).map(function(k){{return '<li title=\"'+(k=='line06'?half:full)(w[k])+'\">x'}}).join('')", "<div id=out></div>" + SENTENCES), {}),
     "/wording-picked": (page(f"var l=new URLSearchParams(location.search).get('lang')||'en';fetch('/locales/'+l+'/common.json').then(r=>r.json()).then(d=>{{{OUT}.innerHTML=d.title}})"), {}),
+    # What one string does here depends on its neighbours: the first ends the script, or ends a tag another one sits in.
+    "/wording-throws": (page("fetch('/locales/en/shop.json').then(r=>r.json()).then(function(d){localStorage.setItem('words',JSON.stringify(d));var show=function(t){var p=document.createElement('p');"
+        + f"{OUT}.append(p);p.innerHTML=t}};var c=d.currency.replace(/<[^>]*>?/g,'');show(c);show(new Intl.NumberFormat('en',{{style:'currency',currency:c.replace(/^zq\\w+$/,'EUR')}}).format(5));show(d.welcome)}})"), {}),
+    "/wording-breaks": (page(f"fetch('/locales/en/tips.json').then(r=>r.json()).then(function(d){{{OUT}.innerHTML='<p>'+d.about+'<i title=\\''+d.tip+'\\'></i><i title=\\''+d.greeting.replace(/'/g,'&#39;')+'\\'></i>'}})"), {}),
+    "/wording-cleaners": (page("var c=window.appConfig||{};if(c.cdnBase){var s=document.createElement('script');s.src=c.cdnBase;document.head.append(s)}"
+        "fetch('/locales/en/legal.json').then(r=>r.json()).then(function(d){Object.keys(d).forEach(function(k){var box=document.createElement('p'),t=new DOMParser().parseFromString(d[k],'text/html');"
+        "t.querySelectorAll('*').forEach(function(n){[].slice.call(n.attributes).forEach(function(a){if(k=='strict'||!/^(id|name|class|href)$/.test(a.name)&&!/^(title|data-)/.test(a.name))n.removeAttribute(a.name)});"
+        f"if(!/^(HTML|HEAD|BODY|A|B)$/.test(n.nodeName))n.remove()}});{OUT}.append(box);box.innerHTML=t.body.innerHTML}})}})"), {}),
     "/user-translations": (page(f"fetch('/api/reviews').then(r=>r.json()).then(d=>{{{OUT}.innerHTML=d.translations.map(function(x){{return '<li>'+x.text}}).join('')}})"), {}),
     "/news": (page(f"fetch('/api/news.xml').then(r=>r.text()).then(function(t){{var d=new DOMParser().parseFromString(t,'text/xml');{OUT}.innerHTML=[].map.call(d.querySelectorAll('item'),function(i){{return '<li>'+i.querySelector('title').textContent}}).join('')}})"), {}),
     "/safe-news": (page(f"fetch('/api/news.xml').then(r=>r.text()).then(function(t){{var d=new DOMParser().parseFromString(t,'text/xml');{OUT}.textContent=d.querySelector('title').textContent}})"), {}),
@@ -258,6 +266,9 @@ API = {
     "/api/me": (json.dumps({"user": {"id": 7, "displayName": "Sam Lee", "bio": "likes tea", "role": "member"}}), "application/json"),
     "/api/teams": (json.dumps({"items": [{"teamName": "Red team", "id": "t1"}, {"teamName": "Blue team", "id": "t2"}]}), "application/json"),
     "/api/items/v1/7": (json.dumps({"title": "Lamp", "id": 7}), "application/json"),
+    "/locales/en/shop.json": (json.dumps({"currency": "EUR", "welcome": "Welcome to the lamp shop"}), "application/json"),
+    "/locales/en/tips.json": (json.dumps({"about": "About our lamps", "tip": "Turn it off first", "greeting": "Hello {{name}}"}), "application/json"),
+    "/locales/en/legal.json": (json.dumps({"strict": "All rights reserved", "loose": "Terms apply to you"}), "application/json"),
     "/locales/en/common.json": (json.dumps({"title": "Lamps for every room"}), "application/json"),
     "/api/reviews": (json.dumps({"translations": [{"lang": "en", "text": "Great lamp, thanks Sam"}]}), "application/json"),
     "/api/cart": (json.dumps({"count": 1, "currency": "USD"}), "application/json"),
@@ -287,6 +298,7 @@ EXPECT: dict[str, tuple[str, str | None, str | None]] = {
     "/safe-message": ("", None, None), "/safe-traversal": ("", None, None),
 }
 EXPECT |= {
+    "/wording-throws": ("", "wording", "runs"), "/wording-breaks": ("", "wrong-escape", "runs"), "/wording-cleaners": ("", "clobber", "runs"),
     "/wording": ("", "wording", "runs"), "/wording-mixed": ("", "wording", "runs"), "/wording-escaped": ("", "wrong-escape", "runs"), "/wording-picked": ("", "path-traversal", "reaches"), "/user-translations": ("", "api-field", "runs"),
     "/news": ("", "api-field", "runs"), "/safe-news": ("", None, None), "/echo?promo=summerdeal": ("", "url-value", "runs"), "/safe-echo?promo=summerdeal": ("", None, None),
     "/proto-nested": ("", "proto-gadget", "runs"), "/define": ("", "proto-gadget", "runs"), "/proto-headers": ("", "proto-gadget", "reaches"),

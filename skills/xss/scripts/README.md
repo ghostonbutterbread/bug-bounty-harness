@@ -532,8 +532,8 @@ node msglisteners.js <dir-of-js-files>
 
 It also matches `.onmessage=` and `addEventListener(<var>,…)` when the variable is the
 constant `"message"`. Handlers it can't follow (`this.onMessage`, wrapper registrations)
-come out as `unresolved`: read those by hand, never count them as zeros. It reads only
-the `.js` files directly in the directory. Exit 1 and `NOT MEASURED` means it read none;
+come out as `unresolved`: read those by hand, never count them as zeros. It reads
+every `.js` and `.mjs` file in the folder and the folders in it. Exit 1 and `NOT MEASURED` means it read none;
 exit 3 and `INCOMPLETE` means some would not parse.
 
 ## `enforcer_harness.py`

@@ -389,6 +389,7 @@ def test_measure_local(tmp_path, scope_dir, server, monkeypatch):
     assert home["csp"]["verdict"] == "weak: inline allowed"
     assert len(home["csp"]["enforced"]) == 2 and len(home["csp"]["report_only"]) == 1  # header + meta
     assert {c["name"]: c["httponly"] for c in home["cookies"]} == {"sid": True, "pref": False}
+    assert "**Redirected.**" in (out / "trust_map.md").read_text() and f"- {server}/ sent us to {server}/home" in (out / "trust_map.md").read_text()
     assert origin["pages"][1]["error"] == "redirect leaves scope"
     cors = doc["cors"][0]
     assert set(cors["classes"]) == {"reflects_any_with_credentials", "allows_sibling_with_credentials", "allows_null"}

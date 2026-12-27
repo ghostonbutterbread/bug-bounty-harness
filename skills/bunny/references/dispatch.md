@@ -38,7 +38,7 @@ lines without a mode skill.
 - **Script results:** what you ran for this class and page, pasted from
   `bbh scripts/legwork.py run ...` (`bunny`, *You run the scripts*). Paste its
   lookups before you send the packet, and say which slow scripts are still
-  running. Keep its last part, **More, when you need it**: that's how the hunter
+  running. Keep the part called **More, when you need it**: that's how the hunter
   knows what to ask you for. Don't write "run X" instead of pasting what X said:
   of 29 hunters who could have used one script, the 27 whose packet didn't name
   it never ran it, and one of the two whose packet did name it ran it

@@ -14,7 +14,8 @@
   "done": "Exit codes that mean all of it ran. Default 0. A crash never counts, whatever its code.",
   "gaps": "Exit codes that mean part of it was done. Default 3.",
   "saved": "Inputs that spare it the page load. With one of these it sends nothing.",
-  "empty": "What it prints on stderr when nothing is stored yet, for a lookup that exits with an error then."
+  "empty": "What it prints on stderr when nothing is stored yet, for a lookup that exits with an error then.",
+  "instead": "Another command for when we have that input, such as a HAR. Its options follow the same rules."
  },
  "jobs": {
   "unlocked-chains": {
@@ -83,7 +84,7 @@
   },
   "trust-map": {
    "run": "skills/trust-map/scripts/trust_map.py measure --program {program} --origin {url} [--header {header}] --out {out}",
-   "gives": "What stands in the way of script on this page and what script there could reach: CSP, cookie scope, framing.",
+   "gives": "What stands in the way of script on this page and what script there could reach: CSP, cookie scope, framing. It loads the page logged out unless it gets a HAR.",
    "classes": [
     "xss"
    ],
@@ -91,11 +92,17 @@
    "slow": true,
    "needs": "--url",
    "show": 16,
-   "read": "files/trust_map.md"
+   "read": "files/trust_map.md",
+   "instead": {
+    "har": "skills/trust-map/scripts/trust_map.py from-har --program {program} --har {har} --origin {origin} --out {out}"
+   },
+   "saved": [
+    "har"
+   ]
   },
   "dom-sources": {
    "run": "skills/xss/scripts/domtaint.py scan --program {program} --base {origin} --routes {routes} [--cdp {cdp}] --out {out}.json",
-   "gives": "A quick source-to-sink check over many routes of one site, to choose which pages deserve niche-xss.",
+   "gives": "A quick source-to-sink check over many routes of one site, to choose which pages deserve niche-xss. Loads each route four times with harmless marker values.",
    "classes": [
     "xss"
    ],
@@ -144,7 +151,7 @@
   },
   "js-inventory": {
    "run": "agents/js_analyzer.py inventory {program} --page {url} --target-host {host} [--header {header}]",
-   "gives": "Pulls the page's JavaScript and source maps and lists endpoints, sources and sinks. First scripts only: add lazy chunks through `js-pull`.",
+   "gives": "Pulls the page's JavaScript and source maps, counts endpoints, sources and sinks, and names the files that list them. First scripts only: add lazy chunks through `js-pull`.",
    "classes": [
     "*"
    ],
@@ -152,7 +159,7 @@
    "slow": true,
    "later": "nobody has pulled this page's JavaScript yet, or it changed",
    "needs": "--url",
-   "show": -30
+   "show": 0
   },
   "custom-check": {
    "run": "skills/xss/scripts/enforcer_harness.py run --code {code} --call {call} [--sink {sink}] --out {out}",

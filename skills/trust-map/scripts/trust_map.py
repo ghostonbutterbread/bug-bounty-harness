@@ -288,11 +288,21 @@ def _md_escape(s) -> str:
     return str(s).replace("|", "\\|").replace("\n", " ")
 
 
+def _elsewhere(asked: str, landed: str) -> bool:
+    """Another page, not just the same one over https or with a slash."""
+    first, last = urlsplit(asked), urlsplit(landed)
+    return (first.hostname, first.path.rstrip("/")) != (last.hostname, last.path.rstrip("/"))
+
+
 def render_md(doc: dict) -> str:
     lines = [f"# Trust map: {doc['program']}", "", f"Generated {doc['generated_at']}. Seeds for review, "
              "not verdicts (`coverage.exhaustive: false`).", "", f"Status: {doc['status'] or 'not recorded'}", "",
              "| origin | enforced CSP (weakest route) | notable script hosts | cookies (scope, HttpOnly, SameSite) | framing |",
              "|---|---|---|---|---|"]
+    moved = [f"- {p['url']} sent us to {p['final_url']}" for o in doc["origins"] for p in o["pages"]
+             if p.get("csp") and p.get("redirects") and _elsewhere(p["url"], p["final_url"])]
+    if moved:
+        lines[5:5] = ["**Redirected.** What's below is about the page we landed on, which may be a login page:", "", *moved, ""]
     for o in doc["origins"]:
         s = o["summary"]
         hosts = []

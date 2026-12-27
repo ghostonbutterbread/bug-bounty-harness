@@ -1261,8 +1261,13 @@ def main() -> None:
         verbose=args.verbose,
         quiet=args.quiet,
     ))
-    if not any(result.status_code for result in (*successes, *failures)):
+    results = [*successes, *failures]
+    unanswered = sum(result.incomplete or not result.status_code for result in results)
+    if not any(result.status_code for result in results):
         sys.exit("NOT MEASURED: the target never answered, so this says nothing about it")
+    if unanswered:
+        print(f"INCOMPLETE: {unanswered} of {len(results)} tests got no usable answer", file=sys.stderr)
+        sys.exit(3)
 
 
 if __name__ == "__main__":

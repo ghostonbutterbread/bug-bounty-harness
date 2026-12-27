@@ -48,7 +48,7 @@ bbh scripts/legwork.py run --program <program> --class xss --url <url>
 
 It prints what we already have (chains, gadgets, leads, soft
 controls), then runs `trust_map.py` and `niche_xss.py`. Behind a login, add
-`--cdp <endpoint>` or `--har <file>`.
+`--har <file>`, which both can read, or `--cdp <endpoint>` for `niche_xss.py`.
 
 **Don't know where to begin, or out of ideas? Read what `niche_xss.py` found.** It records
 a page once, then attacks an offline copy for the XSS people forget: prototype

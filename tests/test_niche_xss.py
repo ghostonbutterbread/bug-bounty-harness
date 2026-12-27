@@ -428,9 +428,10 @@ def test_a_replay_sends_no_webrtc_packets(chromium, tmp_path):
     ("Send `X-Bugcrowd-Username: me` on **every** request.", ["X-Bugcrowd-Username"], "", False),
     ("Identify all testing traffic by appending your email address to the User-Agent header", [], "", True),
     ("Identify all testing traffic by appending your email address to the User-Agent header", [], "me", False),
+    ("Identify all testing traffic by appending your email address to the User-Agent header", ["User-Agent"], "", False),
     ("3. No mandatory identifying User-Agent or request header", [], "", False),
     ("XSS where local access is required (i.e. User-Agent Header injection) will not be accepted.", [], "", False),
-], ids=["template", "send", "sent", "append", "appended", "none-needed", "unrelated"])
+], ids=["template", "send", "sent", "append", "appended", "whole-agent", "none-needed", "unrelated"])
 def test_it_knows_when_a_program_wants_our_traffic_labelled(tmp_path, rule, given, suffix, asks):
     (tmp_path / "testing-policy.md").write_text(rule + "\n")
     found = runpy.run_path(str(SCRIPT))["missing_identity"](tmp_path, dict.fromkeys(given, "me"), suffix)

@@ -26,10 +26,18 @@ def babel(tmp_path_factory) -> None:
 
 def test_folder_without_readable_js_is_not_measured(tmp_path: Path) -> None:
     (tmp_path / "nested").mkdir()
-    (tmp_path / "nested" / "app.js").write_text('window.addEventListener("message", e => eval(e.data))')
+    (tmp_path / "nested" / "app.txt").write_text('window.addEventListener("message", e => eval(e.data))')
     result = _run(tmp_path)
     assert result.returncode == 1
     assert "NOT MEASURED" in result.stdout and "NOT gated (0)" not in result.stdout
+
+
+def test_scripts_in_nested_folders_are_read(tmp_path: Path) -> None:
+    (tmp_path / "chunks" / "late").mkdir(parents=True)
+    (tmp_path / "chunks" / "late" / "app.mjs").write_text('window.addEventListener("message", e => eval(e.data))')
+    result = _run(tmp_path)
+    assert result.returncode == 0
+    assert "NOT gated (1)" in result.stdout and "chunks/late/app.mjs" in result.stdout
 
 
 def test_missing_folder_is_not_measured(tmp_path: Path) -> None:

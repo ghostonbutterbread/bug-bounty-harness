@@ -34,6 +34,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -53,8 +54,11 @@ SHOW_LINES = 12
 LINE_CHARS = 300
 LOCAL = ("127.0.0.1", "localhost", "::1")
 PART = re.compile(r"\{([\w-]+)\}")
-# Values that may be a login or a tag: kept out of the saved record.
-PRIVATE = ("header", "cookie")
+OWN = ("program", "lane", "family", "class", "url", "host", "origin", "har", "flows", "js", "apk", "routes", "cdp",
+       "header", "already-identified", "out")  # values with an option of their own, or none; the rest comes from --with
+FILES = ("har", "flows", "js", "apk", "routes")
+LOST_HOURS = 6    # a run on another machine that hasn't ended by then isn't coming back
+STOP_SECONDS = 10
 
 
 class Usage(Exception):
@@ -78,10 +82,14 @@ class Job:
     gaps: tuple[int, ...] = (3,)
     empty: str = ""         # what it says when nothing is stored yet, if it calls that an error
     saved: tuple[str, ...] = ()  # inputs that spare it the page load, such as recorded flows
+    instead: dict = field(default_factory=dict)  # input -> the command to use when we have it
 
     @property
     def script(self) -> str:
         return self.run.split()[0]
+
+    def command(self, values: dict[str, list[str]]) -> str:
+        return next((run for name, run in self.instead.items() if values.get(name)), self.run)
 
     def fits(self, name: str, lane: str = "") -> bool:
         return ("*" in self.classes or name in self.classes) and (not lane or not self.lanes or lane in self.lanes)
@@ -156,13 +164,29 @@ def slug(text: str) -> str:
 
 
 def about(url: str, class_name: str) -> str:
-    at = urlsplit(url)
+    from agents.niche_xss.private import link
+    at = urlsplit(link(url))
     return slug(f"{at.netloc}{at.path}") if url else slug(class_name)
 
 
-def job_folder(base: Path, job: Job, command: list[str], url: str, class_name: str) -> Path:
+def stamp(value: str) -> str:
+    """Changes when the file, or anything in the folder, does."""
+    path = Path(value)
+    if path.is_file():
+        return f"{path.stat().st_size} {path.stat().st_mtime_ns}"
+    seen = hashlib.sha256()
+    for folder, below, names in os.walk(path):
+        below.sort()
+        for name in sorted(names):
+            with contextlib.suppress(FileNotFoundError):  # gone since we listed it, which is a change too
+                at = os.stat(os.path.join(folder, name))
+                seen.update(f"{folder}/{name} {at.st_size} {at.st_mtime_ns}\n".encode("utf-8", "surrogateescape"))
+    return seen.hexdigest()
+
+
+def job_folder(base: Path, job: Job, command: list[str], url: str, class_name: str, inputs: list[str]) -> Path:
     """One folder per job and exact input, so the same question finds the earlier answer."""
-    key = hashlib.sha256("\0".join(command).encode()).hexdigest()[:10]
+    key = hashlib.sha256("\0".join([*command, *map(stamp, inputs)]).encode()).hexdigest()[:10]
     return base / job.name / f"{about(url, class_name)}-{key}"
 
 
@@ -172,22 +196,20 @@ def write_json(path: Path, data: dict) -> None:
     os.replace(draft, path)
 
 
+def born(pid: int) -> str:
+    """When that process started, so a reused number isn't taken for it. Empty when it's gone."""
+    try:
+        state = Path(f"/proc/{int(pid)}/stat").read_text(encoding="ascii", errors="replace").rsplit(")", 1)[1].split()
+    except (OSError, ValueError, IndexError):
+        return ""
+    return "" if state[0] == "Z" else state[19]
+
+
 def alive(record: dict) -> bool | None:
-    """Is the run still going? None when it is on another machine, so we can't look."""
+    """Is the script still going, with or without the legwork that started it? None when it's on another machine."""
     if record.get("host") != os.uname().nodename:
         return None
-    try:
-        started = Path(f"/proc/{int(record['pid'])}/stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()[19]
-    except (OSError, ValueError, KeyError, IndexError):
-        return False
-    return started == record.get("pid_started")
-
-
-def my_start() -> str:
-    try:
-        return Path("/proc/self/stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()[19]
-    except (OSError, IndexError):
-        return ""
+    return any(when and born(pid) == when for pid, when in record.get("processes", []))
 
 
 def read_run(job: Job, folder: Path) -> Result | None:
@@ -202,8 +224,8 @@ def read_run(job: Job, folder: Path) -> Result | None:
                     record.get("ended", 0), record)
     if result.status == "running":
         going = alive(record)
-        if going is None:
-            result.why = f"started on {record.get('host')}; can't see from here if it is still going"
+        if going is None and time.time() - result.started < LOST_HOURS * 3600:
+            result.why = f"on {record.get('host')}, so we can't see from here how far it is"
         elif not going:
             result.status, result.why = "cut off", STOPPED
     return result
@@ -231,7 +253,7 @@ def say(text: str) -> None:
 
 @contextlib.contextmanager
 def turn(name: str, waiting_for: str):
-    """Hold a machine-wide lock. The kernel lets go of it if we die."""
+    """Hold a machine-wide lock. The script we start holds it with us, so it stays held if only we are killed."""
     with open(state_folder() / f"{name}.lock", "a+", encoding="utf-8") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -243,7 +265,7 @@ def turn(name: str, waiting_for: str):
         handle.truncate()
         handle.write(f"{waiting_for} (pid {os.getpid()})")
         handle.flush()
-        yield
+        yield handle.fileno()
 
 
 def room(minutes: int) -> str:
@@ -272,48 +294,78 @@ def refusal(job: Job, args: argparse.Namespace, values: dict[str, list[str]]) ->
         return f"no usable saved scope for {args.program} ({exc}); load pullscope"
     if state != "in":
         return f"not in {args.program}'s saved scope: {reason}"
-    headers = dict(pair.split(":", 1) for pair in values.get("header", []) if ":" in pair and "{header}" in job.run)
+    headers = {name.strip(): value.strip() for name, _, value in (pair.partition(":") for pair in values.get("header", []))
+               if value and "{header}" in job.run}
     suffix = (values.get("agent-suffix") or [""])[0] if "{agent-suffix}" in job.run else ""
     if args.already_identified and values.get("cdp") and "{cdp}" in job.run:
         return ""
     rule = missing_identity(scope.scopes_base / args.program, headers, suffix)
     if not rule:
         return ""
-    ways = [way for part, way in (("{header}", "--header 'Name: value'"), ("{agent-suffix}", "--with agent-suffix=TAG"),
+    ways = [way for part, way in (("{header}", "--header 'Name: value' (for a User-Agent tag, the whole User-Agent)"), ("{agent-suffix}", "--with agent-suffix=TAG"),
                                   ("{cdp}", "--cdp with --already-identified")) if part in job.run]
     return "this program wants our traffic labelled, " + (
         f"so pass {' or '.join(ways)}" if ways else "and this script can't add a label") + f". {rule}"
 
 
-def shown(command: list[str], url: str, private: list[str]) -> str:
-    """The command as it may be saved: no logins, and no tokens from the address."""
-    from agents.niche_xss.private import link
-    clean = []
-    for part in command:
-        if part in private:
-            part = re.split(r"[:=]", part, maxsplit=1)[0] + ": ..."
-        clean.append(part.replace(url, link(url)) if url else part)
-    return "bbh " + shlex.join(clean)
+def private_values(values: dict[str, list[str]]) -> dict[str, str]:
+    """Values that may hold a login or a tag, and what to show in their place."""
+    from agents.niche_xss.private import NAMES
+    hide = {}
+    for name, given in values.items():
+        for value in given:
+            if name == "header":
+                head, _, rest = value.partition(":")
+                hide[value] = f"{head}: ..."
+                if rest.strip():
+                    hide[rest.strip()] = "..."
+            elif name == "cdp" or name == "cookie" or NAMES.search(name):
+                hide[value] = "..."
+    return hide
+
+
+def scrub(text: str, url: str, private: dict[str, str]) -> str:
+    """Text as it may be saved: no logins, no tokens from the address."""
+    from agents.niche_xss import private as clean
+    if url:
+        text = text.replace(url, clean.link(url))
+    for value in sorted(private, key=len, reverse=True):
+        text = text.replace(value, private[value])
+    return clean.text(text)
+
+
+def shown(command: list[str], url: str, private: dict[str, str]) -> str:
+    return "bbh " + shlex.join(scrub(part, url, private) for part in command)
 
 
 CHILDREN: set[subprocess.Popen] = set()
 STOPS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+STOPPING = threading.Event()
 STOPPED = "it was stopped before it finished; run it again"
 
 
 @contextlib.contextmanager
 def taking_children_along():
-    """When we are told to stop, stop the scripts we started too."""
-    def stop(signum: int, _frame: object) -> None:
+    """When we are told to stop, stop the scripts we started too, and wait until they have."""
+    def tell(number: int) -> None:
         for child in list(CHILDREN):
             with contextlib.suppress(ProcessLookupError):
-                os.killpg(child.pid, signal.SIGTERM)
+                os.killpg(child.pid, number)
+
+    def stop(signum: int, _frame: object) -> None:
+        STOPPING.set()
+        tell(signal.SIGTERM)
+        impatient = threading.Timer(STOP_SECONDS, tell, [signal.SIGKILL])
+        impatient.daemon = True
+        impatient.start()
         raise SystemExit(128 + signum)
 
-    before = {number: signal.signal(number, stop) for number in STOPS}
+    # Under nohup, hanging up is already ignored, and stays that way.
+    before = {number: signal.signal(number, stop) for number in STOPS if signal.getsignal(number) != signal.SIG_IGN}
     try:
         yield
     finally:
+        STOPPING.clear()
         for number, handler in before.items():
             signal.signal(number, handler)
 
@@ -326,36 +378,41 @@ def launcher(job: Job, command: list[str]) -> list[str]:
     return ["nice", "-n", "10", *argv] if job.slow else argv
 
 
-def start(job: Job, command: list[str], folder: Path, about_it: dict) -> Result:
+def start(job: Job, command: list[str], folder: Path, about_it: dict, say_safely, lock: int | None = None) -> Result:
     """Run one script to its end and keep its output next to a record of how it went."""
     folder.mkdir(parents=True)
     began = time.time()
-    record = {"job": job.name, **about_it, "status": "running", "started": began,
-              "pid": os.getpid(), "pid_started": my_start(), "host": os.uname().nodename}
+    record = {"job": job.name, **about_it, "status": "running", "started": began, "host": os.uname().nodename,
+              "processes": [[os.getpid(), born(os.getpid())]]}
     write_json(folder / "run.json", record)
     status, why, code = "failed", "", None
     try:
         with open(folder / "out.txt", "wb") as out, open(folder / "err.txt", "wb") as err:
             child = subprocess.Popen(launcher(job, command), stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                     start_new_session=True)
+                                     start_new_session=True, pass_fds=() if lock is None else (lock,))
             CHILDREN.add(child)
             try:
+                record["processes"].append([child.pid, born(child.pid)])
+                write_json(folder / "run.json", record)
                 code = child.wait()
+            except BaseException:
+                child.wait()  # it was told to stop; the timer sees to it that it does
+                raise
             finally:
                 CHILDREN.discard(child)
         crashed = code != 0 and "Traceback (most recent call last)" in tail(folder / "err.txt", 65536)
         status = "failed" if crashed else "finished" if code in job.done else "gaps" if code in job.gaps else "failed"
         why = "" if status == "finished" else f"exit {code}"
-        if code in {-number for number in STOPS}:
+        if code and (STOPPING.is_set() or code in {-number for number in STOPS}):
             status, why = "cut off", STOPPED
         elif code in (-signal.SIGKILL, 128 + signal.SIGKILL):
             why = "it was killed, most likely for using too much memory"
         elif status == "failed" and job.empty and not crashed and job.empty in tail(folder / "err.txt"):
             status, why = "finished", "nothing stored yet"
         elif status == "failed":
-            why += f": {last_line(folder)}"
+            why += f": {say_safely(last_line(folder))}"
     except OSError as exc:
-        why = f"couldn't start it: {exc}"
+        why = say_safely(f"couldn't start it: {exc}")
     except BaseException:
         write_json(folder / "run.json", {**record, "status": "cut off", "ended": time.time(), "why": STOPPED})
         raise
@@ -473,8 +530,10 @@ def gather(args: argparse.Namespace) -> dict[str, list[str]]:
         at = urlsplit(args.url)
         if at.scheme not in ("http", "https") or not at.hostname:
             raise Usage(f"--url needs a full address, such as https://app.example.com/settings, not {args.url!r}")
+        if at.username or at.password:
+            raise Usage("take the login out of --url; pass it with --header or use --cdp")
         values |= {"url": [args.url], "host": [at.hostname], "origin": [f"{at.scheme}://{at.netloc}"]}
-    for name in ("har", "flows", "js", "apk", "routes"):
+    for name in FILES:
         given = getattr(args, name)
         if given:
             path = Path(given).expanduser().resolve()
@@ -491,6 +550,9 @@ def gather(args: argparse.Namespace) -> dict[str, list[str]]:
         name, equals, value = pair.partition("=")
         if not equals or not value:
             raise Usage(f"--with takes name=value, not {pair!r}")
+        path = Path(value).expanduser()
+        if ("/" in value or path.suffix) and path.exists():
+            value = str(path.resolve())  # so an edited file counts as a new question
         values.setdefault(name.strip(), []).append(value)
     return values
 
@@ -508,7 +570,7 @@ def split(chosen: list[Job], values: dict[str, list[str]]) -> tuple[list[tuple[J
     """Jobs that can run, with their commands, and jobs that lack an input, with its name."""
     ready, waiting = [], []
     for job in chosen:
-        command, missing = render(job.run, {**values, "out": ["{out}"]})
+        command, missing = render(job.command(values), {**values, "out": ["{out}"]})
         (waiting if missing else ready).append((job, missing or command))
     return ready, waiting
 
@@ -516,26 +578,32 @@ def split(chosen: list[Job], values: dict[str, list[str]]) -> tuple[list[tuple[J
 def carry_out(job: Job, command: list[str], base: Path, args: argparse.Namespace, values: dict[str, list[str]]) -> Result:
     """Run one job, or hand back the result that already answers it."""
     from agents.niche_xss.private import link
-    home = job_folder(base, job, command, args.url or "", args.class_name)
-    private = [value for name in PRIVATE for value in values.get(name, [])]
+    used = PART.findall(job.command(values))
+    inputs = [value for name in used for value in values.get(name, [])
+              if name in FILES or name not in OWN and Path(value).is_absolute() and Path(value).is_file()]
+    home = job_folder(base, job, command, args.url or "", args.class_name, inputs)
+    private = private_values(values)
+
+    def safely(text: str) -> str:
+        return scrub(text, args.url or "", private)
+
     about_it = {"command": shown(command, args.url or "", private), "url": link(args.url or ""),
-                "class": args.class_name if "{class}" in job.run else "",
-                "with": [pair for pair in args.extra if pair.partition("=")[0].strip() not in PRIVATE
-                         and "{" + pair.partition("=")[0].strip() + "}" in job.run]}
+                "class": args.class_name if "class" in used else "",
+                "with": [f"{name}={safely(value)}" for name in used if name not in OWN for value in values.get(name, [])]}
 
     def earlier() -> Result | None:
         for folder in runs(home):
             found = read_run(job, folder)
-            if found and found.status == "running":
+            if found and found.status == "running" and not (args.again and alive(found.record) is None):
                 return found
             if found and found.status in ("finished", "gaps"):
                 found.reused = True
                 return found if not args.again and time.time() - found.ended < FRESH_HOURS * 3600 else None
         return None
 
-    def go() -> Result:
+    def go(lock: int | None = None) -> Result:
         folder = home / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        return start(job, [part.replace("{out}", str(folder / "files")) for part in command], folder, about_it)
+        return start(job, [part.replace("{out}", str(folder / "files")) for part in command], folder, about_it, safely, lock)
 
     if not job.slow:
         return go()
@@ -545,7 +613,7 @@ def carry_out(job: Job, command: list[str], base: Path, args: argparse.Namespace
     refused = refusal(job, args, values)
     if refused:
         return Result(job, "not run", refused)
-    with turn("slow", f"{job.name} on {link(args.url) if args.url else args.program}"):
+    with turn("slow", f"{job.name} on {link(args.url) if args.url else args.program}") as lock:
         done = earlier()  # someone else may have just answered it while we waited
         if done:
             return done
@@ -553,10 +621,11 @@ def carry_out(job: Job, command: list[str], base: Path, args: argparse.Namespace
         if full:
             return Result(job, "not run", full)
         say(f"{job.name} started")
-        return go()
+        return go(lock)
 
 
 def run(args: argparse.Namespace) -> int:
+    from agents.niche_xss.private import link
     jobs, _ = load()
     values = gather(args)
     chosen = choose(jobs, args)
@@ -577,13 +646,17 @@ def run(args: argparse.Namespace) -> int:
         with ThreadPoolExecutor(max_workers=4) as pool:
             for result in pool.map(lambda item: carry_out(*item, base, args, values), quick):
                 note(result)
-        for job, command in ready:
-            if job.slow:
-                note(carry_out(job, command, base, args, values))
-    if not args.job:
-        rest = leftovers(jobs, args.class_name, args.lane, waiting)
-        if rest:
-            print("\n" + rest)
+        slow = [(job, command) for job, command in ready if job.slow]
+        if not args.job:
+            rest = leftovers(jobs, args.class_name, args.lane, waiting)
+            if rest:
+                print("\n" + rest, flush=True)
+            if slow:
+                print(f"\n### Still to come: {', '.join(job.name for job, _ in slow)}\nSee how far they are: bbh "
+                      f"scripts/legwork.py results --program {args.program} --lane {args.lane} --url {shlex.quote(link(args.url or ''))}",
+                      flush=True)
+        for job, command in slow:
+            note(carry_out(job, command, base, args, values))
     good = [r for r in results if r.status == "finished"]
     some = [r for r in results if r.status in ("finished", "gaps", "running")]
     if not some:
@@ -598,18 +671,22 @@ def results(args: argparse.Namespace) -> int:
     jobs, _ = load()
     base = lane_folder(args.program, args.lane, args.family)
     page = link(args.url or "")
-    found: list[Result] = []
+    waiting = split(choose(jobs, args), gather(args))[1]
+    newest: dict[tuple, Result] = {}
     unreadable = 0
     for job in jobs.values():
         for home in sorted((base / job.name).glob("*")) if (base / job.name).is_dir() else []:
             result = next((read_run(job, folder) for folder in runs(home)[:1]), None)
             if result is None:
                 unreadable += 1
-            elif page and result.url != page or args.class_name and (
-                    result.record.get("class") or args.class_name) != args.class_name:
                 continue
-            elif not args.class_name or job.fits(args.class_name):
-                found.append(result)
+            asked, same_page = result.record.get("class", ""), not page or result.url == page
+            if not same_page or args.class_name and not (job.fits(args.class_name) and asked in ("", args.class_name)):
+                continue
+            question = (job.name, result.record.get("command"), asked, result.url)
+            if question not in newest or result.started > newest[question].started:
+                newest[question] = result
+    found = list(newest.values())
     print(heading(args.program, args.class_name, page), HOW_TO_READ, sep="\n")
     for result in found:
         where = " ".join(filter(None, (result.record.get("class"), "" if page else result.url)))
@@ -619,13 +696,16 @@ def results(args: argparse.Namespace) -> int:
     if not found:
         print(f"\nNo script has run here yet: {base}")
         return 1
+    rest = leftovers(jobs, args.class_name, args.lane, waiting) if args.class_name else ""
+    if rest:
+        print("\n" + rest)
     return 0
 
 
 def plan(args: argparse.Namespace) -> int:
     jobs, _ = load()
     values = gather(args)
-    private = [value for name in PRIVATE for value in values.get(name, [])]
+    private = private_values(values)
     ready, waiting = split(choose(jobs, args), values)
     print(heading(args.program, args.class_name, args.url or "").replace("results", "plan"))
     for job, command in ready:
@@ -672,7 +752,8 @@ def build_parser() -> argparse.ArgumentParser:
         made.add_argument("--class", dest="class_name", default="", help="vulnerability class or alias")
         return made
 
-    for name, text in (("run", "run what fits and print the results"), ("plan", "say what would run, and run nothing")):
+    for name, text in (("run", "run what fits and print the results"), ("plan", "say what would run, and run nothing"),
+                       ("results", "show what has run and what is running; takes the same options as run")):
         made = where(name, help=text)
         made.add_argument("--flows", help="mitmproxy flows of the page: niche-xss uses them and doesn't load it")
         made.add_argument("--har", help="HAR of the page: niche-xss uses it and doesn't load it")
@@ -688,7 +769,6 @@ def build_parser() -> argparse.ArgumentParser:
                           help="any other value a job asks for, such as param=url")
         made.add_argument("--again", action="store_true", help="run slow scripts even if there is a fresh result")
         made.add_argument("--wait-minutes", type=int, default=30, help="how long to wait for memory (default 30)")
-    where("results", help="show what has run and what is running")
     made = sub.add_parser("table", help="who runs which script")
     made.add_argument("--class", dest="class_name", default="")
     return parser

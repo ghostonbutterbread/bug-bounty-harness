@@ -95,7 +95,12 @@ function record(kind,file,tgt,fn,raw){
   let code='';if(fn){try{code=gen(fn).code;}catch(e){}}
   const st=!fn?'unresolved':(GATE.test(code)?'gated':'ungated');
   rows.push({kind:kind,file:file,tgt:tgt,st:st,raw:raw,code:code.slice(0,240)});}
-for(const f of fs.readdirSync(root).filter(function(x){return x.endsWith('.js');})){
+function* scripts(folder){
+  for(const x of fs.readdirSync(path.join(root,folder),{withFileTypes:true})){
+    const f=path.join(folder,x.name);
+    if(x.isDirectory())yield* scripts(f);
+    else if(/\.m?js$/.test(x.name))yield f;}}
+for(const f of scripts('')){
   let src;try{src=fs.readFileSync(path.join(root,f),'utf8');}catch(e){S.unreadable++;continue;}
   if(/^\s*\/\*\s*__FILE_CONTENT_FOR__:[^*]*\.css/.test(src)){S.notjs_css++;continue;}
   let ast;try{ast=parser.parse(src,{sourceType:'unambiguous',errorRecovery:true,plugins:['jsx','classProperties']});}catch(e){S.parse_fail++;continue;}
@@ -126,7 +131,7 @@ for(const f of fs.readdirSync(root).filter(function(x){return x.endsWith('.js');
 console.log(JSON.stringify(S));
 const missed=S.parse_fail+S.unreadable;
 if(!S.files){
-  console.log('\nNOT MEASURED: no JavaScript was read in '+root+' ('+missed+' file(s) could not be read or parsed, '+S.notjs_css+' were CSS). Only *.js files directly in the directory are read.');
+  console.log('\nNOT MEASURED: no JavaScript was read in '+root+' ('+missed+' file(s) could not be read or parsed, '+S.notjs_css+' were CSS).');
   process.exit(1);}
 if(missed){console.log('\nINCOMPLETE: '+missed+' of '+(S.files+missed)+' files could not be read or parsed; their listeners are not counted below.');process.exitCode=3;}
 const m={};rows.forEach(function(r){const k=r.kind+' | '+r.tgt+'/'+r.st;m[k]=(m[k]||0)+1;});

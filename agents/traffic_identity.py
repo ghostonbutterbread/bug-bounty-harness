@@ -11,6 +11,7 @@ def missing_identity(folder: Path, headers: dict[str, str], suffix: str) -> str 
     Programs word this in too many ways to match, so any researcher header they name counts. A needless label does no harm.
     """
     named = {h.lower() for h in headers}
+    suffix = suffix or next((value for name, value in headers.items() if name.lower() == "user-agent"), "")   # a whole User-Agent carries the tag too
     for name in ("testing-policy.md", "program-policy.md", "rules-of-engagement.json"):     # ours first: it can say there is no such rule
         try:
             text = (folder / name).read_text(errors="replace").replace("\\n", "\n")

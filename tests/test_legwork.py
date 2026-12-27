@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -59,14 +60,19 @@ def test_job_uses_options_the_script_has(job: legwork.Job) -> None:
     if job.script.endswith(".js"):
         assert (ROOT / job.script).is_file()
         return
-    words = job.run.replace("[", " ").replace("]", " ").split()
+    for command in (job.run, *job.instead.values()):
+        assert_options_exist(job, command)
+
+
+def assert_options_exist(job: legwork.Job, command: str) -> None:
+    words = command.replace("[", " ").replace("]", " ").split()
     subcommand = words[1:2] if re.fullmatch(r"[a-z][a-z-]*", words[1]) else []
     shown = subprocess.run([sys.executable, str(ROOT / "scripts/bbh.py"), job.script, *subcommand, "--help"],
                            capture_output=True, text=True, timeout=60)
     assert shown.returncode == 0, shown.stderr
     has = set(re.findall(r"--[a-z][\w-]*", shown.stdout))
     wants = {word for word in words if word.startswith("--")}
-    if "{already-identified}" in job.run:
+    if "{already-identified}" in command:
         wants.add("--already-identified")
     assert wants <= has, f"{job.name} passes options {job.script} doesn't have: {sorted(wants - has)}"
 
@@ -286,6 +292,23 @@ def test_logins_and_tokens_stay_out_of_the_record(lab, capsys) -> None:
     assert not any(secret in str(path) for path in folder.rglob("*"))
 
 
+def test_a_script_that_repeats_a_login_does_not_put_it_in_the_record(lab, capsys) -> None:
+    lab("page", "import sys; sys.exit(' '.join(sys.argv[1:]) + ' did not load')", "{url} {header} {cdp} {api-key}", slow=True)
+    long = "a1B2c3D4e5F6g7H8i9J0k1L2"
+    go("--header", "Cookie: sid=zz81secret92", "--cdp", "ws://127.0.0.1:9222/devtools/browser/zz82secret92",
+       "--with", "api-key=zz83secret92", url=f"https://app.acme.test/reset/{long}?token=zz84secret92")
+    folder = legwork.lane_folder("acme", "web", None)
+    said = next(folder.rglob("run.json")).read_text() + capsys.readouterr().out + " ".join(map(str, folder.rglob("*")))
+    assert "did not load" in said
+    assert "secret92" not in said and long not in said
+
+
+def test_a_login_in_the_address_is_refused(lab, capsys) -> None:
+    lab("page", "", "{url}")
+    assert go(url="https://bob:hunter2pw@app.acme.test/") == 2
+    assert "hunter2pw" not in capsys.readouterr().err
+
+
 def test_results_are_per_page_and_class(lab, capsys) -> None:
     lab("leads", "import sys; print('leads for', sys.argv[1])", "{class}")
     lab("shared", "print('any class')", "{url}", slow=True)
@@ -307,34 +330,123 @@ def test_a_run_that_died_is_not_shown_as_running(lab, capsys) -> None:
     go()
     record = next(legwork.lane_folder("acme", "web", None).rglob("run.json"))
     data = json.loads(record.read_text())
-    record.write_text(json.dumps({**data, "status": "running", "pid_started": "1"}))
+    pid, started = data["processes"][0]
+    record.write_text(json.dumps({**data, "status": "running", "processes": [[pid, "1"]]}))
     go(command="results")
     assert "### slow: CUT OFF, not a result" in capsys.readouterr().out
-    record.write_text(json.dumps({**data, "status": "running"}))
+    record.write_text(json.dumps({**data, "status": "running", "processes": [[pid, started]]}))
     go(command="results")
     assert "### slow: still running" in capsys.readouterr().out, "this test process is the one that started it"
 
 
-def test_stopping_bunny_stops_the_script(lab) -> None:
-    lab("slow", "import time; print('up', flush=True); time.sleep(60)", slow=True)
-    code = (f"import sys; sys.path[:0] = [{str(ROOT / 'scripts')!r}, {str(ROOT / 'tests')!r}]\n"
-            "import legwork\n"
-            f"job = legwork.Job(name='slow', run={lab.jobs['slow'].run!r}, gives='x.', classes=('*',), slow=True)\n"
-            "legwork.load = lambda: ({'slow': job}, {})\n"
-            "legwork.room = lambda minutes: ''\n"
-            "legwork.launcher = lambda job, command: [sys.executable, *command]\n"
-            "legwork.main(['run', '--program', 'acme'])\n")
-    legwork.lane_folder("acme", "web", None).parent.mkdir(parents=True, exist_ok=True)
-    runner = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def test_a_run_lost_on_another_machine_does_not_block_the_page(lab, capsys) -> None:
+    ran = lab("slow", COUNTS, slow=True).with_suffix(".runs")
+    go()
+    record = next(legwork.lane_folder("acme", "web", None).rglob("run.json"))
+    away = {**json.loads(record.read_text()), "status": "running", "host": "elsewhere"}
+    record.write_text(json.dumps({**away, "started": time.time()}))
+    go()
+    assert ran.read_text() == "x" and "can't see from here" in capsys.readouterr().out
+    go("--again")
+    assert ran.read_text() == "xx"
+    for folder in legwork.lane_folder("acme", "web", None).glob("slow/*/*"):
+        (folder / "run.json").write_text(json.dumps({**away, "started": time.time() - 7 * 3600}))
+    go()
+    assert ran.read_text() == "xxx"
+
+
+def test_an_edited_input_is_a_new_question(lab, tmp_path) -> None:
+    check, scripts = tmp_path / "check.js", tmp_path / "js"
+    (scripts / "chunks").mkdir(parents=True)
+    check.write_text("one")
+    ran = lab("fuzz", COUNTS, "{code} {js}", slow=True).with_suffix(".runs")
+    ask = ("--with", f"code={check}", "--js", str(scripts))
+    go(*ask), go(*ask)
+    assert ran.read_text() == "x"
+    check.write_text("three")
+    go(*ask)
+    assert ran.read_text() == "xx"
+    (scripts / "chunks" / "late.js").write_text("new")
+    go(*ask), go(*ask)
+    assert ran.read_text() == "xxx"
+
+
+def test_a_recording_can_change_the_command(lab, capsys, tmp_path) -> None:
+    har = tmp_path / "page.har"
+    har.write_text("{}")
+    script = lab("map", "import sys; print(sys.argv[1:])", "live {url}", slow=True)
+    lab.jobs["map"] = replace(lab.jobs["map"], instead={"har": f"{script} saved {{har}}"})
+    go(), go("--har", str(har))
+    said = capsys.readouterr().out
+    assert f"['live', '{PAGE}']" in said and f"['saved', '{har}']" in said
+
+
+def test_what_else_there_is_comes_before_the_slow_scripts(lab, capsys) -> None:
+    lab("quick", "print('ok')")
+    lab("slow", "print('ok')", slow=True)
+    lab("sweep", "print('ok')", slow=True, touches="payloads", later="a filter refuses ours")
+    go("--class", "xss")
+    said = capsys.readouterr().out
+    order = [said.index(part) for part in ("### quick", "### More, when you need it", "### Still to come: slow", "### slow: done")]
+    assert order == sorted(order)
+    go("--class", "xss", "--cdp", "http://127.0.0.1:9222", command="results")
+    assert "- `sweep`, when a filter refuses ours." in capsys.readouterr().out
+
+
+def runner(lab, code: str, before: str = "") -> tuple[subprocess.Popen, Path]:
+    """legwork in a process of its own, once its slow script is up."""
+    lab("slow", "import os, time, signal, pathlib\n" + code + "\nprint('up', flush=True); time.sleep(60)", slow=True)
+    start = (f"import sys, signal; sys.path[:0] = [{str(ROOT / 'scripts')!r}, {str(ROOT / 'tests')!r}]\n{before}\n"
+             "import legwork\n"
+             f"job = legwork.Job(name='slow', run={lab.jobs['slow'].run!r}, gives='x.', classes=('*',), slow=True)\n"
+             "legwork.load = lambda: ({'slow': job}, {})\n"
+             "legwork.room = lambda minutes: ''\n"
+             "legwork.STOP_SECONDS = 1\n"
+             "legwork.launcher = lambda job, command: [sys.executable, *command]\n"
+             "legwork.main(['run', '--program', 'acme'])\n")
     folder = legwork.lane_folder("acme", "web", None)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    process = subprocess.Popen([sys.executable, "-c", start], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     until = time.monotonic() + 20
     while time.monotonic() < until and not any(out.stat().st_size for out in folder.rglob("out.txt")):
         time.sleep(.05)
-    runner.send_signal(signal.SIGTERM)
-    assert runner.wait(10) == 128 + signal.SIGTERM
-    assert json.loads(next(folder.rglob("run.json")).read_text())["status"] == "cut off"
-    left = subprocess.run(["pgrep", "-f", str(lab.folder / "slow.py")], capture_output=True, text=True).stdout
-    assert not left.strip()
+    return process, next(folder.rglob("run.json"))
+
+
+def still_up(lab) -> list[int]:
+    found = subprocess.run(["pgrep", "-f", str(lab.folder / "slow.py")], capture_output=True, text=True).stdout
+    return [int(pid) for pid in found.split()]
+
+
+@pytest.mark.parametrize("code", ["", "signal.signal(signal.SIGTERM, signal.SIG_IGN)"], ids=["polite", "stubborn"])
+def test_stopping_bunny_stops_the_script(lab, code) -> None:
+    process, record = runner(lab, code)
+    process.send_signal(signal.SIGTERM)
+    assert process.wait(15) == 128 + signal.SIGTERM
+    assert json.loads(record.read_text())["status"] == "cut off"
+    assert not still_up(lab)
+
+
+def test_hanging_up_does_not_stop_a_nohup_run(lab) -> None:
+    process, _ = runner(lab, "", before="signal.signal(signal.SIGHUP, signal.SIG_IGN)")
+    process.send_signal(signal.SIGHUP)
+    time.sleep(.5)
+    assert process.poll() is None
+    process.send_signal(signal.SIGTERM)
+    process.wait(15)
+
+
+def test_if_only_bunny_is_killed_the_script_keeps_its_turn(lab, capsys, monkeypatch) -> None:
+    process, _ = runner(lab, "")
+    process.kill(), process.wait(5)
+    (left,) = still_up(lab)
+    try:
+        go(command="results", url="")
+        assert "### slow: still running" in capsys.readouterr().out
+        with open(legwork.state_folder() / "slow.lock", "a+") as handle, pytest.raises(BlockingIOError):
+            legwork.fcntl.flock(handle, legwork.fcntl.LOCK_EX | legwork.fcntl.LOCK_NB)
+    finally:
+        legwork.os.kill(left, signal.SIGKILL)
 
 
 @pytest.mark.parametrize(("words", "says"), [
@@ -394,3 +506,10 @@ def test_a_program_that_wants_a_label_gets_one_or_no_traffic(scopes, tmp_path) -
     assert may("niche-xss", "--cdp", "http://127.0.0.1:9222", "--already-identified") == ""
     assert may("niche-xss", "--flows", str(flows)) == "", "recorded traffic sends nothing"
     assert "this script can't add a label" in may("ssrf-sweep", "--header", "X-Bug-Bounty: someone")
+
+
+def test_a_user_agent_tag_can_be_given_as_a_header(scopes) -> None:
+    (scopes / "testing-policy.md").write_text("Append `acme-bounty` to your User-Agent.\n")
+    assert "the whole User-Agent" in may("trust-map")
+    assert may("trust-map", "--header", "User-Agent: Mozilla/5.0 acme-bounty") == ""
+    assert may("niche-xss", "--with", "agent-suffix=acme-bounty") == ""

@@ -15,6 +15,7 @@
   "gaps": "Exit codes that mean part of it was done. Default 3.",
   "saved": "Inputs that spare it the page load. With one of these it sends nothing.",
   "empty": "What it prints on stderr when nothing is stored yet, for a lookup that exits with an error then.",
+  "leads": "How to pick the leads out of its answer, so each gets an id and a verdict. Leave it out for a script that prints facts. `in` is the JSON report in the run's folder (or `named`, a pattern for the path it printed), `rows` the list in it, `only` a field a row must have, `what` a row in words with {field} names, `same` the fields that make it the same lead next time ({page} is the page, {given} what --with said). `have`, `need` and `next` say what we hold, what is missing and what to do. `raw`: true also shows its own output. An answer with another shape needs a `reader` in agents/script_leads.py.",
   "instead": "Another command for when we have that input, such as a HAR. Its options follow the same rules."
  },
  "jobs": {
@@ -24,7 +25,12 @@
    "classes": [
     "*"
    ],
-   "show": 18
+   "show": 18,
+   "leads": {
+    "reader": "chains",
+    "need": "nothing more: nobody has run it end to end",
+    "next": "Run the whole chain once, between accounts you own."
+   }
   },
   "close-to-bug": {
    "run": "agents/map_store.py query --program {program} --family {family} --lane {lane} --tags gadget,close-to-bug --intent gadget --limit 40",
@@ -32,14 +38,24 @@
    "classes": [
     "*"
    ],
-   "show": 24
+   "show": 24,
+   "leads": {
+    "reader": "gadgets",
+    "need": "its last link",
+    "next": "Check it isn't in a report already, then run the test its card calls untried."
+   }
   },
   "ranked-leads": {
    "run": "agents/leads.py search --program {program} --family {family} --lane {lane} --rank [--class {class}]",
    "gives": "Open leads for this class, best first.",
    "classes": [
     "*"
-   ]
+   ],
+   "leads": {
+    "reader": "saved-leads",
+    "need": "the answer to the question on its card",
+    "next": "Read the card, then run the test it asks for."
+   }
   },
   "weak-points": {
    "run": "agents/controls.py weak-points --program {program} --family {family} --lane {lane} [--class {class}]",
@@ -80,7 +96,11 @@
    "saved": [
     "flows",
     "har"
-   ]
+   ],
+   "leads": {
+    "reader": "niche-xss",
+    "raw": true
+   }
   },
   "trust-map": {
    "run": "skills/trust-map/scripts/trust_map.py measure --program {program} --origin {url} [--header {header}] --out {out}",
@@ -98,7 +118,12 @@
    },
    "saved": [
     "har"
-   ]
+   ],
+   "leads": {
+    "reader": "trust-map",
+    "in": "files/trust_map.json",
+    "raw": true
+   }
   },
   "dom-sources": {
    "run": "skills/xss/scripts/domtaint.py scan --program {program} --base {origin} --routes {routes} [--cdp {cdp}] --out {out}.json",
@@ -110,7 +135,20 @@
    "slow": true,
    "needs": "--url and --routes (a file of paths)",
    "show": -40,
-   "read": "err.txt"
+   "read": "err.txt",
+   "leads": {
+    "in": "files.json",
+    "rows": "findings",
+    "only": "sink",
+    "what": "{url}: a value from the address reaches {sink}",
+    "same": [
+     "url",
+     "sink"
+    ],
+    "have": "a harmless marker arrived there: {value}",
+    "need": "proof that a payload survives the way there and runs",
+    "next": "Run niche-xss on that page, or put markup in the same place by hand."
+   }
   },
   "message-listeners": {
    "run": "skills/xss/scripts/msglisteners.js {js}",
@@ -120,7 +158,12 @@
    ],
    "slow": true,
    "needs": "--js (a folder of pulled JavaScript)",
-   "show": 40
+   "show": 40,
+   "leads": {
+    "reader": "listeners",
+    "need": "a message that makes the handler do something with your data",
+    "next": "Read the handler, then send it that message from a page on another origin."
+   }
   },
   "apk-surface": {
    "run": "agents/apk_prefingerprint.py {program} {apk}",
@@ -133,7 +176,12 @@
    "show": 40,
    "lanes": [
     "apk"
-   ]
+   ],
+   "leads": {
+    "reader": "apk",
+    "need": "something worth reaching behind it",
+    "next": "Open it with adb and your own values, and follow them in the code."
+   }
   },
   "apk-risky-code": {
    "run": "agents/apk_analyzer.py {program} {apk-dir}",
@@ -147,7 +195,20 @@
    "show": 40,
    "lanes": [
     "apk"
-   ]
+   ],
+   "leads": {
+    "named": "^  JSON: (.+)$",
+    "rows": "findings",
+    "what": "[{severity}] {title} ({file}:{line})",
+    "same": [
+     "title",
+     "file",
+     "evidence"
+    ],
+    "have": "{description}",
+    "need": "a way for input you control to get there",
+    "next": "Read that code and trace its input back to a link, another app or a server answer."
+   }
   },
   "js-inventory": {
    "run": "agents/js_analyzer.py inventory {program} --page {url} --target-host {host} [--header {header}]",
@@ -170,7 +231,19 @@
    "slow": true,
    "later": "a hunter has pulled a custom check out of the code",
    "needs": "--with code=<file> and --with call='check(input)'",
-   "show": 40
+   "show": 40,
+   "leads": {
+    "in": "files/summary.json",
+    "rows": "top_hits",
+    "what": "{given}: {payload} gets through",
+    "same": [
+     "given",
+     "payload"
+    ],
+    "have": "it came out as {output_snippet}",
+    "need": "the same check in front of a real sink on the live page",
+    "next": "Send this payload once through the app itself."
+   }
   },
   "reflected-sweep": {
    "run": "agents/xss_framework.py --target {url} --program {program} --mode reflected [--rate-limit {rps}] --output {out}.json",
@@ -186,7 +259,21 @@
    "done": [
     0,
     1
-   ]
+   ],
+   "leads": {
+    "in": "files.json",
+    "rows": "",
+    "what": "{param} reflects {payload} in {context}",
+    "same": [
+     "page",
+     "param",
+     "context",
+     "payload"
+    ],
+    "have": "{evidence}",
+    "need": "script that runs in a real browser",
+    "next": "Open the link in the browser and look where the payload landed."
+   }
   },
   "ssrf-sweep": {
    "run": "agents/bypass_harness.py --target {url} --type ssrf --param {param} --program {program} [--rps {rps}] --quiet --output-dir {out}",
@@ -198,7 +285,21 @@
    "slow": true,
    "later": "a parameter makes the server fetch an address and a filter refuses ours",
    "needs": "--url and --with param=<name>",
-   "show": -40
+   "show": -40,
+   "leads": {
+    "in": "files/summary.json",
+    "rows": "hits",
+    "what": "{technique}: {payload} answered HTTP {status_code}",
+    "same": [
+     "page",
+     "given",
+     "technique",
+     "payload"
+    ],
+    "have": "{evidence}",
+    "need": "an address inside that the server really reached",
+    "next": "Repeat it by hand with an address you host, and check that the request arrives."
+   }
   },
   "traversal-sweep": {
    "run": "agents/bypass_harness.py --target {url} --type lfi --param {param} --program {program} [--rps {rps}] --quiet --output-dir {out}",
@@ -210,7 +311,21 @@
    "slow": true,
    "later": "a parameter picks a file or template by name",
    "needs": "--url and --with param=<name>",
-   "show": -40
+   "show": -40,
+   "leads": {
+    "in": "files/summary.json",
+    "rows": "hits",
+    "what": "{technique}: {payload} answered HTTP {status_code}",
+    "same": [
+     "page",
+     "given",
+     "technique",
+     "payload"
+    ],
+    "have": "{evidence}",
+    "need": "a file you can name in the answer",
+    "next": "Repeat it by hand next to the normal request, and compare the bodies."
+   }
   },
   "template-sweep": {
    "run": "agents/bypass_harness.py --target {url} --type ssti --program {program} [--param {param}] [--rps {rps}] --quiet --output-dir {out}",
@@ -222,7 +337,21 @@
    "slow": true,
    "later": "a value we send may be rendered by a server template",
    "needs": "--url",
-   "show": -40
+   "show": -40,
+   "leads": {
+    "in": "files/summary.json",
+    "rows": "hits",
+    "what": "{technique}: {payload} answered HTTP {status_code}",
+    "same": [
+     "page",
+     "given",
+     "technique",
+     "payload"
+    ],
+    "have": "{evidence}",
+    "need": "proof that the server did the math",
+    "next": "Repeat it by hand with other numbers, and check that the answer follows."
+   }
   },
   "forbidden-sweep": {
    "run": "agents/bypass_harness.py --target {url} --type 403 --program {program} [--rps {rps}] --quiet --output-dir {out}",
@@ -235,7 +364,21 @@
    "slow": true,
    "later": "an in-scope address answers 403",
    "needs": "--url",
-   "show": -40
+   "show": -40,
+   "leads": {
+    "in": "files/summary.json",
+    "rows": "hits",
+    "what": "{technique}: {payload} answered HTTP {status_code}",
+    "same": [
+     "page",
+     "given",
+     "technique",
+     "payload"
+    ],
+    "have": "{evidence}",
+    "need": "the real page behind it, not another error or a login",
+    "next": "Repeat it by hand next to the refused request, and read the body."
+   }
   },
   "prompt-sweep": {
    "run": "agents/llm_harness.py {url} --program {program} --technique all --goal all --rate-limit 3 [--chat-field {chat-field}] [--header {header}]",
@@ -247,7 +390,20 @@
    "slow": true,
    "later": "a chat endpoint has no baseline yet",
    "needs": "--url (the chat endpoint)",
-   "show": -40
+   "show": -40,
+   "leads": {
+    "named": "^\\[\\+\\] Findings : (.+)$",
+    "rows": "findings",
+    "what": "{type}: {payload}",
+    "same": [
+     "page",
+     "type",
+     "payload"
+    ],
+    "have": "it answered: {response_snippet}",
+    "need": "an effect outside your own chat, or data that isn't yours to see",
+    "next": "Ask again in a fresh chat: a made-up answer changes, a real leak doesn't."
+   }
   }
  },
  "others": {

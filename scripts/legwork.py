@@ -18,6 +18,13 @@ of a program that wants our traffic labelled until you pass the label.
   bbh scripts/legwork.py plan --program acme --class xss --url URL
   bbh scripts/legwork.py table [--class idor]                 # who runs what
 
+What a script finds is a lead with an id: what we have, what's missing, what to
+do next. Say how each one ended, and every later run and packet shows it:
+
+  bbh scripts/legwork.py leads --program acme [--class xss] [--url URL]   # what's still open
+  bbh scripts/legwork.py leads 1a2b3c4d --program acme                    # one lead, and how to take it further
+  bbh scripts/legwork.py verdict 1a2b3c4d failed --program acme --why "server strips <"
+
 Exit: 0 all of it finished; 3 something finished with gaps, failed or couldn't
 run (it says which); 1 nothing finished; 2 usage.
 """
@@ -47,11 +54,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from agents import script_leads  # noqa: E402
+
 TABLE = ROOT / "agents" / "legwork.json"
 TOUCHES = ("nothing", "platform", "page", "payloads")
 FRESH_HOURS = 24
 SHOW_LINES = 12
 LINE_CHARS = 300
+LEADS_SHOWN = 6     # in a packet, for each script; `leads` lists the rest
 LOCAL = ("127.0.0.1", "localhost", "::1")
 PART = re.compile(r"\{([\w-]+)\}")
 OWN = ("program", "lane", "family", "class", "url", "host", "origin", "har", "flows", "js", "apk", "routes", "cdp",
@@ -83,6 +93,7 @@ class Job:
     empty: str = ""         # what it says when nothing is stored yet, if it calls that an error
     saved: tuple[str, ...] = ()  # inputs that spare it the page load, such as recorded flows
     instead: dict = field(default_factory=dict)  # input -> the command to use when we have it
+    leads: dict = field(default_factory=dict)  # how to pick the leads out of its answer; empty means it prints facts
 
     @property
     def script(self) -> str:
@@ -378,6 +389,7 @@ class Stop:
 
 
 STOPPED = "it was stopped before it finished; run it again"
+NOTHING_STORED = "nothing stored yet"
 
 
 @contextlib.contextmanager
@@ -458,7 +470,7 @@ def start(job: Job, command: list[str], folder: Path, about_it: dict, say_safely
         elif code in (-signal.SIGKILL, 128 + signal.SIGKILL):
             why = "it was killed, most likely for using too much memory"
         elif status == "failed" and job.empty and not crashed and job.empty in tail(folder / "err.txt"):
-            status, why = "finished", "nothing stored yet"
+            status, why = "finished", NOTHING_STORED
         elif status == "failed":
             why += f": {clip(say_safely(last_line(folder)))}"  # cut last: half a login wouldn't be recognised
     except OSError as exc:
@@ -498,8 +510,57 @@ def clock(when: float) -> str:
     return datetime.fromtimestamp(when, timezone.utc).strftime("%m-%d %H:%MZ")
 
 
-def describe(result: Result) -> str:
-    """One result as it should read in a packet: how it went, the top of the output, where the rest is."""
+def leads_in(result: Result, args: argparse.Namespace) -> tuple[list[script_leads.Lead], str]:
+    """The leads in one result, and why there are none when they couldn't be read."""
+    if not result.job.leads or not result.folder or result.status not in ("finished", "gaps", "cut off"):
+        return [], ""
+    if result.why == NOTHING_STORED:
+        return [], ""
+    layout = program_layout(args)
+    answer = script_leads.Answer(result.job.name, result.folder, result.url, ", ".join(result.record.get("with", [])),
+                                 layout.program, layout.lane, layout.family)
+    try:
+        return script_leads.read(answer, result.job.leads), ""
+    except script_leads.Unreadable as exc:
+        return [], str(exc)
+
+
+def ended(row: dict) -> str:
+    return f"{row['result']} on {row['at'][5:10]}: {clip(row['why'])}"
+
+
+def card(number: int, lead: script_leads.Lead, shared: dict[str, str]) -> list[str]:
+    """One open lead in a packet. What is the same for all of them was said once, above."""
+    return [f"    {number}. [{lead.id}] {lead.what}"] + [
+        f"       {word.upper():<5}{clip(getattr(lead, word))}" for word in script_leads.WORDS if getattr(lead, word) and word not in shared]
+
+
+def list_leads(result: Result, leads: list[script_leads.Lead], past: dict[str, list[dict]], args: argparse.Namespace) -> list[str]:
+    """The open leads of one result, then the ones somebody already settled."""
+    fresh = [lead for lead in leads if lead.id not in past]
+    settled = [lead for lead in leads if lead.id in past]
+    lines = [f"    LEADS: {len(fresh)} open" + (f", {len(settled)} settled" if settled else "")]
+    if result.job.leads.get("raw") and result.job.leads.get("reader") == "niche-xss":
+        fresh = []  # its own output lists them, with the same ids
+    shared = {word: getattr(fresh[0], word) for word in script_leads.WORDS
+              if len(fresh) > 1 and len({getattr(lead, word) for lead in fresh}) == 1 and getattr(fresh[0], word)}
+    lines += [f"    {word.upper()} (all of them): {text}" for word, text in shared.items()]
+    for number, lead in enumerate(fresh[:LEADS_SHOWN], 1):
+        lines += card(number, lead, shared)
+    if len(fresh) > LEADS_SHOWN:
+        lines.append(f"    showing {LEADS_SHOWN} of {len(fresh)} open; the rest: bbh scripts/legwork.py leads {whose(args)} --job {result.job.name}")
+    lines += [f"    settled [{lead.id}] {ended(past[lead.id][-1])}" for lead in settled[:LEADS_SHOWN]]
+    if len(settled) > LEADS_SHOWN:
+        lines.append(f"    and {len(settled) - LEADS_SHOWN} more settled")
+    return lines
+
+
+def whose(args: argparse.Namespace) -> str:
+    return shlex.join(["--program", args.program, "--lane", args.lane, *(["--family", args.family] if args.family else [])])
+
+
+def describe(result: Result, args: argparse.Namespace) -> str:
+    """One result as it should read in a packet: how it went, its leads or the top of the output, where the rest is."""
     job, status = result.job, result.status
     head = {"finished": "done", "gaps": "done, WITH GAPS", "failed": "FAILED, so this says nothing about the page",
             "running": f"still running, since {clock(result.started)}", "cut off": "CUT OFF, not a result",
@@ -513,6 +574,17 @@ def describe(result: Result) -> str:
     out = result.folder / job.read
     if not out.is_file():
         out = result.folder / "out.txt"
+    leads, trouble = leads_in(result, args)
+    if trouble and status != "cut off":
+        lines.append(f"    Couldn't pick the leads out of this ({trouble}), so they have no ids here. Read it yourself.")
+    if leads:
+        past, damaged = script_leads.verdicts(lane_folder(args.program, args.lane, args.family))
+        lines += list_leads(result, leads, past, args)
+        if damaged:
+            lines.append(f"    {damaged} saved verdicts couldn't be read, so an open lead here may have been settled")
+        if not job.leads.get("raw"):
+            lines.append(f"    its own output: {out}")
+            return "\n".join(lines + notes(result))
     total, top = 0, deque(maxlen=-job.show if job.show < 0 else None)
     if out.is_file():
         with open(out, encoding="utf-8", errors="replace") as handle:
@@ -528,11 +600,17 @@ def describe(result: Result) -> str:
     if total > len(top):
         lines.append(f"    showing {'the last ' if job.show < 0 else ''}{len(top)} of {total} lines; the rest: {out}" if top else
                      f"    {total} lines, to read when you get there: {out}")
-    if status in ("gaps", "failed") and job.read != "err.txt" and (result.folder / "err.txt").stat().st_size:
+    return "\n".join(lines + notes(result))
+
+
+def notes(result: Result) -> list[str]:
+    """What a reader has to know about how it went."""
+    lines = []
+    if result.status in ("gaps", "failed") and result.job.read != "err.txt" and (result.folder / "err.txt").stat().st_size:
         lines.append(f"    what it said about that: {result.folder / 'err.txt'}")
-    if job.touches == "payloads":
+    if result.job.touches == "payloads":
         lines.append("    This sent payloads: whoever ran it logs it as an Attempt (scripts/append_attempt.py) if the script didn't.")
-    return "\n".join(lines)
+    return lines
 
 
 def heading(program: str, class_name: str, url: str) -> str:
@@ -540,8 +618,11 @@ def heading(program: str, class_name: str, url: str) -> str:
     return f"## Script results: {program}, {class_name or 'any class'}, {link(url) if url else 'whole program'}"
 
 
-HOW_TO_READ = ("These scripts already ran, so spend your time on the page. What they print are leads, not findings, "
-               "and a quiet script doesn't mean a clean page.")
+def how_to_read(args: argparse.Namespace) -> str:
+    return ("These scripts already ran, so spend your time on the page. What they print are leads, not findings, "
+            "and a quiet script doesn't mean a clean page.\n"
+            "Pick the ones you believe in, follow them wherever they go, and say how each one ended: "
+            f"bbh scripts/legwork.py verdict ID {'|'.join(script_leads.RESULTS)} {whose(args)} --why '...'")
 
 
 def leftovers(jobs: dict[str, Job], class_name: str, lane: str, waiting: list[tuple[Job, list[str]]]) -> str:
@@ -566,13 +647,19 @@ def canonical_class(name: str) -> str:
     return found
 
 
-def gather(args: argparse.Namespace) -> dict[str, list[str]]:
-    """Every value a command can ask for, by name."""
+def program_layout(args: argparse.Namespace):
+    """Where this program's files are. A mistyped name is refused, or it would get a folder of its own."""
     from agents.storage_resolver import resolve
     layout = resolve(args.program, lane=args.lane, family=args.family)
     root = Path(layout.program_root)  # <shared>/<family>/<program>, and <shared>/scopes/<program> sits next to it
     if not any((family / root.name).is_dir() for family in root.parent.parent.glob("*")):
         raise Usage(f"no files and no saved scope for {args.program!r}; check the name, or load pullscope to start it")
+    return layout
+
+
+def gather(args: argparse.Namespace) -> dict[str, list[str]]:
+    """Every value a command can ask for, by name."""
+    layout = program_layout(args)
     values: dict[str, list[str]] = {"program": [layout.program], "lane": [layout.lane], "family": [layout.family]}
     if args.class_name:
         values["class"] = [args.class_name]
@@ -681,12 +768,12 @@ def run(args: argparse.Namespace) -> int:
         raise Usage("; ".join(f"{job.name} needs {job.needs or ', '.join(names)} (--with {names[0]}=...)"
                               for job, names in waiting))
     base = lane_folder(args.program, args.lane, args.family)
-    print(heading(args.program, args.class_name, args.url or ""), HOW_TO_READ, sep="\n", flush=True)
+    print(heading(args.program, args.class_name, args.url or ""), how_to_read(args), sep="\n", flush=True)
     results: list[Result] = []
 
     def note(result: Result) -> None:
         results.append(result)
-        print("\n" + describe(result), flush=True)
+        print("\n" + describe(result, args), flush=True)
 
     quick = [(job, command) for job, command in ready if not job.slow]
     with taking_children_along():
@@ -716,16 +803,40 @@ def results(args: argparse.Namespace) -> int:
     """Show the newest run of everything asked about a page (or the whole program)."""
     from agents.niche_xss.private import link
     jobs, _ = load()
-    base = lane_folder(args.program, args.lane, args.family)
     page = link(args.url or "")
     waiting = split(choose(jobs, args), gather(args))[1]
+    found, unreadable = newest_runs(jobs, args)
+    print(heading(args.program, args.class_name, page), how_to_read(args), sep="\n")
+    for result in found:
+        where = " ".join(filter(None, (result.record.get("class"), "" if page else result.url)))
+        print("\n" + (f"({where})\n" if where and not (page and args.class_name) else "") + describe(result, args))
+    if unreadable:
+        say(f"{unreadable} run folders have no record, so they aren't shown")
+    if not found:
+        print(f"\nNo script has run here yet: {lane_folder(args.program, args.lane, args.family)}")
+        return 1
+    rest = leftovers(jobs, args.class_name, args.lane, waiting) if args.class_name else ""
+    if rest:
+        print("\n" + rest)
+    return 0
+
+
+def newest_runs(jobs: dict[str, Job], args: argparse.Namespace, answered: bool = False) -> tuple[list[Result], int]:
+    """The newest run of every question about a page (or the program), and how many folders have no record.
+
+    ``answered`` passes over runs that have nothing to read, such as one that is still going.
+    """
+    from agents.niche_xss.private import link
+    base, page = lane_folder(args.program, args.lane, args.family), link(args.url or "")
     newest: dict[tuple, Result] = {}
     unreadable = 0
     for job in jobs.values():
         for home in sorted((base / job.name).glob("*")) if (base / job.name).is_dir() else []:
-            result = next((read_run(job, folder) for folder in runs(home)[:1]), None)
-            if result is None:
+            tries = [read_run(job, folder) for folder in runs(home)[:None if answered else 1]]
+            if tries and all(result is None for result in tries):
                 unreadable += 1
+            result = next((r for r in tries if r and (not answered or r.status in ("finished", "gaps", "cut off"))), None)
+            if result is None:
                 continue
             asked, same_page = result.record.get("class", ""), not page or result.url == page
             if not same_page or args.class_name and not (job.fits(args.class_name) and asked in ("", args.class_name)):
@@ -733,19 +844,119 @@ def results(args: argparse.Namespace) -> int:
             question = (job.name, result.record.get("question"), asked, result.url)
             if question not in newest or result.started > newest[question].started:
                 newest[question] = result
-    found = list(newest.values())
-    print(heading(args.program, args.class_name, page), HOW_TO_READ, sep="\n")
-    for result in found:
-        where = " ".join(filter(None, (result.record.get("class"), "" if page else result.url)))
-        print("\n" + (f"({where})\n" if where and not (page and args.class_name) else "") + describe(result))
-    if unreadable:
-        say(f"{unreadable} run folders have no record, so they aren't shown")
+    return list(newest.values()), unreadable
+
+
+def every_lead(args: argparse.Namespace) -> tuple[list[tuple[Result, list[script_leads.Lead]]], list[str]]:
+    """All the leads the scripts have for this program, by the run that found them, and which answers couldn't be read."""
+    jobs, _ = load()
+    wanted = {name: job for name, job in jobs.items() if job.leads and name in (args.job or jobs)}
+    unknown = [name for name in args.job if name not in wanted]
+    if unknown:
+        raise Usage(f"no leads from {', '.join(unknown)}; there are from: {', '.join(name for name, job in jobs.items() if job.leads)}")
+    found, trouble, seen = [], [], set()
+    for result in newest_runs(wanted, args, answered=True)[0]:
+        leads, why = leads_in(result, args)
+        if why and result.status != "cut off":
+            trouble.append(f"{result.job.name} ({why})")
+        new = [lead for lead in leads if lead.id not in seen]
+        seen |= {lead.id for lead in new}
+        if new:
+            found.append((result, new))
+    return found, trouble
+
+
+def the_lead(args: argparse.Namespace) -> tuple[Result, script_leads.Lead]:
+    wanted = args.id.strip("[]").lower()
+    args.job, args.url, args.class_name = [], None, ""
+    found, trouble = every_lead(args)
+    for result, leads in found:
+        for lead in leads:
+            if lead.id == wanted:
+                return result, lead
+    raise Usage(f"no lead {wanted} in the newest results for {args.program} ({args.lane}). List them: bbh scripts/legwork.py leads {whose(args)}"
+                + (f". Couldn't read: {'; '.join(trouble)}" if trouble else ""))
+
+
+def leads(args: argparse.Namespace) -> int:
+    """What is still open for Bunny to hand out, or everything about one lead."""
+    program_layout(args)
+    past, damaged = script_leads.verdicts(lane_folder(args.program, args.lane, args.family))
+    if damaged:
+        say(f"{damaged} saved verdicts couldn't be read, so an open lead here may have been settled")
+    if args.id:
+        return one_lead(args, past)
+    found, trouble = every_lead(args)
+    total = sum(len(some) for _, some in found)
+    settled = sum(lead.id in past for _, some in found for lead in some)
+    stuck = sum(lead.id in past and past[lead.id][-1]["result"] == "blocked" for _, some in found for lead in some)
+    print(f"{heading(args.program, args.class_name, args.url or '').replace('Script results', 'Script leads')}: {total - settled} open, {settled} settled"
+          + (f" ({stuck} blocked: --all says what would bring them back)" if stuck and not args.all else ""))
+    for result, some in sorted(found, key=lambda item: item[0].url):
+        fresh = [lead for lead in some if lead.id not in past]
+        shown = some if args.all else fresh[:LEADS_SHOWN * 2]
+        if not shown:
+            continue
+        print(f"\n### {result.job.name}, {result.url or 'whole program'} ({clock(result.ended or result.started)}): {len(fresh)} open")
+        for lead in shown:
+            print(f"- [{lead.id}] {lead.what}" + (f"\n    {ended(past[lead.id][-1])}" if lead.id in past else ""))
+        if len(shown) < len(fresh):
+            print(f"  showing {len(shown)} of {len(fresh)}; all of them: --all")
+    if trouble:
+        print(f"\nCOULDN'T READ, so their leads are missing here: {'; '.join(trouble)}")
+        return 3
     if not found:
-        print(f"\nNo script has run here yet: {base}")
+        print("\nNo script has left a lead here. That's not a clean bill: see what ran with `legwork.py results`.")
         return 1
-    rest = leftovers(jobs, args.class_name, args.lane, waiting) if args.class_name else ""
-    if rest:
-        print("\n" + rest)
+    print(f"\nOne of them, and how to take it further: bbh scripts/legwork.py leads ID {whose(args)}")
+    return 3 if damaged else 0
+
+
+def one_lead(args: argparse.Namespace, past: dict[str, list[dict]]) -> int:
+    from agents.attempts import iter_lane_attempts
+    result, lead = the_lead(args)
+    print(f"[{lead.id}] {lead.what}\nfrom {lead.job}, {result.url or 'whole program'}, {clock(result.ended or result.started)}")
+    print(*(f"{word.upper():<5}{getattr(lead, word)}" for word in script_leads.WORDS if getattr(lead, word)), sep="\n")
+    print(*(f"MORE {command}" for command in lead.more), f"READ {result.folder}", sep="\n")
+    for row in past.get(lead.id, []):
+        print(f"THEN {ended(row)}" + (f" (Attempt {row['attempt']})" if row.get("attempt") else ""))
+    tries = [row for name in ("lead", "niche_signal") for row in iter_lane_attempts(lane_folder(args.program, args.lane, args.family).parent, having=name)
+             if row[name] == lead.id]
+    for row in sorted(tries, key=lambda row: str(row.get("timestamp", ""))):
+        print(f"TRIED {str(row.get('timestamp', ''))[:10]} {row.get('outcome')}: {clip(str(row.get('payload') or row.get('test') or row.get('stop_reason') or ''))}")
+    print(f"END  bbh scripts/legwork.py verdict {lead.id} {'|'.join(script_leads.RESULTS)} {whose(args)} --why '...'")
+    return 0
+
+
+def verdict(args: argparse.Namespace) -> int:
+    """Say how a lead ended. With --payload it is logged as an Attempt too, so that takes one command."""
+    program_layout(args)
+    if args.result == "dropped" and (args.payload or args.attempt):
+        raise Usage("dropped means nothing was sent; you tried it, so use worked, failed or blocked")
+    if not args.why.strip():
+        raise Usage("--why is empty; say why, so the next hunter doesn't have to find out again")
+    result, lead = the_lead(args)
+    attempt = args.attempt
+    if args.payload:
+        from agents.attempts import append_attempt, resolve_attempts_path
+        run_id = args.run_id or f"legwork-{datetime.now(timezone.utc):%Y%m%d}"
+        row = append_attempt(resolve_attempts_path(args.program, run_id=run_id, lane=args.lane, family=args.family), {
+            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"), "tool": f"legwork.py: {lead.job}", "program": args.program,
+            "target": result.url or lead.what, "vuln_class": args.class_name or result.record.get("class") or next((c for c in result.job.classes if c != "*"), "unknown"),
+            "test": lead.what, "payload": args.payload, "outcome": args.result, "stop_reason": args.why, "lead": lead.id}, agent_id=args.agent or None)
+        attempt = str(row.get("attempt_id") or row.get("event_id") or "")
+    script_leads.record(lane_folder(args.program, args.lane, args.family), lead, args.result, args.why, url=result.url,
+                        attempt=attempt, agent=args.agent, run_id=args.run_id)
+    print(f"saved: [{lead.id}] {args.result}. Every later run and packet shows it.")
+    if attempt:
+        print(f"Attempt: {attempt}")
+    elif args.result != "dropped":
+        print(f"If your tests aren't logged yet, log them with \"lead\": \"{lead.id}\" (scripts/append_attempt.py), or add --payload here next time.")
+    if lead.store.get(args.result):
+        print(f"It's also saved elsewhere, so close it there: {lead.store[args.result].replace('WHY', shlex.quote(args.why))}"
+              if lead.job != "niche-xss" else f"Now save it: {lead.store[args.result]}")
+    elif args.result == "worked":
+        print("Now save it: a bug on its own goes in Findings, a piece that needs another one goes in MapStore as a gadget.")
     return 0
 
 
@@ -816,6 +1027,18 @@ def build_parser() -> argparse.ArgumentParser:
                           help="any other value a job asks for, such as param=url")
         made.add_argument("--again", action="store_true", help="run slow scripts even if there is a fresh result")
         made.add_argument("--wait-minutes", type=int, default=30, help="how long to wait for memory (default 30)")
+    made = where("leads", help="what the scripts found that nobody has settled yet, or everything about one lead")
+    made.add_argument("id", nargs="?", default="", help="the id between [brackets]")
+    made.add_argument("--job", action="append", default=[], help="only from this script; repeat for more")
+    made.add_argument("--all", action="store_true", help="every lead, the settled ones too")
+    made = where("verdict", help="say how a lead ended; later runs and packets show it")
+    made.add_argument("id", help="the id between [brackets]")
+    made.add_argument("result", choices=list(script_leads.RESULTS), help="; ".join(f"{name}: {text}" for name, text in script_leads.RESULTS.items()))
+    made.add_argument("--why", required=True, help="what you saw, or for blocked: what would bring it back")
+    made.add_argument("--payload", default="", help="what you sent; logs it as an Attempt too")
+    made.add_argument("--attempt", default="", help="the Attempt you already logged for it")
+    made.add_argument("--agent", default="", help="who you are")
+    made.add_argument("--run-id", default="", help="your run")
     made = sub.add_parser("table", help="who runs which script")
     made.add_argument("--class", dest="class_name", default="")
     return parser
@@ -826,7 +1049,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if hasattr(args, "class_name"):
             args.class_name = canonical_class(args.class_name)
-        return {"run": run, "plan": plan, "results": results, "table": table}[args.command](args)
+        return {"run": run, "plan": plan, "results": results, "leads": leads, "verdict": verdict, "table": table}[args.command](args)
     except Usage as exc:
         say(str(exc))
         return 2

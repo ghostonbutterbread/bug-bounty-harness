@@ -609,9 +609,16 @@ checkout-local interpreter.
   job, `--with name=value` fills anything else it asks for, `--again` ignores a fresh result, `--wait-minutes` is how
   long to wait for memory. `results` takes the same options and shows what
   ran on a page, also while it runs. `table [--class]` prints who runs what.
+- **Leads and verdicts:** each thing a script finds has an id, what we have (HAVE), what's missing (NEED) and what to do
+  next (NEXT). The id stays the same from run to run. `leads --program <program> [--class] [--url] [--job] [--all]` lists
+  what nobody has settled, and `leads <id>` shows one with every verdict and Attempt on it. `verdict <id>
+  worked|failed|blocked|dropped --why "..." [--payload P | --attempt ID]` ends one: `--payload` logs the Attempt too,
+  `blocked` says what would bring it back, `dropped` means nothing was sent. Later runs and packets show it as settled. A lead that was already saved (a chain,
+  a gadget, a `leads.py` lead) also prints the command that closes it there. How to read each script is under `leads` in
+  `agents/legwork.json`; answers with a shape of their own have a reader in `agents/script_leads.py`.
 - **Outputs:** Markdown on stdout: per script how it went, the top of its output and where the rest is. The lookups come
   first, then what else can run and what each one needs, then the slow scripts as they finish. Full output, stderr and `run.json` go to
-  `<lane-root>/legwork/<job>/<page>-<key>/<time>/`. Exit 0 all finished, 3 something had gaps, failed or couldn't run,
+  `<lane-root>/legwork/<job>/<page>-<key>/<time>/`, verdicts to `<lane-root>/legwork/verdicts.jsonl`. Exit 0 all finished, 3 something had gaps, failed or couldn't run,
   1 nothing finished, 2 usage.
 - **Pacing:** lookups run together and every time. Slow scripts run one at a time on this machine at low priority, after
   `memory_guard.py` says there's room, and a result under 24 hours old is shown again unless an
@@ -624,6 +631,7 @@ checkout-local interpreter.
 - **Coverage:** as good as the scripts it runs. A quiet result says nothing about a clean page.
 - **Verification:** `.venv/bin/python -m pytest tests/test_legwork.py -q` (the table covers every script and only uses
   options that exist; exit codes, reuse, taking turns, stopping, scope, labels, secrets) and
+  `tests/test_script_leads.py` (every script's leads, read from output its own code wrote, and the verdicts), and
   `tests/test_sweep_exit_codes.py` (a sweep whose requests failed doesn't exit like a clean one).
 - **Owner/scope:** Bug Bounty Harness / Bunny; every lane and class. `bunny` says when to run it.
 - **Last verified:** 2026-12-26.

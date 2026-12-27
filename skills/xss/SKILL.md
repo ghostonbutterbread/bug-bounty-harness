@@ -50,6 +50,16 @@ It prints what we already have (chains, gadgets, leads, soft
 controls), then runs `trust_map.py` and `niche_xss.py`. Behind a login, add
 `--har <file>`, which both can read, or `--cdp <endpoint>` for `niche_xss.py`.
 
+Each lead has an id, what we have, what's missing and what to do next. It's a
+place to start, not a list to work through: pick what you believe in, bring what
+you know about the app, and follow it wherever it goes. `legwork.py leads <id>
+--program <program>` shows one lead and how to take it further. End the ones you
+tried, so the next hunter sees it:
+
+```
+bbh scripts/legwork.py verdict <id> worked|failed|blocked|dropped --program <program> --why "..."
+```
+
 **Don't know where to begin, or out of ideas? Read what `niche_xss.py` found.** It records
 a page once, then attacks an offline copy for the XSS people forget: prototype
 pollution, DOM clobbering, server fields and live messages drawn as HTML,

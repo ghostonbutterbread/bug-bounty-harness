@@ -54,6 +54,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from agents import script_leads  # noqa: E402
 from agents.niche_xss import attack_page, capture, private, report  # noqa: E402
 from agents.niche_xss.cards import CARDS  # noqa: E402
 from agents.niche_xss.hunt import Hunt, Signal  # noqa: E402
@@ -167,6 +168,12 @@ def look_back(args, rec: capture.Recording, signals: list[Signal], here: Path) -
         for row in iter_lane_attempts(layout.lane_root, having="niche_signal"):
             if str(row.get("timestamp") or "") >= str(past.get(row["niche_signal"], {}).get("timestamp") or ""):
                 past[row["niche_signal"]] = row
+        said, unread = script_leads.verdicts(Path(layout.lane_root) / "legwork")     # given through legwork.py
+        for lead, rows in said.items():
+            if rows[-1]["at"] >= str(past.get(lead, {}).get("timestamp") or ""):
+                past[lead] = {"timestamp": rows[-1]["at"], "outcome": rows[-1]["result"], "reason": rows[-1]["why"]}
+        if unread:
+            print(f"[!] {unread} saved verdicts could not be read, so something settled may look new here", file=sys.stderr)
         trees += [p for p in Path(layout.family_root).glob(f"*/{args.lane}/xss/niche")]
     for s in signals:
         row = past.get(s.id)
@@ -379,7 +386,12 @@ def verdict(args) -> int:
         "program": args.program, "target": data["url"], "vuln_class": "xss", "tool": "niche_xss.py", "test": f"{s.niche}: {s.title}",
         "payload": args.payload or s.poc or s.evidence.get("payload") or s.title, "parameter": s.source, "outcome": args.result, "reason": args.why,
         "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"), "stop_reason": args.why, "niche_signal": s.id, "niche": s.niche, "offline_status": s.status}, agent_id=args.agent, model_id=args.model)
-    print(f"saved {args.result} for [{s.id}] in {path} ({row.get('attempt_id') or row.get('id') or 'no id'}). The next hunt on this page shows it.")
+    attempt = str(row.get("attempt_id") or row.get("id") or "")
+    from agents.storage_resolver import resolve_storage
+    if args.result in script_leads.RESULTS:     # inconclusive leaves it open
+        script_leads.record(Path(resolve_storage(args.program, lane=args.lane, create=False).lane_root) / "legwork", script_leads.Lead(s.id, "niche-xss", s.title),
+                            args.result, args.why, url=data["url"], attempt=attempt, agent=args.agent or "", run_id=run)
+    print(f"saved {args.result} for [{s.id}] in {path} ({attempt or 'no id'}). The next hunt on this page shows it.")
     if args.result == "worked":
         print(f"Now save it as a gadget or a finding: {TOOL} gadget {s.id} --from {args.dir} --program {args.program} --save")
     return 0

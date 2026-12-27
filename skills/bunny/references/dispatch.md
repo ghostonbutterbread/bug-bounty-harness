@@ -38,8 +38,10 @@ lines without a mode skill.
 - **Script results:** what you ran for this class and page, pasted from
   `bbh scripts/legwork.py run ...` (`bunny`, *You run the scripts*). Paste its
   lookups before you send the packet, and say which slow scripts are still
-  running. Keep the part called **More, when you need it**: that's how the hunter
-  knows what to ask you for. Don't write "run X" instead of pasting what X said:
+  running. Keep the lead ids and the line on how to give a verdict, and the part
+  called **More, when you need it**: that's how the hunter knows what to ask you
+  for. Leads are places to start, not a list to work through, so say so if you
+  point at one. Don't write "run X" instead of pasting what X said:
   of 29 hunters who could have used one script, the 27 whose packet didn't name
   it never ran it, and one of the two whose packet did name it ran it
   (transcript count, 2026-12-26).
@@ -130,7 +132,9 @@ Load first: `general-security-testing-policy`, `live-testing-policy`, `bunny-col
 Load when you hit: a CSP → `csp-bypass`; a Cloudflare block → `cloudflare-xss`; a CAPTCHA → `captcha-policy`
 Read first: `xss/references/technique-packs/sanitizer-library.md` (recon: DOMPurify 3.1.6 in the search bundle)
 Script results: (pasted from bbh scripts/legwork.py run --program acme --class xss --url "https://app.example/search")
-  close-to-bug: done, 2 gadgets; ranked-leads: done, 1 lead; weak-points: done, the sanitizer is soft
+  After you try a lead: bbh scripts/legwork.py verdict ID worked|failed|blocked|dropped --program acme --lane web --why '...'
+  close-to-bug: 2 open, 1 settled. [4d32339f] Cached CSP nonce is shared across users. NEED html-injection@app.example
+  ranked-leads: 1 open. [7b9cd43e] Import name in the admin list; weak-points: the sanitizer is soft
   niche-xss: still running, I'll send it over; start by hand
   Ask me for: message-listeners (once the JavaScript is pulled), custom-check (once you've pulled a check out of the code)
 What we know: bbh agents/map_store.py query --program acme --family web_bounty --lane web \

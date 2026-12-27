@@ -327,22 +327,31 @@ def _listeners(answer: Answer, spec: dict) -> Found:
 
 
 def _trust(answer: Answer, spec: dict) -> Found:
-    """`trust_map.py`: script hosts worth a look, and answers other sites can read."""
+    """`trust_map.py`: whether inline script runs, script hosts worth a look, and answers other sites can read."""
     data = _json(answer.file(spec["in"]))
     try:
         for origin in data["origins"]:
-            hosts = [host for host in origin["summary"]["script_hosts"] if host.get("allowed_by_all_enforced", True)]
-            for ready in (True, False):  # hosts where anyone can publish come first
-                for host in hosts:
-                    if ready != bool({"attacker_hostable", "gtm"} & set(host["classes"])) or not ready and not host.get("needs_review"):
-                        continue
-                    only = f"; only under {', '.join(host['paths'])}" if host.get("paths") else ""
-                    yield (origin["origin"], host["host"]), f"{origin['origin']} runs scripts from {host['host']}", {
-                        "basis": "ready" if ready else "worth a look", "have": "; ".join([*host.get("notes", []), *host.get("review_reasons", [])]) + only,
-                        "need": "HTML injection here that keeps a script tag" if ready else
-                                "something on that host that runs what you give it, and HTML injection here",
-                        "next": "Put a harmless script there and load it from the injection." if ready else
-                                "Load csp-bypass and look for uploads, JSONP or old libraries on that host."}
+            site, summary = origin["origin"], origin["summary"]
+            inline = sorted(url for url, verdict in summary["csp_verdict_by_url"].items() if verdict == "weak: inline allowed")
+            if inline:
+                yield (site, "inline"), f"{site} lets inline script run", {
+                    "basis": inline, "have": f"the CSP allows it on {', '.join(inline)}", "need": "HTML injection there",
+                    "next": "Look for a value drawn as HTML. No script host is needed unless a filter takes inline script out."}
+            hosts = [host for host in summary["script_hosts"] if host.get("allowed_by_all_enforced", True)]
+            ready = [host for host in hosts if {"attacker_hostable", "gtm"} & set(host["classes"])]
+            for host in sorted(ready, key=lambda host: bool(host.get("paths"))):  # where anyone can publish, and we can use it as it is, first
+                paths = host.get("paths") or []
+                yield (site, host["host"]), f"{site} runs scripts from {host['host']}", {
+                    "basis": ["ready", *paths], "have": "; ".join([*host.get("notes", []), *([f"the CSP only allows {', '.join(paths)}"] if paths else [])]),
+                    "need": "HTML injection here that keeps a script tag" + (", and an open redirect on a host this page allows" if paths else ""),
+                    "next": "Browsers don't check the path again after a redirect: put a harmless script there and load it through one." if paths else
+                            "Put a harmless script there and load it from the injection."}
+            others = sorted(host["host"] + (f" (only {', '.join(host['paths'])})" if host.get("paths") else "")
+                            for host in hosts if host not in ready and host.get("needs_review"))
+            if others:  # one lead: a page can allow dozens, and one each buries everything else
+                yield (site, "hosts"), f"{site} runs scripts from {f'{len(others)} more hosts' if len(others) > 1 else others[0]}", {
+                    "basis": others, "have": ", ".join(others), "need": "something on one of them that runs what you give it, and HTML injection here",
+                    "next": "Load csp-bypass and look for uploads, JSONP or old libraries there. The script's own output lists every host and why."}
         for row in data["cors"]:
             kinds = [kind for kind in row["classes"] if kind.startswith(("reflects_any", "allows_"))]
             if kinds:

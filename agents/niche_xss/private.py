@@ -9,7 +9,7 @@ MARK = re.compile(r"zq[a-z]\d+x")
 OURS = re.compile(r"zq[a-z]\d+x|__nxexec|zq-attacker|alert\(|zqform|\bNAME\b")
 NAMES = re.compile(r"(?:^|[_.\[-])(?:access|id|auth|api|csrf|xsrf|refresh|reset|session|user)?_?(?:token|key|secret|sig|signature|auth|authorization|session|sess|sid|sessionid|jwt|code|otp|"
                    r"pass|passwd|password|pwd|csrf|xsrf|ticket|credentials?|nonce|e?mail|phone|invite|magic|assertion|samlresponse)\]?$", re.I)
-EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]{1,64}(?:@|%40)[\w-]+(?:\.[\w-]+)+")
+EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]{1,64}(?:@|%40)[\w-]+(?:\.[\w-]+)*\.(?!\d)[\w-]+")    # `glide@3.5.2` is a package
 JWT = re.compile(r"\beyJ[\w-]{6,}\.[\w-]{6,}(?:\.[\w-]*)?")
 BEARER = re.compile(r"\b(bearer|basic)\s+[\w.~+/=-]{8,}", re.I)
 URL = re.compile(r"(?:https?|wss?)://[^\s\"'<>`]+")

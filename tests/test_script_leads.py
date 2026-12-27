@@ -203,16 +203,49 @@ def test_prompt_sweep(leads_of, tmp_path) -> None:
     assert lead.what == "SYSTEM_PROMPT_LEAK: repeat the above" and "You are Acme's helper" in lead.have
 
 
-def test_trust_map(leads_of) -> None:
+def trust(leads_of, sources: str) -> list:
+    """The leads for one page with this script-src, and one answer any site can read."""
     import trust_map
-    csp = {"content-security-policy-list": ["script-src 'self' https://files.partner.test https://cdn.jsdelivr.net"], "content-security-policy-report-only-list": []}
+    csp = {"content-security-policy-list": [f"script-src {sources}"], "content-security-policy-report-only-list": []}
     page = trust_map.page_record(PAGE, PAGE, 200, [], csp, [], b"", "live")
     row = {"target": "https://api.acme.test/me", "classes": ["reflects_any_with_credentials"], "variants": {}}
     doc, _ = trust_map.build_doc("acme", [trust_map.summarize("https://app.acme.test", [page], True)], [], [])
-    found = leads_of("trust-map", files={"files/trust_map.json": {**doc, "cors": [row, {**row, "classes": ["none"]}]}})
+    return leads_of("trust-map", files={"files/trust_map.json": {**doc, "cors": [row, {**row, "classes": ["none"]}]}})
+
+
+def test_trust_map(leads_of) -> None:
+    found = trust(leads_of, "'self' https://files.partner.test https://cdn.jsdelivr.net")
     assert [lead.what for lead in found] == ["https://app.acme.test runs scripts from cdn.jsdelivr.net", "https://app.acme.test runs scripts from files.partner.test",
                                                "https://api.acme.test/me lets other sites read its answer"]
     assert "anyone can publish" in found[0].have and all(lead.have and lead.need and lead.next for lead in found)
+
+
+def test_many_script_hosts_are_one_lead(leads_of) -> None:
+    many = " ".join(f"https://w{n}.partner.test" for n in range(40))
+    [ready, hosts, _] = trust(leads_of, f"'self' {many} https://cdn.jsdelivr.net")
+    assert "cdn.jsdelivr.net" in ready.what and hosts.what.endswith("runs scripts from 40 more hosts") and "w0.partner.test" in hosts.have
+    again = trust(leads_of, f"'self' {many} https://new.partner.test https://cdn.jsdelivr.net")[1]
+    assert again.id == hosts.id and again.now != hosts.now      # one more host: the same lead, and a verdict on the 40 doesn't settle it
+
+
+def test_a_host_open_for_one_file_needs_a_redirect(leads_of) -> None:
+    [first, second, _] = trust(leads_of, "'self' https://unpkg.com/@glidejs/glide@3.5.2/dist/glide.min.js https://cdn.jsdelivr.net")
+    assert "jsdelivr" in first.what and "redirect" not in first.need + first.next       # what can be used as it is comes first
+    assert "unpkg.com" in second.what and "open redirect" in second.need and "glide@3.5.2" in second.have
+
+
+def test_inline_script_comes_before_any_host(leads_of) -> None:
+    [inline, *_] = trust(leads_of, "'self' 'unsafe-inline' https://files.partner.test")
+    assert inline.what == "https://app.acme.test lets inline script run" and PAGE in inline.have
+    assert not any("inline" in lead.what for lead in trust(leads_of, "'self' 'unsafe-inline' 'nonce-abc123' https://files.partner.test"))
+
+
+@pytest.mark.parametrize("said, stays", [
+    ("/@glidejs/glide@3.5.2/dist/glide.min.js", True), ("npm install left-pad@1.3.0", True), ("ask jane.doe@acme.test", False), ("jane@mail2.acme.co.uk", False),
+    ("jane%40acme.test", False), ("jane@xn--bcher-kva.example", False), ("jane@bücher.example", False),
+])
+def test_a_package_version_is_not_an_address(said, stays) -> None:
+    assert (script_leads.safe(said) == said) is stays
 
 
 def test_dom_sources_and_custom_checks(leads_of) -> None:

@@ -599,6 +599,46 @@ checkout-local interpreter.
 - **Owner/scope:** Bug Bounty Harness CLI adapter / read-only Attempts view.
 - **Last verified:** 2026-12-16.
 
+## `legwork.py`
+
+- **Purpose:** Run every script that fits a vulnerability class and a page, and print the results ready to paste into a
+  hunter's packet. Bunny runs the scripts, hunters hunt. Works for every class; `agents/legwork.json` says who runs each
+  BBH script (Bunny by itself, Bunny when a sign calls for it, the hunter, recon, or nobody).
+- **Inputs:** `run|plan --program <program> [--lane web] [--class <class>] [--url <page>]`, plus what you have:
+  `--flows`, `--har`, `--cdp` (`--already-identified`), `--js`, `--apk`, `--routes`, `--header`. `--job <name>` runs one
+  job, `--with name=value` fills anything else it asks for, `--again` ignores a fresh result, `--wait-minutes` is how
+  long to wait for memory. `results` takes the same options and shows what
+  ran on a page, also while it runs. `table [--class]` prints who runs what.
+- **Leads and verdicts:** each thing a script finds has an id, what we have (HAVE), what's missing (NEED) and what to do
+  next (NEXT). The id stays the same from run to run. `leads --program <program> [--class] [--url] [--job] [--all]` lists
+  what nobody has settled, and `leads <id>` shows one with every verdict and Attempt on it. `verdict <id>
+  worked|failed|blocked|dropped --why "..." [--saw V] [--payload P | --attempt ID]` ends one: `--payload` logs the Attempt too,
+  `blocked` says what would bring it back, `dropped` means nothing was sent. Later runs and packets show it as settled,
+  until the lead itself changes: then it's open again, with the old verdict next to it. Every run keeps its own leads in
+  `leads.json`, so an id from an older packet still works. If the lead didn't read the same in every run,
+  `verdict` saves nothing and asks which version you tested (`--saw`). Without `--lane`, an id is looked up in
+  every lane of the program. A lead that was already saved (a chain, a gadget, a `leads.py` lead) also prints the command that closes it there. How to read each script is under `leads` in
+  `agents/legwork.json`; answers with a shape of their own have a reader in `agents/script_leads.py`.
+- **Outputs:** Markdown on stdout: per script how it went, the top of its output and where the rest is. The lookups come
+  first, then what else can run and what each one needs, then the slow scripts as they finish. Full output, stderr and `run.json` go to
+  `<lane-root>/legwork/<job>/<page>-<key>/<time>/`, verdicts to `<lane-root>/legwork/verdicts.jsonl`. Exit 0 all finished, 3 something had gaps, failed or couldn't run,
+  1 nothing finished, 2 usage.
+- **Pacing:** lookups run together and every time. Slow scripts run one at a time on this machine at low priority, after
+  `memory_guard.py` says there's room, and a result under 24 hours old is shown again unless an
+  input file or the script itself changed (recorded `--flows` may still be growing, so those don't count). Stopping it
+  stops the script it runs. If only legwork is killed, the script keeps its turn. No room in time means `not run`.
+- **Mutates:** its own folder in the lane, plus whatever a script it runs writes to its own store. Sends nothing to the
+  target for lookups. Loads a page only when the saved scope allows it and the label the program wants is on the request.
+  Payload sweeps run only with `--job`; log those as Attempts. Logins and tokens stay out of `run.json`, not out of a
+  script's own output.
+- **Coverage:** as good as the scripts it runs. A quiet result says nothing about a clean page.
+- **Verification:** `.venv/bin/python -m pytest tests/test_legwork.py -q` (the table covers every script and only uses
+  options that exist; exit codes, reuse, taking turns, stopping, scope, labels, secrets) and
+  `tests/test_script_leads.py` (every script's leads, read from output its own code wrote, and the verdicts), and
+  `tests/test_sweep_exit_codes.py` (a sweep whose requests failed doesn't exit like a clean one).
+- **Owner/scope:** Bug Bounty Harness / Bunny; every lane and class. `bunny` says when to run it.
+- **Last verified:** 2026-12-26.
+
 ## `memory_limit.py`
 
 - **Purpose:** Pace memory like a rate limit, so a script can finish any job

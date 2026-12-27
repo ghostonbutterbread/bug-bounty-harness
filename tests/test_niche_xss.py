@@ -428,9 +428,10 @@ def test_a_replay_sends_no_webrtc_packets(chromium, tmp_path):
     ("Send `X-Bugcrowd-Username: me` on **every** request.", ["X-Bugcrowd-Username"], "", False),
     ("Identify all testing traffic by appending your email address to the User-Agent header", [], "", True),
     ("Identify all testing traffic by appending your email address to the User-Agent header", [], "me", False),
+    ("Identify all testing traffic by appending your email address to the User-Agent header", ["User-Agent"], "", False),
     ("3. No mandatory identifying User-Agent or request header", [], "", False),
     ("XSS where local access is required (i.e. User-Agent Header injection) will not be accepted.", [], "", False),
-], ids=["template", "send", "sent", "append", "appended", "none-needed", "unrelated"])
+], ids=["template", "send", "sent", "append", "appended", "whole-agent", "none-needed", "unrelated"])
 def test_it_knows_when_a_program_wants_our_traffic_labelled(tmp_path, rule, given, suffix, asks):
     (tmp_path / "testing-policy.md").write_text(rule + "\n")
     found = runpy.run_path(str(SCRIPT))["missing_identity"](tmp_path, dict.fromkeys(given, "me"), suffix)
@@ -820,3 +821,131 @@ def test_a_copied_message_keeps_our_part_and_the_words_that_steer_the_code():
     once = private.clean(row)
     assert json.loads(once["shape"]) == {"action": "setHTML", "name": private.GONE, "token": private.GONE, "html": "zqm4x<zqi>"}
     assert once["spec"]["leaf"] == {"token": private.GONE, "html": "zqm4x<zqi>"} and private.clean(once) == once
+
+
+def test_the_sites_own_wording_is_one_entry_with_every_string_in_it(chromium, cli, tmp_path):
+    """Thirty strings from a language file reach the same line of code: one entry, every string tried, ranked last."""
+    with lab.serve() as (base, _server):
+        done = cli("hunt", "--url", base + "/wording", "--out", tmp_path / "out")
+        assert done.returncode in (0, 3), done.stderr
+        data = json.loads((tmp_path / "out/signals.json").read_text())
+        found = [s for s in data["signals"] if s["status"] == "runs"]
+        assert [(s["niche"], s["title"]) for s in found] == [("wording", "the site's own wording is written as HTML")]
+        assert len(found[0]["evidence"]["strings"]) == 30 and "30 strings end up like this, and we saw no gap" in done.stdout
+        shown = cli("explain", found[0]["id"], "--from", tmp_path / "out").stdout
+        assert "showing 20 of 30" in shown and "language file" in shown
+        ran = cli("try", found[0]["id"], "--from", tmp_path / "out", "--payload", "<img src=x onerror=alert(1)>")
+        assert ran.returncode == 0 and ran.stdout.startswith("RAN"), ran.stderr
+
+
+def test_a_string_that_ends_differently_is_never_hidden_by_the_others(chromium, cli, tmp_path):
+    """Same page, same line of code: nine strings lose their on...=, three don't."""
+    with lab.serve() as (base, _server):
+        done = cli("hunt", "--url", base + "/wording-mixed", "--out", tmp_path / "out")
+        assert done.returncode in (0, 3), done.stderr
+    found = {s["status"]: s for s in json.loads((tmp_path / "out/signals.json").read_text())["signals"]}
+    ran, stopped = found["runs"], found["raw"]
+    assert [name[-6:] for name in ran["evidence"]["strings"]] == ["line10", "line09", "line11"], "the one with a gap comes first"
+    assert "Hi {{name}}, welcome" in ran["evidence"]["also"] and len(stopped["evidence"]["strings"]) == 9
+    assert ran["id"] != stopped["id"]
+
+
+@pytest.mark.parametrize("page, ends", [
+    # The first string's payload stops the script, so the second one isn't drawn when both are asked at once.
+    ("wording-throws", {"welcome": "runs", "currency": "cleaned"}),
+    # The tip ends its own attribute, which puts the greeting's payload in the open. By itself the greeting can't run.
+    ("wording-breaks", {"about": "runs", "tip": "runs", "greeting": "raw"}),
+    # The payload that gets through needs focus, and a page has one.
+    ("wording-focus", {"about": "runs", "tip": "runs", "greeting": "runs"}),
+])
+def test_a_string_is_never_judged_by_what_its_neighbours_did(chromium, cli, tmp_path, page, ends):
+    with lab.serve() as (base, _server):
+        done = cli("hunt", "--url", f"{base}/{page}", "--out", tmp_path / "out")
+        assert done.returncode in (0, 3), done.stderr
+    found = {name.rpartition(" -> ")[2]: s["status"] for s in json.loads((tmp_path / "out/signals.json").read_text())["signals"]
+             if "strings" in s["evidence"] and s["status"] != "saved" for name in s["evidence"]["strings"]}
+    assert found == ends
+
+
+def test_an_error_the_page_catches_does_not_hide_a_string(chromium, cli, tmp_path):
+    """The whole language file is saved in the browser, so every string "arrived" somewhere, and the code that draws this one never ran."""
+    with lab.serve() as (base, _server):
+        done = cli("hunt", "--url", base + "/wording-caught", "--out", tmp_path / "out")
+        assert done.returncode in (0, 3), done.stderr
+    found = {(s["niche"], s["status"]): s for s in json.loads((tmp_path / "out/signals.json").read_text())["signals"]}
+    assert found["wrong-escape", "runs"]["evidence"]["strings"][0].endswith("welcome")
+
+
+def test_each_string_gets_the_answer_of_its_own_cleaner(chromium, cli, tmp_path):
+    """One line of code draws both. The looser cleaner lets an id through, and that is what another lead on the page needs."""
+    with lab.serve() as (base, _server):
+        done = cli("hunt", "--url", base + "/wording-cleaners", "--out", tmp_path / "out")
+        assert done.returncode in (0, 3), done.stderr
+    found = json.loads((tmp_path / "out/signals.json").read_text())["signals"]
+    loose, strict = ([s for s in found if s["niche"] == "wording" and s["source"].endswith(name)][0] for name in ("loose", "strict"))
+    assert {"id", "name", "href"} <= set(loose["evidence"]["survives"]["a"]) and not strict["evidence"]["survives"] and loose["id"] != strict["id"]
+    [clobber] = [s for s in found if s["niche"] == "clobber"]
+    assert [line.split(":")[0] for line in clobber["combines"]] == [loose["id"]]
+
+
+def test_the_one_string_that_is_escaped_for_the_wrong_place_is_found(chromium, cli, tmp_path):
+    with lab.serve() as (base, _server):
+        done = cli("hunt", "--url", base + "/wording-escaped", "--out", tmp_path / "out")
+        assert done.returncode in (0, 3), done.stderr
+    found = {(s["niche"], s["status"]): s for s in json.loads((tmp_path / "out/signals.json").read_text())["signals"]}
+    assert found["wrong-escape", "runs"]["source"].endswith("line06") and found["wrong-escape", "runs"]["evidence"]["payload"]
+
+
+def test_a_link_that_picks_the_language_file_joins_with_its_wording(chromium, cli, tmp_path):
+    with lab.serve() as (base, _server):
+        done = cli("hunt", "--url", base + "/wording-picked?lang=en", "--out", tmp_path / "out")
+        assert done.returncode in (0, 3), done.stderr
+    found = {s["niche"]: s for s in json.loads((tmp_path / "out/signals.json").read_text())["signals"]}
+    assert found["wording"]["id"] in found["path-traversal"]["combines"][0]
+
+
+@pytest.mark.parametrize("key, path, wording", [
+    ("page state #0", "props.pageProps._nextI18Next.initialI18nStore.en.common.title", True),
+    ("GET https://app.example/locales/en/common.json", "title", True),
+    ("GET https://app.example/static/locales/pt-BR.json", "title", True),
+    ("GET https://app.example/api/reviews", "translations[].text", False),
+    ("GET https://app.example/api/i18n", "items[].text", False),
+    ("GET https://app.example/api/locale/en/reviews.json", "items[].text", False),
+    ("GET https://app.example/api/i18n/en/listings/123.json", "title", False),
+    ("GET https://app.example/i18n/en/listings/123.json", "title", False),
+    ("GET https://app.example/locale/users/me.json", "name", False),
+    ("GET https://app.example/locale/all/reviews.json", "items[].text", False),
+    ("GET https://app.example/i18n/en/profile-7.json", "name", False),
+    ("GET https://app.example/locales/en/common.9f8e7d6c5b.json", "title", True),
+    ("GET https://app.example/locales/tenant-42/overrides.json", "title", False),
+    ("POST https://app.example/locales/en/common.json", "title", False),
+])
+def test_only_a_language_file_counts_as_the_sites_own_wording(key, path, wording):
+    """Anything else can hold a user's text, so it stays an ordinary field."""
+    from agents.niche_xss.hunt import WORDING
+    assert bool(WORDING.search(path) or WORDING.search(key)) is wording
+
+
+@pytest.mark.parametrize("text, gap", [("Hi {{name}}", True), ("Hi {{user.name | capitalize}}", True), ("{count, plural, one {# item} other {# items}}", True), ("Hi %1$s", True),
+                                       ("Hi %{name}", True), ("Hi :name, welcome", True), ("Open 9:30 to 17:00", False), ("50% off today", False), ("See https://a.example/b", False)])
+def test_a_sentence_with_room_for_a_value(text, gap):
+    from agents.niche_xss.hunt import GAP
+    assert bool(GAP.search(text)) is gap
+
+
+def test_a_verdict_outlives_the_next_version_of_a_worker():
+    from agents.niche_xss.hunt import Signal
+    from agents.script_leads import of_signal
+    one, two = (of_signal(Signal("worker", f"worker registered with a query: https://a.example/sw.js?v={v}", "lead", "https://a.example/", "https://a.example/sw.js")) for v in ("12", "13ab"))
+    assert (one.id, one.now) == (two.id, two.now)
+
+
+def test_an_id_survives_a_deploy_and_tells_two_pages_apart():
+    from agents.niche_xss.hunt import Signal
+
+    def made(where, source="GET https://app.example/_next/data/aBcDeFgHiJkLmNoPqRsTu/en/x.json -> title"):
+        return Signal("api-field", "", "runs", where, source, "innerHTML").id
+    page = "https://app.example/index.php"
+    assert made(page) == made(page, "GET https://app.example/_next/data/zYxWvUtSrQpOnMlKjIhGf/en/x.json -> title")
+    assert made(page + "?page=profile") != made(page + "?page=admin")
+    assert made(page + "?q=summerdeal", "?q=") == made(page + "?q=winterdeal", "?q=")

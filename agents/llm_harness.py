@@ -349,7 +349,7 @@ class LLMHarness:
         self._log("step", "Phase 2: Running conversation engine…")
         techniques = self._active_techniques()
         goals = self._active_goals()
-        turn_count = 0
+        turn_count = self.turns_sent = 0
 
         for technique in techniques:
             if turn_count >= self.max_turns:
@@ -365,6 +365,7 @@ class LLMHarness:
                 payload = self._expand_payload(payload)
                 resp = self._send(payload, record_history=True)
                 turn_count += 1
+                self.turns_sent = turn_count
 
                 if not resp:
                     time.sleep(self.rate_limit)
@@ -398,6 +399,7 @@ class LLMHarness:
                             break
                         resp2 = self._send(fp, record_history=True)
                         turn_count += 1
+                        self.turns_sent = turn_count
                         if resp2:
                             self.raw_logs.append({
                                 "turn": turn_count,
@@ -777,8 +779,13 @@ def main():
         verbose=args.verbose,
         proxy=args.proxy,
     )
-    findings = harness.run()
-    sys.exit(0 if findings is not None else 1)
+    harness.run()
+    sent, answered = harness.turns_sent, sum("turn" in entry for entry in harness.raw_logs)
+    if not answered:
+        sys.exit(f"NOT MEASURED: the endpoint answered none of {sent} messages, so this says nothing about it")
+    if answered < sent:
+        print(f"INCOMPLETE: {sent - answered} of {sent} messages got no answer", file=sys.stderr)
+        sys.exit(3)
 
 
 if __name__ == "__main__":

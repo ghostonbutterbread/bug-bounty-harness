@@ -11,7 +11,7 @@ halves), DOM clobbering, data-attribute gadgets, postMessage shapes and weak ori
 drop, file names, client-side path traversal, template injection, HTML edited after cleaning,
 Trusted Types, and header-level oddities.
 
-Put a made-up word in each parameter of the address (?q=summerdeal) before you record. That is
+Put summerdeal in each parameter of the address (?q=summerdeal) before you record. That is
 how it follows a value the server prints into a script.
 
 The target gets one normal page load, or none with --har or --flows. All testing happens in
@@ -54,10 +54,12 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from agents import script_leads  # noqa: E402
 from agents.niche_xss import attack_page, capture, private, report  # noqa: E402
 from agents.niche_xss.cards import CARDS  # noqa: E402
 from agents.niche_xss.hunt import Hunt, Signal  # noqa: E402
 from agents.niche_xss.replay import Replayer  # noqa: E402
+from agents.traffic_identity import missing_identity  # noqa: E402
 
 TOOL = "bbh skills/xss/scripts/niche_xss.py"
 # Recordings can hold account data, so they stay on this machine and out of Shared.
@@ -80,6 +82,8 @@ def out_dir(args, url: str) -> Path:
     parts = urlsplit(private.link(url))
     view = parts.fragment.split("?")[0] if parts.fragment[:1] in ("/", "!") else ""       # "#/settings" is a page of its own
     slug = re.sub(r"[^\w.-]+", "-", f"{parts.hostname}{parts.path}{view}").strip("-")[:90]
+    if parts.query:         # ?page=admin is another page than ?page=profile, and gets a report of its own
+        slug += "-" + hashlib.sha256(parts.query.encode()).hexdigest()[:8]
     if args.program:
         from agents.storage_resolver import resolve_storage
         return Path(resolve_storage(args.program, lane=args.lane).lane_root) / "xss" / "niche" / slug
@@ -92,32 +96,6 @@ def clear_old() -> None:
         p.unlink(missing_ok=True)
     if old:
         print(f"[*] deleted {len(old)} of our recordings older than {KEEP_DAYS} days", file=sys.stderr)
-
-
-def missing_identity(folder: Path, headers: dict[str, str], suffix: str) -> str | None:
-    """The program's own rule about identifying our traffic, when we aren't following it.
-
-    Programs word this in too many ways to match, so any researcher header they name counts. A needless label does no harm.
-    """
-    named = {h.lower() for h in headers}
-    for name in ("testing-policy.md", "program-policy.md", "rules-of-engagement.json"):     # ours first: it can say there is no such rule
-        try:
-            text = (folder / name).read_text(errors="replace").replace("\\n", "\n")
-        except FileNotFoundError:
-            continue
-        for line in text.splitlines():
-            says = f"{name} says: {line.strip()[:260]}"
-            agent = re.search(r"user[- ]?agent", line, re.I)
-            header = re.search(r"\bX-[\w-]*(?:bounty|hackerone|bugcrowd|intigriti|research|yeswehack|hacker)[\w-]*", line, re.I)
-            if agent and not header and re.search(r"\bno (?:mandatory|required|fixed|special)|\bnot (?:applicable|required|needed)|\*\*not applicable", line, re.I):
-                if name == "testing-policy.md" and re.search(r"request[- ]header", line, re.I):
-                    return None         # our own notes say neither is needed
-                continue
-            if header and header.group(0).lower() not in named and not (agent and suffix):
-                return says
-            if agent and not header and not suffix and re.search(r"\b(?:append|suffix|tag|identif|modif|mandatory|carry|includ(?:e|ing) your|add(?:ing)? (?:your|an?|the))", line, re.I):
-                return says
-    return None
 
 
 async def record(args) -> capture.Recording:
@@ -192,11 +170,20 @@ def look_back(args, rec: capture.Recording, signals: list[Signal], here: Path) -
         for row in iter_lane_attempts(layout.lane_root, having="niche_signal"):
             if str(row.get("timestamp") or "") >= str(past.get(row["niche_signal"], {}).get("timestamp") or ""):
                 past[row["niche_signal"]] = row
-        trees += [p for p in Path(layout.family_root).glob(f"*/{args.lane}/xss/niche")]
+        said, unread = script_leads.verdicts(Path(layout.lane_root) / "legwork")     # given through legwork.py
+        for s in (s for s in signals if s.id in said):
+            now = script_leads.verdict_on(script_leads.of_signal(s), said)
+            row = now or said[s.id][-1]
+            if row["at"] >= str(past.get(s.id, {}).get("timestamp") or ""):
+                past[s.id] = {"timestamp": row["at"], "outcome": row["result"], "reason": row["why"], "changed": now is None}
+        if unread:
+            print(f"[!] {unread} saved verdicts could not be read, so something settled may look new here", file=sys.stderr)
+        trees += [*Path(layout.family_root).glob(f"*/{args.lane}/xss/niche"), *Path(layout.family_root).glob(f"*/{args.lane}/legwork/niche-xss/*/*")]
     for s in signals:
         row = past.get(s.id)
         if row:
-            s.evidence["before"] = f"{str(row.get('timestamp') or row.get('ts') or '')[:10]} {row.get('outcome')}: {row.get('reason') or 'no reason given'}"
+            s.evidence["before"] = (f"{str(row.get('timestamp') or row.get('ts') or '')[:10]} {row.get('outcome')}{', but it has changed since' if row.get('changed') else ''}: "
+                                    f"{row.get('reason') or 'no reason given'}")
     loaded = {hashlib.sha256(e.body).hexdigest()[:16]: e.url for e in rec.entries if e.body and "javascript" in e.mime}
     found, damaged = {}, 0
     for path in (p for tree in trees for p in tree.glob("*/signals.json") if p.parent.resolve() != here.resolve()):
@@ -404,7 +391,12 @@ def verdict(args) -> int:
         "program": args.program, "target": data["url"], "vuln_class": "xss", "tool": "niche_xss.py", "test": f"{s.niche}: {s.title}",
         "payload": args.payload or s.poc or s.evidence.get("payload") or s.title, "parameter": s.source, "outcome": args.result, "reason": args.why,
         "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"), "stop_reason": args.why, "niche_signal": s.id, "niche": s.niche, "offline_status": s.status}, agent_id=args.agent, model_id=args.model)
-    print(f"saved {args.result} for [{s.id}] in {path} ({row.get('attempt_id') or row.get('id') or 'no id'}). The next hunt on this page shows it.")
+    attempt = str(row.get("attempt_id") or row.get("id") or "")
+    from agents.storage_resolver import resolve_storage
+    if args.result in script_leads.RESULTS:     # inconclusive leaves it open
+        script_leads.record(Path(resolve_storage(args.program, lane=args.lane, create=False).lane_root) / "legwork", script_leads.of_signal(s),
+                            args.result, args.why, url=data["url"], attempt=attempt, agent=args.agent or "", run_id=run)
+    print(f"saved {args.result} for [{s.id}] in {path} ({attempt or 'no id'}). The next hunt on this page shows it.")
     if args.result == "worked":
         print(f"Now save it as a gadget or a finding: {TOOL} gadget {s.id} --from {args.dir} --program {args.program} --save")
     return 0
@@ -501,6 +493,9 @@ def main() -> int:
     s.add_argument("page", nargs="*")
     s.set_defaults(func=lambda a: asyncio.run(selftest(a)))
     args = ap.parse_args()
+    if getattr(args, "program", None):
+        from agents.storage_resolver import canonical_program
+        args.program = canonical_program(args.program)      # two names for one program, one place for what we know
     return args.func(args)
 
 

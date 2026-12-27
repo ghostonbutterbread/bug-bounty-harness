@@ -25,6 +25,11 @@ QUOTED = re.compile(r"""["'`]([A-Za-z_][\w.-]{1,39})["'`]""")
 BEFORE_EQUALS = re.compile(r"""[\]?&"'`/^|(]([A-Za-z_][\w-]{1,39})=""")
 WORD = re.compile(r"[.\[{,(]\s*[\"']?([A-Za-z_$][\w$-]{2,40})\b")
 LITERAL = re.compile(r"\"([^\"\\\n]{1,60})\"|'([^'\\\n]{1,60})'|`([^`\\$\n]{1,60})`")
+# Language files as i18next and its Next.js version ship them: /locales/en/common.json, /i18n/en.json. Only these, because a field
+# called "translations", or an API with a language in its address, can hold a user's text.
+LANGUAGE = r"(?:[a-z]{2}|fil|haw|yue|ast|ceb|hmn|kab|gsw|ckb)(?:[-_][A-Za-z0-9]{2,4})?"
+WORDING = re.compile(rf"(?:^|\.)(?:initialI18nStore|i18nStore)\.|^GET (?!\S*/api/)[^?#]*/(?:locales?|i18n)/(?:{LANGUAGE}/[A-Za-z_-]+(?:[.-][\da-f]{{8,}})?|{LANGUAGE})\.json(?:#|$)")
+GAP = re.compile(r"\{\{?[^{}]{1,80}\}\}?|%\{\w+\}|%(?:\d+\$)?[sd@]|(?<![\w:/]):[a-z]\w+\b(?!:)")     # where a sentence takes a name, a title, a number
 COOKIE_NAME = re.compile(r"cookies?\w{0,20}(?:\.(?:get|read|getItem|getJSON))?\(\s*[\"']([\w.-]{1,60})[\"']", re.I)
 # Reading these through the prototype breaks the language itself (property descriptors, promises).
 NEVER = {"get", "set", "value", "writable", "enumerable", "configurable", "then", "toJSON", "toString", "valueOf",
@@ -55,6 +60,9 @@ class Source:
     note: dict = field(default_factory=dict)
 
 
+WHERE_FROM = re.compile(r"(?:utm_\w+|gclid|fbclid|msclkid|dclid|yclid|_ga|_gl|mc_[ce]id)=|[^=]+=summerdeal$", re.I)     # says nothing about which page it is
+
+
 @dataclass
 class Signal:
     niche: str
@@ -69,10 +77,16 @@ class Signal:
 
     @property
     def id(self) -> str:
-        # Worked out from the cleaned text, so it is the same before and after the report is written.
+        # Worked out from the cleaned text, so it is the same before and after the report is written. ?page=admin is another
+        # page than ?page=profile, so the query counts, but not the value of the parameter this is about.
         parts = urlsplit(private.link(self.where))
+        query = re.sub(r"\d+", "N", "&".join(sorted(pair for pair in parts.query.split("&") if pair and not WHERE_FROM.match(pair)
+                                                    and not self.source.startswith(f"?{pair.partition('=')[0]}="))))
         path = re.sub(r"\d+", "N", parts.path + (parts.fragment.split("?")[0] if parts.fragment[:1] in ("/", "!") else ""))
-        return hashlib.sha256(private.text(f"{self.niche}|{parts.hostname}{path}|{self.source}|{self.sink}").encode()).hexdigest()[:8]
+        source = self.source
+        if self.evidence.get("strings"):        # one entry for many strings: which one it shows doesn't matter, what gets through does
+            source = " ".join([self.status, *(["inside the app"] if self.evidence.get("in_app") else []), *(f"{t}:{','.join(sorted(names))}" for t, names in sorted((self.evidence.get("survives") or {}).items()))])
+        return hashlib.sha256(private.steady(private.text(f"{self.niche}|{parts.hostname}{path}{'?' if query else ''}{query}|{source}|{self.sink}")).encode()).hexdigest()[:8]
 
 
 @dataclass
@@ -322,7 +336,8 @@ class Hunt:
             await asyncio.gather(*(one(batch[i:i + chunk]) for i in range(0, len(batch), chunk)))
         # One value can quietly switch off the code that uses another: "disabled" hides "banner". So whatever stayed
         # silent gets a second go in other company, or alone when there are few.
-        reached, broken = {k[0] for k in self.hits}, set(self.unstable)
+        # Being saved in the browser doesn't count: a whole language file is, before any of it is drawn.
+        reached, broken = {k[0] for k, h in self.hits.items() if h.kind != "store"}, set(self.unstable)
         silent = [s for s in sources if s.mark not in reached and f"{what}: {s.label}" not in broken]
         if twice and split and chunk > 1 and len(sources) > 1 and silent:
             groups = max(min(len(silent), 12), -(-len(silent) // chunk))
@@ -584,8 +599,8 @@ class Hunt:
         return [("query parameters", query, 40), ("hash parameters", in_tail, 40), ("whole hash or query", whole, 1), ("path segments", path, 1),
                 ("values the server prints", echoed, 1)]
 
-    def field_sources(self) -> tuple[list[Source], list[Source], list[Source]]:
-        """Every string the server sent: free text, then ids and enums, then the ones that pick a branch.
+    def field_sources(self, wording: bool = False) -> tuple[list[Source], list[Source], list[Source]]:
+        """Every string the server sent: free text, then ids and enums, then the ones that pick a branch. The site's own wording is asked for apart.
 
         Changing ``type`` sends the page down another path without any error, so it is never
         changed together with the fields that path would have drawn.
@@ -606,8 +621,13 @@ class Hunt:
                     plan.replace = plan.replace or replace
                 name = path.rsplit(".", 1)[-1]
                 shown = path.removeprefix("[].data").removeprefix(".") or "the whole message" if push else path
-                s = self.source("a", "pushed" if push else "api-field", f"{key} -> {shown}", put, endpoint=key, field=path)
+                if wording != (not push and bool(WORDING.search(path) or WORDING.search(key))):
+                    continue
+                s = self.source("a", "pushed" if push else "wording" if wording else "api-field", f"{key} -> {shown}", put, endpoint=key, field=path,
+                                **({"gap": value[:80]} if wording and GAP.search(value) else {}))
                 (first if " " in value.strip() else picks if DECIDES.fullmatch(name) or path.endswith("[]") else first if TEXTY.search(name) else rest).append(s)
+        if wording:
+            return first, rest, picks
         for e in self.rec.entries:
             if not (e.body and is_xml(e)):
                 continue
@@ -775,6 +795,7 @@ class Hunt:
             ("clobbering", self.clobber), ("markup", self.markup),
             ("server ids and urls", lambda: self.sweep("server fields (ids, urls)", rest, chunk=40)),
             ("server fields that pick a branch", lambda: self.sweep("server fields (types, states)", picks, chunk=8)),
+            ("the site's own wording", self.wording),
             ("the app around the page", self.in_app), ("unset options", self.options), ("chains", self.chains)]
         self.not_run = [name for name, _ in stages]
         for card, seen, where, evidence in passive.check(self.rec):
@@ -789,6 +810,12 @@ class Hunt:
             self.combine()
             saved()
         return self.ranked()
+
+    async def wording(self) -> None:
+        """Menus, buttons and messages, often thousands of them. Only finding out where they go is done in bulk."""
+        text, rest, picks = self.field_sources(wording=True)
+        for what, group, chunk in (("the site's own wording", text, 200), ("its short words and codes", rest, 60), ("its types and states", picks, 8)):
+            await self.sweep(what, group, chunk=chunk)
 
     def bridges(self) -> dict[str, str]:
         """The app objects this page's code asks for, and which kind of app has them."""
@@ -814,7 +841,7 @@ class Hunt:
                 plan.bridge = list(found)
             return self.source(re.match(r"zq([a-z])", s.mark).group(1), s.niche, s.label, put, **s.note, in_app=sorted(set(found.values())))
         groups = [(what, [inside(s) for s in group], chunk) for what, group, chunk in self.url_sources()]
-        groups.append(("server fields", [inside(s) for s in self.field_sources()[0]], 60))
+        groups += [("server fields", [inside(s) for s in self.field_sources()[0]], 60), ("the site's own wording", [inside(s) for s in self.field_sources(wording=True)[0]], 200)]
         groups.append(("browser storage", [inside(s) for s in self.storage_sources()], 40))
         await asyncio.gather(*(self.sweep(f"{what}, inside the app", group, chunk=chunk, base=lambda: Plan(click=True, bridge=list(found))) for what, group, chunk in groups if group))
         for key in set(self.hits) - known:          # the same thing without the app is the better lead
@@ -1192,7 +1219,7 @@ class Hunt:
         import asyncio
         together: dict[str, list[Hit]] = {}
         for h in hits:          # two values in one address may replace each other; fields of an answer don't
-            alone = h.source.niche not in ("api-field", "pushed", "storage")
+            alone = h.source.niche not in ("api-field", "wording", "pushed", "storage")
             together.setdefault(f"{h.kind} {h.source.mark if alone else h.source.niche}", []).append(h)
         open_: list[Hit] = []
 
@@ -1204,6 +1231,13 @@ class Hunt:
                 else:
                     h.source.put(plan, f"{h.source.mark}'\" \x0c<zqi id={h.source.mark}>", False)
             got = await self.go(plan)
+            there = {(e["mark"], e["name"]) for e in got.of("sink")}
+            lost = [h for h in group if (h.source.mark, h.sink) not in there] if self.healthy(got) else group
+            if len({h.source.mark for h in group}) > 1 and lost:       # someone else's text broke the page, or kept this one off it
+                marks = sorted({h.source.mark for h in lost})
+                first = set(marks[:(len(marks) + 1) // 2])
+                await asyncio.gather(*(ask(part) for part in ([h for h in lost if h.source.mark in first], [h for h in lost if h.source.mark not in first]) if part))
+                group = [h for h in group if h not in lost]
             for h in group:
                 m = re.escape(h.source.mark)
                 ends = {"'": rf"{m}'", '"': rf"{m}(?:'|&#0*39;|&#x0*27;|&apos;|\\'|%27)?\""}.get(h.event.get("quote", ""), rf"{m}\S{{0,14}}[ \x0c]")
@@ -1284,11 +1318,27 @@ class Hunt:
             await asyncio.gather(*(judge(h) for h in [*(h for h in spots if h not in unsure), *(await self.closable(unsure) if unsure else [])]))
             done = {(h.source.mark, h.event["via"]) for h in spots if h.won}
             await asyncio.gather(*(judge(h) for h in hits if not h.event.get("spot") and h.html in ("escaped", "encoded") and (h.source.mark, h.sink) not in done))
+            self.one_wording_entry()
             new = [s for i, s in self.signals.items() if i not in known]
             self.say(f"  {'  proving those':<34} {len(fresh):>5} tried  {self.rp.runs - before:>3} replays  {sum(s.status == 'runs' for s in new):>3} ran script")
             for s in new:
                 if s.status in ("runs", "csp", "raw"):
                     self.say(f"    + [{s.id}] {s.status}: {s.title[:120]}")
+
+    def one_wording_entry(self) -> None:
+        """The site's own wording that ends the same way in the same kind of sink is one thing to look into. Every string is in it."""
+        alike: dict[tuple, list[Signal]] = {}
+        for key, s in list(self.signals.items()):
+            if s.evidence.pop("wording", None):
+                alike.setdefault((s.niche, s.sink, s.status, bool(s.evidence.get("in_app")), json.dumps(s.evidence.get("survives"))), []).append(self.signals.pop(key))
+        for found in alike.values():
+            best = min(found, key=lambda s: (not s.evidence.get("gap"), s.source))      # a sentence with a gap is the better one to look at
+            gaps = {s.source: s.evidence.pop("gap") for s in found if s.evidence.get("gap")}
+            best.evidence |= {"strings": [*gaps, *sorted(s.source for s in found if s.source not in gaps)], "gaps": gaps}
+            if len(found) > 1:
+                best.title = best.title.replace(best.source, "the site's own wording")
+                best.evidence["also"] = f"{len(found)} strings end up like this" + (f", {len(gaps)} with a gap for a value: " + "; ".join(list(gaps.values())[:3]) if gaps else ", and we saw no gap for a value in them")
+            self.signals[best.id] = best
 
     async def survivors(self, s: Source) -> dict[str, list[str]]:
         """What the page's cleaner lets through, measured rather than assumed."""
@@ -1373,7 +1423,7 @@ class Hunt:
         if spot:
             verb = f"lands in {spot}" + {"js": ", which is code", "url": ", which is an address", "html": ", which reads escaped text back into HTML", "attr": " and can end it",
                                          "script-url": ", which loads a script"}.get(h.kind, "")
-        note = {k: v for k, v in s.note.items() if v}
+        note = {k: v for k, v in s.note.items() if v} | ({"wording": True} if s.niche == "wording" else {})
         ev = {"near": e.get("near", ""), "stack": e.get("stack", ""), **note}
         if e.get("worker"):
             ev["in_worker"] = "it runs in a worker: no alert() and no page to change there, but fetch() goes out from this site with the visitor's cookies"
@@ -1438,13 +1488,14 @@ class Hunt:
                 if twin and STEP[twin.status] <= STEP[s.status]:
                     twin.evidence["also"] = "prototype pollution can supply this name too"
                     del self.signals[key]
-        inject = [s for s in self.signals.values() if s.niche in ("api-field", "pushed", "url-value", "message", "storage") and s.status in ("cleaned", "csp", "raw") and "HTML" in s.title]
+        inject = [s for s in self.signals.values() if s.niche in ("api-field", "wording", "pushed", "url-value", "message", "storage") and s.status in ("cleaned", "csp", "raw") and "HTML" in s.title]
         for s in self.signals.values():
             s.combines = []
             if s.niche == "path-traversal":
                 for o in self.signals.values():
-                    if o.niche in ("api-field", "pushed") and o.status in ("runs", "csp", "raw") and o.source.startswith(s.sink + " ") \
-                            and urlsplit(o.source.split(" ")[1]).path.startswith(s.evidence["prefix"] or "/"):
+                    if o.niche in ("api-field", "wording", "pushed") and o.status in ("runs", "csp", "raw") and any(
+                            field.startswith(s.sink + " ") and urlsplit(field.split(" ")[1]).path.startswith(s.evidence["prefix"] or "/")
+                            for field in o.evidence.get("strings") or [o.source]):
                         s.combines.append(f"{o.id}: that response's field is drawn as HTML, so JSON you control completes it")
             if s.niche == "storage" and s.status in ("runs", "csp", "raw", "reaches"):
                 item = re.match(r"(local|session)Storage\['(.+?)'\]", s.source)
@@ -1496,7 +1547,7 @@ class Hunt:
             out.append(f"This page links to itself with parameters this recording didn't have: {', '.join(more[:3])}. A value the server prints into a script only shows up there, so record that address too.")
         silent = [n for n, v in parse_qsl(urlsplit(self.rec.url).query) if len(v) < 5 and any(script for _, script in printed(self.rec.document.text, v))]
         if silent:
-            out.append(f"The values of {', '.join(silent[:5])} are too short to follow through the server's HTML. Record the page again with a made-up word of 8 letters in each.")
+            out.append(f"The values of {', '.join(silent[:5])} are too short to follow through the server's HTML. Record the page again with summerdeal in each.")
         writers = [s for s in self.signals.values() if s.niche == "proto-writer"]
         gadgets = [s for s in self.signals.values() if s.niche == "proto-gadget" and s.status in ("runs", "csp", "raw", "reaches")]
         numeric = [w for w in writers if w.evidence.get("numeric_only")]
@@ -1549,7 +1600,7 @@ class Hunt:
             self.learned.setdefault("param", {}).setdefault(name.group(1), {"t": "learn", "what": "param", "name": name.group(1), "guessed": True})
         for _what, group, _chunk in self.url_sources():
             pass
-        for group in self.field_sources():
+        for group in (*self.field_sources(), *self.field_sources(wording=True)):
             pass
         self.option_sources()
         if "." in label and re.fullmatch(r"[\w$.-]+", label):       # an option inside an option
@@ -1618,8 +1669,8 @@ class Hunt:
 
     def ranked(self) -> list[Signal]:
         # A page fact is only a place to look; something that reached a sink is ahead of it.
-        solo = {"api-field", "pushed", "url-value", "message", "proto-chain", "template", "clean-then-edit", "wrong-escape", "window-name", "path-traversal"}
-        return sorted(self.signals.values(), key=lambda s: (STEP[s.status] - 0.5 * bool(s.combines) - (s.niche == "proto-chain") + 3 * (" failed:" in s.evidence.get("before", "")) + 0.4 * (s.niche not in solo) + 0.3 * bool(s.evidence.get("invented")), s.niche, s.title))
+        solo = {"api-field", "wording", "pushed", "url-value", "message", "proto-chain", "template", "clean-then-edit", "wrong-escape", "window-name", "path-traversal"}
+        return sorted(self.signals.values(), key=lambda s: (STEP[s.status] - 0.5 * bool(s.combines) - (s.niche == "proto-chain") + 3 * (" failed:" in s.evidence.get("before", "")) + 3 * (s.niche == "wording") + 0.4 * (s.niche not in solo) + 0.3 * bool(s.evidence.get("invented")), s.niche, s.title))
 
     def options_read(self) -> list[dict]:
         """Every option the page looked for and didn't find, with the line that looked. Sink-like names first."""

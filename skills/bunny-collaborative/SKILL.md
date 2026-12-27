@@ -59,7 +59,7 @@ credentials or writable profile to the worker.
 Inspect a conflicting resource's owner before acting. Do not take over another
 worker's controller, account session, port, or live process; allocate an isolated
 alternative or keep the affected slice blocked with a named wake condition. **Shared fixtures:** on an owned fixture that parallel workers share (a database, tenant, org, or project), a worker changes settings at session scope only (for Postgres, `SET` or `PGOPTIONS`, never `ALTER ROLE`/`ALTER DATABASE`/`ALTER SYSTEM`). A persistent role-, database-, system- or global-config change, or a shared extension install, reaches every sibling's next connection, so it needs a coordinator fixture lease or a per-worker fixture, a revert after use, and a campaign-record entry.
-Keep unrelated productive work moving while a prerequisite is resolved. Record
+**Scripts are part of that support** (`bunny`, *You run the scripts*). A worker reads its packet's **Script results** first, takes the leads it believes in to the live page, and ends each one it picked up with `bbh scripts/legwork.py verdict <id> worked|failed|blocked|dropped --program <program> --why "..."`, in the turn it knows. The rest stay open for the next worker. When it wants a slow script or a sweep, it says so in a checkpoint, with the page and the values the script needs, and keeps hunting; Bunny runs it with `bbh scripts/legwork.py run ... --job <name>` and sends back the output. A sweep that sent payloads is logged as an Attempt by whoever ran it. Keep unrelated productive work moving while a prerequisite is resolved. Record
 the resource owner and next decision in the existing campaign record, not a
 new evidence store. Re-admit changed scope, account, location, rate, or ownership
 before the hunter continues; operational support does not expand authority or
@@ -261,7 +261,7 @@ Admit one scoped surface with account/browser lease and aggregate rate headroom,
 
 At campaign start, give each hunter packet the program's unlocked chains for the
 packet's class and host, then its close-to-bug gadgets, then the ranked class
-backlog (`bunny` `references/dispatch.md`); each is admitted by being re-observed
+backlog, all from the script results (`bunny` `references/dispatch.md`); each is admitted by being re-observed
 and tested in its first segment, ahead of unprobed mapped gaps. When a new gadget
 unlocks another chain in the class, or a worker reports a missing capability
 with `suppliers: none` from its supplier query, the coordinator may spawn a

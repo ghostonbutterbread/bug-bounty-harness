@@ -24,7 +24,11 @@ is selected, the normal published scope and AI Policies gates below still apply.
    target, load `/bb-script-rules` alongside the relevant BBH skill; find
    runnable scripts in that skill and its index, or search all of them by job
    with `bbh --find <words>` (it prints each path, purpose, subcommands and
-   owning skill). Before assigning or writing
+   owning skill). To run everything that fits a class and a page at once, use
+   `bbh scripts/legwork.py run --program <program> --class <class> --url <url>`;
+   on a Bunny team, Bunny runs it and hands you the results. What they find is a
+   lead with an id: `legwork.py leads` lists the open ones, and `legwork.py
+   verdict` says how one ended. Before assigning or writing
    a helper, load `/script-manager` and use `SCRIPT_POLICY.md`'s short
    reuse/extend/new decision when assigning a specific script job. For
    exploratory packets without known tooling, have the worker make that

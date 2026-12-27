@@ -19,7 +19,7 @@ Subcommands:
 
 Usage:
   bbh skills/trust-map/scripts/trust_map.py measure --program P --origin URL [...] --out DIR
-  bbh skills/trust-map/scripts/trust_map.py from-har --program P --har FILE --out DIR
+  bbh skills/trust-map/scripts/trust_map.py from-har --program P --har FILE [--page URL] --out DIR
   bbh skills/trust-map/scripts/trust_map.py selftest
 
 The last line and `status` in trust_map.json say how much was measured. Exit 0: all of
@@ -288,11 +288,21 @@ def _md_escape(s) -> str:
     return str(s).replace("|", "\\|").replace("\n", " ")
 
 
+def _elsewhere(asked: str, landed: str) -> bool:
+    """Another page, not just the same one over https or with a slash."""
+    first, last = urlsplit(asked), urlsplit(landed)
+    return (first.hostname, first.path.rstrip("/")) != (last.hostname, last.path.rstrip("/"))
+
+
 def render_md(doc: dict) -> str:
     lines = [f"# Trust map: {doc['program']}", "", f"Generated {doc['generated_at']}. Seeds for review, "
              "not verdicts (`coverage.exhaustive: false`).", "", f"Status: {doc['status'] or 'not recorded'}", "",
              "| origin | enforced CSP (weakest route) | notable script hosts | cookies (scope, HttpOnly, SameSite) | framing |",
              "|---|---|---|---|---|"]
+    moved = [f"- {p['url']} sent us to {p['final_url']}" for o in doc["origins"] for p in o["pages"]
+             if p.get("csp") and p.get("redirects") and _elsewhere(p["url"], p["final_url"])]
+    if moved:
+        lines[5:5] = ["**Redirected.** What's below is about the page we landed on, which may be a login page:", "", *moved, ""]
     for o in doc["origins"]:
         s = o["summary"]
         hosts = []
@@ -554,6 +564,7 @@ def cmd_from_har(args) -> int:
     pages: OrderedDict[str, OrderedDict] = OrderedDict()
     cors: list[dict] = []
     skipped: OrderedDict[str, dict] = OrderedDict()
+    others: OrderedDict[str, None] = OrderedDict()
     for e in har.get("log", {}).get("entries", []):
         req, resp = e.get("request", {}), e.get("response", {})
         url = req.get("url", "")
@@ -575,6 +586,10 @@ def cmd_from_har(args) -> int:
                          "sibling_registrable": registrable(host) if variant == "sibling" else None,
                          "sibling_note": "observed in capture only; one Origin per row"})
         if e.get("_resourceType") == "document" or "text/html" in mime:
+            moved = 300 <= (resp.get("status") or 0) < 400
+            if args.page and (moved or _elsewhere(args.page, url)):
+                others[url.partition("?")[0] + (" (a redirect)" if moved else "")] = None
+                continue
             text = resp.get("content", {}).get("text") or ""
             body = text.encode("utf-8", "replace")[:META_SCAN_BYTES] if resp.get("content", {}).get("encoding") != "base64" else b""
             rec = page_record(url, url, resp.get("status"), [], rh, rh["set-cookie-list"], body, source,
@@ -584,6 +599,10 @@ def cmd_from_har(args) -> int:
                 bucket[url] = rec
             else:
                 skipped[url] = {"url": url, "reason": f"over --max-pages-per-origin {cap}; not analysed"}
+    if args.page and not pages:
+        print(f"NOT MEASURED: this recording has no load of {args.page.partition('?')[0]}. It has: "
+              f"{', '.join(others) or 'no pages'}", file=sys.stderr)
+        return 1
     origins = []
     for origin, bucket in pages.items():
         in_scope = (validator.is_in_scope(origin + "/") or "out of scope") if scoped else "unchecked"
@@ -660,6 +679,7 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--program", required=True)
     h.add_argument("--har", required=True)
     h.add_argument("--origin", action="append", help="only these origins (optional filter)")
+    h.add_argument("--page", help="only this page, and fail when the recording doesn't have it")
     h.add_argument("--max-pages-per-origin", type=int, help="keep the first N pages per origin (default: all)")
     h.add_argument("--out", required=True)
     h.add_argument("--force", action="store_true")

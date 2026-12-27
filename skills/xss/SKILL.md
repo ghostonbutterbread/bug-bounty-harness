@@ -38,18 +38,40 @@ of an existing source-to-sink path for a full inventory.
 **Pair:** load `injection-testing-policy` now, before the first payload; it owns
 the mutation method and decides when a vector counts as closed.
 
-**Don't know where to begin, or out of ideas? Run `niche_xss.py`.** It records
+**First thing on a page: get the script results.** On a Bunny team they're in
+your packet, and Bunny runs more when you ask. Hunting alone, start this in the
+background and keep hunting by hand:
+
+```
+bbh scripts/legwork.py run --program <program> --class xss --url <url>
+```
+
+It prints what we already have (chains, gadgets, leads, soft
+controls), then runs `trust_map.py` and `niche_xss.py`. Behind a login, add
+`--har <file>`, which both can read, or `--cdp <endpoint>` for `niche_xss.py`.
+
+Each lead has an id, what we have, what's missing and what to do next. It's a
+place to start, not a list to work through: pick what you believe in, bring what
+you know about the app, and follow it wherever it goes. `legwork.py leads <id>
+--program <program>` shows one lead and how to take it further. End the ones you
+tried, so the next hunter sees it:
+
+```
+bbh scripts/legwork.py verdict <id> worked|failed|blocked|dropped --program <program> --why "..."
+```
+
+**Don't know where to begin, or out of ideas? Read what `niche_xss.py` found.** It records
 a page once, then attacks an offline copy for the XSS people forget: prototype
 pollution, DOM clobbering, server fields and live messages drawn as HTML,
 unlinked parameters, `postMessage`, storage, paste, text escaped for the wrong
 place, ports and workers, the app around a web view. You don't have to remember any of them. It tells you which value reached which sink, what's still missing
-and what to try next:
+and what to try next. To run it by itself, with all its options:
 
 ```
 bbh skills/xss/scripts/niche_xss.py hunt --program <program> --url <url>
 ```
 
-Put a made-up word in each parameter first (`?q=summerdeal`), so it can follow what
+Put `summerdeal` in each parameter first (`?q=summerdeal`), so it can follow what
 the server prints. Add `--cdp <endpoint>` to use your logged-in browser, or
 `--har <file>` to send nothing. Found a function in the code that looks dangerous? `--sink Renderer.render`
 says what reaches it. It can take a few minutes, so run it in the background and keep hunting

@@ -15,7 +15,8 @@ Usage:
   python3 xss_framework.py --target "https://target.com/search?q=test" --mode discover
   python3 xss_framework.py --target "https://target.com" --stored-url "https://target.com/comments"
 
-Exit codes: 0 findings, 1 none, 2 the target never answered so nothing was measured.
+Exit codes: 0 findings, 1 none, 2 the target never answered so nothing was measured, 3 part of it got no answer, with
+or without findings (`partial_sources` in the report says which).
 """
 
 from __future__ import annotations
@@ -749,6 +750,7 @@ class ReflectedTester(_PacedPhase):
         self.session = session
         self._init_pace(rate_limit)
         self._attempt_recorder = attempt_recorder
+        self.partial_sources: list[str] = []
 
     def test(self, target: str, screen_result: ScreenResult) -> list[XSSFinding]:
         findings: list[XSSFinding] = []
@@ -812,6 +814,7 @@ class ReflectedTester(_PacedPhase):
             resp = self.session.get(url, timeout=12)
             self._observe(resp)
         except Exception as exc:
+            self.partial_sources.append(f"reflected:payload in {param} ({_fetch_problem(exc)})")
             return _empty_result(url, str(exc))
 
         body = resp.text
@@ -1612,7 +1615,8 @@ class XSSFramework(_PacedPhase):
         return unique
 
     def partial_sources(self) -> list[str]:
-        return [source for phase in (self.discovery, self.screener, self.stored_tester, self.dom_tester)
+        return [source for phase in (self.discovery, self.screener, getattr(self, "reflected_tester", None),
+                                                               self.stored_tester, self.dom_tester)
                 for source in getattr(phase, "partial_sources", [])] + getattr(self, "browser_gaps", [])
 
     def status(self) -> str:
@@ -1953,6 +1957,9 @@ Examples:
 
         if not findings and framework.status() == "not measured":
             return 2
+        if framework.status() == "incomplete":
+            print(f"INCOMPLETE: {len(framework.partial_sources())} parts got no answer", file=sys.stderr)
+            return 3
         return 0 if findings else 1
 
     except KeyboardInterrupt:

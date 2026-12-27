@@ -1,0 +1,565 @@
+{
+ "_about": {
+  "use": "Who runs each BBH script in a hunt. `bbh scripts/legwork.py run` reads `jobs` and runs what fits; `others` says why the rest isn't Bunny's to run. Every script in `bbh --list` is in here: tests/test_legwork.py fails when one is missing.",
+  "adding a script": "If it can look at a page, a capture or a folder and come back with leads, add a job. Otherwise put its path under the group in `others` that fits.",
+  "run": "The command after `bbh`. {program} {lane} {family} {class} {url} {host} {origin} {flows} {har} {cdp} {js} {apk} {routes} {header} and {already-identified} come from legwork's own options, {out} is a fresh path in the run's folder, and any other {name} from --with name=value. A part in [square brackets] is left out when its value isn't given.",
+  "classes": "Names from agents/class-skills.json, or * for every class.",
+  "lanes": "Only offered in these lanes. Default every lane.",
+  "touches": "nothing (offline), platform (the bounty platform's API), page (ordinary page loads) or payloads. Default nothing.",
+  "slow": "Runs one at a time on this machine, and a result under 24 hours old is reused. Anything that loads a page is slow.",
+  "later": "The sign that calls for it. A job with this never starts by itself. Every job that sends payloads needs one.",
+  "needs": "What to give it, in words.",
+  "show": "Lines of its output worth having in a packet: 12 when left out, -40 for the last 40, 0 for only the path. The rest stays in the run's folder.",
+  "read": "The file in the run's folder that holds the answer: out.txt (default), err.txt, or a report under files/ when it takes {out}.",
+  "done": "Exit codes that mean all of it ran. Default 0. A crash never counts, whatever its code.",
+  "gaps": "Exit codes that mean part of it was done. Default 3.",
+  "saved": "Inputs that spare it the page load. With one of these it sends nothing.",
+  "empty": "What it prints on stderr when nothing is stored yet, for a lookup that exits with an error then.",
+  "leads": "How to pick the leads out of its answer, so each gets an id and a verdict. Leave it out for a script that prints facts. `in` is the JSON report in the run's folder (or `named`, a pattern for the path it printed), `rows` the list in it, `only` a field a row must have, `what` a row in words with {field} names, `same` the fields that make it the same lead next time, without anything that moves, like a line number ({page} is the page, {given} what --with said). `have`, `need` and `next` say what we hold, what is missing and what to do. `raw`: true also shows its own output. An answer with another shape needs a `reader` in agents/script_leads.py.",
+  "instead": "Another command for when we have that input, such as a HAR. Its options follow the same rules."
+ },
+ "jobs": {
+  "unlocked-chains": {
+   "run": "agents/map_store.py unlocked --program {program} --family {family} --lane {lane} --limit 100000 --json [--class {class}] [--host {host}]",
+   "gives": "Finished chains for this class and host: a waiting gadget and the thing we already have that feeds it. Prove these first.",
+   "classes": [
+    "*"
+   ],
+   "show": 18,
+   "leads": {
+    "reader": "chains",
+    "need": "nothing more: nobody has run it end to end",
+    "next": "Run the whole chain once, between accounts you own."
+   }
+  },
+  "close-to-bug": {
+   "run": "agents/map_store.py query --program {program} --family {family} --lane {lane} --tags gadget,close-to-bug --intent gadget --limit 100000",
+   "gives": "Gadgets one testable link away from a bug. Run the missing link on the ones that touch this page or class.",
+   "classes": [
+    "*"
+   ],
+   "show": 24,
+   "leads": {
+    "reader": "gadgets",
+    "need": "its last link",
+    "next": "Check it isn't in a report already, then run the test its card calls untried."
+   }
+  },
+  "ranked-leads": {
+   "run": "agents/leads.py search --program {program} --family {family} --lane {lane} --rank --json [--class {class}]",
+   "gives": "Open leads for this class, best first.",
+   "classes": [
+    "*"
+   ],
+   "leads": {
+    "reader": "saved-leads",
+    "need": "the answer to the question on its card",
+    "next": "Read the card, then run the test it asks for."
+   }
+  },
+  "weak-points": {
+   "run": "agents/controls.py weak-points --program {program} --family {family} --lane {lane} [--class {class}]",
+   "gives": "Which defenses are soft, untested or walked out, by layer and host.",
+   "classes": [
+    "*"
+   ],
+   "show": 22,
+   "empty": "no MapStore"
+  },
+  "duplicate-read": {
+   "run": "agents/duplicate_intel.py pull {program} --if-older-than 7",
+   "gives": "Refreshes the program's duplicate numbers when they are a week old. Bunny turns them into the packet's Duplicates line.",
+   "classes": [
+    "*"
+   ],
+   "touches": "platform"
+  },
+  "page-facts": {
+   "run": "scripts/surface_packet.py --program {program} --family {family} --lane {lane} --url {url} [--class {class}]",
+   "gives": "Everything stored about this exact page: facts, controls, coverage, leads and past attempts. Look at the page yourself first.",
+   "classes": [
+    "*"
+   ],
+   "needs": "--url",
+   "show": 0
+  },
+  "niche-xss": {
+   "run": "skills/xss/scripts/niche_xss.py hunt --program {program} --lane {lane} --url {url} --out {out} [--flows {flows}] [--har {har}] [--cdp {cdp}] [{already-identified}] [--header {header}] [--agent-suffix {agent-suffix}] [--sink {sink}]",
+   "gives": "Records the page once and attacks an offline copy from every odd source: pollution, clobbering, messages, API fields, storage, paste. `explain`, `try` and `page` on a result's id take it further.",
+   "classes": [
+    "xss"
+   ],
+   "touches": "page",
+   "slow": true,
+   "needs": "--url",
+   "show": 60,
+   "saved": [
+    "flows",
+    "har"
+   ],
+   "leads": {
+    "reader": "niche-xss",
+    "raw": true
+   }
+  },
+  "trust-map": {
+   "run": "skills/trust-map/scripts/trust_map.py measure --program {program} --origin {url} [--header {header}] --out {out}",
+   "gives": "What stands in the way of script on this page and what script there could reach: CSP, cookie scope, framing. It loads the page logged out unless it gets a HAR.",
+   "classes": [
+    "xss"
+   ],
+   "touches": "page",
+   "slow": true,
+   "needs": "--url",
+   "show": 16,
+   "read": "files/trust_map.md",
+   "instead": {
+    "har": "skills/trust-map/scripts/trust_map.py from-har --program {program} --har {har} --origin {origin} --page {url} --out {out}"
+   },
+   "saved": [
+    "har"
+   ],
+   "leads": {
+    "reader": "trust-map",
+    "in": "files/trust_map.json",
+    "raw": true
+   }
+  },
+  "dom-sources": {
+   "run": "skills/xss/scripts/domtaint.py scan --program {program} --base {origin} --routes {routes} [--cdp {cdp}] --out {out}.json",
+   "gives": "A quick source-to-sink check over many routes of one site, to choose which pages deserve niche-xss. Loads each route four times with harmless marker values.",
+   "classes": [
+    "xss"
+   ],
+   "touches": "page",
+   "slow": true,
+   "needs": "--url and --routes (a file of paths)",
+   "show": -40,
+   "read": "err.txt",
+   "leads": {
+    "in": "files.json",
+    "rows": "findings",
+    "only": "sink",
+    "what": "{url}: a value from the address reaches {sink}",
+    "same": [
+     "url",
+     "sink"
+    ],
+    "have": "a harmless marker arrived there: {value}",
+    "need": "proof that a payload survives the way there and runs",
+    "next": "Run niche-xss on that page, or put markup in the same place by hand."
+   }
+  },
+  "message-listeners": {
+   "run": "skills/xss/scripts/msglisteners.js {js}",
+   "gives": "Every message listener in the pulled JavaScript, and whether it checks who is talking.",
+   "classes": [
+    "xss"
+   ],
+   "slow": true,
+   "needs": "--js (a folder of pulled JavaScript)",
+   "show": 40,
+   "leads": {
+    "reader": "listeners",
+    "need": "a message that makes the handler do something with your data",
+    "next": "Read the handler, then send it that message from a page on another origin."
+   }
+  },
+  "apk-surface": {
+   "run": "agents/apk_prefingerprint.py {program} {apk}",
+   "gives": "Decodes the app and lists its exported screens, links, WebViews and permissions.",
+   "classes": [
+    "*"
+   ],
+   "slow": true,
+   "needs": "--apk",
+   "show": 40,
+   "lanes": [
+    "apk"
+   ],
+   "leads": {
+    "reader": "apk",
+    "need": "something worth reaching behind it",
+    "next": "Open it with adb and your own values, and follow them in the code."
+   }
+  },
+  "apk-risky-code": {
+   "run": "agents/apk_analyzer.py {program} {apk-dir}",
+   "gives": "Risky calls, manifest settings and secrets in a decoded app.",
+   "classes": [
+    "*"
+   ],
+   "slow": true,
+   "later": "an APK is already decoded with apktool",
+   "needs": "--with apk-dir=<decoded folder>",
+   "show": 40,
+   "lanes": [
+    "apk"
+   ],
+   "leads": {
+    "named": "^  JSON: (.+)$",
+    "rows": "findings",
+    "what": "[{severity}] {title} ({file}:{line})",
+    "same": [
+     "title",
+     "file",
+     "evidence"
+    ],
+    "have": "{description}",
+    "need": "a way for input you control to get there",
+    "next": "Read that code and trace its input back to a link, another app or a server answer."
+   }
+  },
+  "js-inventory": {
+   "run": "agents/js_analyzer.py inventory {program} --page {url} --target-host {host} [--header {header}]",
+   "gives": "Pulls the page's JavaScript and source maps, counts endpoints, sources and sinks, and names the files that list them. First scripts only: add lazy chunks through `js-pull`.",
+   "classes": [
+    "*"
+   ],
+   "touches": "page",
+   "slow": true,
+   "later": "nobody has pulled this page's JavaScript yet, or it changed",
+   "needs": "--url",
+   "show": 0
+  },
+  "custom-check": {
+   "run": "skills/xss/scripts/enforcer_harness.py run --code {code} --call {call} [--sink {sink}] --out {out}",
+   "gives": "Fuzzes a sanitizer, URL check or origin check offline and says what gets through.",
+   "classes": [
+    "xss"
+   ],
+   "slow": true,
+   "later": "a hunter has pulled a custom check out of the code",
+   "needs": "--with code=<file> and --with call='check(input)'",
+   "show": 40,
+   "leads": {
+    "in": "files/summary.json",
+    "rows": "top_hits",
+    "what": "{given}: {payload} gets through",
+    "same": [
+     "given",
+     "payload"
+    ],
+    "have": "it came out as {output_snippet}",
+    "need": "the same check in front of a real sink on the live page",
+    "next": "Send this payload once through the app itself."
+   }
+  },
+  "reflected-sweep": {
+   "run": "agents/xss_framework.py --target {url} --program {program} --mode reflected [--rate-limit {rps}] --output {out}.json",
+   "gives": "Tries reflected payloads chosen for each context on every parameter of one address.",
+   "classes": [
+    "xss"
+   ],
+   "touches": "payloads",
+   "slow": true,
+   "later": "a parameter comes back in the page and there are too many contexts to try by hand",
+   "needs": "--url",
+   "show": -40,
+   "done": [
+    0,
+    1
+   ],
+   "leads": {
+    "in": "files.json",
+    "rows": "",
+    "what": "{param} reflects {payload} in {context}",
+    "same": [
+     "page",
+     "param",
+     "context",
+     "payload"
+    ],
+    "have": "{evidence}",
+    "need": "script that runs in a real browser",
+    "next": "Open the link in the browser and look where the payload landed."
+   }
+  },
+  "ssrf-sweep": {
+   "run": "agents/bypass_harness.py --target {url} --type ssrf --param {param} --program {program} [--rps {rps}] --quiet --output-dir {out}",
+   "gives": "Runs the address-filter bypasses against one parameter that takes an address.",
+   "classes": [
+    "ssrf"
+   ],
+   "touches": "payloads",
+   "slow": true,
+   "later": "a parameter makes the server fetch an address and a filter refuses ours",
+   "needs": "--url and --with param=<name>",
+   "show": -40,
+   "leads": {
+    "in": "files/summary.json",
+    "rows": "hits",
+    "what": "{technique}: {payload} answered HTTP {status_code}",
+    "same": [
+     "page",
+     "given",
+     "technique",
+     "payload"
+    ],
+    "have": "{category} {note}",
+    "need": "an address inside that the server really reached",
+    "next": "Repeat it by hand with an address you host, and check that the request arrives."
+   }
+  },
+  "traversal-sweep": {
+   "run": "agents/bypass_harness.py --target {url} --type lfi --param {param} --program {program} [--rps {rps}] --quiet --output-dir {out}",
+   "gives": "Runs the path and encoding bypasses against one parameter that names a file.",
+   "classes": [
+    "lfi"
+   ],
+   "touches": "payloads",
+   "slow": true,
+   "later": "a parameter picks a file or template by name",
+   "needs": "--url and --with param=<name>",
+   "show": -40,
+   "leads": {
+    "in": "files/summary.json",
+    "rows": "hits",
+    "what": "{technique}: {payload} answered HTTP {status_code}",
+    "same": [
+     "page",
+     "given",
+     "technique",
+     "payload"
+    ],
+    "have": "{category} {note}",
+    "need": "a file you can name in the answer",
+    "next": "Repeat it by hand next to the normal request, and compare the bodies."
+   }
+  },
+  "template-sweep": {
+   "run": "agents/bypass_harness.py --target {url} --type ssti --program {program} [--param {param}] [--rps {rps}] --quiet --output-dir {out}",
+   "gives": "Sends harmless math in each template syntax and looks for the answer.",
+   "classes": [
+    "ssti"
+   ],
+   "touches": "payloads",
+   "slow": true,
+   "later": "a value we send may be rendered by a server template",
+   "needs": "--url",
+   "show": -40,
+   "leads": {
+    "in": "files/summary.json",
+    "rows": "hits",
+    "what": "{technique}: {payload} answered HTTP {status_code}",
+    "same": [
+     "page",
+     "given",
+     "technique",
+     "payload"
+    ],
+    "have": "{category} {note}",
+    "need": "proof that the server did the math",
+    "next": "Repeat it by hand with other numbers, and check that the answer follows."
+   }
+  },
+  "forbidden-sweep": {
+   "run": "agents/bypass_harness.py --target {url} --type 403 --program {program} [--rps {rps}] --quiet --output-dir {out}",
+   "gives": "Tries the path, method and header tricks on one address that answers 403.",
+   "classes": [
+    "access-control",
+    "waf"
+   ],
+   "touches": "payloads",
+   "slow": true,
+   "later": "an in-scope address answers 403",
+   "needs": "--url",
+   "show": -40,
+   "leads": {
+    "in": "files/summary.json",
+    "rows": "hits",
+    "what": "{technique}: {payload} answered HTTP {status_code}",
+    "same": [
+     "page",
+     "given",
+     "technique",
+     "payload"
+    ],
+    "have": "{category} {note}",
+    "need": "the real page behind it, not another error or a login",
+    "next": "Repeat it by hand next to the refused request, and read the body."
+   }
+  },
+  "prompt-sweep": {
+   "run": "agents/llm_harness.py {url} --program {program} --technique all --goal all --rate-limit 3 [--chat-field {chat-field}] [--header {header}]",
+   "gives": "Up to 30 turns of stock injection attempts against one chat endpoint. Good for a baseline, not for depth.",
+   "classes": [
+    "ai"
+   ],
+   "touches": "payloads",
+   "slow": true,
+   "later": "a chat endpoint has no baseline yet",
+   "needs": "--url (the chat endpoint)",
+   "show": -40,
+   "leads": {
+    "named": "^\\[\\+\\] Findings : (.+)$",
+    "rows": "findings",
+    "what": "{type}: {payload}",
+    "same": [
+     "page",
+     "type",
+     "payload"
+    ],
+    "have": "it answered: {response_snippet}",
+    "need": "an effect outside your own chat, or data that isn't yours to see",
+    "next": "Ask again in a fresh chat: a made-up answer changes, a real leak doesn't."
+   }
+  }
+ },
+ "others": {
+  "The hunter runs": {
+   "why": "Only the hunter knows what was sent, seen or decided. These are quick, and they are the hunt's own record.",
+   "scripts": [
+    "scripts/append_attempt.py",
+    "agents/map_store.py",
+    "agents/controls.py",
+    "agents/coverage.py",
+    "agents/leads.py",
+    "agents/hypothesis_ledger.py",
+    "agents/error_store.py",
+    "agents/live_map.py",
+    "agents/live_needs.py",
+    "agents/dom_surface.py",
+    "agents/map_request_tags.py",
+    "agents/me_ledger.py",
+    "agents/program_docs.py",
+    "agents/public_artifacts.py",
+    "agents/blockers.py",
+    "agents/attempts.py",
+    "scripts/read_attempts.py",
+    "scripts/render_grid.py",
+    "scripts/state_diff.py",
+    "scripts/scratch_scripts.py",
+    "skills/analyze-endpoint/scripts/analyze_endpoint.py",
+    "skills/chromium-test/scripts/proxy_store.py",
+    "skills/chromium-test/scripts/raw_history_search.py",
+    "skills/proxy-curl/scripts/mask_headers.py",
+    "skills/proxy-curl/scripts/raw_to_curl.py",
+    "skills/payload-hosting/scripts/host_payload.py",
+    "skills/xss/scripts/xss_canary_mapper.py",
+    "agents/payload_mutator.py",
+    "agents/xss_hunter.py",
+    "agents/prompt_injection_lab.py"
+   ]
+  },
+  "The hunter runs, with an owned pair": {
+   "why": "These replay other object IDs or fire at once. Someone has to pick owned objects and a safe action first (`idor`, `race`).",
+   "scripts": [
+    "agents/bypass_harness.py"
+   ]
+  },
+  "Bunny sets up with": {
+   "why": "Scope, storage, accounts, browsers and proxies. Each has a skill that says when.",
+   "scripts": [
+    "agents/scope_puller.py",
+    "agents/scope_validator.py",
+    "agents/storage_resolver.py",
+    "agents/rate_limiter.py",
+    "scripts/program_init.py",
+    "scripts/memory_guard.py",
+    "scripts/goal_router.py",
+    "scripts/legwork.py",
+    "skills/account-management/scripts/account_inventory.py",
+    "skills/account-management/scripts/auth_resolver.py",
+    "skills/temporary-email/scripts/agent_email.py",
+    "skills/android-adb/scripts/ui_dump_sanitized.py",
+    "skills/apk-testing/scripts/app_version_check.py",
+    "skills/nebula-browser-lane/scripts/hold_lane.py",
+    "skills/chromium-handoff/scripts/cdp_handoff_server.js",
+    "skills/chromium-handoff/scripts/handoff_transport.sh",
+    "skills/chromium-test/scripts/browser_control.py",
+    "skills/chromium-test/scripts/browser_manager_row_repair.py",
+    "skills/chromium-test/scripts/browser_profile_lease.py",
+    "skills/chromium-test/scripts/browser_provisioner.py",
+    "skills/chromium-test/scripts/chromium_test.py",
+    "skills/chromium-test/scripts/egress_timezone.py",
+    "skills/chromium-test/scripts/hoster_mitm_lane.py",
+    "skills/chromium-test/scripts/install.sh",
+    "skills/chromium-test/scripts/kasmvnc_session.py",
+    "skills/chromium-test/scripts/mitm_chromium_profile.py",
+    "skills/chromium-test/scripts/mitm_lane.py",
+    "skills/chromium-test/scripts/task_proxy_incident.py"
+   ]
+  },
+  "Recon runs": {
+   "why": "They map a whole program, not one page. `recon` and `surface-index` say when.",
+   "scripts": [
+    "agents/autonomous_recon.py",
+    "agents/recon_docs.py",
+    "agents/recon_full.py",
+    "agents/recon_ry.py",
+    "agents/url_ingest.py",
+    "agents/js_offline_campaign.py",
+    "scripts/recon_bus.py",
+    "scripts/tool_run.py",
+    "scripts/surface_index.py",
+    "scripts/inventory_refresh.py",
+    "scripts/js_chunk_locations.py",
+    "scripts/js_proxy_provenance.py",
+    "agents/artifacts/map.py",
+    "agents/recon/bus.py",
+    "agents/recon_asset_intel.py",
+    "agents/recon_store.py",
+    "agents/recon_surface_map.py",
+    "agents/target_intel.py"
+   ]
+  },
+  "Only when Ryushe asks": {
+   "why": "They start agents or a whole campaign of their own, next to Bunny's.",
+   "scripts": [
+    "agents/apk_team.py",
+    "agents/apk_deep_dive.py",
+    "agents/app_mapper.py",
+    "agents/appmap_research_librarian.py",
+    "agents/base_team_core.py",
+    "agents/chainer.py",
+    "agents/electron_team.py",
+    "agents/hunter_memory_tool.py",
+    "agents/hybrid_runner.py",
+    "agents/retard_collaboration.py",
+    "agents/zero_day_team.py",
+    "agents/dynamic_validation/cli.py",
+    "agents/hunt_pipeline/cli.py",
+    "agents/single_agent_runner.py",
+    "agents/code_review.py"
+   ]
+  },
+  "Outside the hunt": {
+   "why": "Reports, research, choosing programs, audits and looking after the harness.",
+   "scripts": [
+    "agents/bounty_notes.py",
+    "agents/finding_report.py",
+    "agents/manual_hunter.py",
+    "agents/sync_reports.py",
+    "agents/report_checker.py",
+    "agents/pte_audit.py",
+    "agents/skill_test_needles.py",
+    "scripts/closure_audit.py",
+    "scripts/memory_limit.py",
+    "scripts/preview_mcp.py",
+    "scripts/research_map.py",
+    "scripts/safety_incident.py",
+    "scripts/verify_skill_test_conversion.py",
+    "skills/agent-audit/scripts/run_summary.py",
+    "skills/agent-audit/scripts/run_timeline.py",
+    "skills/bountylens/scripts/bountylens_api.py",
+    "skills/stack-to-program/scripts/stack_to_program.py"
+   ]
+  },
+  "Nobody": {
+   "why": "Old, replaced, or never reviewed. Read the code before you rely on one.",
+   "scripts": [
+    "agents/finding_submission.py",
+    "agents/scope_manager.py",
+    "agents/screenshot_tool.py",
+    "agents/secrets_finder.py",
+    "agents/ssrf_escalation.py",
+    "agents/subdomain_agent.py",
+    "agents/xss_browser_hunter.py",
+    "agents/xss_browser_tester.py",
+    "agents/xss_bypasses_advanced.py",
+    "agents/zero_day_hunter.py"
+   ]
+  }
+ }
+}

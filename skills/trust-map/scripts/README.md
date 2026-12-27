@@ -44,7 +44,8 @@ allowlist entries. A meta CSP counts for script rules but not for framing.
   answers to sibling, unrelated, and `null` origins.
 - **Inputs:** `--program`; `--origin` URLs or `--origins-file`; optional `--cors-target`,
   `--cors-self`, `--sibling-origin`, `--cookie-file` with `--cookie-scope`, `--header`,
-  `--proxy`, `--ca-bundle`, `--max-pages-per-origin`; or `from-har --har <file>`.
+  `--proxy`, `--ca-bundle`, `--max-pages-per-origin`; or `from-har --har <file>`, where
+  `--page URL` keeps one page and exits 1 with the pages it does have when the recording lacks it.
 - **Outputs:** `trust_map.json`, `trust_map.md`, `gadget_candidates.jsonl` in `--out`
   (refuses a non-empty directory unless `--force`).
 - **Mutates:** Local output directory only. `measure` sends scope-checked GETs through the

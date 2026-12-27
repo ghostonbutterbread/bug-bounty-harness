@@ -257,6 +257,19 @@ def test_from_har(tmp_path, scope_dir):
     assert "Not measured by this script" in (out / "trust_map.md").read_text()
 
 
+def test_a_recording_without_the_page_is_not_measured(tmp_path, scope_dir, capsys):
+    har = tmp_path / "s.har"
+    har.write_text(json.dumps(_har([_doc_entry("https://app.example.com/settings", "", status=302),
+                                    _doc_entry("https://app.example.com/login?next=x", "script-src 'none'")])))
+    ask = ["from-har", "--program", "synthetic", "--har", str(har), "--page"]
+    assert tm.main([*ask, "https://app.example.com/settings", "--out", str(tmp_path / "none")]) == 1
+    said = capsys.readouterr().err
+    assert "NOT MEASURED" in said and "/settings (a redirect)" in said and "/login" in said and "next=x" not in said
+    assert tm.main([*ask, "https://app.example.com/login", "--out", str(tmp_path / "one")]) == 0
+    doc = json.loads((tmp_path / "one" / "trust_map.json").read_text())
+    assert [p["url"] for o in doc["origins"] for p in o["pages"]] == ["https://app.example.com/login?next=x"]
+
+
 def test_out_dir_must_be_empty(tmp_path, scope_dir):
     har = tmp_path / "cap.har"
     har.write_text(json.dumps(_har([])))

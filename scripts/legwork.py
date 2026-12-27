@@ -159,6 +159,15 @@ def lane_folder(program: str, lane: str, family: str | None) -> Path:
     return Path(resolve(program, lane=lane, family=family).lane_root) / "legwork"
 
 
+def file_at(value: str) -> Path | None:
+    """The file a value points to, if it does. A piece of code can be far too long to be a path."""
+    try:
+        path = Path(value).expanduser()
+        return path.resolve() if ("/" in value or path.suffix) and path.is_file() else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9.-]+", "_", text).strip("_.")[:60] or "program"
 
@@ -184,10 +193,15 @@ def stamp(value: str) -> str:
     return seen.hexdigest()
 
 
+def key(*parts: str) -> str:
+    return hashlib.sha256("\0".join(parts).encode("utf-8", "surrogateescape")).hexdigest()[:10]
+
+
 def job_folder(base: Path, job: Job, command: list[str], url: str, class_name: str, inputs: list[str]) -> Path:
-    """One folder per job and exact input, so the same question finds the earlier answer."""
-    key = hashlib.sha256("\0".join([*command, *map(stamp, inputs)]).encode()).hexdigest()[:10]
-    return base / job.name / f"{about(url, class_name)}-{key}"
+    """One folder per job, exact input and version of the script, so the same question finds the earlier answer."""
+    script = ROOT / job.script
+    version = hashlib.sha256(script.read_bytes()).hexdigest() if script.is_file() else ""
+    return base / job.name / f"{about(url, class_name)}-{key(*command, version, *map(stamp, inputs))}"
 
 
 def write_json(path: Path, data: dict) -> None:
@@ -251,6 +265,19 @@ def say(text: str) -> None:
     print(f"legwork: {text}", file=sys.stderr, flush=True)
 
 
+@dataclass
+class Turn:
+    """A held lock, with a line in it that tells whoever waits who has it."""
+    handle: object
+    who: str
+
+    def sign(self, pid: int) -> None:
+        self.handle.seek(0)
+        self.handle.truncate()
+        self.handle.write(f"{self.who} (pid {pid})")
+        self.handle.flush()
+
+
 @contextlib.contextmanager
 def turn(name: str, waiting_for: str):
     """Hold a machine-wide lock. The script we start holds it with us, so it stays held if only we are killed."""
@@ -261,11 +288,9 @@ def turn(name: str, waiting_for: str):
             handle.seek(0)
             say(f"{waiting_for} waits for {handle.read().strip() or 'another run'}")
             fcntl.flock(handle, fcntl.LOCK_EX)
-        handle.seek(0)
-        handle.truncate()
-        handle.write(f"{waiting_for} (pid {os.getpid()})")
-        handle.flush()
-        yield handle.fileno()
+        held = Turn(handle, waiting_for)
+        held.sign(os.getpid())
+        yield held
 
 
 def room(minutes: int) -> str:
@@ -314,13 +339,16 @@ def private_values(values: dict[str, list[str]]) -> dict[str, str]:
     hide = {}
     for name, given in values.items():
         for value in given:
+            head, _, rest = value.partition(":") if name == "header" else (name, "", value)
+            login = head.strip().lower() == "cookie" or bool(NAMES.search(head.strip()))
             if name == "header":
-                head, _, rest = value.partition(":")
-                hide[value] = f"{head}: ..."
-                if rest.strip():
-                    hide[rest.strip()] = "..."
-            elif name == "cdp" or name == "cookie" or NAMES.search(name):
+                hide |= {value: f"{head}: ...", rest.strip(): "..."}
+            elif name == "cdp" or login and not file_at(value):
                 hide[value] = "..."
+            if login:  # a script may repeat just one cookie, or the token without "Bearer"
+                parts = [part.partition("=")[2] or part for part in re.split(r"[;,\s]+", rest)]
+                hide |= {part: "..." for part in parts if len(part) >= 6 and not file_at(part)}
+    hide.pop("", None)
     return hide
 
 
@@ -330,7 +358,9 @@ def scrub(text: str, url: str, private: dict[str, str]) -> str:
     if url:
         text = text.replace(url, clean.link(url))
     for value in sorted(private, key=len, reverse=True):
-        text = text.replace(value, private[value])
+        # A short one, such as a user name, is also part of folder names: there it stays.
+        found = re.escape(value) if len(value) >= 12 else rf"(?<![\w/]){re.escape(value)}(?![\w/])"
+        text = re.sub(found, lambda _: private[value], text)
     return clean.text(text)
 
 
@@ -340,7 +370,13 @@ def shown(command: list[str], url: str, private: dict[str, str]) -> str:
 
 CHILDREN: set[subprocess.Popen] = set()
 STOPS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
-STOPPING = threading.Event()
+
+
+class Stop:
+    code = 0           # what we exit with, once we've been told to stop
+    launching = False  # a script is starting, so we don't have its pid yet
+
+
 STOPPED = "it was stopped before it finished; run it again"
 
 
@@ -353,19 +389,23 @@ def taking_children_along():
                 os.killpg(child.pid, number)
 
     def stop(signum: int, _frame: object) -> None:
-        STOPPING.set()
+        if Stop.code:  # told twice: end the script now, and still wait for it, or nothing would be left to end it
+            tell(signal.SIGKILL)
+            return
+        Stop.code = 128 + signum
         tell(signal.SIGTERM)
         impatient = threading.Timer(STOP_SECONDS, tell, [signal.SIGKILL])
         impatient.daemon = True
         impatient.start()
-        raise SystemExit(128 + signum)
+        if not Stop.launching:
+            raise SystemExit(Stop.code)
 
     # Under nohup, hanging up is already ignored, and stays that way.
     before = {number: signal.signal(number, stop) for number in STOPS if signal.getsignal(number) != signal.SIG_IGN}
     try:
         yield
     finally:
-        STOPPING.clear()
+        Stop.code = 0
         for number, handler in before.items():
             signal.signal(number, handler)
 
@@ -378,7 +418,7 @@ def launcher(job: Job, command: list[str]) -> list[str]:
     return ["nice", "-n", "10", *argv] if job.slow else argv
 
 
-def start(job: Job, command: list[str], folder: Path, about_it: dict, say_safely, lock: int | None = None) -> Result:
+def start(job: Job, command: list[str], folder: Path, about_it: dict, say_safely, lock: Turn | None = None) -> Result:
     """Run one script to its end and keep its output next to a record of how it went."""
     folder.mkdir(parents=True)
     began = time.time()
@@ -388,10 +428,20 @@ def start(job: Job, command: list[str], folder: Path, about_it: dict, say_safely
     status, why, code = "failed", "", None
     try:
         with open(folder / "out.txt", "wb") as out, open(folder / "err.txt", "wb") as err:
-            child = subprocess.Popen(launcher(job, command), stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                     start_new_session=True, pass_fds=() if lock is None else (lock,))
-            CHILDREN.add(child)
+            Stop.launching = True
             try:
+                child = subprocess.Popen(launcher(job, command), stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                         start_new_session=True, pass_fds=(lock.handle.fileno(),) if lock else ())
+                CHILDREN.add(child)
+            finally:
+                Stop.launching = False
+            try:
+                if Stop.code:  # the stop came while it was starting
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGTERM)
+                    raise SystemExit(Stop.code)
+                if lock:
+                    lock.sign(child.pid)
                 record["processes"].append([child.pid, born(child.pid)])
                 write_json(folder / "run.json", record)
                 code = child.wait()
@@ -403,14 +453,14 @@ def start(job: Job, command: list[str], folder: Path, about_it: dict, say_safely
         crashed = code != 0 and "Traceback (most recent call last)" in tail(folder / "err.txt", 65536)
         status = "failed" if crashed else "finished" if code in job.done else "gaps" if code in job.gaps else "failed"
         why = "" if status == "finished" else f"exit {code}"
-        if code and (STOPPING.is_set() or code in {-number for number in STOPS}):
+        if code and (Stop.code or code in {-number for number in STOPS}):
             status, why = "cut off", STOPPED
         elif code in (-signal.SIGKILL, 128 + signal.SIGKILL):
             why = "it was killed, most likely for using too much memory"
         elif status == "failed" and job.empty and not crashed and job.empty in tail(folder / "err.txt"):
             status, why = "finished", "nothing stored yet"
         elif status == "failed":
-            why += f": {say_safely(last_line(folder))}"
+            why += f": {clip(say_safely(last_line(folder)))}"  # cut last: half a login wouldn't be recognised
     except OSError as exc:
         why = say_safely(f"couldn't start it: {exc}")
     except BaseException:
@@ -424,9 +474,9 @@ def start(job: Job, command: list[str], folder: Path, about_it: dict, say_safely
 def last_line(folder: Path) -> str:
     """The last thing a script said, which is normally the reason it stopped."""
     for name in ("err.txt", "out.txt"):
-        lines = [line for line in tail(folder / name).splitlines() if line.strip()]
+        lines = [line for line in tail(folder / name, 65536).splitlines() if line.strip()]
         if lines:
-            return clip(lines[-1].strip())
+            return lines[-1].strip()
     return "it gave no reason"
 
 
@@ -550,10 +600,7 @@ def gather(args: argparse.Namespace) -> dict[str, list[str]]:
         name, equals, value = pair.partition("=")
         if not equals or not value:
             raise Usage(f"--with takes name=value, not {pair!r}")
-        path = Path(value).expanduser()
-        if ("/" in value or path.suffix) and path.exists():
-            value = str(path.resolve())  # so an edited file counts as a new question
-        values.setdefault(name.strip(), []).append(value)
+        values.setdefault(name.strip(), []).append(str(file_at(value) or value))
     return values
 
 
@@ -580,14 +627,14 @@ def carry_out(job: Job, command: list[str], base: Path, args: argparse.Namespace
     from agents.niche_xss.private import link
     used = PART.findall(job.command(values))
     inputs = [value for name in used for value in values.get(name, [])
-              if name in FILES or name not in OWN and Path(value).is_absolute() and Path(value).is_file()]
+              if name in FILES and name != "flows" or name not in OWN and file_at(value)]  # flows: may still be recording
     home = job_folder(base, job, command, args.url or "", args.class_name, inputs)
     private = private_values(values)
 
     def safely(text: str) -> str:
         return scrub(text, args.url or "", private)
 
-    about_it = {"command": shown(command, args.url or "", private), "url": link(args.url or ""),
+    about_it = {"command": shown(command, args.url or "", private), "question": key(*command), "url": link(args.url or ""),
                 "class": args.class_name if "class" in used else "",
                 "with": [f"{name}={safely(value)}" for name in used if name not in OWN for value in values.get(name, [])]}
 
@@ -601,7 +648,7 @@ def carry_out(job: Job, command: list[str], base: Path, args: argparse.Namespace
                 return found if not args.again and time.time() - found.ended < FRESH_HOURS * 3600 else None
         return None
 
-    def go(lock: int | None = None) -> Result:
+    def go(lock: Turn | None = None) -> Result:
         folder = home / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         return start(job, [part.replace("{out}", str(folder / "files")) for part in command], folder, about_it, safely, lock)
 
@@ -683,7 +730,7 @@ def results(args: argparse.Namespace) -> int:
             asked, same_page = result.record.get("class", ""), not page or result.url == page
             if not same_page or args.class_name and not (job.fits(args.class_name) and asked in ("", args.class_name)):
                 continue
-            question = (job.name, result.record.get("command"), asked, result.url)
+            question = (job.name, result.record.get("question"), asked, result.url)
             if question not in newest or result.started > newest[question].started:
                 newest[question] = result
     found = list(newest.values())

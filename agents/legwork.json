@@ -94,7 +94,7 @@
    "show": 16,
    "read": "files/trust_map.md",
    "instead": {
-    "har": "skills/trust-map/scripts/trust_map.py from-har --program {program} --har {har} --origin {origin} --out {out}"
+    "har": "skills/trust-map/scripts/trust_map.py from-har --program {program} --har {har} --origin {origin} --page {url} --out {out}"
    },
    "saved": [
     "har"

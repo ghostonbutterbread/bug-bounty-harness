@@ -303,6 +303,76 @@ def test_a_script_that_repeats_a_login_does_not_put_it_in_the_record(lab, capsys
     assert "secret92" not in said and long not in said
 
 
+@pytest.mark.parametrize(("header", "said"), [
+    ("Cookie: theme=dark; sid=zz85secret92", "session sid=zz85secret92 was rejected"),
+    ("Authorization: Bearer zz86secret92", "token zz86secret92 has expired"),
+    ("Cookie: sid=zz87secret92" + "x" * 40, "." * (legwork.LINE_CHARS - 12) + "zz87secret92" + "x" * 40),
+], ids=["one cookie of two", "token alone", "cut off by the line length"])
+def test_part_of_a_login_is_kept_out_too(lab, header, said) -> None:
+    lab("page", f"import sys; sys.exit({said!r})", "{url} {header}", slow=True)
+    go("--header", header)
+    record = next(legwork.lane_folder("acme", "web", None).rglob("run.json")).read_text()
+    assert '"status": "failed"' in record and "secret92" not in record
+
+
+def test_a_short_code_after_reset_is_kept_out(lab, capsys) -> None:
+    lab("page", "", "{url}", slow=True)
+    go(url="https://app.acme.test/reset/9f8a7c6b5d4e3f2a")
+    folder = legwork.lane_folder("acme", "web", None)
+    said = capsys.readouterr().out + " ".join(map(str, folder.rglob("*"))) + next(folder.rglob("run.json")).read_text()
+    assert "/reset/REDACTED" in said and "9f8a7c6b5d4e3f2a" not in said
+
+
+def test_a_label_does_not_blank_out_folder_names(lab) -> None:
+    lab("page", "import sys; sys.exit('someone: no page in /home/someone/x.har')", "{url} {header}", slow=True)
+    go("--header", "X-Bug-Bounty: someone")
+    why = json.loads(next(legwork.lane_folder("acme", "web", None).rglob("run.json")).read_text())["why"]
+    assert why.endswith("...: no page in /home/someone/x.har")
+
+
+def test_a_long_piece_of_code_is_not_taken_for_a_file(lab, capsys) -> None:
+    lab("fuzz", "import sys; print(len(sys.argv[1]))", "{call}", slow=True)
+    assert go("--with", "call=/" + "a" * 5000) == 0
+    assert "    5001" in capsys.readouterr().out
+
+
+def test_results_show_every_question_that_was_asked(lab, capsys, tmp_path) -> None:
+    lab("fuzz", "import sys; print(open(sys.argv[1]).read())", "{code}", slow=True)
+    lab("page", "import sys; sys.exit('B failed' if 'bob' in sys.argv[1] else print('A finished'))", "{header}", slow=True)
+    for name in ("one", "two"):
+        (tmp_path / f"{name}.js").write_text(f"checks {name}")
+        go("--job", "fuzz", "--with", f"code={tmp_path / name}.js")
+    for name in ("alice", "bob"):
+        go("--job", "page", "--header", f"Cookie: sid={name}-session")
+    capsys.readouterr()
+    go(command="results")
+    said = capsys.readouterr().out
+    assert all(part in said for part in ("checks one", "checks two", f"code={tmp_path}/one.js", "A finished", "B failed"))
+    (tmp_path / "one.js").write_text("checks one again")
+    go("--job", "fuzz", "--with", f"code={tmp_path}/one.js")
+    capsys.readouterr()
+    go(command="results")
+    assert capsys.readouterr().out.count("checks one") == 1, "an edited file replaces its older answer"
+
+
+def test_a_fixed_script_runs_again(lab, capsys) -> None:
+    lab("page", "print('old answer')", "{url}", slow=True)
+    go()
+    lab("page", "print('new answer')", "{url}", slow=True)
+    go()
+    assert "new answer" in capsys.readouterr().out
+
+
+def test_a_recording_that_still_grows_is_one_question(lab, tmp_path) -> None:
+    flows = tmp_path / "task.flows"
+    flows.write_text("one")
+    ran = lab("page", COUNTS, "{flows}", slow=True).with_suffix(".runs")
+    go("--flows", str(flows))
+    flows.write_text("one two")
+    go("--flows", str(flows))
+    assert ran.read_text() == "x"
+
+
 def test_a_login_in_the_address_is_refused(lab, capsys) -> None:
     lab("page", "", "{url}")
     assert go(url="https://bob:hunter2pw@app.acme.test/") == 2
@@ -427,6 +497,32 @@ def test_stopping_bunny_stops_the_script(lab, code) -> None:
     assert not still_up(lab)
 
 
+def test_stopping_twice_does_not_leave_the_script_behind(lab) -> None:
+    process, record = runner(lab, "signal.signal(signal.SIGTERM, signal.SIG_IGN)")
+    process.send_signal(signal.SIGTERM)
+    time.sleep(.2)
+    process.send_signal(signal.SIGTERM)
+    assert process.wait(15) == 128 + signal.SIGTERM
+    assert not still_up(lab)
+    assert json.loads(record.read_text())["status"] == "cut off"
+
+
+def test_a_stop_while_a_script_starts_does_not_leave_it_behind(lab, monkeypatch) -> None:
+    lab("slow", "import time; time.sleep(60)", slow=True)
+    real = legwork.subprocess.Popen
+
+    def stopped_right_after(*args, **more):
+        child = real(*args, **more)
+        legwork.os.kill(legwork.os.getpid(), signal.SIGTERM)
+        return child
+
+    monkeypatch.setattr(legwork.subprocess, "Popen", stopped_right_after)
+    with pytest.raises(SystemExit) as stop:
+        go()
+    monkeypatch.undo()
+    assert stop.value.code == 128 + signal.SIGTERM and not still_up(lab)
+
+
 def test_hanging_up_does_not_stop_a_nohup_run(lab) -> None:
     process, _ = runner(lab, "", before="signal.signal(signal.SIGHUP, signal.SIG_IGN)")
     process.send_signal(signal.SIGHUP)
@@ -443,6 +539,7 @@ def test_if_only_bunny_is_killed_the_script_keeps_its_turn(lab, capsys, monkeypa
     try:
         go(command="results", url="")
         assert "### slow: still running" in capsys.readouterr().out
+        assert f"(pid {left})" in (legwork.state_folder() / "slow.lock").read_text(), "whoever waits is told who has it"
         with open(legwork.state_folder() / "slow.lock", "a+") as handle, pytest.raises(BlockingIOError):
             legwork.fcntl.flock(handle, legwork.fcntl.LOCK_EX | legwork.fcntl.LOCK_NB)
     finally:
@@ -512,4 +609,6 @@ def test_a_user_agent_tag_can_be_given_as_a_header(scopes) -> None:
     (scopes / "testing-policy.md").write_text("Append `acme-bounty` to your User-Agent.\n")
     assert "the whole User-Agent" in may("trust-map")
     assert may("trust-map", "--header", "User-Agent: Mozilla/5.0 acme-bounty") == ""
+    stock = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36"
+    assert may("trust-map", "--header", f"User-Agent: {stock}") != ""
     assert may("niche-xss", "--with", "agent-suffix=acme-bounty") == ""

@@ -16,12 +16,17 @@ URL = re.compile(r"(?:https?|wss?)://[^\s\"'<>`]+")
 PAIR = re.compile(r"([?&#])([^=&#?\s\"'<>]{1,80})=([^&#\s\"'<>]*)")
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 GONE = "REDACTED"
+GIVES_ACCESS = re.compile(r"reset|verif|confirm|invit|activat|magic|recover|token", re.I)     # /reset/<code>
 
 
 def random_looking(value: str) -> bool:
     """A long run of mixed letters and digits: a token more often than a name. UUIDs and hashed file names are just addresses."""
     return len(value) >= 22 and bool(re.fullmatch(r"[\w.~+/=-]+", value)) and len(re.findall(r"\d", value)) >= 4 and bool(re.search(r"[a-z]", value, re.I)) \
         and not UUID.fullmatch(value) and not re.search(r"\.\w{2,5}$", value)
+
+
+def access_code(before: str, part: str) -> bool:
+    return bool(GIVES_ACCESS.search(before) and re.fullmatch(r"(?=.*\d)[\w.~-]{8,}", part))
 
 
 def link(url: str) -> str:
@@ -31,7 +36,9 @@ def link(url: str) -> str:
         hide = said and not OURS.search(said) and (NAMES.search(unquote(name)) or random_looking(said) or EMAIL.search(said))
         return f"{m.group(1)}{name}={GONE if hide else m.group(3)}"
     head, mark, rest = url.partition("?") if "?" in url.split("#")[0] else url.partition("#")
-    head = "/".join(GONE if i > 2 and random_looking(part) and not OURS.search(part) else part for i, part in enumerate(head.split("/")))
+    parts = head.split("/")
+    head = "/".join(GONE if i > 2 and (random_looking(part) or access_code(parts[i - 1] if i > 3 else "", part)) and not OURS.search(part) else part
+                    for i, part in enumerate(parts))
     return head + (PAIR.sub(value, mark + rest) if mark else "")
 
 

@@ -15,8 +15,8 @@ Usage:
   python3 xss_framework.py --target "https://target.com/search?q=test" --mode discover
   python3 xss_framework.py --target "https://target.com" --stored-url "https://target.com/comments"
 
-Exit codes: 0 findings, 1 none, 2 the target never answered so nothing was measured, 3 no findings but part of it
-got no answer (`partial_sources` in the report says which).
+Exit codes: 0 findings, 1 none, 2 the target never answered so nothing was measured, 3 part of it got no answer, with
+or without findings (`partial_sources` in the report says which).
 """
 
 from __future__ import annotations
@@ -1957,7 +1957,7 @@ Examples:
 
         if not findings and framework.status() == "not measured":
             return 2
-        if not findings and framework.status() == "incomplete":
+        if framework.status() == "incomplete":
             print(f"INCOMPLETE: {len(framework.partial_sources())} parts got no answer", file=sys.stderr)
             return 3
         return 0 if findings else 1

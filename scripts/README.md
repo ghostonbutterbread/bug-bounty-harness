@@ -615,7 +615,8 @@ checkout-local interpreter.
   1 nothing finished, 2 usage.
 - **Pacing:** lookups run together and every time. Slow scripts run one at a time on this machine at low priority, after
   `memory_guard.py` says there's room, and a result under 24 hours old is shown again unless an
-  input file changed. Stopping it stops the script it runs. If only legwork is killed, the script keeps its turn. No room in time means `not run`.
+  input file or the script itself changed (recorded `--flows` may still be growing, so those don't count). Stopping it
+  stops the script it runs. If only legwork is killed, the script keeps its turn. No room in time means `not run`.
 - **Mutates:** its own folder in the lane, plus whatever a script it runs writes to its own store. Sends nothing to the
   target for lookups. Loads a page only when the saved scope allows it and the label the program wants is on the request.
   Payload sweeps run only with `--job`; log those as Attempts. Logins and tokens stay out of `run.json`, not out of a

@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 from agents import bypass_harness, llm_harness, xss_framework
-from agents.bypass_types import BypassResult
 
 PAGE = "https://app.example.test/chat"
 
@@ -32,16 +31,26 @@ def test_chat_sweep(tmp_path: Path, monkeypatch, answers, expected) -> None:
     assert code(llm_harness.main) == expected
 
 
-@pytest.mark.parametrize(("statuses", "expected"), [
-    ([0, 0], 1), ([200, 0], 3), ([200, 403], 0), ([], 1),
-], ids=["none answered", "half answered", "all answered", "nothing sent"])
-def test_bypass_sweep(monkeypatch, statuses, expected) -> None:
-    async def swept(**_):
-        return [], [BypassResult(False, "ssrf", "t", "c", "p", PAGE, status, "") for status in statuses]
+@pytest.mark.parametrize(("fails", "expected"), [
+    (lambda turn: True, 1), (lambda turn: turn % 2, 3), (lambda turn: False, 0),
+], ids=["none answered", "half answered", "all answered"])
+def test_forbidden_sweep(tmp_path: Path, monkeypatch, capsys, fails, expected) -> None:
+    """This one holds some header tests back on purpose. That is not the target failing to answer."""
+    turns = iter(range(10_000))
 
-    monkeypatch.setattr(bypass_harness, "run_and_report", swept)
-    monkeypatch.setattr(sys, "argv", ["bypass_harness.py", "--target", PAGE, "--type", "ssrf"])
+    def answer(request):
+        if fails(next(turns)):
+            raise bypass_harness.httpx.ConnectError("reset")
+        return bypass_harness.httpx.Response(403, text="no")
+
+    real = bypass_harness.httpx.AsyncClient
+    monkeypatch.setattr(bypass_harness.httpx, "AsyncClient",
+                        lambda **more: real(transport=bypass_harness.httpx.MockTransport(answer)))
+    monkeypatch.setattr(bypass_harness.BypassOrchestrator, "_check_scope", lambda self, url: True)
+    monkeypatch.setattr(sys, "argv", ["bypass_harness.py", "--target", PAGE, "--type", "403", "--rps", "5000",
+                                      "--output-dir", str(tmp_path)])
     assert code(bypass_harness.main) == expected
+    assert "Deferred request attempts" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(("fails", "expected"), [(True, 3), (False, 1)], ids=["payloads fail", "payloads answered"])

@@ -1118,8 +1118,9 @@ async def run_and_report(
     rps: float = DEFAULT_TARGET_RPS,
     verbose: bool = False,
     quiet: bool = False,
+    stats: Optional[dict[str, int]] = None,
 ) -> tuple[list[BypassResult], list[BypassResult]]:
-    """Run all techniques and write reports. Returns (successes, failures)."""
+    """Run all techniques and write reports. Returns (successes, failures); `stats` is filled with the request counts."""
     _reject_url_userinfo(target)
     orchestrator = BypassOrchestrator(
         timeout=timeout, concurrency=concurrency,
@@ -1158,6 +1159,8 @@ async def run_and_report(
     # Always update summary.json
     _write_json(out / "summary.json", successes + failures, target, vuln_type, orchestrator.deferred, orchestrator.request_counts, orchestrator.execution_errors)
 
+    if stats is not None:
+        stats.update(orchestrator.request_counts, execution_errors=orchestrator.execution_errors)
     if orchestrator.deferred:
         print(f"[*] Deferred request attempts/mutations by reason: {dict(orchestrator.deferred)}", flush=True)
 
@@ -1249,6 +1252,7 @@ def main() -> None:
         print(f"[*] Program: {args.program}", flush=True)
     print(flush=True)
 
+    stats: dict[str, int] = {}
     successes, failures = asyncio.run(run_and_report(
         target=args.target,
         vuln_type=args.type,
@@ -1260,13 +1264,15 @@ def main() -> None:
         rps=args.rps,
         verbose=args.verbose,
         quiet=args.quiet,
+        stats=stats,
     ))
-    results = [*successes, *failures]
-    unanswered = sum(result.incomplete or not result.status_code for result in results)
-    if not any(result.status_code for result in results):
+    if not stats.get("observed_responses"):
         sys.exit("NOT MEASURED: the target never answered, so this says nothing about it")
-    if unanswered:
-        print(f"INCOMPLETE: {unanswered} of {len(results)} tests got no usable answer", file=sys.stderr)
+    # Tests we held back on purpose are listed as deferred above; these are the ones we sent and lost.
+    lost = max(stats.get("unknown_failures", 0), stats.get("execution_errors", 0)) + sum(
+        result.incomplete for result in [*successes, *failures])
+    if lost:
+        print(f"INCOMPLETE: {lost} tests got no usable answer", file=sys.stderr)
         sys.exit(3)
 
 

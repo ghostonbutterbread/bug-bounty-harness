@@ -286,6 +286,24 @@ class BunnySkillTests(unittest.TestCase):
             self.assertIn(_skn(phrase), collaborative)
         self.assertIn("its Duplicates, Read first", offhand)
 
+    def test_bunny_runs_the_scripts_and_hunters_get_the_results(self):
+        command = "bbh scripts/legwork.py run --program <program> --lane <lane> --class <class> --url <page>"
+        router = _skn(ROUTER.read_text(encoding="utf-8"))
+        dispatch_raw = (SKILLS / "bunny" / "references" / "dispatch.md").read_text(encoding="utf-8")
+        hunter = _skn((ROOT / "agents" / "bunny-hunter.md").read_text(encoding="utf-8"))
+        for phrase in ("You run the scripts, the hunters hunt", command, "for any class",
+                       "Hunters still write their own records"):
+            self.assertIn(_skn(phrase), router)
+        self.assertIn(_skn("Don't write \"run X\" instead of pasting what X said"), _skn(dispatch_raw))
+        # the example packet workers get copied from carries results, not an errand
+        example = dispatch_raw.split("```text", 1)[1].split("```", 1)[0]
+        self.assertIn("\nScript results: ", example)
+        self.assertNotIn("\nReuse: ", example)
+        self.assertIn("read your packet's Script results first", hunter)
+        self.assertIn("ask Bunny when you want another script", hunter)
+        self.assertIn("Script results", _skn(COLLABORATIVE.read_text(encoding="utf-8")))
+        self.assertIn("hold the slow scripts too", _skn(OFFHAND.read_text(encoding="utf-8")))
+
     def test_fetcher_family_steward_keeps_one_hunter_per_family(self):
         collaborative = _skn(COLLABORATIVE.read_text(encoding="utf-8"))
         dispatch = _skn((SKILLS / "bunny" / "references" / "dispatch.md")

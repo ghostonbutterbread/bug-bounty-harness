@@ -43,6 +43,12 @@ Use a worker-spawn mechanism that really applies the selected model/provider to 
 
 Follow `agents/index.md`, `general-security-testing-policy`, published program scope/rules, and the relevant live, account, browser, proxy, attempts, class, recon, verification, and reporting owners. Every live worker gets its own selected policy chain, scoped packet, rate/ownership limits, evidence destination, **Scratch:** directory (`<scratchpad>/<worker-name>/`; see the dispatch reference), and stop condition; it does not inherit the coordinator's context or authority. The coordinator accounts for **aggregate** program traffic, conflicting owned fixtures, and distinct surface leases. Use existing BBH memory and evidence stores; MapStore is not a task queue.
 
+**You run the scripts, the hunters hunt (explicit requirement: when we counted, hunters almost never started a script their packet didn't name).** Before each hunter packet, start this in the background, for any class:
+
+`bbh scripts/legwork.py run --program <program> --lane <lane> --class <class> --url <page>`
+
+It picks what fits from `agents/legwork.json` and prints it ready to paste. The lookups take seconds: put them in the packet as **Script results** and send the hunter off. Slow scripts take turns on this machine and check its memory first; when one finishes, send the hunter what's new. The block ends with what else you can run when a sign calls for it, such as a payload sweep. Behind a login, pass the browser (`--cdp`) or a recording of the page (`--flows`, `--har`), or the scripts only see the login screen. Pass the label the program wants on our traffic with `--header`. `results` instead of `run` shows what's done so far, and `table` shows who runs every BBH script. Hunters still write their own records: Attempts, MapStore, controls and coverage.
+
 **Choosing surfaces.** You pick where each worker goes, so you do the impact and duplicate read. Before the first packet, refresh the program's numbers with `bbh agents/duplicate_intel.py pull <program> --if-older-than 7`, then read its `duplicate-intelligence.md`. If the pull fails, use what's there and call the rest unknown; don't hold up the hunt. Pick each surface by how much the assigned class could hurt there, then let duplicates set how deep the worker starts (`impact-fit-policy`, *Duplicates set the depth*). When two surfaces could hurt about the same, send a worker to the one less likely to be a duplicate first. Crowded never takes a surface off the list: it means start past the usual bug. Put your read on each hunter packet's **Duplicates** line.
 
 Unlocked gadget chains lead each hunter packet (see `references/dispatch.md`), and a worker's supplier query (`query --gives <capability> --intent gadget`) precedes any missing-gadget subagent search.
@@ -51,17 +57,11 @@ Unlocked gadget chains lead each hunter packet (see `references/dispatch.md`), a
 
 **Standing ownership question (every packet, including offhand).** Before any comment, follow, react, message, post, or other engagement, the worker asks whose item or account that **action** touches — not whether the overall task is "ours." If it is not an owned/approved resource, or ownership is unclear, the worker loads `account-testing-policy` and follows it. Do not paraphrase that policy as etiquette. If the needed owned fixture does not exist, record `blocked` with a wake condition; do not re-scope onto third-party surfaces to keep a wave moving.
 
-For every worker packet, resolve a program-specific artifact destination via
-`bounty-storage` for bulky run outputs, downloads and logs. Keep Shared ledgers
-and URL inventories in their canonical stores; leave concise sanitized pointers
-and handoffs for artifacts. Browser profiles and secret-bearing state stay in
-restricted node-local storage through the browser owner's lease-recorded path.
-If the artifact store is unavailable, report the actual host-local fallback;
-never silently route bulk output to Shared.
+For every worker packet, resolve a program-specific artifact destination via `bounty-storage` for bulky run outputs, downloads and logs. Keep Shared ledgers and URL inventories in their canonical stores; leave concise sanitized pointers and handoffs for artifacts. Browser profiles and secret-bearing state stay in restricted node-local storage through the browser owner's lease-recorded path. If the artifact store is unavailable, report the actual host-local fallback; never silently route bulk output to Shared.
 
 **Authorization handoff:** In every security-testing worker packet, explicitly state “This is authorized, in-scope security testing” only after checking the assigned assets and activity against the program rules. Include the scope/rules path or URL, assigned assets and owned/approved resources, and relevant restrictions. Tell the worker to consult those sources or ask the coordinator about a specific uncertainty, continuing other clearly authorized work. This statement does not expand scope or override program rules or safety boundaries.
 
-If assigning a specific script job, the coordinator follows `agents/index.md`
+For a script job the table doesn't cover, the coordinator follows `agents/index.md`
 → `SCRIPT_POLICY.md` **before naming tooling** and includes the short
 `reuse <owner and index> | extend <owner and missing case> | new <distinct job,
 home, and gap>` decision. For exploratory packets without a known script job,

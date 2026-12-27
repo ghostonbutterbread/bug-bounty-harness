@@ -599,6 +599,31 @@ checkout-local interpreter.
 - **Owner/scope:** Bug Bounty Harness CLI adapter / read-only Attempts view.
 - **Last verified:** 2026-12-16.
 
+## `legwork.py`
+
+- **Purpose:** Run every script that fits a vulnerability class and a page, and print the results ready to paste into a
+  hunter's packet. Bunny runs the scripts, hunters hunt. Works for every class; `agents/legwork.json` says who runs each
+  BBH script (Bunny by itself, Bunny when a sign calls for it, the hunter, recon, or nobody).
+- **Inputs:** `run|plan --program <program> [--lane web] [--class <class>] [--url <page>]`, plus what you have:
+  `--flows`, `--har`, `--cdp` (`--already-identified`), `--js`, `--apk`, `--routes`, `--header`. `--job <name>` runs one
+  job, `--with name=value` fills anything else it asks for, `--again` ignores a fresh result, `--wait-minutes` is how
+  long to wait for memory. `results` shows what ran on a page, also while it runs. `table [--class]` prints who runs what.
+- **Outputs:** Markdown on stdout: per script how it went, the top of its output and where the rest is, then what else
+  can run and what each one needs. Full output, stderr and `run.json` go to
+  `<lane-root>/legwork/<job>/<page>-<key>/<time>/`. Exit 0 all finished, 3 something had gaps, failed or couldn't run,
+  1 nothing finished, 2 usage.
+- **Pacing:** lookups run together and every time. Slow scripts run one at a time on this machine at low priority, after
+  `memory_guard.py` says there's room, and a result under 24 hours old is shown again. No room in time means `not run`.
+- **Mutates:** its own folder in the lane, plus whatever a script it runs writes to its own store. Sends nothing to the
+  target for lookups. Loads a page only when the saved scope allows it and the label the program wants is on the request.
+  Payload sweeps run only with `--job`; log those as Attempts. Logins and tokens stay out of `run.json`, not out of a
+  script's own output.
+- **Coverage:** as good as the scripts it runs. A quiet result says nothing about a clean page.
+- **Verification:** `.venv/bin/python -m pytest tests/test_legwork.py -q` (the table covers every script and only uses
+  options that exist; exit codes, reuse, taking turns, stopping, scope, labels, secrets).
+- **Owner/scope:** Bug Bounty Harness / Bunny; every lane and class. `bunny` says when to run it.
+- **Last verified:** 2026-12-26.
+
 ## `memory_limit.py`
 
 - **Purpose:** Pace memory like a rate limit, so a script can finish any job

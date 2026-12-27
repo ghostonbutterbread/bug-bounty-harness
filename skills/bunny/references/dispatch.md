@@ -35,10 +35,19 @@ lines without a mode skill.
   so a reference that fits is handed over, not left for the worker to recall.
   A situational skill whose obstacle the surface already shows moves here from
   Load when you hit.
+- **Script results:** what you ran for this class and page, pasted from
+  `bbh scripts/legwork.py run ...` (`bunny`, *You run the scripts*). Paste its
+  lookups before you send the packet, and say which slow scripts are still
+  running. Keep its last part, **More, when you need it**: that's how the hunter
+  knows what to ask you for. Don't write "run X" instead of pasting what X said:
+  of 29 hunters who could have used one script, the 27 whose packet didn't name
+  it never ran it, and one of the two whose packet did name it ran it
+  (transcript count, 2026-12-26).
 - **Unlocked:** at the top of the work order, the program's complete gadget
-  chains for the packet's class and host: `bbh agents/map_store.py unlocked
+  chains for the packet's class and host, from `unlocked-chains` in the script
+  results (by hand: `bbh agents/map_store.py unlocked
   --program <program> --family <family> --lane <lane> --class <class> [--host
-  <host>]`, one line per chain first. Each names the waiting gadget and what we have that feeds it
+  <host>]`), one line per chain first. Each names the waiting gadget and what we have that feeds it
   (a gadget, finding or bypassed control). The hunter works these before
   close-to-bug gadgets and leads: re-observe each step, confirm
   `grants`/`requires` in the real actor, origin, and consumer, prove the joined
@@ -114,15 +123,16 @@ lines without a mode skill.
 ```text
 Role: bunny-hunter · Mode: collaborative · Class: xss
 Surface: https://app.example/search?q= (the router writes q into innerHTML)
-Unlocked: bbh agents/map_store.py unlocked --program acme --family web_bounty --lane web --class xss
-  → e.g. "OneConnect token theft to ATO" (needs xss@*.acme.test + one-click, gives ato) supplied by
+Unlocked: "OneConnect token theft to ATO" (needs xss@*.acme.test + one-click, gives ato) supplied by
   "PRAS widget XSS" (gives xss@pras.acme.test, host-confirmed) — prove this chain first; or none
 Load first: `general-security-testing-policy`, `live-testing-policy`, `bunny-collaborative`,
   `injection-testing-policy`, `xss`, `dom-xss`
 Load when you hit: a CSP → `csp-bypass`; a Cloudflare block → `cloudflare-xss`; a CAPTCHA → `captcha-policy`
 Read first: `xss/references/technique-packs/sanitizer-library.md` (recon: DOMPurify 3.1.6 in the search bundle)
-Reuse: `skills/xss/scripts/niche_xss.py` — records the page once and tries the odd XSS sources on an offline copy;
-  start it in the background, then hunt by hand and follow its leads
+Script results: (pasted from bbh scripts/legwork.py run --program acme --class xss --url "https://app.example/search")
+  close-to-bug: done, 2 gadgets; ranked-leads: done, 1 lead; weak-points: done, the sanitizer is soft
+  niche-xss: still running, I'll send it over; start by hand
+  Ask me for: message-listeners (once the JavaScript is pulled), custom-check (once you've pulled a check out of the code)
 What we know: bbh agents/map_store.py query --program acme --family web_bounty --lane web \
   --url "https://app.example/search" --surface xss --intent dedupe; research: none recorded
 Duplicates: crowded, 3 known XSS / 60 duplicates on app.example (2026-12-03). Probably taken (guess): plain

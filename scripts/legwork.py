@@ -1,0 +1,712 @@
+#!/usr/bin/env python3
+"""Run every script that fits a class and a page, and print the results ready for a hunter's packet.
+
+Bunny runs this so hunters can hunt. Which scripts fit, and who runs each of the
+others, is in agents/legwork.json. Quick lookups go first, together. Slow scripts
+go one at a time on this machine, after a check that it has memory to spare. A
+slow result from the last 24 hours is shown again, not run again, so five hunters
+on one page cost one run.
+
+Nothing here sends payloads by itself: those scripts run only when you name them
+with --job. A page outside the program's saved scope is not opened, nor is any page
+of a program that wants our traffic labelled until you pass the label.
+
+  bbh scripts/legwork.py run --program acme --class xss --url https://app.acme.com/settings
+  bbh scripts/legwork.py run --program acme --class xss --url URL --flows lane.mitm   # niche-xss reuses your traffic
+  bbh scripts/legwork.py run --program acme --class ssrf --url URL --job ssrf-sweep --with param=url
+  bbh scripts/legwork.py results --program acme --url URL     # any time, also while it runs
+  bbh scripts/legwork.py plan --program acme --class xss --url URL
+  bbh scripts/legwork.py table [--class idor]                 # who runs what
+
+Exit: 0 all of it finished; 3 something finished with gaps, failed or couldn't
+run (it says which); 1 nothing finished; 2 usage.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+TABLE = ROOT / "agents" / "legwork.json"
+TOUCHES = ("nothing", "platform", "page", "payloads")
+FRESH_HOURS = 24
+SHOW_LINES = 12
+LINE_CHARS = 300
+LOCAL = ("127.0.0.1", "localhost", "::1")
+PART = re.compile(r"\{([\w-]+)\}")
+# Values that may be a login or a tag: kept out of the saved record.
+PRIVATE = ("header", "cookie")
+
+
+class Usage(Exception):
+    """The command can't be carried out as asked."""
+
+
+@dataclass(frozen=True)
+class Job:
+    name: str
+    run: str
+    gives: str
+    classes: tuple[str, ...]
+    touches: str = "nothing"
+    slow: bool = False
+    later: str = ""         # the sign that calls for it; empty means it runs by itself
+    needs: str = ""         # in words, for "not run: needs ..."
+    show: int = SHOW_LINES  # lines worth having in a packet; below zero counts from the end
+    lanes: tuple[str, ...] = ()  # only in these lanes; empty means any
+    read: str = "out.txt"   # the file in the run's folder that holds the answer
+    done: tuple[int, ...] = (0,)
+    gaps: tuple[int, ...] = (3,)
+    empty: str = ""         # what it says when nothing is stored yet, if it calls that an error
+    saved: tuple[str, ...] = ()  # inputs that spare it the page load, such as recorded flows
+
+    @property
+    def script(self) -> str:
+        return self.run.split()[0]
+
+    def fits(self, name: str, lane: str = "") -> bool:
+        return ("*" in self.classes or name in self.classes) and (not lane or not self.lanes or lane in self.lanes)
+
+
+@dataclass
+class Result:
+    job: Job
+    status: str             # finished, gaps, failed, running, cut off, not run
+    why: str = ""
+    folder: Path | None = None
+    started: float = 0
+    ended: float = 0
+    record: dict = field(default_factory=dict)
+    reused: bool = False    # an earlier result, shown in place of a new run
+
+    @property
+    def url(self) -> str:
+        return self.record.get("url", "")
+
+
+def load(path: Path = TABLE) -> tuple[dict[str, Job], dict[str, dict]]:
+    """The jobs Bunny runs, and the other groups of scripts with the reason Bunny doesn't."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    jobs = {}
+    for name, row in data["jobs"].items():
+        jobs[name] = Job(name=name, **{key: tuple(value) if isinstance(value, list) else value for key, value in row.items()})
+    return jobs, data["others"]
+
+
+def render(template: str, values: dict[str, list[str]]) -> tuple[list[str], list[str]]:
+    """Fill a command in. Returns it with the names that are still missing.
+
+    [square brackets] hold an optional part: it is left out when its value isn't
+    given, and repeated when there are several.
+    """
+    missing: list[str] = []
+    out: list[str] = []
+
+    def fill(text: str, picked: dict[str, str]) -> str:
+        def one(match: re.Match) -> str:
+            name = match.group(1)
+            if name not in picked:
+                missing.append(name)
+                return match.group(0)
+            return picked[name]
+        return PART.sub(one, text)
+
+    first = {name: given[0] for name, given in values.items() if given}
+    for piece in re.findall(r"\[[^\]]*\]|[^\s\[]+", template):
+        if not piece.startswith("["):
+            out.append(fill(piece, first))
+            continue
+        names = PART.findall(piece)
+        if not all(values.get(name) for name in names):
+            continue
+        for turn in range(max(len(values[name]) for name in names)):
+            picked = {name: values[name][min(turn, len(values[name]) - 1)] for name in names}
+            out += [fill(word, picked) for word in piece[1:-1].split()]
+    return out, list(dict.fromkeys(missing))
+
+
+# --- where results live ---------------------------------------------------------------------------
+
+def lane_folder(program: str, lane: str, family: str | None) -> Path:
+    from agents.storage_resolver import resolve
+    return Path(resolve(program, lane=lane, family=family).lane_root) / "legwork"
+
+
+def slug(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9.-]+", "_", text).strip("_.")[:60] or "program"
+
+
+def about(url: str, class_name: str) -> str:
+    at = urlsplit(url)
+    return slug(f"{at.netloc}{at.path}") if url else slug(class_name)
+
+
+def job_folder(base: Path, job: Job, command: list[str], url: str, class_name: str) -> Path:
+    """One folder per job and exact input, so the same question finds the earlier answer."""
+    key = hashlib.sha256("\0".join(command).encode()).hexdigest()[:10]
+    return base / job.name / f"{about(url, class_name)}-{key}"
+
+
+def write_json(path: Path, data: dict) -> None:
+    draft = path.with_suffix(".tmp")
+    draft.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.replace(draft, path)
+
+
+def alive(record: dict) -> bool | None:
+    """Is the run still going? None when it is on another machine, so we can't look."""
+    if record.get("host") != os.uname().nodename:
+        return None
+    try:
+        started = Path(f"/proc/{int(record['pid'])}/stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()[19]
+    except (OSError, ValueError, KeyError, IndexError):
+        return False
+    return started == record.get("pid_started")
+
+
+def my_start() -> str:
+    try:
+        return Path("/proc/self/stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return ""
+
+
+def read_run(job: Job, folder: Path) -> Result | None:
+    """What one run folder says happened."""
+    try:
+        record = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        return Result(job, "failed", f"its record can't be read ({exc})", folder)
+    result = Result(job, record.get("status", "running"), record.get("why", ""), folder, record.get("started", 0),
+                    record.get("ended", 0), record)
+    if result.status == "running":
+        going = alive(record)
+        if going is None:
+            result.why = f"started on {record.get('host')}; can't see from here if it is still going"
+        elif not going:
+            result.status, result.why = "cut off", STOPPED
+    return result
+
+
+def runs(folder: Path) -> list[Path]:
+    """Every run of one job on one input, newest first."""
+    try:
+        return sorted((p for p in folder.iterdir() if p.is_dir()), reverse=True)
+    except FileNotFoundError:
+        return []
+
+
+# --- running --------------------------------------------------------------------------------------
+
+def state_folder() -> Path:
+    folder = Path(os.environ.get("XDG_STATE_HOME") or "~/.local/state").expanduser() / "bbh-legwork"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def say(text: str) -> None:
+    print(f"legwork: {text}", file=sys.stderr, flush=True)
+
+
+@contextlib.contextmanager
+def turn(name: str, waiting_for: str):
+    """Hold a machine-wide lock. The kernel lets go of it if we die."""
+    with open(state_folder() / f"{name}.lock", "a+", encoding="utf-8") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.seek(0)
+            say(f"{waiting_for} waits for {handle.read().strip() or 'another run'}")
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        handle.seek(0)
+        handle.truncate()
+        handle.write(f"{waiting_for} (pid {os.getpid()})")
+        handle.flush()
+        yield
+
+
+def room(minutes: int) -> str:
+    """Wait for memory. Returns "" when there is some, else why not."""
+    import memory_guard  # next to this file
+    if memory_guard.check()["status"] == "ok":
+        return ""
+    say(f"this machine is short on memory; waiting up to {minutes} minutes")
+    found = memory_guard.wait_for_ok(minutes * 60, 15)
+    return "" if found["status"] == "ok" else (
+        f"this machine was short on memory for {minutes} minutes ({', '.join(found['reasons'])}); start it again later")
+
+
+def refusal(job: Job, args: argparse.Namespace, values: dict[str, list[str]]) -> str:
+    """Why this job may not touch the page, or "" when it may (or doesn't)."""
+    if job.touches not in ("page", "payloads") or any(values.get(name) for name in job.saved):
+        return ""
+    if urlsplit(args.url or "").hostname in LOCAL:
+        return ""
+    from agents.scope_validator import ScopeValidator
+    from agents.traffic_identity import missing_identity
+    try:
+        scope = ScopeValidator(args.program, strict=True)
+        state, _, reason = scope.classify_target(args.url or "")
+    except (OSError, ValueError, RuntimeError) as exc:
+        return f"no usable saved scope for {args.program} ({exc}); load pullscope"
+    if state != "in":
+        return f"not in {args.program}'s saved scope: {reason}"
+    headers = dict(pair.split(":", 1) for pair in values.get("header", []) if ":" in pair and "{header}" in job.run)
+    suffix = (values.get("agent-suffix") or [""])[0] if "{agent-suffix}" in job.run else ""
+    if args.already_identified and values.get("cdp") and "{cdp}" in job.run:
+        return ""
+    rule = missing_identity(scope.scopes_base / args.program, headers, suffix)
+    if not rule:
+        return ""
+    ways = [way for part, way in (("{header}", "--header 'Name: value'"), ("{agent-suffix}", "--with agent-suffix=TAG"),
+                                  ("{cdp}", "--cdp with --already-identified")) if part in job.run]
+    return "this program wants our traffic labelled, " + (
+        f"so pass {' or '.join(ways)}" if ways else "and this script can't add a label") + f". {rule}"
+
+
+def shown(command: list[str], url: str, private: list[str]) -> str:
+    """The command as it may be saved: no logins, and no tokens from the address."""
+    from agents.niche_xss.private import link
+    clean = []
+    for part in command:
+        if part in private:
+            part = re.split(r"[:=]", part, maxsplit=1)[0] + ": ..."
+        clean.append(part.replace(url, link(url)) if url else part)
+    return "bbh " + shlex.join(clean)
+
+
+CHILDREN: set[subprocess.Popen] = set()
+STOPS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+STOPPED = "it was stopped before it finished; run it again"
+
+
+@contextlib.contextmanager
+def taking_children_along():
+    """When we are told to stop, stop the scripts we started too."""
+    def stop(signum: int, _frame: object) -> None:
+        for child in list(CHILDREN):
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGTERM)
+        raise SystemExit(128 + signum)
+
+    before = {number: signal.signal(number, stop) for number in STOPS}
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+def launcher(job: Job, command: list[str]) -> list[str]:
+    """Through this checkout's own bbh, so a script gets the right Python. Slow ones make way for everything else."""
+    argv = [sys.executable, str(ROOT / "scripts" / "bbh.py"), *command]
+    if job.script.endswith(".js"):
+        argv = ["node", str(ROOT / job.script), *command[1:]]
+    return ["nice", "-n", "10", *argv] if job.slow else argv
+
+
+def start(job: Job, command: list[str], folder: Path, about_it: dict) -> Result:
+    """Run one script to its end and keep its output next to a record of how it went."""
+    folder.mkdir(parents=True)
+    began = time.time()
+    record = {"job": job.name, **about_it, "status": "running", "started": began,
+              "pid": os.getpid(), "pid_started": my_start(), "host": os.uname().nodename}
+    write_json(folder / "run.json", record)
+    status, why, code = "failed", "", None
+    try:
+        with open(folder / "out.txt", "wb") as out, open(folder / "err.txt", "wb") as err:
+            child = subprocess.Popen(launcher(job, command), stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                     start_new_session=True)
+            CHILDREN.add(child)
+            try:
+                code = child.wait()
+            finally:
+                CHILDREN.discard(child)
+        crashed = code != 0 and "Traceback (most recent call last)" in tail(folder / "err.txt", 65536)
+        status = "failed" if crashed else "finished" if code in job.done else "gaps" if code in job.gaps else "failed"
+        why = "" if status == "finished" else f"exit {code}"
+        if code in {-number for number in STOPS}:
+            status, why = "cut off", STOPPED
+        elif code in (-signal.SIGKILL, 128 + signal.SIGKILL):
+            why = "it was killed, most likely for using too much memory"
+        elif status == "failed" and job.empty and not crashed and job.empty in tail(folder / "err.txt"):
+            status, why = "finished", "nothing stored yet"
+        elif status == "failed":
+            why += f": {last_line(folder)}"
+    except OSError as exc:
+        why = f"couldn't start it: {exc}"
+    except BaseException:
+        write_json(folder / "run.json", {**record, "status": "cut off", "ended": time.time(), "why": STOPPED})
+        raise
+    record |= {"status": status, "why": why, "ended": time.time(), "exit": code}
+    write_json(folder / "run.json", record)
+    return Result(job, status, why, folder, began, record["ended"], record)
+
+
+def last_line(folder: Path) -> str:
+    """The last thing a script said, which is normally the reason it stopped."""
+    for name in ("err.txt", "out.txt"):
+        lines = [line for line in tail(folder / name).splitlines() if line.strip()]
+        if lines:
+            return clip(lines[-1].strip())
+    return "it gave no reason"
+
+
+def tail(path: Path, size: int = 4096) -> str:
+    with open(path, "rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        handle.seek(max(0, handle.tell() - size))
+        return handle.read().decode("utf-8", "replace")
+
+
+# --- printing -------------------------------------------------------------------------------------
+
+def clip(line: str) -> str:
+    line = line.rstrip()
+    return line if len(line) <= LINE_CHARS else line[:LINE_CHARS] + " …"
+
+
+def clock(when: float) -> str:
+    return datetime.fromtimestamp(when, timezone.utc).strftime("%m-%d %H:%MZ")
+
+
+def describe(result: Result) -> str:
+    """One result as it should read in a packet: how it went, the top of the output, where the rest is."""
+    job, status = result.job, result.status
+    head = {"finished": "done", "gaps": "done, WITH GAPS", "failed": "FAILED, so this says nothing about the page",
+            "running": f"still running, since {clock(result.started)}", "cut off": "CUT OFF, not a result",
+            "not run": "not run"}[status]
+    if status in ("finished", "gaps"):
+        head += f" at {clock(result.ended)}" + (", so not run again" if result.reused else "")
+    given = f" [{', '.join(result.record['with'])}]" if result.record.get("with") else ""
+    lines = [f"### {job.name}{given}: {head}" + (f" ({result.why})" if result.why else ""), job.gives]
+    if not result.folder:
+        return lines[0]
+    out = result.folder / job.read
+    if not out.is_file():
+        out = result.folder / "out.txt"
+    total, top = 0, deque(maxlen=-job.show if job.show < 0 else None)
+    if out.is_file():
+        with open(out, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                total += 1
+                if job.show < 0 or len(top) < job.show:
+                    top.append("    " + clip(line))
+    if top:
+        lines += top
+    elif not total and status == "finished" and not result.why:
+        said = (result.folder / "err.txt").stat().st_size if (result.folder / "err.txt").is_file() else 0
+        lines.append("    (it printed nothing" + (f"; what it said along the way: {result.folder / 'err.txt'})" if said else ")"))
+    if total > len(top):
+        lines.append(f"    showing {'the last ' if job.show < 0 else ''}{len(top)} of {total} lines; the rest: {out}" if top else
+                     f"    {total} lines, to read when you get there: {out}")
+    if status in ("gaps", "failed") and job.read != "err.txt" and (result.folder / "err.txt").stat().st_size:
+        lines.append(f"    what it said about that: {result.folder / 'err.txt'}")
+    if job.touches == "payloads":
+        lines.append("    This sent payloads: whoever ran it logs it as an Attempt (scripts/append_attempt.py) if the script didn't.")
+    return "\n".join(lines)
+
+
+def heading(program: str, class_name: str, url: str) -> str:
+    from agents.niche_xss.private import link
+    return f"## Script results: {program}, {class_name or 'any class'}, {link(url) if url else 'whole program'}"
+
+
+HOW_TO_READ = ("These scripts already ran, so spend your time on the page. What they print are leads, not findings, "
+               "and a quiet script doesn't mean a clean page.")
+
+
+def leftovers(jobs: dict[str, Job], class_name: str, lane: str, waiting: list[tuple[Job, list[str]]]) -> str:
+    lines = [f"- `{job.name}` needs {job.needs or ', '.join(names)}. {job.gives}"
+             for job, names in waiting]
+    lines += [f"- `{job.name}`, when {job.later}. {job.gives}" + (" Sends payloads." if job.touches == "payloads" else "")
+              for job in jobs.values() if job.later and job.fits(class_name, lane)]
+    return "\n".join(["### More, when you need it",
+                      "On a Bunny team, ask Bunny. Hunting alone: the same command with `--job NAME`.", *lines]) if lines else ""
+
+
+# --- commands -------------------------------------------------------------------------------------
+
+def canonical_class(name: str) -> str:
+    from agents.vuln_classes import _class_key, class_labels
+    if not name:
+        return ""
+    found = class_labels().get(_class_key(name))
+    if not found:
+        raise Usage(f"unknown class {name!r}; use one from agents/class-skills.json: "
+                    + ", ".join(sorted(set(class_labels().values()))))
+    return found
+
+
+def gather(args: argparse.Namespace) -> dict[str, list[str]]:
+    """Every value a command can ask for, by name."""
+    from agents.storage_resolver import resolve
+    layout = resolve(args.program, lane=args.lane, family=args.family)
+    root = Path(layout.program_root)  # <shared>/<family>/<program>, and <shared>/scopes/<program> sits next to it
+    if not any((family / root.name).is_dir() for family in root.parent.parent.glob("*")):
+        raise Usage(f"no files and no saved scope for {args.program!r}; check the name, or load pullscope to start it")
+    values: dict[str, list[str]] = {"program": [layout.program], "lane": [layout.lane], "family": [layout.family]}
+    if args.class_name:
+        values["class"] = [args.class_name]
+    if args.url:
+        at = urlsplit(args.url)
+        if at.scheme not in ("http", "https") or not at.hostname:
+            raise Usage(f"--url needs a full address, such as https://app.example.com/settings, not {args.url!r}")
+        values |= {"url": [args.url], "host": [at.hostname], "origin": [f"{at.scheme}://{at.netloc}"]}
+    for name in ("har", "flows", "js", "apk", "routes"):
+        given = getattr(args, name)
+        if given:
+            path = Path(given).expanduser().resolve()
+            if not path.exists():
+                raise Usage(f"--{name}: {path} doesn't exist")
+            values[name] = [str(path)]
+    if args.cdp:
+        values["cdp"] = [args.cdp]
+        if args.already_identified:
+            values["already-identified"] = ["--already-identified"]
+    if args.header:
+        values["header"] = args.header
+    for pair in args.extra:
+        name, equals, value = pair.partition("=")
+        if not equals or not value:
+            raise Usage(f"--with takes name=value, not {pair!r}")
+        values.setdefault(name.strip(), []).append(value)
+    return values
+
+
+def choose(jobs: dict[str, Job], args: argparse.Namespace) -> list[Job]:
+    unknown = [name for name in args.job if name not in jobs]
+    if unknown:
+        raise Usage(f"no job named {', '.join(unknown)}; there is: {', '.join(jobs)}")
+    if args.job:
+        return [jobs[name] for name in args.job]
+    return [job for job in jobs.values() if not job.later and job.fits(args.class_name, args.lane)]
+
+
+def split(chosen: list[Job], values: dict[str, list[str]]) -> tuple[list[tuple[Job, list[str]]], list[tuple[Job, list[str]]]]:
+    """Jobs that can run, with their commands, and jobs that lack an input, with its name."""
+    ready, waiting = [], []
+    for job in chosen:
+        command, missing = render(job.run, {**values, "out": ["{out}"]})
+        (waiting if missing else ready).append((job, missing or command))
+    return ready, waiting
+
+
+def carry_out(job: Job, command: list[str], base: Path, args: argparse.Namespace, values: dict[str, list[str]]) -> Result:
+    """Run one job, or hand back the result that already answers it."""
+    from agents.niche_xss.private import link
+    home = job_folder(base, job, command, args.url or "", args.class_name)
+    private = [value for name in PRIVATE for value in values.get(name, [])]
+    about_it = {"command": shown(command, args.url or "", private), "url": link(args.url or ""),
+                "class": args.class_name if "{class}" in job.run else "",
+                "with": [pair for pair in args.extra if pair.partition("=")[0].strip() not in PRIVATE
+                         and "{" + pair.partition("=")[0].strip() + "}" in job.run]}
+
+    def earlier() -> Result | None:
+        for folder in runs(home):
+            found = read_run(job, folder)
+            if found and found.status == "running":
+                return found
+            if found and found.status in ("finished", "gaps"):
+                found.reused = True
+                return found if not args.again and time.time() - found.ended < FRESH_HOURS * 3600 else None
+        return None
+
+    def go() -> Result:
+        folder = home / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        return start(job, [part.replace("{out}", str(folder / "files")) for part in command], folder, about_it)
+
+    if not job.slow:
+        return go()
+    done = earlier()
+    if done:
+        return done
+    refused = refusal(job, args, values)
+    if refused:
+        return Result(job, "not run", refused)
+    with turn("slow", f"{job.name} on {link(args.url) if args.url else args.program}"):
+        done = earlier()  # someone else may have just answered it while we waited
+        if done:
+            return done
+        full = room(args.wait_minutes)
+        if full:
+            return Result(job, "not run", full)
+        say(f"{job.name} started")
+        return go()
+
+
+def run(args: argparse.Namespace) -> int:
+    jobs, _ = load()
+    values = gather(args)
+    chosen = choose(jobs, args)
+    ready, waiting = split(chosen, values)
+    if args.job and waiting:
+        raise Usage("; ".join(f"{job.name} needs {job.needs or ', '.join(names)} (--with {names[0]}=...)"
+                              for job, names in waiting))
+    base = lane_folder(args.program, args.lane, args.family)
+    print(heading(args.program, args.class_name, args.url or ""), HOW_TO_READ, sep="\n", flush=True)
+    results: list[Result] = []
+
+    def note(result: Result) -> None:
+        results.append(result)
+        print("\n" + describe(result), flush=True)
+
+    quick = [(job, command) for job, command in ready if not job.slow]
+    with taking_children_along():
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for result in pool.map(lambda item: carry_out(*item, base, args, values), quick):
+                note(result)
+        for job, command in ready:
+            if job.slow:
+                note(carry_out(job, command, base, args, values))
+    if not args.job:
+        rest = leftovers(jobs, args.class_name, args.lane, waiting)
+        if rest:
+            print("\n" + rest)
+    good = [r for r in results if r.status == "finished"]
+    some = [r for r in results if r.status in ("finished", "gaps", "running")]
+    if not some:
+        print("\nNothing finished, so there are no script results for this page.", file=sys.stderr)
+        return 1
+    return 0 if len(good) == len(results) else 3
+
+
+def results(args: argparse.Namespace) -> int:
+    """Show the newest run of everything asked about a page (or the whole program)."""
+    from agents.niche_xss.private import link
+    jobs, _ = load()
+    base = lane_folder(args.program, args.lane, args.family)
+    page = link(args.url or "")
+    found: list[Result] = []
+    unreadable = 0
+    for job in jobs.values():
+        for home in sorted((base / job.name).glob("*")) if (base / job.name).is_dir() else []:
+            result = next((read_run(job, folder) for folder in runs(home)[:1]), None)
+            if result is None:
+                unreadable += 1
+            elif page and result.url != page or args.class_name and (
+                    result.record.get("class") or args.class_name) != args.class_name:
+                continue
+            elif not args.class_name or job.fits(args.class_name):
+                found.append(result)
+    print(heading(args.program, args.class_name, page), HOW_TO_READ, sep="\n")
+    for result in found:
+        where = " ".join(filter(None, (result.record.get("class"), "" if page else result.url)))
+        print("\n" + (f"({where})\n" if where and not (page and args.class_name) else "") + describe(result))
+    if unreadable:
+        say(f"{unreadable} run folders have no record, so they aren't shown")
+    if not found:
+        print(f"\nNo script has run here yet: {base}")
+        return 1
+    return 0
+
+
+def plan(args: argparse.Namespace) -> int:
+    jobs, _ = load()
+    values = gather(args)
+    private = [value for name in PRIVATE for value in values.get(name, [])]
+    ready, waiting = split(choose(jobs, args), values)
+    print(heading(args.program, args.class_name, args.url or "").replace("results", "plan"))
+    for job, command in ready:
+        size = "slow, one at a time" if job.slow else "quick"
+        load_note = {"nothing": "sends nothing", "platform": "asks the bounty platform",
+                     "page": "loads the page", "payloads": "SENDS PAYLOADS"}[job.touches]
+        refused = refusal(job, args, values)
+        print(f"- {job.name} ({size}; {load_note}): {job.gives}\n    {shown(command, args.url or '', private)}"
+              + (f"\n    WON'T RUN: {refused}" if refused else ""))
+    rest = leftovers(jobs, args.class_name, args.lane, waiting) if not args.job else ""
+    if rest:
+        print("\n" + rest)
+    return 0
+
+
+def table(args: argparse.Namespace) -> int:
+    jobs, others = load()
+    if args.class_name:
+        mine = [job for job in jobs.values() if job.fits(args.class_name)]
+        own = [job for job in mine if "*" not in job.classes]
+        print(f"{args.class_name}: {len(own)} scripts of its own, {len(mine) - len(own)} that fit every class")
+        for job in own + [job for job in mine if job not in own]:
+            print(f"- {job.name}: {'when ' + job.later if job.later else 'runs by itself'}. {job.gives} ({job.script})")
+        return 0
+    print("Bunny runs:")
+    for job in jobs.values():
+        print(f"- {job.name} [{', '.join(job.classes)}] {'when ' + job.later if job.later else 'by itself'}: {job.script}")
+    for name, group in others.items():
+        print(f"\n{name}: {group['why']}")
+        print("  " + ", ".join(group["scripts"]))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def where(name: str, **more) -> argparse.ArgumentParser:
+        made = sub.add_parser(name, **more)
+        made.add_argument("--program", required=True)
+        made.add_argument("--lane", default="web")
+        made.add_argument("--family", help="only when the lane alone doesn't settle it")
+        made.add_argument("--url", help="the page the hunter gets")
+        made.add_argument("--class", dest="class_name", default="", help="vulnerability class or alias")
+        return made
+
+    for name, text in (("run", "run what fits and print the results"), ("plan", "say what would run, and run nothing")):
+        made = where(name, help=text)
+        made.add_argument("--flows", help="mitmproxy flows of the page: niche-xss uses them and doesn't load it")
+        made.add_argument("--har", help="HAR of the page: niche-xss uses it and doesn't load it")
+        made.add_argument("--cdp", help="your logged-in browser, for scripts that can record from it")
+        made.add_argument("--js", help="folder of JavaScript already pulled")
+        made.add_argument("--apk", help="APK file or folder of split APKs")
+        made.add_argument("--routes", help="file of paths on this origin, one per line")
+        made.add_argument("--header", action="append", default=[], help="'Name: value' the program wants on requests")
+        made.add_argument("--already-identified", action="store_true",
+                          help="the browser at --cdp already adds the label the program wants")
+        made.add_argument("--job", action="append", default=[], help="run only this one; repeat for more")
+        made.add_argument("--with", dest="extra", action="append", default=[], metavar="NAME=VALUE",
+                          help="any other value a job asks for, such as param=url")
+        made.add_argument("--again", action="store_true", help="run slow scripts even if there is a fresh result")
+        made.add_argument("--wait-minutes", type=int, default=30, help="how long to wait for memory (default 30)")
+    where("results", help="show what has run and what is running")
+    made = sub.add_parser("table", help="who runs which script")
+    made.add_argument("--class", dest="class_name", default="")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        if hasattr(args, "class_name"):
+            args.class_name = canonical_class(args.class_name)
+        return {"run": run, "plan": plan, "results": results, "table": table}[args.command](args)
+    except Usage as exc:
+        say(str(exc))
+        return 2
+    except ValueError as exc:  # the storage resolver's word for a program or lane it can't use
+        say(str(exc))
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

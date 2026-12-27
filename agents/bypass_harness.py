@@ -1249,7 +1249,7 @@ def main() -> None:
         print(f"[*] Program: {args.program}", flush=True)
     print(flush=True)
 
-    asyncio.run(run_and_report(
+    successes, failures = asyncio.run(run_and_report(
         target=args.target,
         vuln_type=args.type,
         param=args.param,
@@ -1261,6 +1261,8 @@ def main() -> None:
         verbose=args.verbose,
         quiet=args.quiet,
     ))
+    if not any(result.status_code for result in (*successes, *failures)):
+        sys.exit("NOT MEASURED: the target never answered, so this says nothing about it")
 
 
 if __name__ == "__main__":

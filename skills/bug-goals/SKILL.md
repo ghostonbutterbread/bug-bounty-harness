@@ -62,6 +62,8 @@ carrying the tag without `gadget`; rewrite them as gadgets or remove the tag.
 `promoted` lists entries whose tag outlived the finding they became: remove the
 tag instead of reworking submitted work. Neither bucket is work for the run.
 
+Once you have a page and a class, run `bbh scripts/legwork.py run --program <program> --class <class> --url <page>` in the background: it runs every script that fits and prints the results. On a Bunny team, Bunny does this.
+
 Use `init` only after choosing the approved run-artifact directory. It writes
 routing state only; durable target truth belongs in MapStore.
 For a coordinated run, resolve the worker storage first and bind the goal run

@@ -130,6 +130,9 @@ PAGES |= {
 LISTEN = "addEventListener('message',function(e){BODY})"
 SPEAKER = "<iframe src=/static/speaker></iframe>"
 PAGES |= {
+    "/wording": (page(f"var w=JSON.parse(document.getElementById('__NEXT_DATA__').textContent).props._nextI18Next.initialI18nStore.en.common;{OUT}.innerHTML=Object.keys(w).map(function(k){{return '<li>'+w[k]}}).join('')",
+        "<div id=out></div><script id=__NEXT_DATA__ type=application/json>" + json.dumps({"props": {"_nextI18Next": {"initialI18nStore": {"en": {"common": {f"line{i:02}": f"Line {i} of the site" for i in range(30)}}}}}}) + "</script>"), {}),
+    "/user-translations": (page(f"fetch('/api/reviews').then(r=>r.json()).then(d=>{{{OUT}.innerHTML=d.translations.map(function(x){{return '<li>'+x.text}}).join('')}})"), {}),
     "/news": (page(f"fetch('/api/news.xml').then(r=>r.text()).then(function(t){{var d=new DOMParser().parseFromString(t,'text/xml');{OUT}.innerHTML=[].map.call(d.querySelectorAll('item'),function(i){{return '<li>'+i.querySelector('title').textContent}}).join('')}})"), {}),
     "/safe-news": (page(f"fetch('/api/news.xml').then(r=>r.text()).then(function(t){{var d=new DOMParser().parseFromString(t,'text/xml');{OUT}.textContent=d.querySelector('title').textContent}})"), {}),
     "/echo": (page(f"var promo=\"ECHO\";{OUT}.innerHTML='Offer: '+promo"), {}),
@@ -246,6 +249,7 @@ API = {
     "/api/me": (json.dumps({"user": {"id": 7, "displayName": "Sam Lee", "bio": "likes tea", "role": "member"}}), "application/json"),
     "/api/teams": (json.dumps({"items": [{"teamName": "Red team", "id": "t1"}, {"teamName": "Blue team", "id": "t2"}]}), "application/json"),
     "/api/items/v1/7": (json.dumps({"title": "Lamp", "id": 7}), "application/json"),
+    "/api/reviews": (json.dumps({"translations": [{"lang": "en", "text": "Great lamp, thanks Sam"}]}), "application/json"),
     "/api/cart": (json.dumps({"count": 1, "currency": "USD"}), "application/json"),
     "/api/legacy": (json.dumps({"q": "hello"}), "text/html; charset=utf-8"),
     "/static/ok.js": ("window.ok=1;", "text/javascript"),
@@ -273,6 +277,7 @@ EXPECT: dict[str, tuple[str, str | None, str | None]] = {
     "/safe-message": ("", None, None), "/safe-traversal": ("", None, None),
 }
 EXPECT |= {
+    "/wording": ("", "wording", "runs"), "/user-translations": ("", "api-field", "runs"),
     "/news": ("", "api-field", "runs"), "/safe-news": ("", None, None), "/echo?promo=summerdeal": ("", "url-value", "runs"), "/safe-echo?promo=summerdeal": ("", None, None),
     "/proto-nested": ("", "proto-gadget", "runs"), "/define": ("", "proto-gadget", "runs"), "/proto-headers": ("", "proto-gadget", "reaches"),
     "/clobber-base": ("", "clobber", "runs"), "/markup-first": ("", "markup-gadget", "runs"), "/enter": ("", "typed", "runs"),

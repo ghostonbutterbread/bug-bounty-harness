@@ -25,6 +25,9 @@ QUOTED = re.compile(r"""["'`]([A-Za-z_][\w.-]{1,39})["'`]""")
 BEFORE_EQUALS = re.compile(r"""[\]?&"'`/^|(]([A-Za-z_][\w-]{1,39})=""")
 WORD = re.compile(r"[.\[{,(]\s*[\"']?([A-Za-z_$][\w$-]{2,40})\b")
 LITERAL = re.compile(r"\"([^\"\\\n]{1,60})\"|'([^'\\\n]{1,60})'|`([^`\\$\n]{1,60})`")
+# Language files as i18next and its Next.js version ship them. Only these: a field merely called "translations" can hold users' text.
+WORDING = re.compile(r"(?:^|\.)(?:initialI18nStore|i18nStore)\.|^GET [^?#]*/(?:locales?|i18n)/[^?#]*\.json(?:#|$)")
+WORDING_PROVEN = 3      # strings to prove for each place that draws them
 COOKIE_NAME = re.compile(r"cookies?\w{0,20}(?:\.(?:get|read|getItem|getJSON))?\(\s*[\"']([\w.-]{1,60})[\"']", re.I)
 # Reading these through the prototype breaks the language itself (property descriptors, promises).
 NEVER = {"get", "set", "value", "writable", "enumerable", "configurable", "then", "toJSON", "toString", "valueOf",
@@ -72,7 +75,8 @@ class Signal:
         # Worked out from the cleaned text, so it is the same before and after the report is written.
         parts = urlsplit(private.link(self.where))
         path = re.sub(r"\d+", "N", parts.path + (parts.fragment.split("?")[0] if parts.fragment[:1] in ("/", "!") else ""))
-        return hashlib.sha256(private.text(f"{self.niche}|{parts.hostname}{path}|{self.source}|{self.sink}").encode()).hexdigest()[:8]
+        source = "" if self.evidence.get("strings") else self.source    # one entry for many strings: which one won doesn't matter
+        return hashlib.sha256(private.text(f"{self.niche}|{parts.hostname}{path}|{source}|{self.sink}").encode()).hexdigest()[:8]
 
 
 @dataclass
@@ -584,13 +588,13 @@ class Hunt:
         return [("query parameters", query, 40), ("hash parameters", in_tail, 40), ("whole hash or query", whole, 1), ("path segments", path, 1),
                 ("values the server prints", echoed, 1)]
 
-    def field_sources(self) -> tuple[list[Source], list[Source], list[Source]]:
-        """Every string the server sent: free text, then ids and enums, then the ones that pick a branch.
+    def field_sources(self) -> tuple[list[Source], list[Source], list[Source], list[Source]]:
+        """Every string the server sent: free text, then ids and enums, then the ones that pick a branch, then the site's own wording.
 
         Changing ``type`` sends the page down another path without any error, so it is never
         changed together with the fields that path would have drawn.
         """
-        first, rest, picks, seen = [], [], [], set()
+        first, rest, picks, wording, seen = [], [], [], [], set()
         bodies = [(response_key(e), e.json()) for e in self.rec.entries if e.body and "javascript" not in e.mime]
         for key, data in [*bodies, *json_tags(self.rec.document.text)]:
             if data is None:
@@ -606,6 +610,9 @@ class Hunt:
                     plan.replace = plan.replace or replace
                 name = path.rsplit(".", 1)[-1]
                 shown = path.removeprefix("[].data").removeprefix(".") or "the whole message" if push else path
+                if not push and (WORDING.search(path) or WORDING.search(key)):
+                    wording.append(self.source("a", "wording", f"{key} -> {path}", put, endpoint=key, field=path))
+                    continue
                 s = self.source("a", "pushed" if push else "api-field", f"{key} -> {shown}", put, endpoint=key, field=path)
                 (first if " " in value.strip() else picks if DECIDES.fullmatch(name) or path.endswith("[]") else first if TEXTY.search(name) else rest).append(s)
         for e in self.rec.entries:
@@ -630,7 +637,7 @@ class Hunt:
                 def put(plan, text, replace, at=(key, path)):
                     plan.fields[at] = text
                 first.append(self.source("a", "api-field", f"{key} -> {path}", put, endpoint=key, field=path, invented=key))
-        return first, rest, picks
+        return first, rest, picks, wording
 
     def unset(self) -> dict[str, tuple[str, dict]]:
         """Every name pollution could supply: name -> (what the page looked for it on, the read). A missing global, or a missing
@@ -768,14 +775,15 @@ class Hunt:
         """Every stage proves its own hits, then ``saved`` is called, so a run cut short keeps what it found."""
         self.say(f"[*] replaying {self.where} (offline, {len(self.rec.entries)} recorded responses)")
         await self.learn()
-        first, rest, picks = self.field_sources()
+        first, rest, picks, wording = self.field_sources()
         stages: list[tuple[str, Callable]] = [("link values", self.links), ("pollution", self.pollution_writers),
             ("server fields", lambda: self.sweep("server fields (free text)", first, chunk=60)),
             ("messages", self.messages), ("frames", self.frames), ("what it tells other windows", self.leaks), ("ambient", self.ambient), ("storage", lambda: self.sweep("browser storage", self.storage_sources(), chunk=30)),
             ("clobbering", self.clobber), ("markup", self.markup),
             ("server ids and urls", lambda: self.sweep("server fields (ids, urls)", rest, chunk=40)),
             ("server fields that pick a branch", lambda: self.sweep("server fields (types, states)", picks, chunk=8)),
-            ("the app around the page", self.in_app), ("unset options", self.options), ("chains", self.chains)]
+            ("the app around the page", self.in_app), ("unset options", self.options),
+            ("the site's own wording", lambda: self.sweep("the site's own wording", wording, chunk=200)), ("chains", self.chains)]
         self.not_run = [name for name, _ in stages]
         for card, seen, where, evidence in passive.check(self.rec):
             self.add(Signal(card, seen, "lead", where, evidence=evidence))
@@ -1274,7 +1282,8 @@ class Hunt:
                 if generic or own_key:
                     del self.hits[key]
             self.judged |= set(fresh)
-            fresh = [k for k in fresh if k in self.hits]
+            alike = self.wording_alike([k for k in fresh if k in self.hits])
+            fresh = [k for k in fresh if k in self.hits and k not in alike]
             hits = [self.hits[k] for k in fresh]
             await asyncio.gather(*(judge(h) for h in hits if not h.event.get("spot") and h.html not in ("escaped", "encoded")))
             # A value that ran as plain HTML needs no second way in through the same write.
@@ -1284,11 +1293,34 @@ class Hunt:
             await asyncio.gather(*(judge(h) for h in [*(h for h in spots if h not in unsure), *(await self.closable(unsure) if unsure else [])]))
             done = {(h.source.mark, h.event["via"]) for h in spots if h.won}
             await asyncio.gather(*(judge(h) for h in hits if not h.event.get("spot") and h.html in ("escaped", "encoded") and (h.source.mark, h.sink) not in done))
+            self.one_wording_entry(alike)
             new = [s for i, s in self.signals.items() if i not in known]
             self.say(f"  {'  proving those':<34} {len(fresh):>5} tried  {self.rp.runs - before:>3} replays  {sum(s.status == 'runs' for s in new):>3} ran script")
             for s in new:
                 if s.status in ("runs", "csp", "raw"):
                     self.say(f"    + [{s.id}] {s.status}: {s.title[:120]}")
+
+    def wording_alike(self, keys: list[tuple]) -> list[tuple]:
+        """A language file has hundreds of strings and a few places that draw them. These need no proof of their own: others like them get it."""
+        places: dict[tuple, list[tuple]] = {}
+        for key in sorted((k for k in keys if self.hits[k].source.niche == "wording"), key=lambda k: self.hits[k].source.label):
+            h = self.hits[key]
+            places.setdefault((h.kind, h.html, h.sink, top(h.event.get("stack", ""))), []).append(key)
+        return [key for found in places.values() for key in found[WORDING_PROVEN:]]
+
+    def one_wording_entry(self, alike: list[tuple]) -> None:
+        """All of a page's wording that reaches one kind of sink is one thing to look into, so it is one signal, with every string in it."""
+        proven: dict[tuple, list[Signal]] = {}
+        for s in list(self.signals.values()):
+            if s.evidence.pop("wording", None):
+                proven.setdefault((s.niche, s.sink), []).append(self.signals.pop(s.id))
+        for (_, sink), found in proven.items():
+            best = min(found, key=lambda s: (STEP[s.status], s.source))
+            strings = sorted({s.source for s in found} | {self.hits[k].source.label for k in alike if self.hits[k].sink == sink})
+            if len(strings) > 1:
+                best.evidence["also"] = f"{len(strings) - 1} more strings of the site's own wording get there; {len({s.source for s in found})} were tried one by one"
+                best.evidence["strings"] = strings
+            self.signals[best.id] = best
 
     async def survivors(self, s: Source) -> dict[str, list[str]]:
         """What the page's cleaner lets through, measured rather than assumed."""
@@ -1373,7 +1405,7 @@ class Hunt:
         if spot:
             verb = f"lands in {spot}" + {"js": ", which is code", "url": ", which is an address", "html": ", which reads escaped text back into HTML", "attr": " and can end it",
                                          "script-url": ", which loads a script"}.get(h.kind, "")
-        note = {k: v for k, v in s.note.items() if v}
+        note = {k: v for k, v in s.note.items() if v} | ({"wording": True} if s.niche == "wording" else {})
         ev = {"near": e.get("near", ""), "stack": e.get("stack", ""), **note}
         if e.get("worker"):
             ev["in_worker"] = "it runs in a worker: no alert() and no page to change there, but fetch() goes out from this site with the visitor's cookies"
@@ -1618,8 +1650,8 @@ class Hunt:
 
     def ranked(self) -> list[Signal]:
         # A page fact is only a place to look; something that reached a sink is ahead of it.
-        solo = {"api-field", "pushed", "url-value", "message", "proto-chain", "template", "clean-then-edit", "wrong-escape", "window-name", "path-traversal"}
-        return sorted(self.signals.values(), key=lambda s: (STEP[s.status] - 0.5 * bool(s.combines) - (s.niche == "proto-chain") + 3 * (" failed:" in s.evidence.get("before", "")) + 0.4 * (s.niche not in solo) + 0.3 * bool(s.evidence.get("invented")), s.niche, s.title))
+        solo = {"api-field", "wording", "pushed", "url-value", "message", "proto-chain", "template", "clean-then-edit", "wrong-escape", "window-name", "path-traversal"}
+        return sorted(self.signals.values(), key=lambda s: (STEP[s.status] - 0.5 * bool(s.combines) - (s.niche == "proto-chain") + 3 * (" failed:" in s.evidence.get("before", "")) + 3 * (s.niche == "wording") + 0.4 * (s.niche not in solo) + 0.3 * bool(s.evidence.get("invented")), s.niche, s.title))
 
     def options_read(self) -> list[dict]:
         """Every option the page looked for and didn't find, with the line that looked. Sink-like names first."""

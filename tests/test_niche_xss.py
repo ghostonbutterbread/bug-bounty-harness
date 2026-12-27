@@ -821,3 +821,30 @@ def test_a_copied_message_keeps_our_part_and_the_words_that_steer_the_code():
     once = private.clean(row)
     assert json.loads(once["shape"]) == {"action": "setHTML", "name": private.GONE, "token": private.GONE, "html": "zqm4x<zqi>"}
     assert once["spec"]["leaf"] == {"token": private.GONE, "html": "zqm4x<zqi>"} and private.clean(once) == once
+
+
+def test_the_sites_own_wording_is_one_entry_with_every_string_in_it(chromium, cli, tmp_path):
+    """Thirty strings from a language file reach the same line of code: prove a few, list them all, rank it last."""
+    with lab.serve() as (base, _server):
+        done = cli("hunt", "--url", base + "/wording", "--out", tmp_path / "out")
+        assert done.returncode in (0, 3), done.stderr
+        found = [s for s in json.loads((tmp_path / "out/signals.json").read_text())["signals"] if s["status"] == "runs"]
+        assert [s["niche"] for s in found] == ["wording"]
+        assert len(found[0]["evidence"]["strings"]) == 30 and "29 more strings" in done.stdout and "3 were tried" in done.stdout
+        shown = cli("explain", found[0]["id"], "--from", tmp_path / "out").stdout
+        assert "showing 20 of 30" in shown and "language file" in shown
+        ran = cli("try", found[0]["id"], "--from", tmp_path / "out", "--payload", "<img src=x onerror=alert(1)>")
+        assert ran.returncode == 0, ran.stderr
+
+
+@pytest.mark.parametrize("key, path, wording", [
+    ("page state #0", "props.pageProps._nextI18Next.initialI18nStore.en.common.title", True),
+    ("GET https://app.example/locales/en/common.json", "title", True),
+    ("GET https://app.example/api/reviews", "translations[].text", False),
+    ("GET https://app.example/api/i18n", "items[].text", False),
+    ("POST https://app.example/locales/en/common.json", "title", False),
+])
+def test_only_a_language_file_counts_as_the_sites_own_wording(key, path, wording):
+    """A field that merely says "translations" can hold a user's text, so it stays an ordinary field."""
+    from agents.niche_xss.hunt import WORDING
+    assert bool(WORDING.search(path) or WORDING.search(key)) is wording

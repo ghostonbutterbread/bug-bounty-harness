@@ -33,6 +33,16 @@ CARDS: dict[str, Card] = {
          "If the server strips it, try the other writers of the same field: mobile API, CSV import, SSO profile sync, webhooks."),
         "Every writer of the field is fixed by the server or staff-only, and you checked the non-UI writers too.",
         "own-account", "xss"),
+    "wording": Card(
+        "The site's own wording drawn as HTML",
+        "Button labels and headings come from a language file, and the page writes them as HTML. Only staff edit that file, so "
+        "the text by itself is no bug. It is one when a user's text gets into it: many sentences have a gap for a name or a title.",
+        "Hundreds of strings light up at once, so people either report them all or skip them all. The gap in the sentence is the bug.",
+        ("Search the language file for gaps, such as {{name}} or {count}, and see which ones hold something a user can set.",
+         "Save <b>zq</b> in that value from an owned account and open the page that shows the sentence.",
+         "Look for anyone outside the staff who can write wording: a translation portal, a per-customer language file, a parameter that picks the file."),
+        "No sentence takes a user's text, and nobody but staff can edit or choose the file.",
+        "own-account", "xss"),
     "pushed": Card(
         "Live message drawn as HTML",
         "The server pushes a message over a WebSocket or event stream (chat, presence, notifications, live edits) and the page "

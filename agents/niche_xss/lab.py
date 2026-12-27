@@ -149,6 +149,11 @@ PAGES |= {
         "fetch('/locales/en/legal.json').then(r=>r.json()).then(function(d){Object.keys(d).forEach(function(k){var box=document.createElement('p'),t=new DOMParser().parseFromString(d[k],'text/html');"
         "t.querySelectorAll('*').forEach(function(n){[].slice.call(n.attributes).forEach(function(a){if(k=='strict'||!/^(id|name|class|href)$/.test(a.name)&&!/^(title|data-)/.test(a.name))n.removeAttribute(a.name)});"
         f"if(!/^(HTML|HEAD|BODY|A|B)$/.test(n.nodeName))n.remove()}});{OUT}.append(box);box.innerHTML=t.body.innerHTML}})}})"), {}),
+    # Each of these goes wrong when strings are asked together: one page has one focus, and a caught error leaves no trace.
+    "/wording-focus": (page(CLEANER + "fetch('/locales/en/tips.json').then(r=>r.json()).then(function(d){Object.keys(d).forEach(function(k){"
+        + f"{OUT}.insertAdjacentHTML('beforeend','<li>'+DOMPurify.sanitize(d[k]).replace(/https?:\\/\\/[^\\s\"<]+/g,function(u){{return '<a href=\"'+u+'\">'+u+'</a>'}}))}})}})"), {}),
+    "/wording-caught": (page("fetch('/locales/en/shop.json').then(r=>r.json()).then(function(d){localStorage.setItem('words',JSON.stringify(d));"
+        + f"try{{document.querySelector('[data-c=\"'+d.currency+'\"]');{OUT}.innerHTML='<li title=\"'+d.welcome.replace(/</g,'&lt;')+'\">x</li>'}}catch(e){{}}}})"), {}),
     "/user-translations": (page(f"fetch('/api/reviews').then(r=>r.json()).then(d=>{{{OUT}.innerHTML=d.translations.map(function(x){{return '<li>'+x.text}}).join('')}})"), {}),
     "/news": (page(f"fetch('/api/news.xml').then(r=>r.text()).then(function(t){{var d=new DOMParser().parseFromString(t,'text/xml');{OUT}.innerHTML=[].map.call(d.querySelectorAll('item'),function(i){{return '<li>'+i.querySelector('title').textContent}}).join('')}})"), {}),
     "/safe-news": (page(f"fetch('/api/news.xml').then(r=>r.text()).then(function(t){{var d=new DOMParser().parseFromString(t,'text/xml');{OUT}.textContent=d.querySelector('title').textContent}})"), {}),
@@ -298,7 +303,8 @@ EXPECT: dict[str, tuple[str, str | None, str | None]] = {
     "/safe-message": ("", None, None), "/safe-traversal": ("", None, None),
 }
 EXPECT |= {
-    "/wording-throws": ("", "wording", "runs"), "/wording-breaks": ("", "wrong-escape", "runs"), "/wording-cleaners": ("", "clobber", "runs"),
+    "/wording-focus": ("", "clean-then-edit", "runs"), "/wording-caught": ("", "wrong-escape", "runs"),
+    "/wording-throws": ("", "wording", "runs"), "/wording-breaks": ("", "wording", "runs"), "/wording-cleaners": ("", "clobber", "runs"),
     "/wording": ("", "wording", "runs"), "/wording-mixed": ("", "wording", "runs"), "/wording-escaped": ("", "wrong-escape", "runs"), "/wording-picked": ("", "path-traversal", "reaches"), "/user-translations": ("", "api-field", "runs"),
     "/news": ("", "api-field", "runs"), "/safe-news": ("", None, None), "/echo?promo=summerdeal": ("", "url-value", "runs"), "/safe-echo?promo=summerdeal": ("", None, None),
     "/proto-nested": ("", "proto-gadget", "runs"), "/define": ("", "proto-gadget", "runs"), "/proto-headers": ("", "proto-gadget", "reaches"),

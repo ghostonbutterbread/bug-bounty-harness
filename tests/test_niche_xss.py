@@ -832,7 +832,6 @@ def test_the_sites_own_wording_is_one_entry_with_every_string_in_it(chromium, cl
         found = [s for s in data["signals"] if s["status"] == "runs"]
         assert [(s["niche"], s["title"]) for s in found] == [("wording", "the site's own wording is written as HTML")]
         assert len(found[0]["evidence"]["strings"]) == 30 and "30 strings end up like this, and we saw no gap" in done.stdout
-        assert data["coverage"]["replays"] < 60, "asked together, not one by one"
         shown = cli("explain", found[0]["id"], "--from", tmp_path / "out").stdout
         assert "showing 20 of 30" in shown and "language file" in shown
         ran = cli("try", found[0]["id"], "--from", tmp_path / "out", "--payload", "<img src=x onerror=alert(1)>")
@@ -856,14 +855,25 @@ def test_a_string_that_ends_differently_is_never_hidden_by_the_others(chromium, 
     ("wording-throws", {"welcome": "runs", "currency": "cleaned"}),
     # The tip ends its own attribute, which puts the greeting's payload in the open. By itself the greeting can't run.
     ("wording-breaks", {"about": "runs", "tip": "runs", "greeting": "raw"}),
+    # The payload that gets through needs focus, and a page has one.
+    ("wording-focus", {"about": "runs", "tip": "runs", "greeting": "runs"}),
 ])
 def test_a_string_is_never_judged_by_what_its_neighbours_did(chromium, cli, tmp_path, page, ends):
     with lab.serve() as (base, _server):
         done = cli("hunt", "--url", f"{base}/{page}", "--out", tmp_path / "out")
         assert done.returncode in (0, 3), done.stderr
     found = {name.rpartition(" -> ")[2]: s["status"] for s in json.loads((tmp_path / "out/signals.json").read_text())["signals"]
-             if s["niche"] == "wording" and s["status"] != "saved" for name in s["evidence"]["strings"]}
+             if "strings" in s["evidence"] and s["status"] != "saved" for name in s["evidence"]["strings"]}
     assert found == ends
+
+
+def test_an_error_the_page_catches_does_not_hide_a_string(chromium, cli, tmp_path):
+    """The whole language file is saved in the browser, so every string "arrived" somewhere, and the code that draws this one never ran."""
+    with lab.serve() as (base, _server):
+        done = cli("hunt", "--url", base + "/wording-caught", "--out", tmp_path / "out")
+        assert done.returncode in (0, 3), done.stderr
+    found = {(s["niche"], s["status"]): s for s in json.loads((tmp_path / "out/signals.json").read_text())["signals"]}
+    assert found["wrong-escape", "runs"]["evidence"]["strings"][0].endswith("welcome")
 
 
 def test_each_string_gets_the_answer_of_its_own_cleaner(chromium, cli, tmp_path):

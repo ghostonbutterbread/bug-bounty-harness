@@ -248,6 +248,14 @@ def test_listeners(leads_of, tmp_path) -> None:
     (pages / "a/main.js").write_text(long % "done()" + long % "eval(e.data)")
     (pages / "b/main.js").write_text(long % "done()")
     assert len({lead.id for lead in census()}) == 5
+    # Two chunks of one build with the same handler. More code above one of them moves it, and nothing else.
+    shutil.rmtree(pages / "a")
+    shutil.rmtree(pages / "b")
+    for name in ("main.9f8e7d6c5b.js", "main.1c2d3e4f5a.js"):
+        (pages / name).write_text('window.addEventListener("message", e => { eval(e.data) });')
+    before = {(lead.id, lead.now) for lead in census()}
+    (pages / "main.1c2d3e4f5a.js").write_text('var more = 1;\n\nwindow.addEventListener("message", e => { eval(e.data) });')
+    assert len(before) == 2 and {(lead.id, lead.now) for lead in census()} == before
 
 
 def test_niche_xss_keeps_its_own_ids(leads_of, tmp_path) -> None:
@@ -287,7 +295,10 @@ def test_what_lets_someone_in_never_reaches_a_packet_or_a_verdict(tmp_path, lead
 
 @pytest.mark.parametrize("said, secret", [
     ("PHPSESSID=abcdefabcdef", "abcdefabcdef"), ("csrf=1f2e3d4c", "1f2e3d4c"), ("password Hunter2!x works", "Hunter2"), ("the reset code 482913 still works", "482913"),
-    ('{\\"access_token\\":\\"abcdefghij\\"}', "abcdefghij"), ("https://bob:hunter@app.acme.test/", "hunter"), ("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz")])
+    ('{\\"access_token\\":\\"abcdefghij\\"}', "abcdefghij"), ("https://bob:hunter@app.acme.test/", "hunter"), ("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+    ("Cookie: 9f8e7d6c5b4a39281706", "9f8e7d6c"), ('Set-Cookie: x="v4lue99"; Path=/', "v4lue99"), ("the session 9f8e7d6c5b4a39281706 stays", "9f8e7d6c"),
+    ("api key 9f8e7d6c5b4a39281706", "9f8e7d6c"), ("X-Amz-Signature=9f8e7d6c5b4a", "9f8e7d6c"), ("cf_clearance=abc.def-123", "abc.def"), ("pass=Hunter2!x", "Hunter2"),
+    ("-----BEGIN RSA PRIVATE KEY-----\nMIIEabc", "MIIEabc")])
 def test_other_ways_to_write_one_down(said, secret) -> None:
     assert secret not in script_leads.safe(said)
 
@@ -295,7 +306,7 @@ def test_other_ways_to_write_one_down(said, secret) -> None:
 def test_ordinary_words_stay_readable() -> None:
     for said in ("the session expired after a minute", "cookie HttpOnly is set", "no token in the answer", "author: someone else", "it wants a password first",
                  "Authorization: checked on the server for every role, tried viewer and editor", "cookie: only HttpOnly ones, nothing to read", "token: expired after a minute",
-                 "error code 1005", "const token=e.data.token;eval(token)"):
+                 "error code 1005", "error code 40301999", "session: 30-minute idle timeout", "the token stays valid for 12 hours", "bypass=yes", "const token=e.data.token;eval(token)"):
         assert script_leads.safe(said) == said
 
 
@@ -479,7 +490,11 @@ def test_a_verdict_never_lands_on_a_version_nobody_tested(lab, capsys, tmp_path)
     go("leads", url="")
     said = capsys.readouterr().out
     assert "1 open, 0 settled" in said and "opens to the vault" in said and "before it changed: failed" in said
-    assert go("verdict", lead, "worked", "--why", "it opened", url="") == 0, "only one is left, so there is nothing to ask"
+    assert go("verdict", lead, "failed", "--why", "a wall, says a second hunter with the old packet", url="") == 2, "it still asks: the open one isn't theirs"
+    said = capsys.readouterr().err
+    assert "Already failed on" in said
+    [vault] = [line.split()[1] for line in said.splitlines() if "the vault" in line]
+    assert go("verdict", lead, "worked", "--why", "it opened", "--saw", vault, url="") == 0
     go("leads", url="")
     assert "0 open, 1 settled" in capsys.readouterr().out
     assert go("verdict", lead, "failed", "--why", "x", "--saw", "nonsense", url="") == 2
@@ -498,6 +513,18 @@ def test_an_old_verdict_never_hides_what_another_question_found(lab, capsys, tmp
     go("leads", url="")
     said = capsys.readouterr().out
     assert "1 open, 1 settled" in said and "opens to the vault" in said
+
+
+def test_a_new_way_to_run_a_script_replaces_the_old_answer(lab, capsys, tmp_path) -> None:
+    """A changed line in the table is still the same question. Otherwise answers nobody can refresh would pile up."""
+    lab("doors", count=3)
+    go("run")
+    lab.jobs["doors"].__dict__["run"] += " --json"
+    says(tmp_path, "yes", 1)
+    go("run")
+    capsys.readouterr()
+    go("leads", url="")
+    assert "1 open" in capsys.readouterr().out
 
 
 def test_a_run_with_gaps_does_not_make_older_leads_disappear(lab, capsys, tmp_path) -> None:

@@ -85,7 +85,7 @@ class Signal:
         path = re.sub(r"\d+", "N", parts.path + (parts.fragment.split("?")[0] if parts.fragment[:1] in ("/", "!") else ""))
         source = self.source
         if self.evidence.get("strings"):        # one entry for many strings: which one it shows doesn't matter, what gets through does
-            source = " ".join([self.status, *(f"{t}:{','.join(sorted(names))}" for t, names in sorted((self.evidence.get("survives") or {}).items()))])
+            source = " ".join([self.status, *(["inside the app"] if self.evidence.get("in_app") else []), *(f"{t}:{','.join(sorted(names))}" for t, names in sorted((self.evidence.get("survives") or {}).items()))])
         return hashlib.sha256(private.steady(private.text(f"{self.niche}|{parts.hostname}{path}{'?' if query else ''}{query}|{source}|{self.sink}")).encode()).hexdigest()[:8]
 
 
@@ -133,11 +133,6 @@ def top(stack: str) -> str:
     """The line of code on top, without the query string."""
     line = (stack or "").split("\n")[0].strip()
     return re.sub(r"(https?://[^\s?#)]*)[?#][^\s)]*?(:\d+:\d+)", r"\1\2", line)
-
-
-def place_of(e: dict) -> tuple[str, str]:
-    """The line of code that wrote it, and where to."""
-    return e["name"], top(e.get("stack", ""))
 
 
 def fired(got: Result, mark: str) -> str:
@@ -188,10 +183,6 @@ class Hunt:
         self.frames_missed: list[str] = []
         self.floods: set[str] = set()
         self.fired: dict[tuple[str, str], str] = {}         # source and payload -> when it ran
-        self.asked: dict[tuple[str, bool], tuple[str | None, list[dict]]] = {}     # HTML payloads already tried on many strings at once
-        self.kept: dict[str, dict[str, list[str]]] = {}     # by mark: the tags and attributes the page's cleaner lets through
-        self.places: dict[str, set] = {}                    # by mark: the lines of code that wrote it
-        self.crowded: dict[str, set] = {}                   # the ones among those that write it in one piece with other text
         self.named_seen: set[str] = set()           # of the functions the tester named, the ones this page has
         self.fragile: set[str] = set()              # names that break the page just by existing: "json" in answers
         self.splits = 0
@@ -269,10 +260,6 @@ class Hunt:
         for e in got.of("sink"):
             s = self.sources.get(e["mark"])
             if s:
-                if not e.get("spot"):
-                    self.places.setdefault(s.mark, set()).add(place_of(e))
-                    if e.get("among"):
-                        self.crowded.setdefault(s.mark, set()).add(self.line_of(place_of(e)))
                 kind = "template" if e.get("template") else e["kind"]
                 key = (s.mark, kind, e["name"])
                 old = self.hits.get(key)
@@ -349,7 +336,8 @@ class Hunt:
             await asyncio.gather(*(one(batch[i:i + chunk]) for i in range(0, len(batch), chunk)))
         # One value can quietly switch off the code that uses another: "disabled" hides "banner". So whatever stayed
         # silent gets a second go in other company, or alone when there are few.
-        reached, broken = {k[0] for k in self.hits}, set(self.unstable)
+        # Being saved in the browser doesn't count: a whole language file is, before any of it is drawn.
+        reached, broken = {k[0] for k, h in self.hits.items() if h.kind != "store"}, set(self.unstable)
         silent = [s for s in sources if s.mark not in reached and f"{what}: {s.label}" not in broken]
         if twice and split and chunk > 1 and len(sources) > 1 and silent:
             groups = max(min(len(silent), 12), -(-len(silent) // chunk))
@@ -611,13 +599,13 @@ class Hunt:
         return [("query parameters", query, 40), ("hash parameters", in_tail, 40), ("whole hash or query", whole, 1), ("path segments", path, 1),
                 ("values the server prints", echoed, 1)]
 
-    def field_sources(self) -> tuple[list[Source], list[Source], list[Source], list[Source]]:
-        """Every string the server sent: free text, then ids and enums, then the ones that pick a branch, then the site's own wording.
+    def field_sources(self, wording: bool = False) -> tuple[list[Source], list[Source], list[Source]]:
+        """Every string the server sent: free text, then ids and enums, then the ones that pick a branch. The site's own wording is asked for apart.
 
         Changing ``type`` sends the page down another path without any error, so it is never
         changed together with the fields that path would have drawn.
         """
-        first, rest, picks, wording, seen = [], [], [], [], set()
+        first, rest, picks, seen = [], [], [], set()
         bodies = [(response_key(e), e.json()) for e in self.rec.entries if e.body and "javascript" not in e.mime]
         for key, data in [*bodies, *json_tags(self.rec.document.text)]:
             if data is None:
@@ -633,11 +621,13 @@ class Hunt:
                     plan.replace = plan.replace or replace
                 name = path.rsplit(".", 1)[-1]
                 shown = path.removeprefix("[].data").removeprefix(".") or "the whole message" if push else path
-                if not push and (WORDING.search(path) or WORDING.search(key)):
-                    wording.append(self.source("a", "wording", f"{key} -> {path}", put, endpoint=key, field=path, gap=value[:80] if GAP.search(value) else ""))
+                if wording != (not push and bool(WORDING.search(path) or WORDING.search(key))):
                     continue
-                s = self.source("a", "pushed" if push else "api-field", f"{key} -> {shown}", put, endpoint=key, field=path)
+                s = self.source("a", "pushed" if push else "wording" if wording else "api-field", f"{key} -> {shown}", put, endpoint=key, field=path,
+                                **({"gap": value[:80]} if wording and GAP.search(value) else {}))
                 (first if " " in value.strip() else picks if DECIDES.fullmatch(name) or path.endswith("[]") else first if TEXTY.search(name) else rest).append(s)
+        if wording:
+            return first, rest, picks
         for e in self.rec.entries:
             if not (e.body and is_xml(e)):
                 continue
@@ -660,7 +650,7 @@ class Hunt:
                 def put(plan, text, replace, at=(key, path)):
                     plan.fields[at] = text
                 first.append(self.source("a", "api-field", f"{key} -> {path}", put, endpoint=key, field=path, invented=key))
-        return first, rest, picks, wording
+        return first, rest, picks
 
     def unset(self) -> dict[str, tuple[str, dict]]:
         """Every name pollution could supply: name -> (what the page looked for it on, the read). A missing global, or a missing
@@ -798,14 +788,14 @@ class Hunt:
         """Every stage proves its own hits, then ``saved`` is called, so a run cut short keeps what it found."""
         self.say(f"[*] replaying {self.where} (offline, {len(self.rec.entries)} recorded responses)")
         await self.learn()
-        first, rest, picks, wording = self.field_sources()
+        first, rest, picks = self.field_sources()
         stages: list[tuple[str, Callable]] = [("link values", self.links), ("pollution", self.pollution_writers),
             ("server fields", lambda: self.sweep("server fields (free text)", first, chunk=60)),
             ("messages", self.messages), ("frames", self.frames), ("what it tells other windows", self.leaks), ("ambient", self.ambient), ("storage", lambda: self.sweep("browser storage", self.storage_sources(), chunk=30)),
             ("clobbering", self.clobber), ("markup", self.markup),
             ("server ids and urls", lambda: self.sweep("server fields (ids, urls)", rest, chunk=40)),
             ("server fields that pick a branch", lambda: self.sweep("server fields (types, states)", picks, chunk=8)),
-            ("the site's own wording", lambda: self.sweep("the site's own wording", wording, chunk=200)),
+            ("the site's own wording", self.wording),
             ("the app around the page", self.in_app), ("unset options", self.options), ("chains", self.chains)]
         self.not_run = [name for name, _ in stages]
         for card, seen, where, evidence in passive.check(self.rec):
@@ -820,6 +810,12 @@ class Hunt:
             self.combine()
             saved()
         return self.ranked()
+
+    async def wording(self) -> None:
+        """Menus, buttons and messages, often thousands of them. Only finding out where they go is done in bulk."""
+        text, rest, picks = self.field_sources(wording=True)
+        for what, group, chunk in (("the site's own wording", text, 200), ("its short words and codes", rest, 60), ("its types and states", picks, 8)):
+            await self.sweep(what, group, chunk=chunk)
 
     def bridges(self) -> dict[str, str]:
         """The app objects this page's code asks for, and which kind of app has them."""
@@ -845,8 +841,7 @@ class Hunt:
                 plan.bridge = list(found)
             return self.source(re.match(r"zq([a-z])", s.mark).group(1), s.niche, s.label, put, **s.note, in_app=sorted(set(found.values())))
         groups = [(what, [inside(s) for s in group], chunk) for what, group, chunk in self.url_sources()]
-        fields, _, _, wording = self.field_sources()
-        groups += [("server fields", [inside(s) for s in fields], 60), ("the site's own wording", [inside(s) for s in wording], 200)]
+        groups += [("server fields", [inside(s) for s in self.field_sources()[0]], 60), ("the site's own wording", [inside(s) for s in self.field_sources(wording=True)[0]], 200)]
         groups.append(("browser storage", [inside(s) for s in self.storage_sources()], 40))
         await asyncio.gather(*(self.sweep(f"{what}, inside the app", group, chunk=chunk, base=lambda: Plan(click=True, bridge=list(found))) for what, group, chunk in groups if group))
         for key in set(self.hits) - known:          # the same thing without the app is the better lead
@@ -1198,25 +1193,18 @@ class Hunt:
     async def attempt(self, s: Source, kind: str, *, csp: bool = True, quote: str = "") -> tuple[str | None, list[dict]]:
         """The first payload that runs, and the CSP blocks met on the way."""
         blocks = []
-        if kind == "html" and (s.mark, csp) in self.asked:
-            return self.asked[s.mark, csp]
         for text in payloads(kind, s.mark, quote):
             plan = Plan(click=True, csp=csp)
             s.put(plan, text, kind in ("url", "script-url"))
             got = await self.go(plan)
-            if self.it_ran(got, s, text):
+            if when := fired(got, s.mark):
+                self.fired[s.mark, text] = when
+                edits = [e["edited"] for e in got.of("sink") if e["mark"] == s.mark and e.get("edited")]
+                if edits:
+                    s.note["edited"] = edits[0]
                 return text, blocks
             blocks += self.new_blocks(got)
         return None, blocks
-
-    def it_ran(self, got: Result, s: Source, text: str) -> bool:
-        when = fired(got, s.mark)
-        if when:
-            self.fired[s.mark, text] = when
-            edits = [e["edited"] for e in got.of("sink") if e["mark"] == s.mark and e.get("edited")]
-            if edits:
-                s.note["edited"] = edits[0]
-        return bool(when)
 
     def new_blocks(self, got: Result) -> list[dict]:
         """CSP blocks the page doesn't have on its own. An inline one is kept: ours and the page's look the same."""
@@ -1243,8 +1231,8 @@ class Hunt:
                 else:
                     h.source.put(plan, f"{h.source.mark}'\" \x0c<zqi id={h.source.mark}>", False)
             got = await self.go(plan)
-            there = {e["mark"] for e in got.of("sink")}
-            lost = [h for h in group if h.source.mark not in there] if self.healthy(got) else group
+            there = {(e["mark"], e["name"]) for e in got.of("sink")}
+            lost = [h for h in group if (h.source.mark, h.sink) not in there] if self.healthy(got) else group
             if len({h.source.mark for h in group}) > 1 and lost:       # someone else's text broke the page, or kept this one off it
                 marks = sorted({h.source.mark for h in lost})
                 first = set(marks[:(len(marks) + 1) // 2])
@@ -1308,9 +1296,7 @@ class Hunt:
             if status == "csp":
                 sig.evidence["blocked_by"] = sorted({b["directive"] for b in blocks})
             if status == "cleaned":
-                if h.source.mark not in self.kept:
-                    await self.survivors([h.source])
-                sig.evidence["survives"] = self.kept[h.source.mark]
+                sig.evidence["survives"] = await self.survivors(h.source)
             self.add(sig)
         fresh = [k for k in self.hits if k not in self.judged]
         if fresh:
@@ -1324,10 +1310,6 @@ class Hunt:
             self.judged |= set(fresh)
             fresh = [k for k in fresh if k in self.hits]
             hits = [self.hits[k] for k in fresh]
-            wording = [h for h in hits if h.source.niche == "wording" and h.kind == "html" and not h.event.get("spot") and h.html not in ("escaped", "encoded")]
-            if len(wording) > 1:
-                await self.ask_together(wording)
-                await asyncio.gather(*(self.survivors(g) for g in self.wordings_cleaned(wording)))
             await asyncio.gather(*(judge(h) for h in hits if not h.event.get("spot") and h.html not in ("escaped", "encoded")))
             # A value that ran as plain HTML needs no second way in through the same write.
             done = {(h.source.mark, h.sink) for h in self.hits.values() if h.won}
@@ -1343,84 +1325,12 @@ class Hunt:
                 if s.status in ("runs", "csp", "raw"):
                     self.say(f"    + [{s.id}] {s.status}: {s.title[:120]}")
 
-    def line_of(self, place: tuple[str, str]) -> tuple[str, str]:
-        """The same place in every replay. In the page's own HTML the column moves with the length of what we plant before it."""
-        name, line = place
-        return name, line.rpartition(":")[0] if self.rec.url.split("?")[0].split("#")[0] + ":" in line else line
-
-    def apart(self, marks: list[str], size: int = 40) -> list[list[str]]:
-        """Groups to ask at once. Strings the page joins into one piece of HTML never share a group."""
-        groups: list[tuple[list[str], set]] = []
-        for m in marks:
-            crowd = self.crowded.get(m, set())
-            group, taken = next((g for g in groups if len(g[0]) < size and not g[1] & crowd), ([], set()))
-            if not group:
-                groups.append((group, taken))
-            group.append(m)
-            taken |= crowd
-        return [group for group, _ in groups]
-
-    def answers_for(self, got: Result, mark: str) -> bool:
-        """Whether a page that many strings share says what this one does by itself. Only if nothing broke, it got to every
-        place it gets to, and nobody else's text was in the same piece of HTML. If not, a neighbour may have made the difference."""
-        mine = [e for e in got.of("sink") if e["mark"] == mark and not e.get("spot")]
-        usual, now = (Counter(map(self.line_of, places)) for places in (self.places.get(mark, {("?", "")}), {place_of(e) for e in mine}))
-        return self.healthy(got) and usual <= now and not any(e.get("among") for e in mine)
-
-    async def ask_together(self, hits: list[Hit], csp: bool = True) -> None:
-        """Put one payload in many strings of the site's own wording at once. Each has its own mark, so each gets its own answer.
-
-        ``attempt`` finds the answers in ``self.asked``. A string the shared page can't speak for is asked again with fewer
-        neighbours, in the end with none. Of the ones that ran through the same lines of code, one has to do it alone too."""
-        import asyncio
-        strings = {h.source.mark: h.source for h in hits}
-        blocks: dict[str, list[dict]] = {m: [] for m in strings}
-        won: dict[str, str] = {}
-        solo: set[str] = set()
-
-        async def ask(group: list[str], n: int, ran: list[str]) -> None:
-            plan = Plan(click=True, csp=csp)
-            for m in group:
-                strings[m].put(plan, payloads("html", m)[n], False)
-            got = await self.go(plan)
-            lost = [m for m in group if not self.answers_for(got, m)] if len(group) > 1 else []
-            for m in group:
-                if m in lost:
-                    continue
-                if self.it_ran(got, strings[m], payloads("html", m)[n]):
-                    ran.append(m)
-                else:
-                    blocks[m] += self.new_blocks(got)
-            half = (len(lost) + 1) // 2
-            parts = [part for part in (lost[:half], lost[half:]) if part]
-            solo.update(m for part in parts if len(part) == 1 for m in part)
-            await asyncio.gather(*(ask(part, n, ran) for part in parts))
-
-        async def confirm(alike: list[str], n: int) -> None:
-            first, *rest = sorted(alike, key=lambda m: (not strings[m].note.get("gap"), strings[m].label))
-            sure: list[str] = []
-            await ask([first], n, sure)
-            if not sure:
-                await asyncio.gather(*(ask([m], n, sure) for m in rest))
-            won.update((m, payloads("html", m)[n]) for m in (sure + rest if first in sure else sure))
-        for n in range(len(payloads("html", ""))):
-            open_, ran = [m for m in strings if m not in won], []
-            await asyncio.gather(*(ask(g, n, ran) for g in [*self.apart([m for m in open_ if m not in solo]), *([m] for m in open_ if m in solo)]))
-            alike: dict[frozenset, list[str]] = {}
-            for m in ran:
-                alike.setdefault(frozenset(self.places.get(m, ())), []).append(m)
-            await asyncio.gather(*(confirm(ms, n) for ms in alike.values()))
-        self.asked |= {(m, csp): (won.get(m), blocks[m]) for m in strings}
-        held = [h for h in hits if blocks[h.source.mark] and h.source.mark not in won]
-        if csp and held:
-            await self.ask_together(held, csp=False)
-
     def one_wording_entry(self) -> None:
         """The site's own wording that ends the same way in the same kind of sink is one thing to look into. Every string is in it."""
         alike: dict[tuple, list[Signal]] = {}
         for key, s in list(self.signals.items()):
             if s.evidence.pop("wording", None):
-                alike.setdefault((s.niche, s.sink, s.status, json.dumps(s.evidence.get("survives"))), []).append(self.signals.pop(key))
+                alike.setdefault((s.niche, s.sink, s.status, bool(s.evidence.get("in_app")), json.dumps(s.evidence.get("survives"))), []).append(self.signals.pop(key))
         for found in alike.values():
             best = min(found, key=lambda s: (not s.evidence.get("gap"), s.source))      # a sentence with a gap is the better one to look at
             gaps = {s.source: s.evidence.pop("gap") for s in found if s.evidence.get("gap")}
@@ -1430,26 +1340,14 @@ class Hunt:
                 best.evidence["also"] = f"{len(found)} strings end up like this" + (f", {len(gaps)} with a gap for a value: " + "; ".join(list(gaps.values())[:3]) if gaps else ", and we saw no gap for a value in them")
             self.signals[best.id] = best
 
-    def wordings_cleaned(self, hits: list[Hit]) -> list[list[Source]]:
-        """The strings no payload ran in although HTML gets there, in groups that can share a page."""
-        left = {h.source.mark: h.source for h in hits if h.html != "raw" and not any(self.asked.get((h.source.mark, csp), ("",))[0] for csp in (True, False))}
-        return [[left[m] for m in group] for group in self.apart(list(left))]
-
-    async def survivors(self, sources: list[Source]) -> None:
-        """What the page's cleaner lets through, for each of these. Measured rather than assumed, so it goes in ``self.kept``."""
-        import asyncio
+    async def survivors(self, s: Source) -> dict[str, list[str]]:
+        """What the page's cleaner lets through, measured rather than assumed."""
         tags = ["b", "a", "img", "form", "input", "button", "svg", "math", "style", "iframe", "details", "template", "video", "zq-el", "base", "meta"]
+        extra = ' id=zqid name=zqname class=zqclass style="color:red" data-zqkeep=zqk data-zq=1 x-on:click=1 onclick=1 href="https://zq.invalid/" src="https://zq.invalid/"'
         plan = Plan()
-        for n, s in enumerate(sources):
-            extra = f' id=zqid name=zqname class=zqclass style="color:red" data-zqkeep=zqk{n} data-zq=1 x-on:click=1 onclick=1 href="https://zq.invalid/" src="https://zq.invalid/"'
-            s.put(plan, s.mark + "".join(f"<{t} title=zqk{n}{extra}></{t}>" for t in tags), True)
+        s.put(plan, s.mark + "".join(f"<{t} title=zqk{extra}></{t}>" for t in tags), True)
         got = await self.go(plan)
-        lost = [s for s in sources if not self.answers_for(got, s.mark)] if len(sources) > 1 else []
-        for n, s in enumerate(sources):
-            if s not in lost:
-                self.kept[s.mark] = {t: [a for a in names if a != "title"] for t, names in (got.final.get("kept") or {}).get(str(n), {}).items()}
-        half = (len(lost) + 1) // 2
-        await asyncio.gather(*(self.survivors(part) for part in (lost[:half], lost[half:]) if part))
+        return {t: [a for a in names if a != "title"] for t, names in (got.final.get("kept") or {}).items()}
 
     async def traversal(self, h: Hit) -> None:
         plain, host = urlsplit(h.event["url"]).path, h.event.get("host")
@@ -1702,7 +1600,7 @@ class Hunt:
             self.learned.setdefault("param", {}).setdefault(name.group(1), {"t": "learn", "what": "param", "name": name.group(1), "guessed": True})
         for _what, group, _chunk in self.url_sources():
             pass
-        for group in self.field_sources():
+        for group in (*self.field_sources(), *self.field_sources(wording=True)):
             pass
         self.option_sources()
         if "." in label and re.fullmatch(r"[\w$.-]+", label):       # an option inside an option

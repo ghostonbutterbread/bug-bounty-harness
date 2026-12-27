@@ -14,6 +14,7 @@ import hashlib
 import json
 import re
 import shlex
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -34,11 +35,12 @@ SPEC = {"reader", "in", "named", "rows", "only", "what", "same", "raw", *WORDS} 
 
 
 # Values that let someone in: by the name in front of them, by how a header or a sentence says them, or by their shape.
-SECRET = re.compile(r"""(?<![\w.-])([\w.-]*(?:token|secret|passw(?:or)?d|pwd|(?:api|access)[_-]?key|jwt|credentials?|sess(?:ion)?(?:[_-]?id)?|sid|csrf|xsrf|nonce|auth)|x-[\w-]*(?:key|token|auth)[\w-]*)"""
+SECRET = re.compile(r"""(?<![\w.-])([\w.-]*(?:token|secret|passw(?:or)?d|pwd|(?:api|access)[_-]?key|jwt|credentials?|sess(?:ion)?(?:[_-]?id)?|sid|csrf|xsrf|nonce|auth|signature|clearance|remember[_-]?me|(?<![a-z])pass)|x-[\w-]*(?:key|token|auth)[\w-]*)"""
                     r"""(\\*["']?)(\s*[:=](?!=)\s*\\*["']?)([^\s"'\\,;&}<>]+)""", re.I)
-COOKIES = re.compile(r"""(?<![\w-])((?:set-)?cookie\\*["']?\s*:\s*\\*["']?)([\w.-]+=[^\r\n"'\\]*)""", re.I)
+COOKIES = re.compile(r"""(?<![\w-])((?:set-)?cookie\\*["']?\s*:\s*\\*["']?)([^\r\n'\\]+)""", re.I)
 LOGIN = re.compile(r"""(?<![\w-])((?:proxy-)?authorization\\*["']?\s*[:=]\s*\\*["']?)((?:basic|bearer|token|digest|negotiate|apikey|jwt|aws4[\w-]*)\s+)?([^\r\n"'\\]+)""", re.I)
-SAID = re.compile(r"""\b(passw(?:or)?d|pwd|pw|passcode|otp|pin|code)(\s+(?:(?:is|was)\s+)?|\s*[:=]\s*)([^\s"',;]{6,})""", re.I)
+SAID = re.compile(r"""(?<!error )(?<!status )\b(passw(?:or)?d|pwd|pw|passcode|otp|pin|code|session(?: id)?|token|secret|api key)(\s+(?:(?:is|was)\s+)?|\s*[:=]\s*)([^\s"',;]{6,})""", re.I)
+KEY_FILE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)")
 IN_ADDRESS = re.compile(r"(\b[a-z][a-z\d+.-]*://)[^/?#\s@]*@", re.I)
 SHAPES = re.compile(r"\b(?:(?:sk|pk|rk)_(?:live|test)_\w{8,}|gh[pousr]_\w{16,}|github_pat_\w{16,}|glpat-[\w-]{16,}|xox[a-z]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|ya29\.[\w.-]{16,}|sk-[\w-]{20,})")
 
@@ -89,6 +91,11 @@ def _id(*parts: object) -> str:
     return hashlib.sha256("\0".join(map(str, parts)).encode("utf-8", "surrogateescape")).hexdigest()[:8]
 
 
+def _placeless(what: str) -> str:
+    """Without the line in `Main.java:120`: code moves when something is added above it, and it is still the same lead."""
+    return re.sub(r"(\.\w{1,10}):\d+(?::\d+)?\b", r"\1", what)
+
+
 def _clip(value: object, size: int = VALUE_CHARS) -> str:
     """One line of it, with the logins out before it is cut: half an address isn't recognised as one."""
     said = " ".join(safe(json.dumps(value) if isinstance(value, (dict, list)) else str(value)).split())
@@ -100,8 +107,10 @@ def _hide(part: str) -> str:
     from agents.niche_xss.private import GONE
 
     def pairs(m):
-        kept = "path domain samesite max-age expires".split()
-        return m.group(1) + re.sub(r"([\w.-]+)=([^;\s]+)", lambda c: c.group(0) if c.group(1).lower() in kept else f"{c.group(1)}={GONE}", m.group(2))
+        kept, value = "path domain samesite max-age expires".split(), m.group(2)
+        if "=" not in value:
+            return m.group(1) + re.sub(r"^(?=\S*\d)[^\s;\"]{6,}", GONE, value)
+        return m.group(1) + re.sub(r"([\w.-]+)=(\"[^\"]*\"|[^;\s\"]+)", lambda c: c.group(0) if c.group(1).lower() in kept else f"{c.group(1)}={GONE}", value)
 
     def login(m):
         head, scheme, value = m.group(1), m.group(2) or "", m.group(3)
@@ -116,16 +125,20 @@ def _hide(part: str) -> str:
         if "(" in value or re.fullmatch(r"[A-Za-z_$]+(?:\.[A-Za-z_$]+)+", value):
             return m.group(0)       # code that handles one, not one
         data = closed or "=" in sep     # `token=x` and `"token": "x"` hold a value. `the token: expired` is a sentence
-        secret = len(value) >= 3 if data else len(value) >= 6 and (re.search(r"\d", value) or len(value) >= 20)
+        secret = len(value) >= 3 if data else len(value) >= 6 and (re.search(r"\d", value) or len(value) >= 20) and not re.fullmatch(r"\d+-?[a-z]+", value)
         return f"{name}{closed}{sep}{GONE}" if secret else m.group(0)
 
     def said(m):
         word, between, value = m.groups()
-        number = word.lower() in ("otp", "pin", "code", "passcode")
-        secret = re.match(r"\d{6,8}\b", value) if number else re.search(r"[\d!@#$%^&*]", value)
+        if word.lower() in ("otp", "pin", "code", "passcode"):
+            secret = re.match(r"\d{6,8}\b", value)
+        elif word.lower().startswith("p"):
+            secret = re.search(r"[\d!@#$%^&*]", value)
+        else:
+            secret = len(value) >= 12 and len(re.findall(r"\d", value)) >= 3
         return f"{word}{between}{GONE}" if secret else m.group(0)
     part = SAID.sub(said, SECRET.sub(named, LOGIN.sub(login, COOKIES.sub(pairs, part))))
-    return IN_ADDRESS.sub(rf"\1{GONE}@", SHAPES.sub(GONE, part))
+    return IN_ADDRESS.sub(rf"\1{GONE}@", SHAPES.sub(GONE, KEY_FILE.sub(GONE, part)))
 
 
 def safe(text: str) -> str:
@@ -360,7 +373,8 @@ def read(answer: Answer, spec: dict) -> list[Lead]:
     """The leads in one answer, in the script's own order. Raises Unreadable when they can't be told apart.
 
     Two that look the same to us and read differently both stay, and get an id from how they read: which of them came first
-    can change, and a verdict must not move to the other one. Two that read the same are one, and it says so."""
+    can change, and a verdict must not move to the other one. Only when nothing but the line tells them apart, the line is in it
+    too, so those open again when it moves. Two that read the same are one, and it says so."""
     found: dict[str, dict[str, Lead]] = {}
     times: dict[tuple[str, str], int] = {}
     try:
@@ -368,17 +382,18 @@ def read(answer: Answer, spec: dict) -> list[Lead]:
             more = {**{word: spec[word] for word in WORDS if word in spec and "{" not in spec[word]}, **more}
             basis = more.pop("basis", what)
             made = Lead(more.pop("id", "") or _id(answer.job, *same), answer.job, _clip(what, WHAT_CHARS), **more)
-            made.have, made.need, made.now = _clip(made.have), _clip(made.need), made.now or _id(basis)
+            made.have, made.need, made.now = _clip(made.have), _clip(made.need), made.now or _id(_placeless(str(basis)))
             found.setdefault(made.id, {}).setdefault(made.what, made)
             times[made.id, made.what] = times.get((made.id, made.what), 0) + 1
     except OSError as exc:
         raise Unreadable(f"{exc.strerror or type(exc).__name__}: {exc.filename}") from exc
     for name, alike in found.items():
+        reads = Counter(map(_placeless, alike))
         for what, lead in alike.items():
             if times[name, what] > 1:
                 lead.have = f"{times[name, what]} times in its report; {lead.have}"
             if len(alike) > 1:
-                lead.id = _id(name, what)
+                lead.id = _id(name, what if reads[_placeless(what)] > 1 else _placeless(what))
     return [lead for alike in found.values() for lead in alike.values()]
 
 

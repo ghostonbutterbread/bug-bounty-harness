@@ -550,7 +550,7 @@ def card(number: int, lead: script_leads.Lead, shared: dict[str, str], past: dic
     """One open lead in a packet. What is the same for all of them was said once, above."""
     return [f"    {number}. [{lead.id}] {lead.what}"] + [
         f"       {word.upper():<5}{clip(getattr(lead, word))}" for word in script_leads.WORDS if getattr(lead, word) and word not in shared] + [
-        f"       BEFORE it changed: {ended(row)}" for row in past.get(lead.id, [])[-1:]]
+        f"       BEFORE it changed: {ended(row)}. To end it as it reads here, add --saw {lead.now}" for row in past.get(lead.id, [])[-1:]]
 
 
 def list_leads(result: Result, leads: list[script_leads.Lead], past: dict[str, list[dict]], args: argparse.Namespace) -> list[str]:
@@ -743,7 +743,9 @@ def carry_out(job: Job, command: list[str], base: Path, args: argparse.Namespace
     def safely(text: str) -> str:
         return scrub(text, args.url or "", private)
 
-    about_it = {"command": shown(command, args.url or "", private), "question": key(*command), "url": link(args.url or ""),
+    # What was asked, whatever the command for it looks like by now: a new version of the table replaces the old answer.
+    asked = [f"{name}={value}" for name in sorted(set(used) - {"out"}) for value in values.get(name, [])]
+    about_it = {"command": shown(command, args.url or "", private), "question": key(*asked), "url": link(args.url or ""),
                 "class": args.class_name if "class" in used else "", "inputs": key(*map(contents, inputs)) if inputs else "",
                 "with": [f"{name}={safely(value)}" for name in used if name not in OWN for value in values.get(name, [])]}
 
@@ -946,18 +948,17 @@ def the_lead(args: argparse.Namespace) -> list[tuple[Result, script_leads.Lead]]
 
 
 def the_one_tested(args: argparse.Namespace, versions: list[tuple[Result, script_leads.Lead]], past: dict[str, list[dict]]) -> tuple[Result, script_leads.Lead]:
-    """Which version of a lead a verdict is about. If it changed and we can't tell which one was tested, ask instead of guessing."""
+    """Which version of a lead a verdict is about. If it ever read differently we can't tell which one was tested, so ask."""
     if args.saw:
         named = [one for one in versions if one[1].now == args.saw]
         if not named:
             raise Usage(f"{args.id} never read like that; --saw is one of: {', '.join(lead.now for _, lead in versions)}")
         return named[0]
-    still_open = [one for one in versions if not script_leads.verdict_on(one[1], past)]
-    if len(still_open) < 2:
-        return (still_open or versions)[0]
-    raise Usage("\n".join([f"{args.id} changed between two runs, and nothing is saved yet. Which one did you test? Add its --saw:",
+    if len(versions) == 1:
+        return versions[0]
+    raise Usage("\n".join([f"{args.id} hasn't read the same in every run, and nothing is saved yet. Which one did you test? Add its --saw:",
                            *(f"  --saw {lead.now}  ({clock(result.ended or result.started)}) {lead.what}" + (f". HAVE {clip(lead.have)}" if lead.have else "")
-                             for result, lead in still_open)]))
+                             + (f". Already {ended(row)}" if (row := script_leads.verdict_on(lead, past)) else "") for result, lead in versions)]))
 
 
 def leads(args: argparse.Namespace) -> int:
@@ -1043,8 +1044,7 @@ def verdict(args: argparse.Namespace) -> int:
         attempt = str(row.get("attempt_id") or row.get("event_id") or "")
     script_leads.record(lane_folder(args.program, args.lane, args.family), lead, args.result, args.why, url=result.url,
                         attempt=attempt, agent=args.agent, run_id=args.run_id)
-    print(f"saved: [{lead.id}] {args.result}, on: {lead.what}. Every later run and packet shows it."
-          + (f" It has read differently too, so if that isn't the one you tested, say which with --saw: {', '.join(one.now for _, one in versions if one is not lead)}" if len(versions) > 1 else ""))
+    print(f"saved: [{lead.id}] {args.result}, on: {lead.what}. Every later run and packet shows it.")
     if attempt:
         print(f"Attempt: {attempt}")
     elif args.result != "dropped":
@@ -1133,7 +1133,7 @@ def build_parser() -> argparse.ArgumentParser:
     made.add_argument("id", help="the id between [brackets]")
     made.add_argument("result", choices=list(script_leads.RESULTS), help="; ".join(f"{name}: {text}" for name, text in script_leads.RESULTS.items()))
     made.add_argument("--why", required=True, help="what you saw, or for blocked: what would bring it back")
-    made.add_argument("--saw", default="", help="which version of the lead you tested, if it changed; the command asks when it matters")
+    made.add_argument("--saw", default="", help="which version of the lead you tested; the command asks when there is more than one")
     made.add_argument("--payload", default="", help="what you sent; logs it as an Attempt too")
     made.add_argument("--attempt", default="", help="the Attempt you already logged for it")
     made.add_argument("--agent", default="", help="who you are")

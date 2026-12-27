@@ -37,11 +37,15 @@ SPEC = {"reader", "in", "named", "rows", "only", "what", "same", "raw", *WORDS} 
 # Values that let someone in: by the name in front of them, by how a header or a sentence says them, or by their shape.
 SECRET = re.compile(r"""(?<![\w.-])([\w.-]*(?:token|secret|passw(?:or)?d|pwd|(?:api|access)[_-]?key|jwt|credentials?|sess(?:ion)?(?:[_-]?id)?|sid|csrf|xsrf|nonce|auth|signature|clearance|remember[_-]?me|(?<![a-z])pass)|x-[\w-]*(?:key|token|auth)[\w-]*)"""
                     r"""(\\*["']?)(\s*[:=](?!=)\s*\\*["']?)([^\s"'\\,;&}<>]+)""", re.I)
-COOKIES = re.compile(r"""(?<![\w-])((?:set-)?cookie\\*["']?\s*:\s*\\*["']?)([^\r\n'\\]+)""", re.I)
+PAIR = r"""[\w.-]+=(?:"[^"\r\n]*"|[^;\s"'\\]*)"""
+COOKIES = re.compile(rf"""(?<![\w-])((?:set-)?cookie\\*["']?\s*:\s*\\*["']?)((?:{PAIR}|[^\s;="'\\]+)(?:(?:\s*;\s*(?:{PAIR}|[\w-]+))|\s+{PAIR})*)""", re.I)
 LOGIN = re.compile(r"""(?<![\w-])((?:proxy-)?authorization\\*["']?\s*[:=]\s*\\*["']?)((?:basic|bearer|token|digest|negotiate|apikey|jwt|aws4[\w-]*)\s+)?([^\r\n"'\\]+)""", re.I)
-SAID = re.compile(r"""(?<!error )(?<!status )\b(passw(?:or)?d|pwd|pw|passcode|otp|pin|code|session(?: id)?|token|secret|api key)(\s+(?:(?:is|was)\s+)?|\s*[:=]\s*)([^\s"',;]{6,})""", re.I)
+SAID = re.compile(r"""(?<!error )(?<!status )(?<![\w-])(passw(?:or)?d|pwd|pw|passcode|otp|pin|code|[a-z]*sess(?:ion)?id|session(?: id| cookie)?|cookie|token|secret|api[ -]key|bearer|sig|refresh)"""
+                  r"""(\s+(?:(?:is|was)\s+)?["']?|\s*[:=]\s*["']?)([^\s"',;]{6,})""", re.I)
+INSIDE = re.compile(r"""(["'](?:session|token|auth|credentials?)\\*["']\s*:\s*\{[^{}]*?["'](?:id|value|key)\\*["']\s*:\s*\\*["'])([^"'\\]{8,})""", re.I)
+PLAIN = re.compile(r"none|null|undefined|missing|empty|absent|expired|invalid|valid|wrong|true|false|(?:[a-z]+|\d{1,4})(?:[-._/](?:[a-z]+|\d{1,4}))+", re.I)     # words, a date, level-2-needed
 KEY_FILE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)")
-IN_ADDRESS = re.compile(r"(\b[a-z][a-z\d+.-]*://)[^/?#\s@]*@", re.I)
+IN_ADDRESS = re.compile(r"(\b[a-z][a-z\d+.-]{0,30}://)[^/?#\s@]*@", re.I)
 SHAPES = re.compile(r"\b(?:(?:sk|pk|rk)_(?:live|test)_\w{8,}|gh[pousr]_\w{16,}|github_pat_\w{16,}|glpat-[\w-]{16,}|xox[a-z]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|ya29\.[\w.-]{16,}|sk-[\w-]{20,})")
 
 
@@ -107,10 +111,9 @@ def _hide(part: str) -> str:
     from agents.niche_xss.private import GONE
 
     def pairs(m):
-        kept, value = "path domain samesite max-age expires".split(), m.group(2)
-        if "=" not in value:
-            return m.group(1) + re.sub(r"^(?=\S*\d)[^\s;\"]{6,}", GONE, value)
-        return m.group(1) + re.sub(r"([\w.-]+)=(\"[^\"]*\"|[^;\s\"]+)", lambda c: c.group(0) if c.group(1).lower() in kept else f"{c.group(1)}={GONE}", value)
+        kept = "path domain samesite max-age expires".split()
+        rest = re.sub(r"^(?=\S*\d)[^\s;=]{6,}(?=[\s;]|$)", GONE, m.group(2))     # a value with no name in front of it
+        return m.group(1) + re.sub(r"(?<![\w.-])([\w.-]+)=(\"[^\"]*\"|[^;\s\"]+)", lambda c: c.group(0) if c.group(1).lower() in kept else f"{c.group(1)}={GONE}", rest)
 
     def login(m):
         head, scheme, value = m.group(1), m.group(2) or "", m.group(3)
@@ -125,7 +128,9 @@ def _hide(part: str) -> str:
         if "(" in value or re.fullmatch(r"[A-Za-z_$]+(?:\.[A-Za-z_$]+)+", value):
             return m.group(0)       # code that handles one, not one
         data = closed or "=" in sep     # `token=x` and `"token": "x"` hold a value. `the token: expired` is a sentence
-        secret = len(value) >= 3 if data else len(value) >= 6 and (re.search(r"\d", value) or len(value) >= 20) and not re.fullmatch(r"\d+-?[a-z]+", value)
+        secret = len(value) >= 3 if data else len(value) >= 6 and (re.search(r"\d", value) or len(value) >= 20)
+        if PLAIN.fullmatch(value) and not re.search(r"passw|pwd", name, re.I) and (value.isalpha() if data and "=" in sep else not data and "-" in value):
+            secret = False
         return f"{name}{closed}{sep}{GONE}" if secret else m.group(0)
 
     def said(m):
@@ -135,8 +140,9 @@ def _hide(part: str) -> str:
         elif word.lower().startswith("p"):
             secret = re.search(r"[\d!@#$%^&*]", value)
         else:
-            secret = len(value) >= 12 and len(re.findall(r"\d", value)) >= 3
+            secret = len(value) >= 12 and len(re.findall(r"\d", value)) >= 3 and not PLAIN.fullmatch(value)
         return f"{word}{between}{GONE}" if secret else m.group(0)
+    part = INSIDE.sub(rf"\1{GONE}", part)
     part = SAID.sub(said, SECRET.sub(named, LOGIN.sub(login, COOKIES.sub(pairs, part))))
     return IN_ADDRESS.sub(rf"\1{GONE}@", SHAPES.sub(GONE, KEY_FILE.sub(GONE, part)))
 

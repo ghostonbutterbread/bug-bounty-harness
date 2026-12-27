@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
@@ -298,7 +299,10 @@ def test_what_lets_someone_in_never_reaches_a_packet_or_a_verdict(tmp_path, lead
     ('{\\"access_token\\":\\"abcdefghij\\"}', "abcdefghij"), ("https://bob:hunter@app.acme.test/", "hunter"), ("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
     ("Cookie: 9f8e7d6c5b4a39281706", "9f8e7d6c"), ('Set-Cookie: x="v4lue99"; Path=/', "v4lue99"), ("the session 9f8e7d6c5b4a39281706 stays", "9f8e7d6c"),
     ("api key 9f8e7d6c5b4a39281706", "9f8e7d6c"), ("X-Amz-Signature=9f8e7d6c5b4a", "9f8e7d6c"), ("cf_clearance=abc.def-123", "abc.def"), ("pass=Hunter2!x", "Hunter2"),
-    ("-----BEGIN RSA PRIVATE KEY-----\nMIIEabc", "MIIEabc")])
+    ("-----BEGIN RSA PRIVATE KEY-----\nMIIEabc", "MIIEabc"), ("Cookie: 9f8e7d6c5b4a39281706; Path=/", "9f8e7d6c"), ("Cookie: 9f8e7d6c5b4a gives role=admin", "9f8e7d6c"),
+    ('token "9f8e7d6c5b4a39281706" works', "9f8e7d6c"), ("bearer: 9f8e7d6c5b4a39281706", "9f8e7d6c"), ("JSESSIONID 9f8e7d6c5b4a39281706", "9f8e7d6c"),
+    ("session cookie 9f8e7d6c5b4a39281706", "9f8e7d6c"), ("sig=9f8e7d6c5b4a39281706", "9f8e7d6c"), ('{"session":{"id":"9f8e7d6c5b4a39281706"}}', "9f8e7d6c"),
+    ("X-Api-Key: live-key-9f8e7d02ls", "9f8e7d"), ("password=missing-9f8e7d6c", "9f8e7d"), ('{\\"Cookie\\":\\"sid=9f8e7d6c; b=2\\"}', "9f8e7d")])
 def test_other_ways_to_write_one_down(said, secret) -> None:
     assert secret not in script_leads.safe(said)
 
@@ -306,8 +310,19 @@ def test_other_ways_to_write_one_down(said, secret) -> None:
 def test_ordinary_words_stay_readable() -> None:
     for said in ("the session expired after a minute", "cookie HttpOnly is set", "no token in the answer", "author: someone else", "it wants a password first",
                  "Authorization: checked on the server for every role, tried viewer and editor", "cookie: only HttpOnly ones, nothing to read", "token: expired after a minute",
-                 "error code 1005", "error code 40301999", "session: 30-minute idle timeout", "the token stays valid for 12 hours", "bypass=yes", "const token=e.data.token;eval(token)"):
+                 "error code 1005", "error code 40301999", "session: 30-minute idle timeout", "the token stays valid for 12 hours", "bypass=yes",
+                 "cookie: the filter drops it, but /x?next=//evil.test works", "signature=none is accepted by the JWT check", "clearance: level-2-needed for staff",
+                 "first pass: found-3-params", "session replay-2024-12-27 loads", "token=expired gives 401", "csrf=missing gives 200", "const token=e.data.token;eval(token)"):
         assert script_leads.safe(said) == said
+    assert "/x?id=5" in script_leads.safe('{"cookie":"theme=dark","path":"/x?id=5"}')
+
+
+def test_a_very_long_word_is_read_in_no_time() -> None:
+    """Minified code is one long line. Reading it again from every letter took minutes."""
+    began = time.monotonic()
+    for text in ("cookie: " + "a" * 200_000, "a." * 100_000, "Cookie: " + "a=1 " * 20_000, '"session":{"a":' * 8_000):
+        script_leads.safe(text)
+    assert time.monotonic() - began < 20
 
 
 def test_our_own_words_are_not_taken_for_addresses() -> None:

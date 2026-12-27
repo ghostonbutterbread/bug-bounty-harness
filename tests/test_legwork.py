@@ -551,6 +551,7 @@ def test_if_only_bunny_is_killed_the_script_keeps_its_turn(lab, capsys, monkeypa
     (("--job", "nope"), "no job named nope"),
     (("--flows", "/no/such/file"), "doesn't exist"),
     (("--with", "param"), "--with takes name=value"),
+    (("--with", "param=q"), "nothing here reads --with param. looks takes no --with"),
 ])
 def test_usage_errors_say_what_to_change(lab, capsys, words, says) -> None:
     lab("looks", "print('ok')")

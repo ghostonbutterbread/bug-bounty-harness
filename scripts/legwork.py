@@ -713,6 +713,14 @@ def gather(args: argparse.Namespace) -> dict[str, list[str]]:
     return values
 
 
+def nobody_asks(args: argparse.Namespace, chosen: list[Job]) -> None:
+    """Stop on a --with that no chosen job reads. Left out quietly, it would look like that value had been tested."""
+    asked = {name for job in chosen for name in PART.findall(job.run)}
+    if unused := sorted({pair.partition("=")[0].strip() for pair in args.extra} - asked):
+        raise Usage(f"nothing here reads --with {', '.join(unused)}. " + "; ".join(
+            f"{job.name} takes {', '.join(sorted(set(PART.findall(job.run)) - set(OWN))) or 'no --with'}" for job in chosen[:6]))
+
+
 def choose(jobs: dict[str, Job], args: argparse.Namespace) -> list[Job]:
     unknown = [name for name in args.job if name not in jobs]
     if unknown:
@@ -794,6 +802,7 @@ def run(args: argparse.Namespace) -> int:
     jobs, _ = load()
     values = gather(args)
     chosen = choose(jobs, args)
+    nobody_asks(args, chosen)
     ready, waiting = split(chosen, values)
     if args.job and waiting:
         raise Usage("; ".join(f"{job.name} needs {job.needs or ', '.join(names)} (--with {names[0]}=...)"
@@ -1061,7 +1070,9 @@ def plan(args: argparse.Namespace) -> int:
     jobs, _ = load()
     values = gather(args)
     private = private_values(values)
-    ready, waiting = split(choose(jobs, args), values)
+    chosen = choose(jobs, args)
+    nobody_asks(args, chosen)
+    ready, waiting = split(chosen, values)
     print(heading(args.program, args.class_name, args.url or "").replace("results", "plan"))
     for job, command in ready:
         size = "slow, one at a time" if job.slow else "quick"

@@ -1362,3 +1362,25 @@ sends live traffic from a command that reads like a local one. Decide whether
 `skills/payload-hosting/scripts/README.md`.
 **Impact:** agents can't find `host_payload.py` through the script index, and the
 failures hide any new problem in those four tests.
+
+## `niche_xss.py` can miss a string when another one on the page has to keep its real value
+
+**Location:** `agents/niche_xss/hunt.py`: `sweep` (the second look), `closable`.
+
+**Evidence:** found in review on 2026-12-27 with three lab pages. The version before the
+script leads misses the same strings.
+
+- A date that has to parse stands before 24 raw strings, inside a `try`, on a page with
+  200 other elements. The second look puts silent strings in 12 groups, so 2 of the 24
+  share a group with the date again and are never drawn. With four such dates it's 8 of 24.
+- A string is drawn escaped in a heading, and then unescaped in a `title` after such a
+  date. The heading counts as "reached", so it gets no second look.
+- A string lands in two `title`s through the same kind of write, and a neighbour's quote
+  stops the second write. `closable` sees the first one and closes both.
+
+**Impact:** a real XSS on such a page shows as "escaped" or not at all. The progress line
+gives the lower number ("22 reached a sink") but doesn't name the ones that were missed.
+
+**Fix idea:** repeat the second look with other groups until it finds nothing new, and list
+in the report what stayed silent. In `closable`, ask a hit once alone before closing it if
+it shared a page. Measure the extra replays on a big page first.

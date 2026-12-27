@@ -129,19 +129,32 @@ def test_reflected_sweep(leads_of) -> None:
 def test_risky_code(leads_of, tmp_path) -> None:
     from agents.apk_analyzer import Finding
     found = [Finding(f"SC0{n}", "HIGH", "webview", "JavaScript bridge", "A page can call the app", "a/B.smali", n, "addJavascriptInterface", "") for n in (1, 2)]
-    (tmp_path / "r e p o r t.json").write_text(json.dumps({"findings": [asdict(one) for one in found]}))
-    [lead] = leads_of("apk-risky-code", f"  Report: x.md\n  JSON: {tmp_path / 'r e p o r t.json'}\n")
-    assert lead.what == "[HIGH] JavaScript bridge (a/B.smali:1)", "the same line of code, moved, is the same lead"
+
+    def read() -> list[script_leads.Lead]:
+        (tmp_path / "r e p o r t.json").write_text(json.dumps({"findings": [asdict(one) for one in found]}))
+        return leads_of("apk-risky-code", f"  Report: x.md\n  JSON: {tmp_path / 'r e p o r t.json'}\n")
+    first, second = read()
+    assert first.what == "[HIGH] JavaScript bridge (a/B.smali:1)" and first.id != second.id, "two places in one file are two leads"
+    for one in found:
+        one.line += 40
+    assert [(lead.id, lead.now) for lead in read()] == [(first.id, first.now), (second.id, second.now)], "the same code, moved, is the same lead"
 
 
-def test_apk_surface(leads_of, tmp_path) -> None:
+def test_apk_surface(leads_of, tmp_path, monkeypatch, capsys) -> None:
+    """The line with the path is printed by the script itself, run the way the job runs it."""
+    from agents import apk_prefingerprint
     from agents.apk_surface_registry import ApkSurfaceRegistry
     registry = ApkSurfaceRegistry(tmp_path / "registry.json")
     base = {"exported": True, "component_type": "activity", "surface_type": "activity", "evidence": ["android:exported=true"]}
     registry.add_entries("components", [{**base, "class_name": "a.Open"}, {**base, "class_name": "a.Guarded", "metadata": {"permission": "a.P"}}])
     registry.add_entries("url_schemes", [{"surface_type": "url-scheme", "name": "acme", "class_name": "a.Link", "exported": True}])
     registry.save()
-    found = [lead.what for lead in leads_of("apk-surface", f"[apk_prefingerprint] surface_registry_path={tmp_path / 'registry.json'}\n{{}}\n")]
+    made = {"program": "acme", "apk_path": "a.apk", "surface_registry_path": str(tmp_path / "registry.json"), "stats": {}, "incomplete": []}
+    monkeypatch.setattr(apk_prefingerprint, "build_surface_registry", lambda *_, **__: made)
+    words = legwork.render(JOBS["apk-surface"].run, {"program": ["acme"], "apk": [str(tmp_path / "a.apk")]})[0][1:]
+    monkeypatch.setattr(sys, "argv", ["apk_prefingerprint.py", *words])
+    assert apk_prefingerprint.main() == 0
+    found = [lead.what for lead in leads_of("apk-surface", capsys.readouterr().out)]
     assert found == ["any app can open the activity a.Open", "acme:// opens a.Link"]
 
 
@@ -167,7 +180,9 @@ def test_trust_map(leads_of) -> None:
 def test_dom_sources_and_custom_checks(leads_of) -> None:
     hits = [{"url": PAGE + "?q=1", "sink": "innerHTML", "value": "zq"}, {"url": PAGE + "?q=1", "sink": "innerHTML", "value": "zq2"}, {"url": PAGE, "error": "timeout"}]
     [lead] = leads_of("dom-sources", files={"files.json": {"findings": hits}})
-    assert lead.what.endswith("a value from the address reaches innerHTML")
+    assert lead.what.endswith("a value from the address reaches innerHTML") and lead.have.startswith("2 times in its report; ")
+    with pytest.raises(script_leads.Unreadable):
+        leads_of("dom-sources", files={"files.json": {"findings": [{"url": PAGE, "where": "innerHTML", "value": "zq"}]}})
     top = [{"id": 1, "family": "svg", "payload": "<svg/onload=x>", "fired": True, "structural": [], "css": [], "output_snippet": "<svg/onload=x>"}]
     [lead] = leads_of("custom-check", files={"files/summary.json": {"top_hits": top}}, given="call=clean(input)")
     assert lead.what == "call=clean(input): <svg/onload=x> gets through"
@@ -175,7 +190,8 @@ def test_dom_sources_and_custom_checks(leads_of) -> None:
 
 def test_listeners(leads_of, tmp_path) -> None:
     pages = tmp_path / "js"
-    pages.mkdir()
+    (pages / "a").mkdir(parents=True)
+    (pages / "b").mkdir()
     (pages / "main.0a1b2c3d4e.js").write_text('window.addEventListener("message", e => {\n eval(e.data) }); window.onmessage = this.go;')
     def census() -> list[script_leads.Lead]:
         done = subprocess.run(["node", str(ROOT / "skills/xss/scripts/msglisteners.js"), str(pages)], capture_output=True, text=True)
@@ -186,7 +202,15 @@ def test_listeners(leads_of, tmp_path) -> None:
     assert "with no origin check in sight" in first[0].what and "eval(e.data)" in first[0].have
     assert "handler couldn't be found" in first[1].what
     (pages / "main.0a1b2c3d4e.js").rename(pages / "main.9f8e7d6c5b.js")
-    assert [lead.id for lead in census()] == [lead.id for lead in first], "a new build is the same lead"
+    assert [(lead.id, lead.now) for lead in census()] == [(lead.id, lead.now) for lead in first], "a new build is the same lead"
+    # Things that look alike stay apart: two classes with this.onMessage, one name in two folders, handlers that only differ far in.
+    (pages / "main.9f8e7d6c5b.js").write_text(
+        'class A{constructor(){window.addEventListener("message",this.onMessage)}onMessage(e){this.log(e.data)}}'
+        'class B{constructor(){window.addEventListener("message",this.onMessage)}onMessage(e){eval(e.data.code)}}')
+    long = 'window.addEventListener("message",e=>{%s;%s});' % (";".join(f"step{n}(e.data)" for n in range(40)), "%s")
+    (pages / "a/main.js").write_text(long % "done()" + long % "eval(e.data)")
+    (pages / "b/main.js").write_text(long % "done()")
+    assert len({lead.id for lead in census()}) == 5
 
 
 def test_niche_xss_keeps_its_own_ids(leads_of, tmp_path) -> None:
@@ -209,6 +233,24 @@ def test_an_answer_that_cannot_be_read_is_not_an_empty_one(leads_of, name) -> No
     files = {JOBS[name].leads["in"]: {"something": "else"}} if "in" in JOBS[name].leads else {}
     with pytest.raises(script_leads.Unreadable):
         leads_of(name, "a new layout\n", files)
+
+
+@pytest.mark.parametrize("said, secret", [
+    ("Cookie: sid=9f3kd02ls; theme=dark", "9f3kd02ls"), ("Set-Cookie: sessionid=ab12cd34ef; Path=/", "ab12cd34ef"), ("X-Api-Key: k9f3kd02ls", "k9f3kd02ls"),
+    ('{"access_token":"gho_16C7e42F292c6912E7710c838347Ae178B4a"}', "gho_16C"), ('{"refresh_token": "r9f3kd02ls"}', "r9f3kd02ls"), ("token=9f3kd02ls", "9f3kd02ls"),
+    # The sample key is in pieces: GitHub refuses a push that holds anything shaped like one.
+    ("Authorization: Token 9f3kd02ls", "9f3kd02ls"), ("it answered " "sk_" "live_4eC39HqLyjWDarjtT1zdp7dc", "4eC39"), ("x" * 190 + " jane.doe@acme.test", "jane.doe"),
+])
+def test_what_lets_someone_in_never_reaches_a_packet_or_a_verdict(tmp_path, leads_of, said, secret) -> None:
+    top = [{"payload": "p", "output_snippet": said}]
+    [lead] = leads_of("custom-check", files={"files/summary.json": {"top_hits": top}})
+    row = script_leads.record(tmp_path, lead, "failed", said)
+    assert secret not in lead.have and secret not in json.dumps(row) and secret not in (tmp_path / script_leads.FILE).read_text()
+
+
+def test_ordinary_words_stay_readable() -> None:
+    for said in ("the session expired after a minute", "cookie HttpOnly is set", "no token in the answer", "author: someone else", "it wants a password first"):
+        assert script_leads.safe(said) == said
 
 
 def test_our_own_words_are_not_taken_for_addresses() -> None:
@@ -269,7 +311,7 @@ def test_a_verdict_shows_in_the_next_run_and_packet(lab, capsys) -> None:
         go(*command)
         said = capsys.readouterr().out
         assert "LEADS: 1 open, 1 settled" in said and ids(said) == [second]
-        assert f"settled [{first}] failed on " in said and "the lock is real" in said and "jane.doe" not in said
+        assert f"settled [{first}] door 0 opens: failed on " in said and "the lock is real" in said and "jane.doe" not in said
     assert go("leads", url="") == 0
     said = capsys.readouterr().out
     assert "1 open, 1 settled" in said and second in said and first not in said
@@ -314,6 +356,90 @@ def test_a_lead_is_found_after_a_newer_run_failed(lab, capsys, tmp_path) -> None
     go("run", "--again")
     assert "FAILED" in capsys.readouterr().out
     assert go("verdict", lead, "failed", "--why", "no", url="") == 0
+
+
+def test_a_lead_outlives_a_run_that_was_cut_off(lab, capsys) -> None:
+    lab("doors")
+    go("run")
+    first, second = ids(capsys.readouterr().out)
+    [run] = legwork.lane_folder("acme", "web", None).glob("doors/*/*")
+    later = run.with_name("29991231T000000000000Z")
+    shutil.copytree(run, later, ignore=shutil.ignore_patterns(script_leads.KEPT, "files*", "out.txt"))
+    record = json.loads((later / "run.json").read_text())
+    (later / "run.json").write_text(json.dumps({**record, "status": "cut off", "started": record["started"] + 60}))
+    (later / "out.txt").write_text("")
+    assert go("leads", url="") == 0
+    assert "2 open" in capsys.readouterr().out
+    assert go("verdict", first, "failed", "--why", "no", url="") == 0
+
+
+def test_a_lead_outlives_a_newer_run_without_it_and_a_report_that_was_overwritten(lab, capsys, tmp_path) -> None:
+    """The packet a hunter has can be older than the newest run, and scripts can write their report over the last one."""
+    report = tmp_path / "shared report.json"
+    lab("doors", named="^at (.+)$")
+    del lab.jobs["doors"].leads["in"]
+    (tmp_path / "doors.py").write_text(f"import json; open({str(report)!r}, 'w').write(json.dumps([{{'n': 1, 'p': 'yes'}}])); print('at', {str(report)!r})")
+    go("run")
+    [lead] = ids(capsys.readouterr().out)
+    report.write_text("[]")
+    go("leads", url="")
+    assert lead in capsys.readouterr().out
+    (tmp_path / "doors.py").write_text(f"open({str(report)!r}, 'w').write('[]'); print('at', {str(report)!r})")
+    go("run", "--again")
+    go("leads", url="")
+    assert "0 open" in capsys.readouterr().out
+    assert go("verdict", lead, "failed", "--why", "tried it anyway", url="") == 0
+    assert go("leads", lead, url="") == 0
+
+
+def test_a_lead_that_changed_is_open_again_and_shows_what_was_said_before(lab, capsys, tmp_path) -> None:
+    check = tmp_path / "check.js"
+    check.write_text("strips <")
+    lab("doors", count=1, same=["given", "n"])
+    job = lab.jobs["doors"]
+    lab.jobs["doors"] = legwork.Job(**{**{name: getattr(job, name) for name in job.__dataclass_fields__}, "run": job.run + " {code}"})
+    go("run", "--with", f"code={check}")
+    [lead] = ids(capsys.readouterr().out)
+    go("verdict", lead, "failed", "--why", "it strips <", url="")
+    go("run", "--with", f"code={check}")
+    assert "0 open, 1 settled" in capsys.readouterr().out
+    check.write_text("strips nothing")
+    go("run", "--with", f"code={check}")
+    said = capsys.readouterr().out
+    assert ids(said) == [lead] and "1 open\n" in said and "BEFORE it changed: failed on " in said and "it strips <" in said
+    go("leads", url="")
+    assert "before it changed: failed on " in capsys.readouterr().out
+    go("leads", lead, url="")
+    assert "It has changed since" in capsys.readouterr().out
+
+
+def test_a_damaged_record_is_not_an_empty_one(lab, capsys) -> None:
+    lab("doors")
+    go("run")
+    [run] = legwork.lane_folder("acme", "web", None).glob("doors/*/*")
+    for damage in ((run / "run.json").unlink, lambda: (run / "run.json").write_text("{")):
+        damage()
+        capsys.readouterr()
+        assert go("leads", url="") == 3
+        assert "COULDN'T READ, so their leads are missing here: 1 run folders without a readable run.json" in capsys.readouterr().out
+
+
+def test_a_lead_is_found_in_whatever_lane_and_under_either_name(lab, capsys, tmp_path) -> None:
+    from agents.attempts import iter_lane_attempts
+    lab("doors", count=1)
+    lab.jobs["doors"].__dict__["lanes"] = ("apk",)
+    scopes = tmp_path / "shared/scopes"
+    (scopes / "acme").mkdir(parents=True)
+    (scopes / "acme-corp").symlink_to("acme")
+    legwork.main(["run", "--program", "acme", "--lane", "apk", "--class", "idor", "--url", PAGE])
+    [lead] = ids(capsys.readouterr().out)
+    assert legwork.main(["verdict", lead, "failed", "--why", "no", "--program", "acme-corp", "--class", "idor", "--payload", "7"]) == 0
+    [row] = iter_lane_attempts(legwork.lane_folder("acme", "apk", None).parent, having="lead")
+    assert (row["program"], row["vuln_class"]) == ("acme", "idor")
+    capsys.readouterr()
+    legwork.main(["leads", lead, "--program", "acme"])
+    said = capsys.readouterr().out
+    assert "failed on" in said and "TRIED" in said and "--lane apk" in said
 
 
 def test_an_unknown_lead_and_an_unread_answer_say_so(lab, capsys) -> None:

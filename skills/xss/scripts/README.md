@@ -223,7 +223,8 @@ secret-looking query parameters.
   payload, offline; for a way to pollute, add `--name <option>`), `page` (prints a page to host, see below),
   `verdict` (what happened live; the next hunt shows it), `gadget --save` (into MapStore).
   `ideas` lists every niche in a line each. `selftest [page ...]` runs the lab.
-- **Outputs:** a short summary on stdout, plus `report.md` and `signals.json` in `<lane-root>/xss/niche/<page>/`.
+- **Outputs:** a short summary on stdout, plus `report.md` and `signals.json` in `<lane-root>/xss/niche/<page>/`,
+  or in its own run folder when `legwork.py` runs it.
   Exits 0 when the hunt finished, 3 when it finished with gaps (it names them), 1 when nothing was tested, 2 for
   a usage mistake.
 - **Mutates:** Nothing on the target beyond the page load. The tag goes on every in-scope request, one redirect

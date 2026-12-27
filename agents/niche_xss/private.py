@@ -48,6 +48,11 @@ def text(value: str) -> str:
     return EMAIL.sub(lambda m: m.group(0) if OURS.search(m.group(0)) else GONE, value)
 
 
+def steady(value: str) -> str:
+    """The same text after the next deploy: Next.js puts the build in the address of every answer it saves."""
+    return re.sub(r"(/_next/data/)[^/\s]+(?=/)", r"\1BUILD", value)
+
+
 def around(near: str) -> str:
     """Only our own text and the tag or expression it sits in. What was next to it belongs to the account."""
     marks = list(MARK.finditer(near))

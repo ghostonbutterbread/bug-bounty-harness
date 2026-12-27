@@ -15,7 +15,7 @@ import json
 import re
 import shlex
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -26,10 +26,18 @@ RESULTS = {
     "dropped": "not worth a test, and nothing was sent",
 }
 FILE = "verdicts.jsonl"
+KEPT = "leads.json"     # in a run's own folder: what it found, so a later run can't take it away
 VALUE_CHARS = 200
 WHAT_CHARS = 280
 WORDS = ("have", "need", "next")
 SPEC = {"reader", "in", "named", "rows", "only", "what", "same", "raw", *WORDS}  # what a table row may say
+
+
+# Values that let someone in, by the name in front of them or by their shape. agents/attempts.py catches more names than these.
+SECRET = re.compile(r"""((?:token|secret|passw(?:or)?d|pwd|api[_-]?key|jwt|credentials?|session(?:[_-]?id)?|\bsid|cookie|auth(?:orization)?)["']?\s*[:=]\s*["']?)"""
+                    r"""(?=[^\s"',;&}]*\d|[^\s"',;&}]{20})[^\s"',;&}]{6,}""", re.I)
+COOKIES = re.compile(r"""\b((?:set-)?cookie|(?:proxy-)?authorization|x-[\w-]*(?:key|token|auth)[\w-]*)(["']?\s*:\s*["']?)[^\r\n"'|]+""", re.I)
+SHAPES = re.compile(r"\b(?:(?:sk|pk|rk)_(?:live|test)_\w{8,}|gh[pousr]_\w{16,}|github_pat_\w{16,}|glpat-[\w-]{16,}|xox[a-z]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|ya29\.[\w.-]{16,}|sk-[\w-]{20,})")
 
 
 class Unreadable(ValueError):
@@ -44,6 +52,7 @@ class Lead:
     have: str = ""
     need: str = ""
     next: str = ""
+    now: str = ""        # changes when the thing itself does, so a verdict on what it was doesn't settle what it is
     more: list[str] = field(default_factory=list)          # commands that take it further
     store: dict[str, str] = field(default_factory=dict)    # verdict -> how to close it where it is saved
 
@@ -58,6 +67,7 @@ class Answer:
     program: str = ""
     lane: str = ""
     family: str = ""
+    inputs: str = ""     # fingerprint of the files it was given
 
     def text(self) -> str:
         return self.file("out.txt").read_text(encoding="utf-8", errors="replace")
@@ -77,7 +87,8 @@ def _id(*parts: object) -> str:
 
 
 def _clip(value: object, size: int = VALUE_CHARS) -> str:
-    said = " ".join((json.dumps(value) if isinstance(value, (dict, list)) else str(value)).split())
+    """One line of it, with the logins out before it is cut: half an address isn't recognised as one."""
+    said = " ".join(safe(json.dumps(value) if isinstance(value, (dict, list)) else str(value)).split())
     return said if len(said) <= size else said[:size] + "…"
 
 
@@ -85,8 +96,13 @@ def safe(text: str) -> str:
     """No logins, tokens or email addresses. Our own `xss@app.example.com` looks like an address and stays."""
     from agents.gadget_chain import CAPABILITIES
     from agents.niche_xss import private
+    from agents.attempts import redact_attempt_value
     ours = re.compile(rf"(?<![\w.+-])((?:{'|'.join(map(re.escape, CAPABILITIES))})@[\w*.-]+)")
-    return "".join(part if n % 2 else private.text(part) for n, part in enumerate(ours.split(text)))
+
+    def clean(part: str) -> str:
+        part = SHAPES.sub(private.GONE, COOKIES.sub(rf"\1\2{private.GONE}", part))
+        return private.text(redact_attempt_value(SECRET.sub(rf"\1{private.GONE}", part)))
+    return "".join(part if n % 2 else clean(part) for n, part in enumerate(ours.split(text)))
 
 
 def _json(path: Path) -> object:
@@ -105,7 +121,8 @@ def _printed(answer: Answer, pattern: str) -> Path:
 
 
 # --- readers --------------------------------------------------------------------------------------
-# Each yields (what makes it this lead, what we have found, anything else a Lead holds).
+# Each yields (what makes it this lead, what we have found, anything else a Lead holds). ``same`` survives a new run and a
+# new build. ``basis`` is what a verdict rests on, ``what`` if it isn't given: when it changes, the lead is open again.
 
 Found = Iterator[tuple[tuple, str, dict]]
 
@@ -121,10 +138,13 @@ def _rows(answer: Answer, spec: dict) -> Found:
         for row in data:
             row = {**row, "page": answer.page, "given": answer.given}
             if "only" in spec and not row.get(spec["only"]):
+                if spec["only"] not in row and "error" not in row:
+                    raise KeyError(spec["only"])
                 continue
             words = {name: _clip(value) for name, value in row.items()}
             yield tuple(row[name] for name in spec["same"]), spec["what"].format_map(words), {
-                key: spec[key].format_map(words) for key in WORDS if key in spec}
+                # A new line number is the same code. A new version of the file we tried it on isn't.
+                "basis": spec["what"].format_map({**words, "line": ""}) + (answer.inputs if "given" in spec["same"] else ""), **{key: spec[key].format_map(words) for key in WORDS if key in spec}}
     except (KeyError, TypeError, IndexError) as exc:
         raise Unreadable(f"its report isn't laid out as expected ({type(exc).__name__}: {exc})") from exc
 
@@ -136,8 +156,9 @@ def _chains(answer: Answer, spec: dict) -> Found:
     if not total:
         raise Unreadable("it has no line that counts the chains")
     cards = re.findall(r"^- (.+)\n  Path: (.+)\n  Needs: (.+)\n((?:  Supplied by: .+\n?)*)", text, re.M)
-    if int(total.group(1)) and not cards:
-        raise Unreadable(f"it counts {total.group(1)} chains, and none could be read")
+    listed = len(re.findall(r"^\d+\. ", text.partition("\nDetails:")[0], re.M))
+    if int(total.group(1)) and len(cards) < max(listed, 1):
+        raise Unreadable(f"it lists {listed or total.group(1)} chains, and {len(cards)} could be read")
     command = f"bbh agents/map_store.py chain-result {answer.where()}"
     for title, path, _, fed in cards:
         suppliers = re.findall(r"^  Supplied by: (.+) \[([^\[\]]+)\] ", fed, re.M)
@@ -146,6 +167,7 @@ def _chains(answer: Answer, spec: dict) -> Found:
             "worked": f"{command} {pairs[0]} --result proven --reason WHY",
             "failed": f"{command} {pairs[0]} --result dead --reason WHY --wake 'WHAT WOULD REOPEN IT'"}
         yield (path, *(by for _, by in suppliers)), title, {
+            "basis": "",
             "have": "fed by " + "; ".join(_clip(name) for name, _ in suppliers) if suppliers else "every piece is saved",
             "more": [f"bbh agents/map_store.py show {answer.where()} {shlex.quote(path)}"],
             "store": {**close, **({"dropped": close["failed"]} if close else {})}}
@@ -158,8 +180,8 @@ def _gadgets(answer: Answer, spec: dict) -> Found:
         return
     count = re.search(r"^Observations: (\d+)$", text, re.M)
     lines = re.findall(r"^- (\S+) \| (.+?) \| (.+)$", text, re.M)
-    if not count or int(count.group(1)) and not lines:
-        raise Unreadable("its list of gadgets couldn't be read")
+    if not count or len(lines) < int(count.group(1)):
+        raise Unreadable(f"it counts {count.group(1) if count else 'no'} gadgets, and {len(lines)} could be read")
     for _, _, rest in lines:
         rest = rest.split(" | superseded by ")[0]
         said, _, path = rest.rpartition(" | ")
@@ -168,7 +190,7 @@ def _gadgets(answer: Answer, spec: dict) -> Found:
         gives = re.search(r"(?:-> |^ \| )gives (.+)$", chain)
         untag = (f"if it isn't one link from a bug anymore: bbh agents/map_store.py tag {answer.where()} "
                  f"--path {shlex.quote(path)} --remove close-to-bug --reason WHY")
-        yield (path,), title, {"have": f"a saved gadget{' that gives ' + gives.group(1) if gives else ''}",
+        yield (path,), title, {"have": f"a saved gadget{' that gives ' + gives.group(1) if gives else ''}", "basis": chain,
                                "more": [f"bbh agents/map_store.py show {answer.where()} {shlex.quote(path)}"], "store": dict.fromkeys(RESULTS, untag),
                                **({"need": needs.group(1)} if needs else {})}
 
@@ -182,13 +204,21 @@ def _saved_leads(answer: Answer, spec: dict) -> Found:
         title, path = cells[2], cells[3]
         command = f"bbh agents/leads.py update-status {answer.where()} --path {shlex.quote(path)} --reason WHY --status"
         yield (path,), title, {"have": f"saved lead, {cells[0]}", "more": [f"bbh agents/leads.py show {answer.where()} {shlex.quote(path)}"],
-                               "store": {"worked": f"{command} archived", "failed": f"{command} failed", "dropped": f"{command} archived"}}
+                               "basis": "", "store": {"worked": f"{command} archived", "failed": f"{command} failed", "dropped": f"{command} archived"}}
+
+
+def of_signal(s) -> Lead:
+    """A `niche_xss.py` signal as a lead. It has an id, HAVE, NEED and NEXT of its own, and those are used as they are."""
+    from agents.niche_xss import private, report
+    from agents.niche_xss.cards import CARDS
+    what = _clip(f"{report.TRY[s.status]} {s.title}", WHAT_CHARS)
+    return Lead(s.id, "niche-xss", what, report.have(s), report.NEED[report.needs(s)], report.BY_STATUS.get(s.status, CARDS[s.niche].next[0]),
+                _id(private.steady(what), *sorted(map(private.text, (s.evidence.get("gaps") or {}).values()))))
 
 
 def _niche(answer: Answer, spec: dict) -> Found:
-    """`niche_xss.py hunt` has ids, HAVE, NEED and NEXT of its own. Those are used as they are."""
+    """`niche_xss.py hunt`."""
     from agents.niche_xss import report
-    from agents.niche_xss.cards import CARDS
     from agents.niche_xss.hunt import Signal
     text = answer.text()
     if not text.strip():
@@ -204,10 +234,9 @@ def _niche(answer: Answer, spec: dict) -> Found:
             if s.status not in (*report.STRONG, "cleaned", "crash", "told", "lead"):
                 continue  # near misses: they stay in its report
             at = f"{s.id} --from {saved.group(1).strip()}"
-            card = CARDS[s.niche]
-            yield (s.id,), f"{report.TRY[s.status]} {s.title}", {
-                "id": s.id, "have": report.have(s), "need": report.NEED[report.needs(s)],
-                "next": report.BY_STATUS.get(s.status, card.next[0]),
+            made = of_signal(s)
+            yield (s.id,), made.what, {
+                "id": s.id, "now": made.now, "have": made.have, "need": made.need, "next": made.next,
                 "more": [f"{tool} explain {at}", f"{tool} try {at} --payload '...'   (offline, no traffic)"],
                 "store": {"worked": f"{tool} gadget {at} --program {answer.program} --lane {answer.lane} --save"}}
     except (KeyError, TypeError) as exc:
@@ -220,15 +249,15 @@ def _listeners(answer: Answer, spec: dict) -> Found:
     if not found:
         raise Unreadable("it has no list of open listeners")
     for block in rest.split("\n--- [")[1:]:
-        at = re.match(r"[^\]]*\] (.+) tgt=(\S+) (\S+) expr=(.*)\n?([\s\S]*)", block)
+        at = re.match(r"[^\]]*\] (.+) tgt=(\S+) (\S+) at=(\S+) code=(\S+) expr=(.*)\n?([\s\S]*)", block)
         if not at:
             raise Unreadable(f"this isn't a listener: {_clip(block)}")
-        name, target, state, called, code = at.groups()
+        name, target, state, spot, whole, called, code = at.groups()
         who = "messages sent to the window" if target == "window" else "messages, and we can't tell from whom"
         # A new build renames the file and not the code, so the hash in its name isn't part of the lead.
-        yield (re.sub(r"[.-][0-9a-zA-Z_]{8,}(?=\.)", "", Path(name).name), code.strip() or called), (
-            f"{name} takes {who}, " + ("with no origin check in sight" if state == "ungated" else "and its handler couldn't be found")), {
-            "have": _clip(code or called)}
+        yield (re.sub(r"[.-][0-9a-zA-Z_]{8,}(?=\.)", "", name), called, whole), (
+            f"{name}:{spot} takes {who}, " + ("with no origin check in sight" if state == "ungated" else "and its handler couldn't be found")), {
+            "have": code or called, "basis": state}
 
 
 def _trust(answer: Answer, spec: dict) -> Found:
@@ -243,7 +272,7 @@ def _trust(answer: Answer, spec: dict) -> Found:
                         continue
                     only = f"; only under {', '.join(host['paths'])}" if host.get("paths") else ""
                     yield (origin["origin"], host["host"]), f"{origin['origin']} runs scripts from {host['host']}", {
-                        "have": "; ".join([*host.get("notes", []), *host.get("review_reasons", [])]) + only,
+                        "basis": "ready" if ready else "worth a look", "have": "; ".join([*host.get("notes", []), *host.get("review_reasons", [])]) + only,
                         "need": "HTML injection here that keeps a script tag" if ready else
                                 "something on that host that runs what you give it, and HTML injection here",
                         "next": "Put a harmless script there and load it from the injection." if ready else
@@ -260,7 +289,7 @@ def _trust(answer: Answer, spec: dict) -> Found:
 
 def _apk(answer: Answer, spec: dict) -> Found:
     """`apk_prefingerprint.py`: what other apps and links can open, the ones no permission guards."""
-    data = _json(_printed(answer, r"surface_registry_path=(.+)$"))
+    data = _json(_printed(answer, r'^  "surface_registry_path": "(.+)",?$'))
     try:
         entries = data["entries"]
         for row in entries:
@@ -281,17 +310,46 @@ READERS: dict[str, Callable[[Answer, dict], Found]] = {
 
 
 def read(answer: Answer, spec: dict) -> list[Lead]:
-    """The leads in one answer, in the script's own order, each once. Raises Unreadable when they can't be told apart."""
+    """The leads in one answer, in the script's own order. Raises Unreadable when they can't be told apart.
+
+    Two that look the same to us and read differently both stay, each with an id. Two that read the same are one, and it says so."""
     leads: dict[str, Lead] = {}
+    times: dict[str, int] = {}
+    alike: dict[str, list[str]] = {}
     try:
         for same, what, more in READERS[spec.get("reader", "rows")](answer, spec):
             more = {**{word: spec[word] for word in WORDS if word in spec and "{" not in spec[word]}, **more}
-            made = Lead(more.pop("id", "") or _id(answer.job, *same), answer.job, safe(_clip(what, WHAT_CHARS)), **more)
-            made.have, made.need = safe(made.have), safe(made.need)
+            basis = more.pop("basis", what)
+            made = Lead(more.pop("id", "") or _id(answer.job, *same), answer.job, _clip(what, WHAT_CHARS), **more)
+            made.have, made.need, made.now = _clip(made.have), _clip(made.need), made.now or _id(basis)
+            words = alike.setdefault(made.id, [])
+            if made.what not in words:
+                words.append(made.what)
+            if words.index(made.what):
+                made.id = _id(made.id, words.index(made.what))
             leads.setdefault(made.id, made)
+            times[made.id] = times.get(made.id, 0) + 1
     except OSError as exc:
         raise Unreadable(f"{exc.strerror or type(exc).__name__}: {exc.filename}") from exc
+    for name, count in times.items():
+        if count > 1:
+            leads[name].have = f"{count} times in its report; {leads[name].have}"
     return list(leads.values())
+
+
+def keep(folder: Path, leads: list[Lead]) -> None:
+    """Leave what a run found in its own folder. Reports can be shared between runs, and the next one overwrites them."""
+    part = folder / f".{KEPT}.part"
+    part.write_text(json.dumps([asdict(lead) for lead in leads]), encoding="utf-8")
+    part.replace(folder / KEPT)
+
+
+def kept(folder: Path) -> list[Lead] | None:
+    """What ``keep`` left there. None when there is nothing we can use, so the caller reads the answer again."""
+    try:
+        return [Lead(**row) for row in json.loads((folder / KEPT).read_text(encoding="utf-8"))]
+    except (OSError, ValueError, TypeError):
+        return None
 
 
 # --- verdicts -------------------------------------------------------------------------------------
@@ -304,13 +362,22 @@ def record(folder: Path, lead: Lead, result: str, why: str, *, url: str = "", at
     if not why.strip():
         raise ValueError("say why, so the next hunter doesn't have to find out again")
     row = {"lead": lead.id, "result": result, "why": safe(why.strip()), "job": lead.job, "what": lead.what, "url": private.link(url),
-           "attempt": attempt, "agent": agent, "run_id": run_id, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+           "saw": lead.now, "attempt": attempt, "agent": agent, "run_id": run_id, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     folder.mkdir(parents=True, exist_ok=True)
     with open(folder / FILE, "a+b") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         broken = handle.seek(0, 2) and (handle.seek(-1, 2), handle.read(1))[1] != b"\n"  # a write that was cut short
         handle.write((b"\n" if broken else b"") + json.dumps(row).encode() + b"\n")
     return row
+
+
+def changed(row: dict, lead: Lead) -> bool:
+    """Whether the lead isn't what it was when this verdict was given."""
+    return bool(row.get("saw") and lead.now and row["saw"] != lead.now)
+
+
+def settled(lead: Lead, past: dict[str, list[dict]]) -> bool:
+    return lead.id in past and not changed(past[lead.id][-1], lead)
 
 
 def verdicts(folder: Path) -> tuple[dict[str, list[dict]], int]:

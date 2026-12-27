@@ -38,7 +38,7 @@ CARDS: dict[str, Card] = {
         "Button labels and headings come from a language file, and the page writes them as HTML. Only staff edit that file, so "
         "the text by itself is no bug. It is one when a user's text gets into it: many sentences have a gap for a name or a title.",
         "Hundreds of strings light up at once, so people either report them all or skip them all. The gap in the sentence is the bug.",
-        ("Search the language file for gaps, such as {{name}} or {count}, and see which ones hold something a user can set.",
+        ("Go through the sentences with a gap, such as {{name}} or {count}, and see which gaps hold something a user can set.",
          "Save <b>zq</b> in that value from an owned account and open the page that shows the sentence.",
          "Look for anyone outside the staff who can write wording: a translation portal, a per-customer language file, a parameter that picks the file."),
         "No sentence takes a user's text, and nobody but staff can edit or choose the file.",

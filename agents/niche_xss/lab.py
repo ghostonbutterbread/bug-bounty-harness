@@ -32,6 +32,10 @@ LISTS = """function lists(s){var o={};s.replace(/^[?#!\\/]+/,'').split('&').forE
  for(var j=0;j<ks.length;j++){var k=ks[j]===''?c.length:ks[j];if(typeof c!='object')break;c=c[k]=j<ks.length-1?c[k]||(ks[j+1]&&isNaN(ks[j+1])?{}:[]):v}});return o}"""
 MERGE = """function merge(a,b){for(var k in b){GUARD if(b[k]&&typeof b[k]==='object'){if(!a[k])a[k]={};merge(a[k],b[k])}else a[k]=b[k]}return a}"""
 
+# A language file the way i18next hands it to a Next.js page.
+WORDS = "var w=JSON.parse(document.getElementById('__NEXT_DATA__').textContent).props._nextI18Next.initialI18nStore.en.common;"
+SENTENCES = "<script id=__NEXT_DATA__ type=application/json>" + json.dumps({"props": {"_nextI18Next": {"initialI18nStore": {"en": {"common": {
+    f"line{i:02}": "Hi {{name}}, welcome" if i == 10 else f"Line {i} of the site" for i in range(12)}}}}}}) + "</script>"
 
 def page(script: str, body: str = "<div id=out></div>", head: str = "") -> str:
     filler = "".join(f"<p>line {i}</p>" for i in range(12))
@@ -132,6 +136,11 @@ SPEAKER = "<iframe src=/static/speaker></iframe>"
 PAGES |= {
     "/wording": (page(f"var w=JSON.parse(document.getElementById('__NEXT_DATA__').textContent).props._nextI18Next.initialI18nStore.en.common;{OUT}.innerHTML=Object.keys(w).map(function(k){{return '<li>'+w[k]}}).join('')",
         "<div id=out></div><script id=__NEXT_DATA__ type=application/json>" + json.dumps({"props": {"_nextI18Next": {"initialI18nStore": {"en": {"common": {f"line{i:02}": f"Line {i} of the site" for i in range(30)}}}}}}) + "</script>"), {}),
+    # The same line of code draws them all: some go through a filter, and here one of them is escaped differently.
+    "/wording-mixed": (page(WORDS + f"{OUT}.innerHTML=Object.keys(w).map(function(k){{return '<li>'+(k<'line09'?w[k].replace(/on\\w+=/g,'x='):w[k])}}).join('')", "<div id=out></div>" + SENTENCES), {}),
+    "/wording-escaped": (page("var full=function(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;')},half=function(s){return s.replace(/</g,'&lt;')};"
+        + WORDS + f"{OUT}.innerHTML=Object.keys(w).map(function(k){{return '<li title=\"'+(k=='line06'?half:full)(w[k])+'\">x'}}).join('')", "<div id=out></div>" + SENTENCES), {}),
+    "/wording-picked": (page(f"var l=new URLSearchParams(location.search).get('lang')||'en';fetch('/locales/'+l+'/common.json').then(r=>r.json()).then(d=>{{{OUT}.innerHTML=d.title}})"), {}),
     "/user-translations": (page(f"fetch('/api/reviews').then(r=>r.json()).then(d=>{{{OUT}.innerHTML=d.translations.map(function(x){{return '<li>'+x.text}}).join('')}})"), {}),
     "/news": (page(f"fetch('/api/news.xml').then(r=>r.text()).then(function(t){{var d=new DOMParser().parseFromString(t,'text/xml');{OUT}.innerHTML=[].map.call(d.querySelectorAll('item'),function(i){{return '<li>'+i.querySelector('title').textContent}}).join('')}})"), {}),
     "/safe-news": (page(f"fetch('/api/news.xml').then(r=>r.text()).then(function(t){{var d=new DOMParser().parseFromString(t,'text/xml');{OUT}.textContent=d.querySelector('title').textContent}})"), {}),
@@ -249,6 +258,7 @@ API = {
     "/api/me": (json.dumps({"user": {"id": 7, "displayName": "Sam Lee", "bio": "likes tea", "role": "member"}}), "application/json"),
     "/api/teams": (json.dumps({"items": [{"teamName": "Red team", "id": "t1"}, {"teamName": "Blue team", "id": "t2"}]}), "application/json"),
     "/api/items/v1/7": (json.dumps({"title": "Lamp", "id": 7}), "application/json"),
+    "/locales/en/common.json": (json.dumps({"title": "Lamps for every room"}), "application/json"),
     "/api/reviews": (json.dumps({"translations": [{"lang": "en", "text": "Great lamp, thanks Sam"}]}), "application/json"),
     "/api/cart": (json.dumps({"count": 1, "currency": "USD"}), "application/json"),
     "/api/legacy": (json.dumps({"q": "hello"}), "text/html; charset=utf-8"),
@@ -277,7 +287,7 @@ EXPECT: dict[str, tuple[str, str | None, str | None]] = {
     "/safe-message": ("", None, None), "/safe-traversal": ("", None, None),
 }
 EXPECT |= {
-    "/wording": ("", "wording", "runs"), "/user-translations": ("", "api-field", "runs"),
+    "/wording": ("", "wording", "runs"), "/wording-mixed": ("", "wording", "runs"), "/wording-escaped": ("", "wrong-escape", "runs"), "/wording-picked": ("", "path-traversal", "reaches"), "/user-translations": ("", "api-field", "runs"),
     "/news": ("", "api-field", "runs"), "/safe-news": ("", None, None), "/echo?promo=summerdeal": ("", "url-value", "runs"), "/safe-echo?promo=summerdeal": ("", None, None),
     "/proto-nested": ("", "proto-gadget", "runs"), "/define": ("", "proto-gadget", "runs"), "/proto-headers": ("", "proto-gadget", "reaches"),
     "/clobber-base": ("", "clobber", "runs"), "/markup-first": ("", "markup-gadget", "runs"), "/enter": ("", "typed", "runs"),

@@ -82,6 +82,8 @@ def out_dir(args, url: str) -> Path:
     parts = urlsplit(private.link(url))
     view = parts.fragment.split("?")[0] if parts.fragment[:1] in ("/", "!") else ""       # "#/settings" is a page of its own
     slug = re.sub(r"[^\w.-]+", "-", f"{parts.hostname}{parts.path}{view}").strip("-")[:90]
+    if parts.query:         # ?page=admin is another page than ?page=profile, and gets a report of its own
+        slug += "-" + hashlib.sha256(parts.query.encode()).hexdigest()[:8]
     if args.program:
         from agents.storage_resolver import resolve_storage
         return Path(resolve_storage(args.program, lane=args.lane).lane_root) / "xss" / "niche" / slug
@@ -171,14 +173,16 @@ def look_back(args, rec: capture.Recording, signals: list[Signal], here: Path) -
         said, unread = script_leads.verdicts(Path(layout.lane_root) / "legwork")     # given through legwork.py
         for lead, rows in said.items():
             if rows[-1]["at"] >= str(past.get(lead, {}).get("timestamp") or ""):
-                past[lead] = {"timestamp": rows[-1]["at"], "outcome": rows[-1]["result"], "reason": rows[-1]["why"]}
+                past[lead] = {"timestamp": rows[-1]["at"], "outcome": rows[-1]["result"], "reason": rows[-1]["why"], "saw": rows[-1].get("saw")}
         if unread:
             print(f"[!] {unread} saved verdicts could not be read, so something settled may look new here", file=sys.stderr)
-        trees += [p for p in Path(layout.family_root).glob(f"*/{args.lane}/xss/niche")]
+        trees += [*Path(layout.family_root).glob(f"*/{args.lane}/xss/niche"), *Path(layout.family_root).glob(f"*/{args.lane}/legwork/niche-xss/*/*")]
     for s in signals:
         row = past.get(s.id)
         if row:
-            s.evidence["before"] = f"{str(row.get('timestamp') or row.get('ts') or '')[:10]} {row.get('outcome')}: {row.get('reason') or 'no reason given'}"
+            other = script_leads.changed(row, script_leads.of_signal(s))
+            s.evidence["before"] = (f"{str(row.get('timestamp') or row.get('ts') or '')[:10]} {row.get('outcome')}{', but it has changed since' if other else ''}: "
+                                    f"{row.get('reason') or 'no reason given'}")
     loaded = {hashlib.sha256(e.body).hexdigest()[:16]: e.url for e in rec.entries if e.body and "javascript" in e.mime}
     found, damaged = {}, 0
     for path in (p for tree in trees for p in tree.glob("*/signals.json") if p.parent.resolve() != here.resolve()):
@@ -389,7 +393,7 @@ def verdict(args) -> int:
     attempt = str(row.get("attempt_id") or row.get("id") or "")
     from agents.storage_resolver import resolve_storage
     if args.result in script_leads.RESULTS:     # inconclusive leaves it open
-        script_leads.record(Path(resolve_storage(args.program, lane=args.lane, create=False).lane_root) / "legwork", script_leads.Lead(s.id, "niche-xss", s.title),
+        script_leads.record(Path(resolve_storage(args.program, lane=args.lane, create=False).lane_root) / "legwork", script_leads.of_signal(s),
                             args.result, args.why, url=data["url"], attempt=attempt, agent=args.agent or "", run_id=run)
     print(f"saved {args.result} for [{s.id}] in {path} ({attempt or 'no id'}). The next hunt on this page shows it.")
     if args.result == "worked":
@@ -488,6 +492,9 @@ def main() -> int:
     s.add_argument("page", nargs="*")
     s.set_defaults(func=lambda a: asyncio.run(selftest(a)))
     args = ap.parse_args()
+    if getattr(args, "program", None):
+        from agents.storage_resolver import canonical_program
+        args.program = canonical_program(args.program)      # two names for one program, one place for what we know
     return args.func(args)
 
 

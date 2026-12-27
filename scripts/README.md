@@ -613,7 +613,9 @@ checkout-local interpreter.
   next (NEXT). The id stays the same from run to run. `leads --program <program> [--class] [--url] [--job] [--all]` lists
   what nobody has settled, and `leads <id>` shows one with every verdict and Attempt on it. `verdict <id>
   worked|failed|blocked|dropped --why "..." [--payload P | --attempt ID]` ends one: `--payload` logs the Attempt too,
-  `blocked` says what would bring it back, `dropped` means nothing was sent. Later runs and packets show it as settled. A lead that was already saved (a chain,
+  `blocked` says what would bring it back, `dropped` means nothing was sent. Later runs and packets show it as settled,
+  until the lead itself changes: then it's open again, with the old verdict next to it. Every run keeps its own leads in
+  `leads.json`, so an id from an older packet still works. Without `--lane`, an id is looked up in every lane. A lead that was already saved (a chain,
   a gadget, a `leads.py` lead) also prints the command that closes it there. How to read each script is under `leads` in
   `agents/legwork.json`; answers with a shape of their own have a reader in `agents/script_leads.py`.
 - **Outputs:** Markdown on stdout: per script how it went, the top of its output and where the rest is. The lookups come

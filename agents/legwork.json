@@ -20,7 +20,7 @@
  },
  "jobs": {
   "unlocked-chains": {
-   "run": "agents/map_store.py unlocked --program {program} --family {family} --lane {lane} [--class {class}] [--host {host}]",
+   "run": "agents/map_store.py unlocked --program {program} --family {family} --lane {lane} --limit 100000 [--class {class}] [--host {host}]",
    "gives": "Finished chains for this class and host: a waiting gadget and the thing we already have that feeds it. Prove these first.",
    "classes": [
     "*"
@@ -33,7 +33,7 @@
    }
   },
   "close-to-bug": {
-   "run": "agents/map_store.py query --program {program} --family {family} --lane {lane} --tags gadget,close-to-bug --intent gadget --limit 40",
+   "run": "agents/map_store.py query --program {program} --family {family} --lane {lane} --tags gadget,close-to-bug --intent gadget --limit 100000",
    "gives": "Gadgets one testable link away from a bug. Run the missing link on the ones that touch this page or class.",
    "classes": [
     "*"
@@ -84,7 +84,7 @@
    "show": 0
   },
   "niche-xss": {
-   "run": "skills/xss/scripts/niche_xss.py hunt --program {program} --lane {lane} --url {url} [--flows {flows}] [--har {har}] [--cdp {cdp}] [{already-identified}] [--header {header}] [--agent-suffix {agent-suffix}] [--sink {sink}]",
+   "run": "skills/xss/scripts/niche_xss.py hunt --program {program} --lane {lane} --url {url} --out {out} [--flows {flows}] [--har {har}] [--cdp {cdp}] [{already-identified}] [--header {header}] [--agent-suffix {agent-suffix}] [--sink {sink}]",
    "gives": "Records the page once and attacks an offline copy from every odd source: pollution, clobbering, messages, API fields, storage, paste. `explain`, `try` and `page` on a result's id take it further.",
    "classes": [
     "xss"
@@ -296,7 +296,7 @@
      "technique",
      "payload"
     ],
-    "have": "{evidence}",
+    "have": "{category} {note}",
     "need": "an address inside that the server really reached",
     "next": "Repeat it by hand with an address you host, and check that the request arrives."
    }
@@ -322,7 +322,7 @@
      "technique",
      "payload"
     ],
-    "have": "{evidence}",
+    "have": "{category} {note}",
     "need": "a file you can name in the answer",
     "next": "Repeat it by hand next to the normal request, and compare the bodies."
    }
@@ -348,7 +348,7 @@
      "technique",
      "payload"
     ],
-    "have": "{evidence}",
+    "have": "{category} {note}",
     "need": "proof that the server did the math",
     "next": "Repeat it by hand with other numbers, and check that the answer follows."
    }
@@ -375,7 +375,7 @@
      "technique",
      "payload"
     ],
-    "have": "{evidence}",
+    "have": "{category} {note}",
     "need": "the real page behind it, not another error or a login",
     "next": "Repeat it by hand next to the refused request, and read the body."
    }

@@ -208,9 +208,9 @@ def explain(s: Signal | None, niche: str) -> str:
         lines += ["Read more: " + ", ".join(c.learn)]
     if s:
         lines += ["", f"This one [{s.id}]: {s.title}", f"  {have(s)}"]
-        lines += [f"  {k}: {v if isinstance(v, str) else json.dumps(v)}" for k, v in s.evidence.items() if v and k != "strings"]
-        strings = s.evidence.get("strings") or []
-        lines += [f"  string: {name}" for name in strings[:20]] + ([f"  showing 20 of {len(strings)} strings; all of them are in signals.json"] if len(strings) > 20 else [])
+        lines += [f"  {k}: {v if isinstance(v, str) else json.dumps(v)}" for k, v in s.evidence.items() if v and k not in ("strings", "gaps")]
+        strings, gaps = s.evidence.get("strings") or [], s.evidence.get("gaps") or {}
+        lines += [f"  string: {name}" + (f" = {gaps[name]}" if name in gaps else "") for name in strings[:20]] + ([f"  showing 20 of {len(strings)} strings; all of them are in signals.json"] if len(strings) > 20 else [])
         lines += [f"  joins with {j}" for j in s.combines] + ([f"  link: {s.poc}"] if s.poc else [])
     return "\n".join(lines)
 

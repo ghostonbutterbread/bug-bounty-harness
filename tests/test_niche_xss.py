@@ -824,27 +824,74 @@ def test_a_copied_message_keeps_our_part_and_the_words_that_steer_the_code():
 
 
 def test_the_sites_own_wording_is_one_entry_with_every_string_in_it(chromium, cli, tmp_path):
-    """Thirty strings from a language file reach the same line of code: prove a few, list them all, rank it last."""
+    """Thirty strings from a language file reach the same line of code: one entry, every string tried, ranked last."""
     with lab.serve() as (base, _server):
         done = cli("hunt", "--url", base + "/wording", "--out", tmp_path / "out")
         assert done.returncode in (0, 3), done.stderr
-        found = [s for s in json.loads((tmp_path / "out/signals.json").read_text())["signals"] if s["status"] == "runs"]
-        assert [s["niche"] for s in found] == ["wording"]
-        assert len(found[0]["evidence"]["strings"]) == 30 and "29 more strings" in done.stdout and "3 were tried" in done.stdout
+        data = json.loads((tmp_path / "out/signals.json").read_text())
+        found = [s for s in data["signals"] if s["status"] == "runs"]
+        assert [(s["niche"], s["title"]) for s in found] == [("wording", "the site's own wording is written as HTML")]
+        assert len(found[0]["evidence"]["strings"]) == 30 and "30 strings end up like this, none with a gap" in done.stdout
+        assert data["coverage"]["replays"] < 60, "asked together, not one by one"
         shown = cli("explain", found[0]["id"], "--from", tmp_path / "out").stdout
         assert "showing 20 of 30" in shown and "language file" in shown
         ran = cli("try", found[0]["id"], "--from", tmp_path / "out", "--payload", "<img src=x onerror=alert(1)>")
-        assert ran.returncode == 0, ran.stderr
+        assert ran.returncode == 0 and ran.stdout.startswith("RAN"), ran.stderr
+
+
+def test_a_string_that_ends_differently_is_never_hidden_by_the_others(chromium, cli, tmp_path):
+    """Same page, same line of code: nine strings lose their on...=, three don't."""
+    with lab.serve() as (base, _server):
+        done = cli("hunt", "--url", base + "/wording-mixed", "--out", tmp_path / "out")
+        assert done.returncode in (0, 3), done.stderr
+    found = {s["status"]: s for s in json.loads((tmp_path / "out/signals.json").read_text())["signals"]}
+    ran, stopped = found["runs"], found["raw"]
+    assert [name[-6:] for name in ran["evidence"]["strings"]] == ["line10", "line09", "line11"], "the one with a gap comes first"
+    assert "Hi {{name}}, welcome" in ran["evidence"]["also"] and len(stopped["evidence"]["strings"]) == 9
+    assert ran["id"] != stopped["id"]
+
+
+def test_the_one_string_that_is_escaped_for_the_wrong_place_is_found(chromium, cli, tmp_path):
+    with lab.serve() as (base, _server):
+        done = cli("hunt", "--url", base + "/wording-escaped", "--out", tmp_path / "out")
+        assert done.returncode in (0, 3), done.stderr
+    found = {(s["niche"], s["status"]): s for s in json.loads((tmp_path / "out/signals.json").read_text())["signals"]}
+    assert found["wrong-escape", "runs"]["source"].endswith("line06") and found["wrong-escape", "runs"]["evidence"]["payload"]
+
+
+def test_a_link_that_picks_the_language_file_joins_with_its_wording(chromium, cli, tmp_path):
+    with lab.serve() as (base, _server):
+        done = cli("hunt", "--url", base + "/wording-picked?lang=en", "--out", tmp_path / "out")
+        assert done.returncode in (0, 3), done.stderr
+    found = {s["niche"]: s for s in json.loads((tmp_path / "out/signals.json").read_text())["signals"]}
+    assert found["wording"]["id"] in found["path-traversal"]["combines"][0]
 
 
 @pytest.mark.parametrize("key, path, wording", [
     ("page state #0", "props.pageProps._nextI18Next.initialI18nStore.en.common.title", True),
     ("GET https://app.example/locales/en/common.json", "title", True),
+    ("GET https://app.example/static/locales/pt-BR.json", "title", True),
     ("GET https://app.example/api/reviews", "translations[].text", False),
     ("GET https://app.example/api/i18n", "items[].text", False),
+    ("GET https://app.example/api/locale/en/reviews.json", "items[].text", False),
+    ("GET https://app.example/api/i18n/en/listings/123.json", "title", False),
+    ("GET https://app.example/i18n/en/listings/123.json", "title", False),
+    ("GET https://app.example/locale/users/me.json", "name", False),
+    ("GET https://app.example/locales/tenant-42/overrides.json", "title", False),
     ("POST https://app.example/locales/en/common.json", "title", False),
 ])
 def test_only_a_language_file_counts_as_the_sites_own_wording(key, path, wording):
-    """A field that merely says "translations" can hold a user's text, so it stays an ordinary field."""
+    """Anything else can hold a user's text, so it stays an ordinary field."""
     from agents.niche_xss.hunt import WORDING
     assert bool(WORDING.search(path) or WORDING.search(key)) is wording
+
+
+def test_an_id_survives_a_deploy_and_tells_two_pages_apart():
+    from agents.niche_xss.hunt import Signal
+
+    def made(where, source="GET https://app.example/_next/data/aBcDeFgHiJkLmNoPqRsTu/en/x.json -> title"):
+        return Signal("api-field", "", "runs", where, source, "innerHTML").id
+    page = "https://app.example/index.php"
+    assert made(page) == made(page, "GET https://app.example/_next/data/zYxWvUtSrQpOnMlKjIhGf/en/x.json -> title")
+    assert made(page + "?page=profile") != made(page + "?page=admin")
+    assert made(page + "?q=summerdeal", "?q=") == made(page + "?q=winterdeal", "?q=")

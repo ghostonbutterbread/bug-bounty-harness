@@ -599,16 +599,35 @@ checkout-local interpreter.
 - **Owner/scope:** Bug Bounty Harness CLI adapter / read-only Attempts view.
 - **Last verified:** 2026-12-16.
 
+## `class_scripts.py`
+
+- **Purpose:** Find a program's own helper scripts that fit a vulnerability class or a page. `legwork.py` imports it for the
+  class lookup; it has no command of its own.
+- **Inputs:** the lane root, a class with its `class_words` from `agents/legwork.json`, and optionally the page's address.
+- **Outputs:** lines to print: each helper's path, what it is for (the folder's README, else the file's opening text, else what
+  a scratch script was registered for), whether the README names it, how many more there are, and what couldn't be read.
+- **Mutates:** nothing. It reads the top of each file and never runs one. Files it can't read are counted, not skipped quietly.
+- **Coverage:** `<lane-root>/scripts/`, one folder deep, and registered scratch scripts. Not exhaustive: a helper kept elsewhere
+  isn't in it, and one that never says what it is for shows only with `--all`.
+- **Verification:** `.venv/bin/python -m pytest tests/test_class_scripts.py -q`.
+- **Owner/scope:** Bug Bounty Harness / Bunny; every lane and class.
+- **Last verified:** 2026-12-28.
+
 ## `legwork.py`
 
-- **Purpose:** Run every script that fits a vulnerability class and a page, and print the results ready to paste into a
-  hunter's packet. Bunny runs the scripts, hunters hunt. Works for every class; `agents/legwork.json` says who runs each
-  BBH script (Bunny by itself, Bunny when a sign calls for it, the hunter, recon, or nobody).
+- **Purpose:** Find and run the scripts that fit a vulnerability class and a page, and print the results ready to paste into
+  a hunter's packet. Bunny runs the quick lookups and hands the rest out. Works for every class; `agents/legwork.json` says
+  who runs each BBH script (Bunny, the hunter, recon, or nobody).
+- **Which script fits:** `bbh --class <class> [--program P] [--lane L] [--url <page>] [--all]` (the same as `table --class`)
+  lists what fits, each with what it does, when to use it, whether it sends anything and the command, plus the program's own
+  helpers. Those are read from `<lane-root>/scripts/` each time (`scripts/class_scripts.py`): the folder's README, each
+  file's opening text and the registered scratch scripts. They are matched on `class_words` and on words from the page's
+  address, so a helper that never says what it is for shows only with `--all`. It runs nothing.
 - **Inputs:** `run|plan --program <program> [--lane web] [--class <class>] [--url <page>]`, plus what you have:
   `--flows`, `--har`, `--cdp` (`--already-identified`), `--js`, `--apk`, `--routes`, `--header`. `--job <name>` runs one
-  job, `--with name=value` fills anything else it asks for, `--again` ignores a fresh result, `--wait-minutes` is how
+  job, `--with name=value` fills anything else it asks for, `--quick` runs only the lookups, `--again` ignores a fresh result, `--wait-minutes` is how
   long to wait for memory. `results` takes the same options and shows what
-  ran on a page, also while it runs. `table [--class]` prints who runs what.
+  ran on a page, also while it runs. `table` prints who runs what.
 - **Leads and verdicts:** each thing a script finds has an id, what we have (HAVE), what's missing (NEED) and what to do
   next (NEXT). The id stays the same from run to run. `leads --program <program> [--class] [--url] [--job] [--all]` lists
   what nobody has settled, and `leads <id>` shows one with every verdict and Attempt on it. `verdict <id>
@@ -637,7 +656,7 @@ checkout-local interpreter.
   `tests/test_script_leads.py` (every script's leads, read from output its own code wrote, and the verdicts), and
   `tests/test_sweep_exit_codes.py` (a sweep whose requests failed doesn't exit like a clean one).
 - **Owner/scope:** Bug Bounty Harness / Bunny; every lane and class. `bunny` says when to run it.
-- **Last verified:** 2026-12-26.
+- **Last verified:** 2026-12-28.
 
 ## `memory_limit.py`
 

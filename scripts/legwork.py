@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Run every script that fits a class and a page, and print the results ready for a hunter's packet.
+"""Find and run the scripts that fit a class and a page, and print the results ready for a packet.
 
-Bunny runs this so hunters can hunt. Which scripts fit, and who runs each of the
-others, is in agents/legwork.json. Quick lookups go first, together. Slow scripts
+`bbh --class xss --program acme` shows what there is and the command for each.
+Bunny runs the quick lookups (`run --quick`) and hands the rest out; whoever gets
+a script runs it from here with --job. Which scripts fit, and who runs each of
+the others, is in agents/legwork.json. Quick lookups go first, together. Slow scripts
 go one at a time on this machine, after a check that it has memory to spare. A
 slow result from the last 24 hours is shown again, not run again, so five hunters
 on one page cost one run.
@@ -16,7 +18,7 @@ of a program that wants our traffic labelled until you pass the label.
   bbh scripts/legwork.py run --program acme --class ssrf --url URL --job ssrf-sweep --with param=url
   bbh scripts/legwork.py results --program acme --url URL     # any time, also while it runs
   bbh scripts/legwork.py plan --program acme --class xss --url URL
-  bbh scripts/legwork.py table [--class idor]                 # who runs what
+  bbh scripts/legwork.py table                                # who runs what
 
 What a script finds is a lead with an id: what we have, what's missing, what to
 do next. Say how each one ended, and every later run and packet shows it:
@@ -54,6 +56,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import class_scripts  # noqa: E402  (next to this file)
 from agents import script_leads  # noqa: E402
 
 TABLE = ROOT / "agents" / "legwork.json"
@@ -87,6 +90,7 @@ class Job:
     needs: str = ""         # in words, for "not run: needs ..."
     show: int = SHOW_LINES  # lines worth having in a packet; below zero counts from the end
     lanes: tuple[str, ...] = ()  # only in these lanes; empty means any
+    who: str = "hunter"     # whose work it helps: recon maps, a hunter tests an idea
     read: str = "out.txt"   # the file in the run's folder that holds the answer
     done: tuple[int, ...] = (0,)
     gaps: tuple[int, ...] = (3,)
@@ -653,7 +657,7 @@ def leftovers(jobs: dict[str, Job], class_name: str, lane: str, waiting: list[tu
     lines += [f"- `{job.name}`, when {job.later}. {job.gives}" + (" Sends payloads." if job.touches == "payloads" else "")
               for job in jobs.values() if job.later and job.fits(class_name, lane)]
     return "\n".join(["### More, when you need it",
-                      "On a Bunny team, ask Bunny. Hunting alone: the same command with `--job NAME`.", *lines]) if lines else ""
+                      "The same command with `--job NAME` starts one.", *lines]) if lines else ""
 
 
 # --- commands -------------------------------------------------------------------------------------
@@ -726,6 +730,8 @@ def choose(jobs: dict[str, Job], args: argparse.Namespace) -> list[Job]:
     if unknown:
         raise Usage(f"no job named {', '.join(unknown)}; there is: {', '.join(jobs)}")
     if args.job:
+        if getattr(args, "quick", False):
+            raise Usage("--quick picks the lookups for you; leave out --job, or leave out --quick")
         return [jobs[name] for name in args.job]
     return [job for job in jobs.values() if not job.later and job.fits(args.class_name, args.lane)]
 
@@ -821,7 +827,11 @@ def run(args: argparse.Namespace) -> int:
             for result in pool.map(lambda item: carry_out(*item, base, args, values), quick):
                 note(result)
         slow = [(job, command) for job, command in ready if job.slow]
-        if not args.job:
+        if args.quick and slow:
+            print(f"\n### Not started: {', '.join(job.name for job, _ in slow)}\nThese take longer. What each one does and "
+                  f"the command to hand out: {lookup(args)}", flush=True)
+            slow = []
+        elif not args.job:
             rest = leftovers(jobs, args.class_name, args.lane, waiting)
             if rest:
                 print("\n" + rest, flush=True)
@@ -1087,18 +1097,95 @@ def plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def lookup(args: argparse.Namespace) -> str:
+    """The command that lists the scripts for this class and page."""
+    from agents.niche_xss.private import link
+    return (f"bbh --class {args.class_name or '<class>'} --program {args.program}" + (f" --lane {args.lane}" if args.lane != "web" else "")
+            + (f" --url {shlex.quote(link(args.url))}" if args.url else ""))
+
+
+def spelled(words: list[str]) -> str:
+    """A command to copy. What the reader still has to fill in stands in <angle brackets>."""
+    return " ".join(word if "<" in word else shlex.quote(word) for word in (PART.sub(r"<\1>", word) for word in words))
+
+
+def starter(job: Job, args: argparse.Namespace, values: dict[str, list[str]]) -> str:
+    """The command that starts one job through legwork, so it takes turns and its leads get ids."""
+    from agents.niche_xss.private import link
+    missing = render(job.command(values), {**values, "out": ["-"]})[1]
+    words = ["bbh", "scripts/legwork.py", "run", "--program", args.program or "<program>"]
+    if args.lane != "web":
+        words += ["--lane", args.lane]
+    words += ["--class", args.class_name]
+    if args.url or {"url", "host", "origin"} & set(missing):
+        words += ["--url", link(args.url) if args.url else "<page>"]
+    words += ["--job", job.name]
+    for name in missing:
+        if name in FILES or name == "cdp":
+            words += [f"--{name}", f"<{name}>"]
+        elif name not in OWN:
+            words += ["--with", f"{name}=<{name}>"]
+    return spelled(words)
+
+
+def for_class(args: argparse.Namespace) -> int:
+    """Every script for one class: what it does, when to use it and how to start it."""
+    jobs, _ = load()
+    more = json.loads(TABLE.read_text(encoding="utf-8"))
+    from agents.niche_xss.private import link
+    values = gather(args) if args.program else {"class": [args.class_name], "lane": [args.lane]}
+    page = link(args.url) if args.url else ""  # without a token that was in it
+    fit = [job for job in jobs.values() if job.fits(args.class_name, args.lane)]
+    slow = [job for job in fit if job.slow]
+    print(f"## Scripts for {args.class_name}{f' on {args.program}' if args.program else ''}{f', {page}' if page else ''}\n"
+          "Pick the ones that fit the page and hand them over with their command. They're a place to start, not a list to work through.")
+    sends = {"nothing": "sends nothing", "platform": "asks the bounty platform", "page": "loads the page", "payloads": "SENDS PAYLOADS"}
+    for who, title in (("hunter", "For a hunter: test an idea"), ("recon", "For recon: map it")):
+        lines = []
+        for job in sorted((job for job in slow if job.who == who), key=lambda job: (bool(job.later), "*" in job.classes)):
+            spared = f"; with --{' or --'.join(job.saved)} it sends nothing" if job.saved else ""
+            lines += [f"- {job.name}{f', when {job.later}' if job.later else ''} ({sends[job.touches]}{spared}). {job.gives}",
+                      f"    {starter(job, args, values)}"]
+        if who == "hunter":
+            for row in more["by_hand"]:
+                if args.class_name in row["classes"]:
+                    lines += [f"- {Path(row['script']).stem}, when {row['when']}. {row['gives']}",
+                              f"    bbh {spelled(render(row['run'], {**values, 'url': [page]} if page else values)[0])}"]
+            if not lines:
+                lines = [f"BBH has no script made for {args.class_name}. `bbh --find <words>` searches all of them by job."]
+        if lines:
+            print("\n".join([f"\n### {title}", *lines]))
+    if args.program and args.url:
+        reasons: dict[str, list[str]] = {}
+        for job in slow:
+            if why := refusal(job, args, values):
+                reasons.setdefault(why, []).append(job.name)
+        for why, names in reasons.items():
+            print(f"\nWON'T RUN as written ({', '.join(names)}): {why}")
+    if args.program:
+        from agents.storage_resolver import resolve
+        root = Path(resolve(args.program, lane=args.lane, family=args.family, create=False).lane_root)
+        print("\n".join(class_scripts.own_section(args.program, root, args.class_name, more["class_words"][args.class_name],
+                                                  args.url or "", args.all)))
+    quick = [job.name for job in fit if not job.slow]
+    print(f"\n### What we already know (seconds, nothing goes to the target)\n{', '.join(quick)}\n    "
+          + spelled(["bbh", "scripts/legwork.py", "run", "--program", args.program or "<program>", *(["--lane", args.lane] if args.lane != "web" else []),
+                     "--class", args.class_name, "--url", page or "<page>", "--quick"]))
+    if not args.program:
+        print("\nAdd --program to see that program's own scripts too, and --url for the ones that fit a page.")
+    return 0
+
+
 def table(args: argparse.Namespace) -> int:
-    jobs, others = load()
     if args.class_name:
-        mine = [job for job in jobs.values() if job.fits(args.class_name)]
-        own = [job for job in mine if "*" not in job.classes]
-        print(f"{args.class_name}: {len(own)} scripts of its own, {len(mine) - len(own)} that fit every class")
-        for job in own + [job for job in mine if job not in own]:
-            print(f"- {job.name}: {'when ' + job.later if job.later else 'runs by itself'}. {job.gives} ({job.script})")
-        return 0
-    print("Bunny runs:")
+        return for_class(args)
+    if args.program or args.url or args.all:
+        raise Usage("say which class: bbh --class xss --program acme")
+    jobs, others = load()
+    print("Jobs for `legwork.py run` (`bbh --class <class>` shows how to start each):")
     for job in jobs.values():
-        print(f"- {job.name} [{', '.join(job.classes)}] {'when ' + job.later if job.later else 'by itself'}: {job.script}")
+        whose = job.who if job.slow else "Bunny"
+        print(f"- {job.name} [{', '.join(job.classes)}] {whose}, {'when ' + job.later if job.later else 'by itself'}: {job.script}")
     for name, group in others.items():
         print(f"\n{name}: {group['why']}")
         print("  " + ", ".join(group["scripts"]))
@@ -1135,6 +1222,8 @@ def build_parser() -> argparse.ArgumentParser:
                           help="any other value a job asks for, such as param=url")
         made.add_argument("--again", action="store_true", help="run slow scripts even if there is a fresh result")
         made.add_argument("--wait-minutes", type=int, default=30, help="how long to wait for memory (default 30)")
+        if name == "run":
+            made.add_argument("--quick", action="store_true", help="only the lookups of what we already know; nothing that takes long")
     made = where("leads", help="what the scripts found that nobody has settled yet, or everything about one lead")
     made.add_argument("id", nargs="?", default="", help="the id between [brackets]")
     made.add_argument("--job", action="append", default=[], help="only from this script; repeat for more")
@@ -1150,8 +1239,14 @@ def build_parser() -> argparse.ArgumentParser:
     made.add_argument("--agent", default="", help="who you are")
     made.add_argument("--run-id", default="", help="your run")
     made.set_defaults(lane=None)
-    made = sub.add_parser("table", help="who runs which script")
-    made.add_argument("--class", dest="class_name", default="")
+    made = sub.add_parser("table", help="who runs which script; with --class (or `bbh --class NAME`), what fits and how to start it")
+    made.add_argument("--class", dest="class_name", default="", help="vulnerability class or alias")
+    made.add_argument("--program", default="", help="also list this program's own scripts")
+    made.add_argument("--lane", default="web")
+    made.add_argument("--family", help="only when the lane alone doesn't settle it")
+    made.add_argument("--url", help="the page, to put in the commands and to find scripts that mention it")
+    made.add_argument("--all", action="store_true", help="every script the program has, not only the ones that fit")
+    made.set_defaults(har=None, flows=None, js=None, apk=None, routes=None, cdp=None, header=[], extra=[], already_identified=False)
     return parser
 
 
@@ -1160,7 +1255,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if hasattr(args, "class_name"):
             args.class_name = canonical_class(args.class_name)
-        if hasattr(args, "program"):
+        if getattr(args, "program", ""):
             from agents.storage_resolver import canonical_program
             args.program = canonical_program(args.program)
         return {"run": run, "plan": plan, "results": results, "leads": leads, "verdict": verdict, "table": table}[args.command](args)

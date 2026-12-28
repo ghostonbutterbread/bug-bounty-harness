@@ -1,10 +1,11 @@
 {
  "_about": {
-  "use": "Who runs each BBH script in a hunt. `bbh scripts/legwork.py run` reads `jobs` and runs what fits; `others` says why the rest isn't Bunny's to run. Every script in `bbh --list` is in here: tests/test_legwork.py fails when one is missing.",
-  "adding a script": "If it can look at a page, a capture or a folder and come back with leads, add a job. Otherwise put its path under the group in `others` that fits.",
+  "use": "Who runs each BBH script in a hunt. `bbh --class <class>` reads `jobs` and `by_hand` and prints the ones that fit, with the command. `bbh scripts/legwork.py run` runs `jobs`. `others` says who runs the rest. Every script in `bbh --list` is in here: tests/test_legwork.py fails when one is missing.",
+  "adding a script": "If it can look at a page, a capture or a folder and come back with leads, add a job. Otherwise put its path under the group in `others` that fits. A script someone starts by hand to test an idea also gets a row in `by_hand`, or nobody looking up its class will see it.",
   "run": "The command after `bbh`. {program} {lane} {family} {class} {url} {host} {origin} {flows} {har} {cdp} {js} {apk} {routes} {header} and {already-identified} come from legwork's own options, {out} is a fresh path in the run's folder, and any other {name} from --with name=value. A part in [square brackets] is left out when its value isn't given.",
   "classes": "Names from agents/class-skills.json, or * for every class.",
   "lanes": "Only offered in these lanes. Default every lane.",
+  "who": "Whose work it helps: recon (it maps) or hunter (it tests an idea). Default hunter. The quick lookups are Bunny's.",
   "touches": "nothing (offline), platform (the bounty platform's API), page (ordinary page loads) or payloads. Default nothing.",
   "slow": "Runs one at a time on this machine, and a result under 24 hours old is reused. Anything that loads a page is slow.",
   "later": "The sign that calls for it. A job with this never starts by itself. Every job that sends payloads needs one.",
@@ -16,7 +17,9 @@
   "saved": "Inputs that spare it the page load. With one of these it sends nothing.",
   "empty": "What it prints on stderr when nothing is stored yet, for a lookup that exits with an error then.",
   "leads": "How to pick the leads out of its answer, so each gets an id and a verdict. Leave it out for a script that prints facts. `in` is the JSON report in the run's folder (or `named`, a pattern for the path it printed), `rows` the list in it, `only` a field a row must have, `what` a row in words with {field} names, `same` the fields that make it the same lead next time, without anything that moves, like a line number ({page} is the page, {given} what --with said). `have`, `need` and `next` say what we hold, what is missing and what to do. `raw`: true also shows its own output. An answer with another shape needs a `reader` in agents/script_leads.py.",
-  "instead": "Another command for when we have that input, such as a HAR. Its options follow the same rules."
+  "instead": "Another command for when we have that input, such as a HAR. Its options follow the same rules.",
+  "by_hand": "Scripts legwork doesn't start, one row for each way to use them: `script`, `classes`, `run` (same rules as a job's), `gives` and `when`.",
+  "class_words": "Words that mark a program's own helper as one for this class. `bbh --class` looks for them in its name and opening text. Every class needs some."
  },
  "jobs": {
   "unlocked-chains": {
@@ -68,7 +71,7 @@
   },
   "duplicate-read": {
    "run": "agents/duplicate_intel.py pull {program} --if-older-than 7",
-   "gives": "Refreshes the program's duplicate numbers when they are a week old. Bunny turns them into the packet's Duplicates line.",
+   "gives": "Refreshes the program's duplicate numbers when they are a week old, for the packet's Duplicates line.",
    "classes": [
     "*"
    ],
@@ -108,6 +111,7 @@
    "classes": [
     "xss"
    ],
+   "who": "recon",
    "touches": "page",
    "slow": true,
    "needs": "--url",
@@ -131,6 +135,7 @@
    "classes": [
     "xss"
    ],
+   "who": "recon",
    "touches": "page",
    "slow": true,
    "needs": "--url and --routes (a file of paths)",
@@ -156,6 +161,7 @@
    "classes": [
     "xss"
    ],
+   "who": "recon",
    "slow": true,
    "needs": "--js (a folder of pulled JavaScript)",
    "show": 40,
@@ -171,6 +177,7 @@
    "classes": [
     "*"
    ],
+   "who": "recon",
    "slow": true,
    "needs": "--apk",
    "show": 40,
@@ -216,6 +223,7 @@
    "classes": [
     "*"
    ],
+   "who": "recon",
    "touches": "page",
    "slow": true,
    "later": "nobody has pulled this page's JavaScript yet, or it changed",
@@ -406,6 +414,97 @@
    }
   }
  },
+ "by_hand": [
+  {
+   "script": "agents/bypass_harness.py",
+   "classes": [
+    "idor"
+   ],
+   "run": "agents/bypass_harness.py --target {url} --type idor --program {program} [--param {param}]",
+   "gives": "First pass over one address that takes an object ID: swaps the ID and tries the header tricks.",
+   "when": "you have two accounts you own and an object in each"
+  },
+  {
+   "script": "agents/bypass_harness.py",
+   "classes": [
+    "race"
+   ],
+   "run": "agents/bypass_harness.py --target {url} --type race --program {program} --concurrency 60",
+   "gives": "Sends one request many times at once, to see whether a limit or a single-use step holds.",
+   "when": "the action is yours and safe to repeat"
+  },
+  {
+   "script": "scripts/state_diff.py",
+   "classes": [
+    "idor",
+    "access-control",
+    "business-logic",
+    "payment",
+    "ato",
+    "race"
+   ],
+   "run": "scripts/state_diff.py diff --before {before} --after {after}",
+   "gives": "Compares two saved JSON answers and says what really changed on the server. Sends nothing.",
+   "when": "you changed something and need to prove it stuck"
+  },
+  {
+   "script": "skills/xss/scripts/xss_canary_mapper.py",
+   "classes": [
+    "xss"
+   ],
+   "run": "skills/xss/scripts/xss_canary_mapper.py map --help",
+   "gives": "Plans harmless markers for many inputs, then finds where each comes back in responses you saved. Sends nothing.",
+   "when": "there are more inputs than you can follow by hand"
+  },
+  {
+   "script": "agents/xss_hunter.py",
+   "classes": [
+    "xss"
+   ],
+   "run": "agents/xss_hunter.py --target {url} --program {program}",
+   "gives": "Quick reflected check of one address: payloads picked for where each parameter lands. SENDS PAYLOADS.",
+   "when": "one or two parameters come back in the page"
+  },
+  {
+   "script": "agents/payload_mutator.py",
+   "classes": [
+    "xss"
+   ],
+   "run": "agents/payload_mutator.py {payload} --type xss --count 12",
+   "gives": "Prints other spellings of one payload. Sends nothing.",
+   "when": "a filter stops a payload you believe in"
+  },
+  {
+   "script": "agents/payload_mutator.py",
+   "classes": [
+    "sqli"
+   ],
+   "run": "agents/payload_mutator.py {payload} --type sqli --count 12",
+   "gives": "Prints other spellings of one payload. Sends nothing.",
+   "when": "a filter stops a payload you believe in"
+  },
+  {
+   "script": "agents/payload_mutator.py",
+   "classes": [
+    "waf",
+    "lfi",
+    "ssrf",
+    "ssti"
+   ],
+   "run": "agents/payload_mutator.py {payload} --type generic --count 12",
+   "gives": "Prints other spellings of one payload. Sends nothing.",
+   "when": "a filter stops a payload you believe in"
+  },
+  {
+   "script": "agents/prompt_injection_lab.py",
+   "classes": [
+    "ai"
+   ],
+   "run": "agents/prompt_injection_lab.py --serve",
+   "gives": "A practice AI app on this machine with weak spots on purpose, to try an idea before the target. Sends nothing out.",
+   "when": "you want to rehearse an injection"
+  }
+ ],
  "others": {
   "The hunter runs": {
    "why": "Only the hunter knows what was sent, seen or decided. These are quick, and they are the hunt's own record.",
@@ -561,5 +660,26 @@
     "agents/zero_day_hunter.py"
    ]
   }
+ },
+ "class_words": {
+  "idor": "idor bola authz object owner ownership permission acl grant share cross-account",
+  "access-control": "authz authorization role admin permission tenant acl owner forbidden guard bfla",
+  "payment": "payment checkout billing coupon price invoice subscription refund credit cart order entitlement",
+  "business-logic": "workflow limit quota coupon price invite approval state",
+  "sqli": "sqli sql query injection",
+  "nosqli": "nosql nosqli mongo operator injection",
+  "xss": "xss dom sink html innerhtml csp sanitizer postmessage canary markup reflect render svg payload",
+  "ssrf": "ssrf fetcher webhook import unfurl preview callback metadata oast",
+  "ssti": "ssti template liquid jinja handlebars merge-tag",
+  "lfi": "lfi traversal include download",
+  "rce": "rce exec command deserialization ipc rpc electron",
+  "info-disclosure": "secret leak disclosure exposure exposed actuator sourcemap backup",
+  "jwt": "jwt jwk jws signature claim",
+  "race": "race concurrent parallel burst toctou idempotency",
+  "csrf": "csrf origin samesite referer",
+  "ato": "ato login oauth oidc sso password reset mfa session signup recovery email",
+  "waf": "waf bypass challenge datadome cloudflare akamai 403",
+  "upload": "upload svg avatar attachment import thumbnail",
+  "ai": "ai llm prompt chat assistant model agent"
  }
 }

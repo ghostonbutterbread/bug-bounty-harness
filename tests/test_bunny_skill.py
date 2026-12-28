@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from agents.skill_text import norm as _skn
+import json
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -286,23 +287,31 @@ class BunnySkillTests(unittest.TestCase):
             self.assertIn(_skn(phrase), collaborative)
         self.assertIn("its Duplicates, Read first", offhand)
 
-    def test_bunny_runs_the_scripts_and_hunters_get_the_results(self):
-        command = "bbh scripts/legwork.py run --program <program> --lane <lane> --class <class> --url <page>"
+    def test_bunny_looks_up_the_scripts_that_fit_and_hands_them_out(self):
+        lookup = "bbh --class <class> --program <program>"
         router = _skn(ROUTER.read_text(encoding="utf-8"))
         dispatch_raw = (SKILLS / "bunny" / "references" / "dispatch.md").read_text(encoding="utf-8")
-        hunter = _skn((ROOT / "agents" / "bunny-hunter.md").read_text(encoding="utf-8"))
-        for phrase in ("You run the scripts, the hunters hunt", command, "for any class",
-                       "Hunters still write their own records"):
+        for phrase in ("Hand out scripts with the packet", lookup, "Scripts to start with",
+                       "--quick", "Hunters still write their own records"):
             self.assertIn(_skn(phrase), router)
-        self.assertIn(_skn("Don't write \"run X\" instead of pasting what X said"), _skn(dispatch_raw))
-        # the example packet workers get copied from carries results, not an errand
+        # the example packet workers get copied from names each script with its whole command
         example = dispatch_raw.split("```text", 1)[1].split("```", 1)[0]
+        self.assertIn("\nScripts to start with: ", example)
+        self.assertIn("--job niche-xss", example)
+        self.assertIn("bbh --class xss --program acme", example)
         self.assertIn("\nScript results: ", example)
-        self.assertNotIn("\nReuse: ", example)
-        self.assertIn("read your packet's Script results first", hunter)
-        self.assertIn("ask Bunny when you want another script", hunter)
-        self.assertIn("Script results", _skn(COLLABORATIVE.read_text(encoding="utf-8")))
-        self.assertIn("hold the slow scripts too", _skn(OFFHAND.read_text(encoding="utf-8")))
+        self.assertNotIn("Ask me for", example)
+        for role in ("bunny-hunter", "bunny-recon"):
+            text = _skn((ROOT / "agents" / f"{role}.md").read_text(encoding="utf-8"))
+            self.assertIn("Scripts to start with", text)
+            self.assertIn(_skn(lookup), text)
+        self.assertIn("Scripts to start with", _skn(COLLABORATIVE.read_text(encoding="utf-8")))
+        self.assertIn("Scripts to start with", _skn(OFFHAND.read_text(encoding="utf-8")))
+
+    def test_bunny_skill_keeps_no_list_of_scripts_of_its_own(self):
+        jobs = json.loads((ROOT / "agents" / "legwork.json").read_text(encoding="utf-8"))["jobs"]
+        router = ROUTER.read_text(encoding="utf-8")
+        self.assertEqual([name for name in jobs if name in router], [])
 
     def test_fetcher_family_steward_keeps_one_hunter_per_family(self):
         collaborative = _skn(COLLABORATIVE.read_text(encoding="utf-8"))

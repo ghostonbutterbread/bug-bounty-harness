@@ -35,16 +35,18 @@ lines without a mode skill.
   so a reference that fits is handed over, not left for the worker to recall.
   A situational skill whose obstacle the surface already shows moves here from
   Load when you hit.
-- **Script results:** what you ran for this class and page, pasted from
-  `bbh scripts/legwork.py run ...` (`bunny`, *You run the scripts*). Paste its
-  lookups before you send the packet, and say which slow scripts are still
-  running. Keep the lead ids and the line on how to give a verdict, and the part
-  called **More, when you need it**: that's how the hunter knows what to ask you
-  for. Leads are places to start, not a list to work through, so say so if you
-  point at one. Don't write "run X" instead of pasting what X said:
-  of 29 hunters who could have used one script, the 27 whose packet didn't name
-  it never ran it, and one of the two whose packet did name it ran it
-  (transcript count, 2026-12-26).
+- **Scripts to start with:** the one to three scripts that suit this page, from
+  `bbh --class <class> --program <program> --url <page>` (`bunny`, *Hand out
+  scripts with the packet*). For each, say what it does, why you'd try it here and
+  the whole command, ready to run. Name the script: "ask me for more" doesn't
+  work, because a worker can't ask for what it hasn't heard of. Of 29 hunters who
+  could have used one script, the 27 whose packet didn't name it never ran it
+  (transcript count, 2026-12-26). End the line with the lookup itself, so the
+  worker can find another.
+- **Script results:** what we already know, pasted from
+  `bbh scripts/legwork.py run ... --quick`. Keep the lead ids and the line on how
+  to give a verdict. Leads are places to start, not a list to work through, so
+  say so if you point at one.
 - **Unlocked:** at the top of the work order, the program's complete gadget
   chains for the packet's class and host, from `unlocked-chains` in the script
   results (by hand: `bbh agents/map_store.py unlocked
@@ -131,12 +133,17 @@ Load first: `general-security-testing-policy`, `live-testing-policy`, `bunny-col
   `injection-testing-policy`, `xss`, `dom-xss`
 Load when you hit: a CSP → `csp-bypass`; a Cloudflare block → `cloudflare-xss`; a CAPTCHA → `captcha-policy`
 Read first: `xss/references/technique-packs/sanitizer-library.md` (recon: DOMPurify 3.1.6 in the search bundle)
-Script results: (pasted from bbh scripts/legwork.py run --program acme --class xss --url "https://app.example/search")
+Scripts to start with: run these in the background and work by hand meanwhile. They're a head start, not a checklist.
+  niche-xss: attacks an offline copy of the page from the odd sources (pollution, clobbering, messages, API fields). The
+  results are drawn by script here, so I'd start with it:
+  bbh scripts/legwork.py run --program acme --class xss --url "https://app.example/search" --job niche-xss --har <file>
+  custom-check: once you've pulled a sanitizer out of the code, it says what gets through:
+  bbh scripts/legwork.py run --program acme --class xss --job custom-check --with code=<file> --with call='clean(input)'
+  Want another? bbh --class xss --program acme --url "https://app.example/search"
+Script results: (pasted from bbh scripts/legwork.py run --program acme --class xss --url "https://app.example/search" --quick)
   After you try a lead: bbh scripts/legwork.py verdict ID worked|failed|blocked|dropped --program acme --lane web --why '...'
   close-to-bug: 2 open, 1 settled. [4d32339f] Cached CSP nonce is shared across users. NEED html-injection@app.example
   ranked-leads: 1 open. [7b9cd43e] Import name in the admin list; weak-points: the sanitizer is soft
-  niche-xss: still running, I'll send it over; start by hand
-  Ask me for: message-listeners (once the JavaScript is pulled), custom-check (once you've pulled a check out of the code)
 What we know: bbh agents/map_store.py query --program acme --family web_bounty --lane web \
   --url "https://app.example/search" --surface xss --intent dedupe; research: none recorded
 Duplicates: crowded, 3 known XSS / 60 duplicates on app.example (2026-12-03). Probably taken (guess): plain
@@ -149,7 +156,7 @@ Controls: a control that stops a test gets logged on the Attempt, whatever the c
   vuln_class tags it (general-security-testing-policy, *Control capture*). A CAPTCHA, challenge page or 429
   is a blocker, not a control.
 Scratch: <scratchpad>/hunter-xss-search/ (yours alone; never write at the scratchpad root)
-First checkpoint: list the skills you loaded and the Read first references you read.
+First checkpoint: list the skills you loaded, the Read first references you read, and the scripts you ran (or why not).
 ```
 
 ## Before dispatch: check the packet's premises

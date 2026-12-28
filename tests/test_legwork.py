@@ -613,3 +613,20 @@ def test_a_user_agent_tag_can_be_given_as_a_header(scopes) -> None:
     stock = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36"
     assert may("trust-map", "--header", f"User-Agent: {stock}") != ""
     assert may("niche-xss", "--with", "agent-suffix=acme-bounty") == ""
+
+
+# --- only the lookups -----------------------------------------------------------------------------
+
+def test_quick_runs_the_lookups_and_names_what_it_left(lab, capsys) -> None:
+    lab("fast", "print('known already')")
+    lab("page", "print('should not run')", slow=True)
+    assert go("--class", "xss", "--quick") == 0
+    said = capsys.readouterr().out
+    assert "known already" in said and "should not run" not in said
+    assert "### Not started: page" in said and f"bbh --class xss --program acme --url {PAGE}" in said
+
+
+def test_quick_and_a_named_job_dont_mix(lab, capsys) -> None:
+    lab("fast", "print('x')")
+    assert go("--quick", "--job", "fast") == 2
+    assert "leave out" in capsys.readouterr().err

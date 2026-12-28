@@ -148,8 +148,10 @@ of general Markdown parsing.
 When adding, renaming, moving, or removing a script, update the nearest index in
 the same change, and `agents/legwork.json` with it. That table says who runs each
 script in a hunt. If yours can look at a page, a capture or a folder and come back
-with leads, add a job, and Bunny runs it for every class it fits; otherwise put it
-in the group that fits. Say under the job's `leads` how to pick its leads out: a JSON
+with leads, add a job, and `bbh --class` offers it for every class it fits; otherwise put it
+in the group that fits, with a row in `by_hand` if someone starts it to test an idea. A program's
+own helper needs neither: `bbh --class <class> --program <program>` reads the lane's `scripts/` folder,
+so give it a first line that says what it does and for which class. Say under the job's `leads` how to pick its leads out: a JSON
 report with a list of findings needs only that, and each one then gets an id, what's
 missing, what to do next and a verdict. `tests/test_legwork.py` and
 `tests/test_script_leads.py` fail until you do. An index is discovery metadata, not proof that the script is

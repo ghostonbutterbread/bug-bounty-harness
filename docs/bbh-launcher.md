@@ -54,6 +54,10 @@ provider's `not-configured` receipt and exit status 1. Inspect the incident ID
 before retrying `notify`, which can duplicate an ambiguous delivery.
 See [`scripts/README.md`](../scripts/README.md) for its mutation boundary.
 
+`bbh --class <class> --program <program> [--url <page>]` lists the scripts for one
+vulnerability class, the program's own helpers included, with what each does, when
+to use it and the command to start it. It is `scripts/legwork.py table --class`.
+
 `bbh --find <words>` searches every runnable script in the checkout by job and
 prints its path, purpose, subcommands and owning skill; `bbh --list` prints them
 all, and `--json` works with both. Scripts that no skill or index names come

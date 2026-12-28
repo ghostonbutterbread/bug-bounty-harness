@@ -372,7 +372,8 @@ QUESTIONS: Final = (
 
 def usage() -> str:
     return (
-        "Usage: bbh [--find WORDS... | --list | --root | --print-command PATH | REPO_RELATIVE_SCRIPT [ARG ...]]\n"
+        "Usage: bbh [--class CLASS [--program P] [--url URL] | --find WORDS... | --list | --root | --print-command PATH | REPO_RELATIVE_SCRIPT [ARG ...]]\n"
+        "  bbh --class xss --program P    which scripts help with this class, P's own too, and how to start each\n"
         "  bbh --find record attempt      which script does this job?\n"
         "  bbh --list                     every script, one line each\n"
         "  bbh agents/leads.py --help     one script's commands and options"
@@ -406,6 +407,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args[0] in {"--list", "--find"}:
         return load_sibling("script_catalog").main(REPO_ROOT, args)
+    if args[0] == "--class" or args[0].startswith("--class="):
+        args = ["scripts/legwork.py", "table", *args]  # it owns the table of which script fits which class
     if args[0].startswith("-"):
         print(f"bbh: unknown option {args[0]!r}", file=sys.stderr)
         print(usage(), file=sys.stderr)

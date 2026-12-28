@@ -38,9 +38,9 @@ of an existing source-to-sink path for a full inventory.
 **Pair:** load `injection-testing-policy` now, before the first payload; it owns
 the mutation method and decides when a vector counts as closed.
 
-**First thing on a page: get the script results.** On a Bunny team they're in
-your packet, and Bunny runs more when you ask. Hunting alone, start this in the
-background and keep hunting by hand:
+**First thing on a page: get the scripts going.** On a Bunny team, run the ones
+your packet names; `bbh --class xss --program <program> --url <url>` lists the
+rest. Hunting alone, start this in the background and keep hunting by hand:
 
 ```
 bbh scripts/legwork.py run --program <program> --class xss --url <url>

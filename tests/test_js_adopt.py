@@ -90,6 +90,17 @@ def test_ours_and_files_in_use_stay(place, capsys) -> None:
     assert "1 changed too recently" in said and str(stay[2]) in said
 
 
+def test_a_reports_poc_and_evidence_stay_real_files(place, capsys) -> None:
+    """Bounty Board doesn't list links, so a PoC moved out of its report folder vanished from the report (2026-12-28)."""
+    packet = place / "web/reports/D09-stored-xss"
+    stay = [put(packet / "poc.js"), put(packet / "evidence/page.js"), put(place / "web/reports/raw/bac/poc.js")]
+    theirs = put(place / "web/working/maps/src/reports/chart.js", "export const chart = 1;\n")
+    assert adopt(place, "--apply", "--show-ours") == 0
+    assert not any(path.is_symlink() for path in stay) and theirs.is_symlink(), "the target's own reports folder still moves"
+    said = capsys.readouterr().out
+    assert "3 ours, in a scripts, tools or reports folder" in said and str(stay[0]) in said
+
+
 def test_what_the_analyzer_found_is_kept(place) -> None:
     folder = library(place)
     folder.mkdir(parents=True)

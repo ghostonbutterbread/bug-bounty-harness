@@ -26,7 +26,9 @@ from pathlib import Path
 SUFFIXES = {".js": ".js", ".mjs": ".js", ".cjs": ".js", ".jsx": ".js", ".map": ".map"}
 NOT_OURS_TO_MOVE = {".git", ".stversions", "node_modules", ".venv", "__pycache__"}
 # Our own helpers live here. The target's code can have a scripts or tools folder too, so only these exact places count.
-OUR_FOLDERS = re.compile(r"/_scratch/scripts/|/Shared/tools/|/(?:web_bounty|bounty_recon)/[^/]+/(?:[^/]+/)?(?:scripts|tools)/")
+# A lane's reports/ holds our PoCs and evidence: Bounty Board doesn't show links, so a moved PoC vanishes from its report.
+OUR_FOLDERS = re.compile(r"/_scratch/scripts/|/Shared/tools/|/(?:web_bounty|bounty_recon)/[^/]+/(?:[^/]+/)?(?:scripts|tools)/"
+                         r"|/(?:web_bounty|binaries)/[^/]+/[^/]+/reports/")
 SLICE = re.compile(r"/chunks/([0-9a-f]{64})/size-\d+_overlap-\d+/[^/]+$")
 # What a probe or test tool of ours has near its top and a page's script doesn't.
 OUR_CODE = re.compile(rb"""\A\#!|(?:from|require\(|import\()\s*['"](?:playwright(?:-core)?|@playwright/test|puppeteer(?:-core)?"""
@@ -71,7 +73,7 @@ def look(path: Path, quiet_before: float) -> tuple[os.stat_result, str, bool]:
     if before.st_mtime > quiet_before:
         raise Skipped("changed too recently")
     if OUR_FOLDERS.search(str(path)):
-        raise Skipped("ours, in a scripts or tools folder")
+        raise Skipped("ours, in a scripts, tools or reports folder")
     with path.open("rb") as handle:
         head = handle.read(HEAD)
     if not before.st_size:

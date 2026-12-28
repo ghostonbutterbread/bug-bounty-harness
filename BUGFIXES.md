@@ -1384,3 +1384,19 @@ gives the lower number ("22 reached a sink") but doesn't name the ones that were
 **Fix idea:** repeat the second look with other groups until it finds nothing new, and list
 in the report what stayed silent. In `closable`, ask a hit once alone before closing it if
 it shared a page. Measure the extra replays on a big page first.
+
+## `mitm_lane.py` can read the shared lane's state while it's half written
+
+**Where:** `write_state` in `skills/chromium-test/scripts/mitm_lane.py`, the `DEFAULT_SHARED_LANE`
+branch. It uses `path.write_text`, which empties the file before filling it. Every other lane
+writes a temp file and renames it.
+
+**Seen:** 2026-12-28, once under load: `test_concurrent_cooperative_starts_spawn_once` got
+`corrupt-state` where it expects `unknown-state` or `start-cleanup-failed`. 24 reruns passed.
+
+**Impact:** small. A second start that reads in that moment is still refused and only one proxy
+starts, but the reason it gives ("unreadable or malformed") sends someone looking for damage
+that isn't there.
+
+**Fix idea:** write the shared lane the same way as the others, after checking what "the
+supervisor's pre-submission publication protocol" in the comment there needs.

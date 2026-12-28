@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import types
 from argparse import Namespace
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -873,3 +875,47 @@ def test_index_lane_with_directory_flow_path_returns_missing_file(monkeypatch, t
 
     assert result == {"status": "missing-flow-file", "flow_file": str(tmp_path), "lane": "directory-lane"}
     assert not db.exists()
+
+
+def prune_store(module, tmp_path):
+    db = tmp_path / "private" / "proxy.sqlite"
+    db.parent.mkdir(mode=0o700)
+    day = lambda text: datetime.strptime(text, "%Y-%m-%d").timestamp()
+    with contextlib.closing(module.connect(db)) as conn:
+        module.init_db(conn)
+        rows = [("old", "2026-07-01", "2026-07-01"), ("mixed", "2026-08-01", "2026-12-01"), ("mixed", "2026-12-01", "2026-12-01"),
+                ("edge", "2026-08-28", "2026-08-28")]
+        for number, (lane, captured, indexed) in enumerate(rows, 1):
+            conn.execute("INSERT INTO requests (id, flow_uid, lane, ts_start, indexed_at) VALUES (?, ?, ?, ?, ?)",
+                         (number, str(number), lane, day(captured), day(indexed)))
+            conn.execute("INSERT INTO request_packets (request_id, flow_uid, method, indexed_at) VALUES (?, ?, 'GET', 0)", (number, str(number)))
+            conn.execute("INSERT INTO params VALUES (?, 'query', 'q')", (number,))
+            conn.execute("INSERT INTO lanes (lane, last_indexed_at, request_count) VALUES (?, ?, 9) ON CONFLICT(lane) DO UPDATE SET last_indexed_at = excluded.last_indexed_at",
+                         (lane, day(indexed)))
+        conn.execute("INSERT INTO lanes (lane) VALUES ('new')")
+        conn.commit()
+    return db
+
+
+def test_prune_takes_a_request_with_everything_it_owns(tmp_path):
+    module = load_proxy_store()
+    db = prune_store(module, tmp_path)
+    before = datetime(2026, 8, 28).astimezone()
+    said = module.prune(Namespace(db=str(db), before=before, apply=False))
+    assert (said["status"], said["requests"]) == ("would-prune", 2)
+    with contextlib.closing(module.connect(db, read_only=True)) as conn:
+        assert conn.execute("SELECT count(*) FROM requests").fetchone()[0] == 4
+    said = module.prune(Namespace(db=str(db), before=before, apply=True))
+    assert (said["status"], said["requests"]) == ("pruned", 2)
+    with contextlib.closing(module.connect(db, read_only=True)) as conn:
+        for table, column in (("requests", "id"), ("request_packets", "request_id"), ("params", "request_id")):
+            assert [row[0] for row in conn.execute(f"SELECT {column} FROM {table} ORDER BY 1")] == [3, 4], table
+        assert [tuple(row) for row in conn.execute("SELECT lane, request_count FROM lanes ORDER BY lane")] == [("edge", 9), ("mixed", 1), ("new", 0)]
+
+
+def test_prune_needs_a_store_and_a_real_date(tmp_path, monkeypatch):
+    module = load_proxy_store()
+    assert module.prune(Namespace(db=str(tmp_path / "none"), before=None, apply=True))["status"] == "missing-db"
+    monkeypatch.setattr(sys, "argv", ["proxy_store.py", "prune", "--before", "August"])
+    with pytest.raises(SystemExit):
+        module.parse_args()

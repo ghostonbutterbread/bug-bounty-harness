@@ -9,15 +9,13 @@ This skill owns the **existing** JavaScript acquisition path, not security inter
 for an explicit collection request or permitted broader collection when useful, not as a prerequisite
 to tracing a strong lead or local artifact. Collection follows scope and policy; explicitly offline
 analysis has no network collection and inspects existing material, reporting missing artifacts instead.
-Canonical detail is `prompts/js-playbook.md` (`bbh --print-command`) (inventory, source maps, provenance,
-scope, artifact contracts); do not create a second downloader or copy bundles into prompts.
+Canonical detail is `prompts/js-playbook.md` (`bbh --print-command`) (inventory, source maps, provenance, scope, artifact contracts); do not create a second downloader or copy bundles into prompts.
 
 ## Inputs and Scope
 
 1. Resolve a page URL, scope-checked `aggregated/jsfiles.txt`, proxy/recon
-   references, or a prior run. Check the `_library/` URL/hash ledger first:
-   reuse artifacts only when the current URL mapping is fresh and the body
-   matches its SHA-256, including with `--skip-cached-processing`.
+   references, or a prior run. See what we already have first (`bbh agents/js_analyzer.py find <program> '<text>'`):
+   reuse artifacts only when the current URL mapping is fresh and the body matches its SHA-256, including with `--skip-cached-processing`.
    JS acquisition is cheap relative to its value, so bias toward re-pulling.
    Browser-observed scripts with a non-JS suffix (for example `chunk.php`)
    need the explicit `--input` URL plus a matching `--provenance-input` row;
@@ -188,6 +186,7 @@ Canonical limits and examples are in `prompts/js-playbook.md`.
 
 ## Script map
 
+- `bbh agents/js_analyzer.py adopt <program> --from <folder> --apply` — **JavaScript already saved in a run folder** goes into the library, each script once, with a link left at the old path. Offline; without `--apply` it only says what it would do. Our own scripts and files changed in the last day stay. Adopted means stored, not reviewed.
 - `~/Shared/tools/unify_corpus.py` — **run it after collection, before any sink pass.** It peels
   every container (`.js`/`.mjs`/`.cjs`, plus the `.md` review packets this skill writes) into one
   deduplicated corpus with provenance in `manifest.jsonl`. A `--ext .js` census can't read a packet

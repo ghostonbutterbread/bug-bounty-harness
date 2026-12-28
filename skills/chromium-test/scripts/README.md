@@ -1094,7 +1094,11 @@ Do not use this command to bypass a refusal with a different account/slot.
   atomic transaction spanning the filesystem and SQLite. Direct path replay via
   `mitm_lane.py replay-flows --flow-file` is a separate standalone consumer:
   without a matching standalone receipt it does not consult the managed index.
-- **Mutates:** The selected SQLite store for ingest/update operations; queries
+- **Clearing old requests:** `proxy_store.py prune --before YYYY-MM-DD` says how
+  many requests were captured before that day, and `--apply` deletes them with
+  their packets. There is no undo. The file keeps its size: new captures fill the
+  freed space. It reads the whole store, which takes minutes, so run it in the background.
+- **Mutates:** The selected SQLite store for ingest/update/prune operations; queries
   are read-only.
 - **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest agents/test_proxy_store.py -q`
 - **Owner/scope:** Chromium Test skill.

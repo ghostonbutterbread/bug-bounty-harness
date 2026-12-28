@@ -15,6 +15,7 @@ import stat
 import sys
 import time
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
@@ -1069,6 +1070,44 @@ def sanitize_lease_part(value: str) -> str:
     return cleaned or "agent"
 
 
+def prune(args: argparse.Namespace) -> dict[str, Any]:
+    """Drop requests captured before a date, whenever they were indexed. Only --apply deletes; there is no undo."""
+    db_path = Path(args.db).expanduser()
+    if not db_path.exists():
+        return {"status": "missing-db", "db": str(db_path)}
+    cutoff = args.before.timestamp()
+    captured = "COALESCE(ts_start, indexed_at)"
+    removed, lanes, last = 0, set(), 0
+    with closing(connect(db_path, read_only=not args.apply)) as conn:
+        conn.execute("PRAGMA busy_timeout=60000")       # captures are indexed while this runs
+        conn.execute("PRAGMA foreign_keys=ON")          # a request takes its packet and parameters with it
+        while True:
+            # A block of ids at a time: memory and the write-ahead log stay small, and indexing gets its turn.
+            block = conn.execute(f"SELECT id, lane, {captured} AS at FROM requests WHERE id > ? ORDER BY id LIMIT 5000", (last,)).fetchall()
+            if not block:
+                break
+            last = block[-1]["id"]
+            old = [row for row in block if row["at"] is not None and row["at"] < cutoff]
+            removed += len(old)
+            lanes.update(row["lane"] for row in old)
+            if args.apply and old:
+                conn.executemany("DELETE FROM requests WHERE id = ?", [(row["id"],) for row in old])
+                conn.commit()
+                conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        # A lane with no index time yet may be brand new, so it stays.
+        empty = [row["lane"] for row in conn.execute("SELECT lane FROM lanes WHERE last_indexed_at < ?", (cutoff,))]
+        if args.apply:
+            for lane in lanes:
+                conn.execute("UPDATE lanes SET request_count = (SELECT count(*) FROM requests WHERE lane = ?1) WHERE lane = ?1", (lane,))
+            conn.executemany("DELETE FROM lanes WHERE lane = ?1 AND NOT EXISTS (SELECT 1 FROM requests WHERE lane = ?1)", [(lane,) for lane in empty])
+            conn.commit()
+    return {"status": "pruned" if args.apply else "would-prune", "db": str(db_path), "before": args.before.strftime("%Y-%m-%d"),
+            "requests": removed, "lanes": len(lanes),
+            "detail": f"{removed} requests in {len(lanes)} lanes were captured before {args.before:%Y-%m-%d}. "
+                      + ("They are gone. The file keeps its size and new captures fill the space; only a VACUUM shrinks it, "
+                         "and that needs as much free disk as the file." if args.apply else "Nothing was deleted; add --apply to do it.")}
+
+
 def export_request_packet(args: argparse.Namespace) -> dict[str, Any]:
     db_path = Path(args.db).expanduser()
     if not db_path.exists():
@@ -1227,6 +1266,12 @@ def parse_args() -> argparse.Namespace:
     release.add_argument("--agent-id", help="Agent that holds the lease; required when the lease records one.")
     release.add_argument("--run-id", help="Also require this run, for an agent ID used by several runs.")
     release.set_defaults(func=lease_release)
+
+    old = sub.add_parser("prune", help="Delete requests captured before a date. Says what it would delete unless --apply is given.")
+    old.add_argument("--before", required=True, metavar="YYYY-MM-DD",
+                     type=lambda text: datetime.strptime(text, "%Y-%m-%d").astimezone(), help="Keep this day and everything after it.")
+    old.add_argument("--apply", action="store_true", help="Delete them. This can't be undone.")
+    old.set_defaults(func=prune)
 
     export = sub.add_parser("export-request", help="Export one full captured request packet for local replay.")
     selector = export.add_mutually_exclusive_group(required=True)

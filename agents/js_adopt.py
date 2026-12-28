@@ -1,0 +1,318 @@
+"""Move JavaScript we already hold into a program's library, and find it again.
+
+``js_analyzer.py adopt`` and ``js_analyzer.py find`` run this. Nothing here touches the network.
+
+A script goes into ``_library/downloads/<sha256>.js`` once, however many copies we have. Every place it was found is
+written down before the copies there become links to it, so old paths keep working and a search by run, folder or file
+name still finds it. A script with no known address is recorded with none: nothing guesses one.
+"""
+from __future__ import annotations
+
+import collections
+import ctypes
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import stat
+import time
+from collections.abc import Iterator
+from datetime import datetime, timezone
+from pathlib import Path
+
+SUFFIXES = {".js": ".js", ".mjs": ".js", ".cjs": ".js", ".jsx": ".js", ".map": ".map"}
+NOT_OURS_TO_MOVE = {".git", ".stversions", "node_modules", ".venv", "__pycache__"}
+# Our own helpers live here. The target's code can have a scripts or tools folder too, so only these exact places count.
+OUR_FOLDERS = re.compile(r"/_scratch/scripts/|/Shared/tools/|/(?:web_bounty|bounty_recon)/[^/]+/(?:[^/]+/)?(?:scripts|tools)/")
+SLICE = re.compile(r"/chunks/([0-9a-f]{64})/size-\d+_overlap-\d+/[^/]+$")
+# What a probe or test tool of ours has near its top and a page's script doesn't.
+OUR_CODE = re.compile(rb"""\A\#!|(?:from|require\(|import\()\s*['"](?:playwright(?:-core)?|@playwright/test|puppeteer(?:-core)?"""
+                      rb"""|chrome-remote-interface|jsdom|node:[a-z/_]+)['"]|\bprocess\.argv\b""")
+HEAD = 200_000
+BLOCK = 1 << 20
+BATCH = 2000
+KEEP_FREE = 5 << 30
+
+
+class Skipped(Exception):
+    """This file stays where it is, and why."""
+
+
+def stamp() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def digest_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(BLOCK), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def candidates(root: Path, unread: list[str]) -> Iterator[Path]:
+    """Every JavaScript file and source map under ``root``, links and dependency folders left out."""
+    for folder, folders, names in os.walk(root, onerror=lambda exc: unread.append(f"{exc.filename}: {exc.strerror}")):
+        folders[:] = sorted(name for name in folders if name not in NOT_OURS_TO_MOVE)
+        for name in sorted(names):
+            path = Path(folder, name)
+            if path.suffix.lower() in SUFFIXES and not path.is_symlink():
+                yield path
+
+
+def look(path: Path, quiet_before: float) -> tuple[os.stat_result, str, bool]:
+    """Its stat, its sha256, and whether it is one slice of a bigger script. Raises Skipped when it should stay."""
+    before = path.stat()
+    if not stat.S_ISREG(before.st_mode):
+        raise Skipped("not a plain file")
+    if before.st_mtime > quiet_before:
+        raise Skipped("changed too recently")
+    if OUR_FOLDERS.search(str(path)):
+        raise Skipped("ours, in a scripts or tools folder")
+    with path.open("rb") as handle:
+        head = handle.read(HEAD)
+    if not before.st_size:
+        raise Skipped("empty")
+    # Minified code has very long lines; ours doesn't.
+    if path.suffix.lower() != ".map" and len(head) / (head.count(b"\n") + 1) < 400 and OUR_CODE.search(head):
+        raise Skipped("ours, by its imports or arguments")
+    return before, digest_of(path), bool(SLICE.search(str(path)))
+
+
+def same(before: os.stat_result, now: os.stat_result) -> bool:
+    return (before.st_ino, before.st_size, before.st_mtime_ns) == (now.st_ino, now.st_size, now.st_mtime_ns)
+
+
+def store(source: Path, digest: str, target: Path, keep_free: int) -> int:
+    """Put one body in the library and check the copy. Returns the bytes written, 0 when it was already there.
+
+    It isn't safely on disk until ``settle``, so no original may go before that.
+    """
+    if target.exists() and digest_of(target) == digest:
+        return 0        # a copy a crash or a bad disk damaged is replaced below, from the good original
+    target.parent.mkdir(parents=True, exist_ok=True)
+    times = source.stat()
+    if shutil.disk_usage(target.parent).free - times.st_size < keep_free:
+        raise SystemExit(f"stopped: {target.parent} would drop below {keep_free >> 30} GiB free. "
+                         "What was moved so far is recorded; run it again once there is room.")
+    temporary = target.parent / f".{digest}.{secrets.token_hex(6)}.tmp"
+    try:
+        with source.open("rb") as read, temporary.open("xb") as write:
+            shutil.copyfileobj(read, write, BLOCK)
+        if digest_of(temporary) != digest:
+            raise Skipped("it changed while it was being copied")
+        os.utime(temporary, ns=(times.st_atime_ns, times.st_mtime_ns))
+        # Owner-only and read-only: a saved inline script can hold session data, and writing to an old path
+        # must fail instead of changing the shared copy.
+        temporary.chmod(0o400)
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return times.st_size
+
+
+def settle(folder: Path) -> None:
+    """Get a batch onto the disk in one go. Syncing file by file takes about a second each on a busy drive."""
+    handle = os.open(folder, os.O_RDONLY)
+    try:
+        if ctypes.CDLL(None, use_errno=True).syncfs(handle):
+            raise OSError(ctypes.get_errno(), "couldn't sync the library's drive", str(folder))
+    finally:
+        os.close(handle)
+
+
+def warm(database: Path) -> None:
+    """Read the database once from start to end. On a spinning drive its scattered pages otherwise take minutes."""
+    if database.is_file():
+        with database.open("rb", buffering=0) as handle:
+            while handle.read(BLOCK):
+                pass
+
+
+def link(source: Path, before: os.stat_result, target: Path) -> None:
+    """Swap a checked original for a link in one step, so its path never stops working."""
+    temporary = source.parent / f".{source.name[:60]}.{secrets.token_hex(6)}.lnk"
+    try:
+        temporary.symlink_to(target)
+        os.utime(temporary, ns=(before.st_atime_ns, before.st_mtime_ns), follow_symlinks=False)
+        if not same(before, source.lstat()):
+            raise Skipped("it changed while it was being copied")
+        temporary.replace(source)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def known_urls(source: Path, digest: str, ledgers: dict[Path, dict], gaps: list[str]) -> list[str]:
+    """Addresses an older library beside this file recorded for the same content."""
+    ledger = source.parent.parent / "ledger.json"
+    if source.parent.name != "downloads":
+        return []
+    if ledger not in ledgers:
+        try:
+            ledgers[ledger] = json.loads(ledger.read_text(encoding="utf-8")).get("files", {})
+        except FileNotFoundError:
+            ledgers[ledger] = {}
+        except (OSError, ValueError, AttributeError) as exc:
+            ledgers[ledger] = {}
+            gaps.append(f"{ledger}: {exc}, so addresses it held aren't carried over")
+    return [url for url in ledgers[ledger].get(digest, {}).get("urls", []) if isinstance(url, str)]
+
+
+def record(analyzer, library: Path, run_id: str, found: dict[str, dict]) -> None:
+    """Write a batch to the durable log and the lookup database, before any original is touched."""
+    rows, copies = [], []
+    for item in found.values():
+        digest = item["digest"]
+        if item["slice"]:           # it repeats part of a script stored whole, so it isn't listed as one
+            continue
+        copies += [(digest, "local_copy", str(path), run_id) for path, _ in item["copies"]]
+        if item["target"].suffix == ".map":
+            copies.append((digest, "source_map", str(item["target"]), run_id))
+        else:
+            row = {"metadata_schema_version": 2, "run_id": run_id, "generated_at": stamp(), "sha256": digest,
+                   "artifact_path": str(item["target"]), "byte_count": item["size"], "origin": "adopted",
+                   "source": "adopted", "analysis": "none: stored and indexed only, signals not extracted",
+                   "local_copies": [[str(path), mtime] for path, mtime in item["copies"]]}
+            rows += [{**row, "url": url} for url in item["urls"] or [""]]
+    analyzer.append_jsonl(library / "metadata.jsonl", rows)
+    analyzer.write_metadata_db(library / "js_info.sqlite", rows, [])
+    with sqlite3.connect(library / "js_info.sqlite") as db:
+        db.executemany("INSERT OR IGNORE INTO js_artifacts (sha256, artifact_type, artifact_path, run_id) VALUES (?, ?, ?, ?)", copies)
+
+
+def adopt(analyzer, args, library: Path) -> int:
+    root = Path(args.source).expanduser().resolve()
+    if not root.is_dir():
+        raise SystemExit(f"{root} isn't a folder")
+    if library.resolve().is_relative_to(root):
+        raise SystemExit(f"{root} holds the library itself; point --from at the copies")
+    quiet_before = time.time() - args.quiet_hours * 3600
+    run_id = args.run_id or f"adopt-{analyzer.utc_stamp()}"
+    unread: list[str] = []
+    stayed: collections.Counter = collections.Counter()
+    problems: list[str] = []
+    ledgers: dict[Path, dict] = {}
+    total = collections.Counter()
+    ours: list[str] = []
+    unique: set[str] = set()
+    stored: set[Path] = set()
+    batch: dict[str, dict] = {}
+    pending = 0
+
+    if args.apply:
+        warm(library / "js_info.sqlite")
+
+    def flush() -> None:
+        nonlocal pending
+        if args.apply and batch:
+            ready = {}
+            for key, item in batch.items():
+                try:
+                    if item["target"] not in stored:
+                        total["written"] += store(item["copies"][0][0], item["digest"], item["target"], args.keep_free)
+                        stored.add(item["target"])
+                    ready[key] = item
+                except (Skipped, OSError) as exc:
+                    problems.append(f"{item['copies'][0][0]}: {exc}")
+            settle(library)
+            record(analyzer, library, run_id, ready)
+            for item in ready.values():
+                for (path, _), before in zip(item["copies"], item["stats"]):
+                    try:
+                        link(path, before, item["target"])
+                        total["linked"] += 1
+                        total["freed"] += before.st_blocks * 512
+                    except (Skipped, OSError) as exc:
+                        problems.append(f"{path}: {exc}")
+        batch.clear()
+        pending = 0
+
+    for path in candidates(root, unread):
+        total["seen"] += 1
+        try:
+            before, digest, part = look(path, quiet_before)
+        except Skipped as why:
+            stayed[str(why)] += 1
+            if str(why).startswith("ours"):
+                ours.append(str(path))
+            continue
+        except OSError as exc:
+            unread.append(f"{path}: {exc.strerror}")
+            continue
+        suffix = SUFFIXES[path.suffix.lower()]
+        if part:
+            target = library / "chunks" / Path(str(path).rsplit("/chunks/", 1)[1])
+        else:
+            target = library / ("sourcemaps" if suffix == ".map" else "downloads") / f"{digest}{suffix}"
+        total["slices" if part else "whole"] += 1
+        if not part:
+            unique.add(digest)
+        item = batch.setdefault(str(target), {"target": target, "size": before.st_size, "copies": [], "stats": [], "urls": [],
+                                      "slice": part, "digest": digest})
+        item["copies"].append((path, datetime.fromtimestamp(before.st_mtime, timezone.utc).strftime("%Y-%m-%d")))
+        item["stats"].append(before)
+        item["urls"] += [url for url in known_urls(path, digest, ledgers, problems) if url not in item["urls"]]
+        pending += 1
+        if pending >= BATCH:
+            flush()
+    flush()
+    return report(args, library, run_id, total, len(unique), stayed, ours, unread, problems)
+
+
+def report(args, library: Path, run_id: str, total: collections.Counter, unique: int, stayed: collections.Counter,
+           ours: list[str], unread: list[str], problems: list[str]) -> int:
+    if not total["seen"]:
+        print(f"adopt: no JavaScript files under {args.source}" + (f"; couldn't read {len(unread)} folders" if unread else ""))
+        return 1 if unread else 0
+    verb = "moved" if args.apply else "would move"
+    print(f"{args.program}: {verb} {total['linked'] if args.apply else total['whole'] + total['slices']} of {total['seen']} files "
+          f"({unique} different scripts, {total['slices']} slices of scripts) into {library}")
+    if args.apply:
+        print(f"  freed {total['freed'] / 2**20:.0f} MB there, wrote {total['written'] / 2**20:.0f} MB here, run {run_id}")
+    else:
+        print("  nothing changed; add --apply to do it")
+    for why, count in stayed.most_common():
+        print(f"  left in place: {count} {why}")
+    for path in ours if args.show_ours else []:
+        print(f"    {path}")
+    for title, lines in (("couldn't read", unread), ("not moved", problems)):
+        if lines:
+            print(f"  {title}: {len(lines)}, first {min(5, len(lines))}:")
+            print("".join(f"    {line}\n" for line in lines[:5]), end="")
+    return 3 if unread or problems else 0
+
+
+def find(args, library: Path) -> int:
+    """Where a script is, by part of its address, old path or sha256."""
+    database = library / "js_info.sqlite"
+    if not database.is_file():
+        raise SystemExit(f"{args.program} has no JavaScript library at {library}")
+    warm(database)
+    like = "%" + args.text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    with sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True) as db:
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if not {"js_files", "js_url_aliases", "js_artifacts"} <= tables:
+            raise SystemExit(f"{database} is an older layout without the lookup tables; search {library}/downloads instead")
+        hits: dict[str, list[str]] = {}
+        for digest, where in db.execute(
+                "SELECT sha256, js_url FROM js_url_aliases WHERE js_url LIKE ?1 ESCAPE '\\' UNION ALL "
+                "SELECT sha256, artifact_path FROM js_artifacts WHERE artifact_type = 'local_copy' AND artifact_path LIKE ?1 ESCAPE '\\' "
+                "UNION ALL SELECT sha256, '' FROM js_files WHERE sha256 LIKE ?1 ESCAPE '\\'", (like,)):
+            hits.setdefault(digest, [])
+            if where and where not in hits[digest]:
+                hits[digest].append(where)
+        for digest, places in hits.items():
+            row = db.execute("SELECT artifact_path, byte_count FROM js_files WHERE sha256 = ?1 UNION ALL SELECT artifact_path, 'source map, ?' "
+                             "FROM js_artifacts WHERE sha256 = ?1 AND artifact_type = 'source_map'", (digest,)).fetchone()
+            reviewed = "js_observations" in tables and db.execute(
+                "SELECT count(*) FROM js_observations WHERE sha256 = ?", (digest,)).fetchone()[0]
+            path = row[0] if row else str(library / "downloads" / f"{digest}.js")
+            print(f"{path}  ({row[1] if row else '?'} bytes, {reviewed or 'no'} review rows)" + ("" if os.path.exists(path) else "  MISSING"))
+            for place in places:
+                print(f"    {place}")
+    print(f"{len(hits)} scripts match {args.text!r} by address, old path or sha256. "
+          f"To search inside them: rg -l '<text>' {library}/downloads")
+    return 0 if hits else 1

@@ -23,6 +23,17 @@ WHERE EXISTS (SELECT 1 FROM js_observations o WHERE o.sha256 = a.sha256)
   );
 ```
 
+Adopted scripts (moved in from old run folders) that nobody has reviewed and whose address we never
+recorded. Neither tier lists them, because both go by address. `local_copy` is where each one came from:
+
+```sql
+SELECT f.sha256, f.artifact_path, min(p.artifact_path) AS came_from FROM js_files f
+JOIN js_artifacts p ON p.sha256 = f.sha256 AND p.artifact_type = 'local_copy'
+WHERE NOT EXISTS (SELECT 1 FROM js_url_aliases a WHERE a.sha256 = f.sha256)
+  AND NOT EXISTS (SELECT 1 FROM js_observations o WHERE o.sha256 = f.sha256)
+GROUP BY f.sha256;
+```
+
 Unrecognized statuses, run separately from both tiers:
 
 ```sql

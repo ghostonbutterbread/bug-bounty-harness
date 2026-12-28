@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download a page's JavaScript bundles and source maps, extract endpoints, sources and sinks, and cut review packets.
+"""Download a page's JavaScript bundles and source maps, extract endpoints, sources and sinks, and cut review packets. Find saved JavaScript again, or move it into the library.
 
 This helper handles deterministic high-volume work for the /js skill:
 collecting JS URLs from pages or files, downloading bodies, hashing/deduping,
@@ -38,6 +38,7 @@ from types import SimpleNamespace
 from typing import Iterable, Iterator
 
 if __package__:
+    from . import js_adopt
     from .artifact_root import preflight_artifact_paths, resolve_artifact_root
     from .js_literal_forms import NOT_QUOTE, QUOTE, object_key
     from .js_profiles import build_profile, detect_chunked_signals, merge_signals, read_profile
@@ -47,6 +48,7 @@ if __package__:
     from .xss_source_sites import SERVER_DATA_NOT_COVERED, scan_source_sites
     from .xss_source_sink_join import SINK_WEIGHTS, join_source_sink_sites, top_pair_lines
 else:
+    import js_adopt
     from artifact_root import preflight_artifact_paths, resolve_artifact_root
     from js_literal_forms import NOT_QUOTE, QUOTE, object_key
     from js_profiles import build_profile, detect_chunked_signals, merge_signals, read_profile
@@ -2286,6 +2288,9 @@ def write_metadata_db(path: Path, metadata_rows: Iterable[dict], packet_rows: li
                 sha256, artifact_type, artifact_path, run_id, chunk_set_key, chunk_index
             ) VALUES (?, ?, ?, ?, ?, ?)
         """
+        def keep_existing(sql: str) -> str:
+            return re.sub(r"\) DO UPDATE SET.*", ") DO NOTHING", sql, flags=re.S)
+
         # Single streaming pass: metadata_rows may be a generator over a very
         # large library metadata.jsonl, so it must not be materialised or
         # traversed more than once.
@@ -2294,7 +2299,9 @@ def write_metadata_db(path: Path, metadata_rows: Iterable[dict], packet_rows: li
                 # Unavailable-current/archive-only metadata has no live file or alias.
                 continue
             fetched_at = _latest_fetch_time(None, row.get("last_fetched_at"))
-            db.execute(js_files_sql, (
+            # Adopting a script we already analyzed adds its old paths; it never replaces what the analysis found.
+            adopted = row.get("origin") == "adopted"
+            db.execute(keep_existing(js_files_sql) if adopted else js_files_sql, (
                 str(row.get("sha256") or ""),
                 str(row.get("artifact_path") or ""),
                 int(row.get("byte_count") or 0),
@@ -2309,7 +2316,7 @@ def write_metadata_db(path: Path, metadata_rows: Iterable[dict], packet_rows: li
                 json.dumps(row.get("signal_counts") or {}, sort_keys=True),
                 json.dumps(row, sort_keys=True),
             ))
-            db.execute(alias_sql, (
+            alias = (
                 str(row.get("url") or ""),
                 str(row.get("sha256") or ""),
                 str(row.get("generated_at") or ""),
@@ -2320,7 +2327,11 @@ def write_metadata_db(path: Path, metadata_rows: Iterable[dict], packet_rows: li
                 str(row.get("content_type") or ""),
                 str(row.get("source") or ""),
                 str(row.get("page_context") or ""),
-            ))
+            )
+            if not adopted:
+                db.execute(alias_sql, alias)
+            elif alias[0]:      # an adopted script may have no known address, and an empty one isn't an address
+                db.execute(keep_existing(alias_sql), alias)
             sha = str(row.get("sha256") or "")
             run_id = str(row.get("run_id") or "")
             row_artifacts: list[tuple] = []
@@ -3906,6 +3917,14 @@ def command_observe(args: argparse.Namespace) -> int:
     return _with_library_lock(library_root, _command_observe, args)
 
 
+def command_adopt(args: argparse.Namespace) -> int:
+    library_root, _ = resolve_library_root(args)
+    preflight_library_paths(library_root, inventory=True)
+    if not args.apply:      # a dry run must not even create the library
+        return js_adopt.adopt(sys.modules[__name__], args, library_root)
+    return _with_library_lock(library_root, lambda _: js_adopt.adopt(sys.modules[__name__], args, library_root), args)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="JavaScript inventory and deep-review packet builder")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -3987,12 +4006,30 @@ def build_parser() -> argparse.ArgumentParser:
     observe.add_argument("--library-root", help="Override shared JS library root")
     observe.add_argument("--config", help="Optional JSON config for default roots")
     observe.set_defaults(func=command_observe)
+
+    adopt = sub.add_parser("adopt", help="Move JavaScript we already hold (run scratch, old pulls) into the library, offline; leaves links behind")
+    adopt.add_argument("program", help="Program name, e.g. canva")
+    adopt.add_argument("--from", dest="source", required=True, metavar="FOLDER", help="Folder to take .js, .mjs, .cjs, .jsx and .map files from")
+    adopt.add_argument("--apply", action="store_true", help="Do it; without this it only says what it would do")
+    adopt.add_argument("--quiet-hours", type=float, default=24, help="Leave files changed in the last N hours, a run may still use them (default: 24)")
+    adopt.add_argument("--show-ours", action="store_true", help="List the files left behind because they are our own scripts")
+    adopt.add_argument("--run-id", help="Name for this move in the library's records")
+    adopt.add_argument("--library-root", help="Override shared JS library root")
+    adopt.add_argument("--config", help="Optional JSON config for default roots")
+    adopt.set_defaults(func=command_adopt, keep_free=js_adopt.KEEP_FREE)
+
+    find = sub.add_parser("find", help="Find a stored script by part of its address, its old path (run, folder, file name) or its sha256")
+    find.add_argument("program", help="Program name, e.g. canva")
+    find.add_argument("text", help="Any part of the address, path or sha256")
+    find.add_argument("--library-root", help="Override shared JS library root")
+    find.add_argument("--config", help="Optional JSON config for default roots")
+    find.set_defaults(func=lambda args: js_adopt.find(args, resolve_library_root(args)[0]))
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if not args.input and not args.page:
+    if args.command == "inventory" and not args.input and not args.page:
         raise SystemExit("inventory requires --input and/or --page")
     token = OUTPUT_FLOOR.set(0)
     bundle_token = BUNDLE_MEMORY_LIMIT.set(64 * 1024 * 1024)

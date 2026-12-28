@@ -57,7 +57,7 @@ outputs, dependencies, virtualenvs, fixtures, and generated corpora should not.
 - Shared: scope, rules, sanitized credentials references, findings, proof
   packets, reports, ledgers, compact summaries, manifests, artifact maps,
   curated aggregate lists, sanitized request contracts, small reusable scripts.
-- `/mnt/bounty`: raw JS/source bundles (already saved some in Shared? `bbh agents/js_analyzer.py adopt` moves it),
+- `/mnt/bounty`: raw JS/source bundles (already saved some in Shared? `bbh agents/js_analyzer.py adopt` stores it there),
   scraped pages, screenshots/videos, proxy flows/HARs, CDP traces, parser intermediates, long fuzz/recon runs,
   redownloadable corpora with manifests, and desktop-app installers or unpacked binary bundles after checking for embedded secrets.
 - Active browser profiles: restricted node-local storage on the browser host,

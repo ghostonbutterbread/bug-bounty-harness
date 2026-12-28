@@ -23,6 +23,7 @@ def place(tmp_path, monkeypatch):
     monkeypatch.setenv("BOUNTY_ARTIFACT_ROOT", str(tmp_path / "big"))
     monkeypatch.setenv("JS_ANALYZER_CONFIG", "")
     monkeypatch.setattr(js_adopt, "KEEP_FREE", 0)
+    monkeypatch.setattr(js_adopt, "LINK_OVER", 40)
     shared = tmp_path / "Shared/web_bounty/acme"
     shared.mkdir(parents=True)
     return shared
@@ -59,7 +60,7 @@ def test_copies_become_links_to_one_stored_script(place, capsys) -> None:
     assert first.is_symlink() and second.is_symlink() and first.resolve() == second.resolve() == stored
     assert first.read_text() == CODE and stored.stat().st_mode & 0o777 == 0o400
     assert int(first.lstat().st_mtime) == int(OLD), "a search by age still works"
-    assert "moved 2 of 2 files (1 different scripts" in capsys.readouterr().out
+    assert "stored 2 of 2 files (1 different scripts" in capsys.readouterr().out
     assert rows(place, "select count(*) from js_files") == [(1,)]
     assert {row[0] for row in rows(place, "select artifact_path from js_artifacts where artifact_type='local_copy'")} == {str(first), str(second)}
 
@@ -75,7 +76,7 @@ def test_nothing_changes_without_apply(place, capsys) -> None:
     script = put(place / "web/x.js")
     assert adopt(place) == 0
     assert not script.is_symlink() and not library(place).exists()
-    assert "would move 1 of 1" in capsys.readouterr().out
+    assert "would store 1 of 1" in capsys.readouterr().out
 
 
 def test_ours_and_files_in_use_stay(place, capsys) -> None:
@@ -83,7 +84,7 @@ def test_ours_and_files_in_use_stay(place, capsys) -> None:
             put(place / "web/working/probe.mjs", "import { chromium } from 'playwright';\n"),
             put(place / "web/working/arg.js", "const x = 1;\nconsole.log(process.argv[2]);\n"),
             put(place / "web/working/fresh.js", when=time.time()), put(place / "web/empty.js", "")]
-    theirs = put(place / "web/working/maps/src/lib/tools/klarna.js", "export const pay = 1;\n")
+    theirs = put(place / "web/working/maps/src/lib/tools/klarna.js", "export const pay = 1;\n" * 3)
     assert adopt(place, "--apply", "--show-ours") == 0
     assert not any(path.is_symlink() for path in stay) and theirs.is_symlink()
     said = capsys.readouterr().out
@@ -94,7 +95,7 @@ def test_a_reports_poc_and_evidence_stay_real_files(place, capsys) -> None:
     """Bounty Board doesn't list links, so a PoC moved out of its report folder vanished from the report (2026-12-28)."""
     packet = place / "web/reports/D09-stored-xss"
     stay = [put(packet / "poc.js"), put(packet / "evidence/page.js"), put(place / "web/reports/raw/bac/poc.js")]
-    theirs = put(place / "web/working/maps/src/reports/chart.js", "export const chart = 1;\n")
+    theirs = put(place / "web/working/maps/src/reports/chart.js", "export const chart = 1;\n" * 3)
     assert adopt(place, "--apply", "--show-ours") == 0
     assert not any(path.is_symlink() for path in stay) and theirs.is_symlink(), "the target's own reports folder still moves"
     said = capsys.readouterr().out
@@ -154,7 +155,7 @@ def test_many_batches_add_up(place, monkeypatch, capsys) -> None:
     for n in range(7):
         put(place / f"web/r{n}/x.js", CODE + str(n % 3))
     assert adopt(place, "--apply") == 0
-    assert "moved 7 of 7 files (3 different scripts" in capsys.readouterr().out
+    assert "stored 7 of 7 files (3 different scripts" in capsys.readouterr().out
     assert rows(place, "select count(*) from js_files") == [(3,)]
     assert rows(place, "select count(*) from js_artifacts where artifact_type='local_copy'") == [(7,)]
 
@@ -186,6 +187,27 @@ def test_running_it_again_moves_nothing(place, capsys) -> None:
     capsys.readouterr()
     assert adopt(place, "--apply") == 0
     assert "no JavaScript files" in capsys.readouterr().out
+
+
+def test_small_files_and_unpacked_apps_stay_real(place, capsys) -> None:
+    small, big = put(place / "web/working/poc.js", "alert(document.domain)"), put(place / "web/working/big.js")
+    put(place / "web/working/app/package.json", "{}")
+    app = put(place / "web/working/app/lib/main.js", CODE + "//app")
+    assert adopt(place) == 0
+    assert "1 of them would become links, the other 2 stay real" in capsys.readouterr().out
+    assert adopt(place, "--apply") == 0
+    assert big.is_symlink() and not small.is_symlink() and not app.is_symlink()
+    assert "1 of them are links now, the other 2 stay real" in capsys.readouterr().out
+    capsys.readouterr()
+    assert js_analyzer.main(["find", "acme", "poc.js"]) == 0, "it's in the library all the same"
+    log = (library(place) / "metadata.jsonl").read_text()
+    assert adopt(place, "--apply") == 0
+    assert (library(place) / "metadata.jsonl").read_text() == log, "a second run records nothing twice"
+    assert "2 in the library already" in capsys.readouterr().out
+    small.write_text("alert(document.domain + 1)")
+    os.utime(small, (OLD, OLD))
+    adopt(place, "--apply")
+    assert rows(place, "select count(*) from js_artifacts where artifact_type='local_copy' and artifact_path like '%poc.js'") == [(2,)], "an edited one is new content"
 
 
 def test_find_by_old_path_address_and_hash(place, capsys) -> None:

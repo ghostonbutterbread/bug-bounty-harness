@@ -4007,7 +4007,7 @@ def build_parser() -> argparse.ArgumentParser:
     observe.add_argument("--config", help="Optional JSON config for default roots")
     observe.set_defaults(func=command_observe)
 
-    adopt = sub.add_parser("adopt", help="Move JavaScript we already hold (run scratch, old pulls) into the library, offline; leaves links behind")
+    adopt = sub.add_parser("adopt", help="Move JavaScript we already hold (run scratch, old pulls) into the library, offline; big files leave a link behind")
     adopt.add_argument("program", help="Program name, e.g. canva")
     adopt.add_argument("--from", dest="source", required=True, metavar="FOLDER", help="Folder to take .js, .mjs, .cjs, .jsx and .map files from")
     adopt.add_argument("--apply", action="store_true", help="Do it; without this it only says what it would do")

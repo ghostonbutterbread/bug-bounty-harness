@@ -3,8 +3,8 @@
 ``js_analyzer.py adopt`` and ``js_analyzer.py find`` run this. Nothing here touches the network.
 
 A script goes into ``_library/downloads/<sha256>.js`` once, however many copies we have. Every place it was found is
-written down before the copies there become links to it, so old paths keep working and a search by run, folder or file
-name still finds it. A script with no known address is recorded with none: nothing guesses one.
+written down, so a search by run, folder or file name still finds it. A big original then becomes a link to the library.
+A small one stays a real file: a link takes a disk block too, and most scripts we wrote ourselves are small. A script with no known address is recorded with none: nothing guesses one.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import shutil
 import sqlite3
 import stat
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -37,6 +37,7 @@ HEAD = 200_000
 BLOCK = 1 << 20
 BATCH = 2000
 KEEP_FREE = 5 << 30
+LINK_OVER = 32 << 10    # on 2026-12-28, 114,000 of 135,000 moved files were smaller, and linking those saved 0.3 of 5.9 GB
 
 
 class Skipped(Exception):
@@ -82,6 +83,14 @@ def look(path: Path, quiet_before: float) -> tuple[os.stat_result, str, bool]:
     if path.suffix.lower() != ".map" and len(head) / (head.count(b"\n") + 1) < 400 and OUR_CODE.search(head):
         raise Skipped("ours, by its imports or arguments")
     return before, digest_of(path), bool(SLICE.search(str(path)))
+
+
+def runs_in_place(folder: Path, root: Path, known: dict[Path, bool]) -> bool:
+    """Whether this is part of an unpacked app or package under ``root``. Node looks for a linked file's neighbours next to the link's target,
+    and an app can't be packed again from links, so its files stay real."""
+    if folder not in known:
+        known[folder] = (folder / "package.json").is_file() or (folder != root and runs_in_place(folder.parent, root, known))
+    return known[folder]
 
 
 def same(before: os.stat_result, now: os.stat_result) -> bool:
@@ -163,6 +172,17 @@ def known_urls(source: Path, digest: str, ledgers: dict[Path, dict], gaps: list[
     return [url for url in ledgers[ledger].get(digest, {}).get("urls", []) if isinstance(url, str)]
 
 
+def recorded(database: Path) -> Callable[[str, Path], bool]:
+    """A check for whether an earlier run already stored this content from this path."""
+    if not database.is_file():
+        return lambda digest, path: False
+    db = sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'js_artifacts'").fetchone():
+        return lambda digest, path: False
+    return lambda digest, path: db.execute("SELECT 1 FROM js_artifacts WHERE sha256 = ? AND artifact_type = 'local_copy' "
+                                           "AND artifact_path = ?", (digest, str(path))).fetchone() is not None
+
+
 def record(analyzer, library: Path, run_id: str, found: dict[str, dict]) -> None:
     """Write a batch to the durable log and the lookup database, before any original is touched."""
     rows, copies = [], []
@@ -201,11 +221,12 @@ def adopt(analyzer, args, library: Path) -> int:
     ours: list[str] = []
     unique: set[str] = set()
     stored: set[Path] = set()
+    apps: dict[Path, bool] = {}
+    database = library / "js_info.sqlite"
+    warm(database)
+    known = recorded(database)
     batch: dict[str, dict] = {}
     pending = 0
-
-    if args.apply:
-        warm(library / "js_info.sqlite")
 
     def flush() -> None:
         nonlocal pending
@@ -222,7 +243,10 @@ def adopt(analyzer, args, library: Path) -> int:
             settle(library)
             record(analyzer, library, run_id, ready)
             for item in ready.values():
+                total["stored"] += len(item["copies"])
                 for (path, _), before in zip(item["copies"], item["stats"]):
+                    if before.st_size <= LINK_OVER or runs_in_place(path.parent, root, apps):
+                        continue
                     try:
                         link(path, before, item["target"])
                         total["linked"] += 1
@@ -244,6 +268,11 @@ def adopt(analyzer, args, library: Path) -> int:
         except OSError as exc:
             unread.append(f"{path}: {exc.strerror}")
             continue
+        keep_real = before.st_size <= LINK_OVER or runs_in_place(path.parent, root, apps)
+        if keep_real and known(digest, path):
+            stayed["in the library already"] += 1
+            continue
+        total["real" if keep_real else "to link"] += 1
         suffix = SUFFIXES[path.suffix.lower()]
         if part:
             target = library / "chunks" / Path(str(path).rsplit("/chunks/", 1)[1])
@@ -269,18 +298,19 @@ def report(args, library: Path, run_id: str, total: collections.Counter, unique:
     if not total["seen"]:
         print(f"adopt: no JavaScript files under {args.source}" + (f"; couldn't read {len(unread)} folders" if unread else ""))
         return 1 if unread else 0
-    verb = "moved" if args.apply else "would move"
-    print(f"{args.program}: {verb} {total['linked'] if args.apply else total['whole'] + total['slices']} of {total['seen']} files "
-          f"({unique} different scripts, {total['slices']} slices of scripts) into {library}")
+    print(f"{args.program}: {'stored' if args.apply else 'would store'} {total['stored'] if args.apply else total['whole'] + total['slices']} of {total['seen']} files "
+          f"({unique} different scripts, {total['slices']} slices of scripts) in {library}")
     if args.apply:
+        print(f"  {total['linked']} of them are links now, the other {total['stored'] - total['linked']} stay real files (small, or part of an app or package)")
         print(f"  freed {total['freed'] / 2**20:.0f} MB there, wrote {total['written'] / 2**20:.0f} MB here, run {run_id}")
     else:
+        print(f"  {total['to link']} of them would become links, the other {total['real']} stay real files (small, or part of an app or package)")
         print("  nothing changed; add --apply to do it")
     for why, count in stayed.most_common():
         print(f"  left in place: {count} {why}")
     for path in ours if args.show_ours else []:
         print(f"    {path}")
-    for title, lines in (("couldn't read", unread), ("not moved", problems)):
+    for title, lines in (("couldn't read", unread), ("went wrong", problems)):
         if lines:
             print(f"  {title}: {len(lines)}, first {min(5, len(lines))}:")
             print("".join(f"    {line}\n" for line in lines[:5]), end="")

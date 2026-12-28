@@ -186,7 +186,7 @@ Canonical limits and examples are in `prompts/js-playbook.md`.
 
 ## Script map
 
-- `bbh agents/js_analyzer.py adopt <program> --from <folder> --apply` — **JavaScript already saved in a run folder** goes into the library, each script once, with a link left at the old path. Offline; without `--apply` it only says what it would do. Our own scripts, everything in a report folder, and files changed in the last day stay. Adopted means stored, not reviewed.
+- `bbh agents/js_analyzer.py adopt <program> --from <folder> --apply` — **JavaScript already saved in a run folder** goes into the library, each script once. Files over 32 KB leave a read-only link at the old path; smaller ones, unpacked apps and packages stay real files too. Offline; without `--apply` it only says what it would do. Our own scripts, everything in a report folder, and files changed in the last day are left out. Adopted means stored, not reviewed.
 - `~/Shared/tools/unify_corpus.py` — **run it after collection, before any sink pass.** It peels
   every container (`.js`/`.mjs`/`.cjs`, plus the `.md` review packets this skill writes) into one
   deduplicated corpus with provenance in `manifest.jsonl`. A `--ext .js` census can't read a packet

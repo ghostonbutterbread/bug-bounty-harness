@@ -36,9 +36,11 @@ lines without a mode skill.
   A situational skill whose obstacle the surface already shows moves here from
   Load when you hit.
 - **Scripts to start with:** the one to three scripts that suit this page, from
-  `bbh --class <class> --program <program> --url <page>` (`bunny`, *Hand out
+  `bbh --class <class> --program <program> --lane <lane> --url <page>` (`bunny`, *Hand out
   scripts with the packet*). For each, say what it does, why you'd try it here and
-  the whole command, ready to run. Name the script: "ask me for more" doesn't
+  the whole command, ready to run. For one of the program's own helpers, read it
+  first and write its command out, because the lookup only knows where it is. Name
+  the script: "ask me for more" doesn't
   work, because a worker can't ask for what it hasn't heard of. Of 29 hunters who
   could have used one script, the 27 whose packet didn't name it never ran it
   (transcript count, 2026-12-26). End the line with the lookup itself, so the
@@ -139,7 +141,7 @@ Scripts to start with: run these in the background and work by hand meanwhile. T
   bbh scripts/legwork.py run --program acme --class xss --url "https://app.example/search" --job niche-xss --har <file>
   custom-check: once you've pulled a sanitizer out of the code, it says what gets through:
   bbh scripts/legwork.py run --program acme --class xss --job custom-check --with code=<file> --with call='clean(input)'
-  Want another? bbh --class xss --program acme --url "https://app.example/search"
+  Want another? bbh --class xss --program acme --lane web --url "https://app.example/search"
 Script results: (pasted from bbh scripts/legwork.py run --program acme --class xss --url "https://app.example/search" --quick)
   After you try a lead: bbh scripts/legwork.py verdict ID worked|failed|blocked|dropped --program acme --lane web --why '...'
   close-to-bug: 2 open, 1 settled. [4d32339f] Cached CSP nonce is shared across users. NEED html-injection@app.example

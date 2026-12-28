@@ -110,6 +110,28 @@ def test_a_page_it_may_not_load_is_said_up_front(lane, monkeypatch, capsys) -> N
     assert said.count("WON'T RUN as written") == 1 and "niche-xss" in said.split("WON'T RUN")[1].split("not in scope")[0]
 
 
+def test_it_says_when_a_script_already_ran_on_the_page(lane, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(legwork, "refusal", lambda *_: "")
+    def ran(url: str, status: str, started: int) -> None:
+        folder = lane / f"legwork/niche-xss/{started}/20261228T0000{started}Z"
+        write(folder / "out.txt", "")
+        write(folder / "err.txt", "")
+        write(folder / "run.json",
+              json.dumps({"job": "niche-xss", "status": status, "started": started, "ended": started + 1, "url": url, "class": "xss", "question": url}))
+    ran("https://help.acme.test/search?q=older", "finished", 10)
+    ran("https://help.acme.test/search?q=newer", "gaps", 20)
+    ran("https://help.acme.test/search?q=broke", "failed", 30)
+    ran("https://help.acme.test/other", "finished", 40)
+    ask("--class", "xss", "--program", "acme", "--url", PAGE)
+    said = capsys.readouterr().out
+    assert said.count("ALREADY RAN here") == 1 and "finished with gaps, on https://help.acme.test/search?q=newer" in said
+    shown = next(line for line in said.splitlines() if "its results: " in line).split("its results: ")[1]
+    assert legwork.main(shlex.split(shown)[2:]) != 2
+    write(lane / "legwork/niche-xss/50/20261228T000050Z/out.txt", "no record")
+    ask("--class", "xss", "--program", "acme", "--url", PAGE)
+    assert "1 earlier run left no readable record" in capsys.readouterr().out
+
+
 # --- the program's own scripts --------------------------------------------------------------------
 
 def test_a_programs_own_scripts_are_read_each_time(lane, capsys) -> None:

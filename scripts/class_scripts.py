@@ -152,11 +152,11 @@ def own_section(program: str, lane_root: Path, class_name: str, class_words: str
         lines.append(f"None of the {len(found)} in {lane_root / 'scripts'} mentions {class_name}{' or this page' if url else ''}. "
                      "Add --all to list them.")
     else:
-        lines += ["Left by earlier runs. Read one before you run it: accounts and IDs in it may be old, and it may not keep to the "
-                  "program's pace or add its header.",
+        lines += ["Left by earlier runs. This only says where they are, so read one before you run it or hand it over: for its options, "
+                  "for old accounts and IDs, and because it may not keep to the program's pace or add its header.",
                   f"Start a Python one with: PYTHONPATH={shlex.quote(str(ROOT))} {shlex.quote(str(ROOT / '.venv/bin/python'))} PATH"]
         for helper in listed:
-            tag = f" (scratch, from {helper.run_id})" if helper.run_id else " (in the README)" if helper.kept else ""
+            tag = f" (scratch, from {helper.run_id})" if helper.run_id else " (the README says more)" if helper.kept else ""
             lines.append(f"- {shlex.quote(str(helper.path))}{tag}\n    {short(helper.purpose) or 'It does not say what it is for.'}")
         if len(listed) < len(found):
             lines.append(f"Showing {len(listed)} of {len(found)}; {len(fit)} mention {class_name}{' or this page' if url else ''}. "

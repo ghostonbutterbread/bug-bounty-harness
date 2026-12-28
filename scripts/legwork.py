@@ -1128,6 +1128,16 @@ def starter(job: Job, args: argparse.Namespace, values: dict[str, list[str]]) ->
     return spelled(words)
 
 
+def ran_here(jobs: dict[str, Job], args: argparse.Namespace) -> tuple[dict[str, Result], int]:
+    """The newest run of each job on this page, whatever its query was, and how many runs have no readable record."""
+    def page(url: str) -> tuple[str, str]:
+        at = urlsplit(url)
+        return at.hostname or "", at.path.rstrip("/")
+    found, unreadable = newest_runs(jobs, argparse.Namespace(**{**vars(args), "url": ""}))
+    here = [result for result in found if result.status in ("finished", "gaps", "running") and page(result.url) == page(args.url)]
+    return {result.job.name: result for result in sorted(here, key=lambda result: result.started)}, unreadable
+
+
 def for_class(args: argparse.Namespace) -> int:
     """Every script for one class: what it does, when to use it and how to start it."""
     jobs, _ = load()
@@ -1136,6 +1146,7 @@ def for_class(args: argparse.Namespace) -> int:
     values = gather(args) if args.program else {"class": [args.class_name], "lane": [args.lane]}
     page = link(args.url) if args.url else ""  # without a token that was in it
     fit = [job for job in jobs.values() if job.fits(args.class_name, args.lane)]
+    before, unreadable = ran_here(jobs, args) if args.program and args.url else ({}, 0)
     slow = [job for job in fit if job.slow]
     print(f"## Scripts for {args.class_name}{f' on {args.program}' if args.program else ''}{f', {page}' if page else ''}\n"
           "Pick the ones that fit the page and hand them over with their command. They're a place to start, not a list to work through.")
@@ -1146,6 +1157,11 @@ def for_class(args: argparse.Namespace) -> int:
             spared = f"; with --{' or --'.join(job.saved)} it sends nothing" if job.saved else ""
             lines += [f"- {job.name}{f', when {job.later}' if job.later else ''} ({sends[job.touches]}{spared}). {job.gives}",
                       f"    {starter(job, args, values)}"]
+            if old := before.get(job.name):
+                how = {"finished": "finished", "gaps": "finished with gaps", "running": "still running"}[old.status]
+                lines.append(f"    ALREADY RAN here {clock(old.started)}, {how}, on {old.url}\n    its results: "
+                             + spelled(["bbh", "scripts/legwork.py", "results", "--program", args.program, "--lane", args.lane,
+                                        "--class", args.class_name, "--url", old.url, "--job", job.name]))
         if who == "hunter":
             for row in more["by_hand"]:
                 if args.class_name in row["classes"]:
@@ -1155,6 +1171,8 @@ def for_class(args: argparse.Namespace) -> int:
                 lines = [f"BBH has no script made for {args.class_name}. `bbh --find <words>` searches all of them by job."]
         if lines:
             print("\n".join([f"\n### {title}", *lines]))
+    if unreadable:
+        print(f"\n{unreadable} earlier run{'s' if unreadable > 1 else ''} left no readable record, so a script may have run here without this list saying so.")
     if args.program and args.url:
         reasons: dict[str, list[str]] = {}
         for job in slow:

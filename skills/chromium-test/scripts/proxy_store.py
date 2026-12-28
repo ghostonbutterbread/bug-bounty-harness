@@ -1076,7 +1076,7 @@ def prune(args: argparse.Namespace) -> dict[str, Any]:
     if not db_path.exists():
         return {"status": "missing-db", "db": str(db_path)}
     cutoff = args.before.timestamp()
-    captured = "COALESCE(ts_start, indexed_at)"
+    captured = "COALESCE(NULLIF(ts_start, 0), indexed_at)"     # no capture time isn't an old one
     removed, lanes, last = 0, set(), 0
     with closing(connect(db_path, read_only=not args.apply)) as conn:
         conn.execute("PRAGMA busy_timeout=60000")       # captures are indexed while this runs
@@ -1102,7 +1102,7 @@ def prune(args: argparse.Namespace) -> dict[str, Any]:
             conn.executemany("DELETE FROM lanes WHERE lane = ?1 AND NOT EXISTS (SELECT 1 FROM requests WHERE lane = ?1)", [(lane,) for lane in empty])
             conn.commit()
     return {"status": "pruned" if args.apply else "would-prune", "db": str(db_path), "before": args.before.strftime("%Y-%m-%d"),
-            "requests": removed, "lanes": len(lanes),
+            "requests": removed, "lane_count": len(lanes),
             "detail": f"{removed} requests in {len(lanes)} lanes were captured before {args.before:%Y-%m-%d}. "
                       + ("They are gone. The file keeps its size and new captures fill the space; only a VACUUM shrinks it, "
                          "and that needs as much free disk as the file." if args.apply else "Nothing was deleted; add --apply to do it.")}

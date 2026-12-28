@@ -913,6 +913,19 @@ def test_prune_takes_a_request_with_everything_it_owns(tmp_path):
         assert [tuple(row) for row in conn.execute("SELECT lane, request_count FROM lanes ORDER BY lane")] == [("edge", 9), ("mixed", 1), ("new", 0)]
 
 
+def test_prune_says_what_it_did_on_the_command_line(tmp_path, monkeypatch, capsys):
+    module = load_proxy_store()
+    db = prune_store(module, tmp_path)
+    with contextlib.closing(module.connect(db)) as conn:
+        conn.execute("UPDATE requests SET ts_start = 0 WHERE id = 3")
+        conn.commit()
+    for words, said in (([], "add --apply"), (["--apply"], "They are gone")):
+        monkeypatch.setattr(sys, "argv", ["proxy_store.py", "--db", str(db), "prune", "--before", "2026-08-28", *words])
+        assert module.main() == 0
+        err = capsys.readouterr().err
+        assert "2 requests in 2 lanes" in err and said in err, "a request with no capture time goes by when it was indexed"
+
+
 def test_prune_needs_a_store_and_a_real_date(tmp_path, monkeypatch):
     module = load_proxy_store()
     assert module.prune(Namespace(db=str(tmp_path / "none"), before=None, apply=True))["status"] == "missing-db"

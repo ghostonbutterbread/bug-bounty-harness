@@ -148,6 +148,74 @@ class BunnyReportRegistrationTests(unittest.TestCase):
                              root_override=self.root)
         self.assertFalse(current.get("report_path"))
 
+    # Registering also says when Ryushe wouldn't see the PoC (2026-12-28: linked PoCs vanished from the Board).
+    def cli(self, body: str, env: dict | None = None, root: bool = True) -> tuple[int, dict, str]:
+        self.report = self.packet / f"app-example-xss-{self.fid}.md"
+        self.report.write_text(body, encoding="utf-8")
+        command = [sys.executable, str(Path(__file__).with_name("finding_report.py")), self.program, self.fid,
+                   "--lane", "web", "--report", str(self.report), *(["--storage-root", str(self.root)] if root else [])]
+        done = subprocess.run(command, capture_output=True, text=True, check=False, env={**os.environ, **(env or {})})
+        return done.returncode, json.loads(done.stdout or "{}"), done.stderr
+
+    def test_a_named_poc_that_is_missing_or_a_link_is_reported(self):
+        code, receipt, said = self.cli("Run `python3 poc.py`.\n")
+        self.assertEqual((code, len(receipt["problems"])), (3, 1), said)
+        self.assertIn("poc.py", said)
+        self.assertTrue(ledger_get(self.program, self.fid, family="web_bounty", lane="web",
+                                   root_override=self.root)["report_path"], "it is still registered")
+        stored = self.root / "stored.py"
+        stored.write_text("print(1)\n", encoding="utf-8")
+        (self.packet / "poc.py").symlink_to(stored)
+        code, _, said = self.cli("Run `python3 poc.py`.\n")
+        self.assertEqual(code, 3)
+        self.assertIn("poc.py is a link", said)
+
+    def test_a_complete_report_passes(self):
+        (self.packet / "poc.py").write_text("print(1)\n", encoding="utf-8")
+        archive = self.packet / "_archive"
+        archive.mkdir()
+        (archive / "old.js").symlink_to(self.packet / "poc.py")
+        body = "Run `python3 poc.py --proxy URL`. The page loads `app.min.js`. Save this as `attacker.html`.\n"
+        code, receipt, said = self.cli(body)
+        self.assertEqual((code, receipt["problems"]), (0, []), said)
+
+    def test_a_running_board_is_asked_and_a_stopped_one_is_no_failure(self):
+        import http.server
+        import threading
+        (self.packet / "poc.py").write_text("print(1)\n", encoding="utf-8")
+        listed = [{"relative": f"reports/{self.packet.name}/EVIDENCE.md"}]
+        asked = []
+
+        class Board(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                self.send_response(200 if listed is not None else 404)
+                self.end_headers()
+                self.wfile.write(json.dumps({"artifacts": listed}).encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Board)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        from agents import finding_report
+        report = self.packet / f"app-example-xss-{self.fid}.md"
+        report.write_text("Run `python3 poc.py`.\n", encoding="utf-8")
+        old = os.environ.get("BOUNTY_BOARD_URL")
+        self.addCleanup(lambda: os.environ.pop("BOUNTY_BOARD_URL", None) if old is None
+                        else os.environ.__setitem__("BOUNTY_BOARD_URL", old))
+        os.environ["BOUNTY_BOARD_URL"] = f"http://127.0.0.1:{server.server_port}"
+        self.assertEqual(finding_report.board_view(report)[1], ["Bounty Board doesn't list poc.py, which the report uses."])
+        self.assertIn(f"program={self.program}&lane=web&path={self.packet.name}%2F{report.name}", asked[0])
+        listed.append({"relative": f"reports/{self.packet.name}/poc.py"})
+        self.assertEqual(finding_report.board_view(report), ("shows the report and 2 files", []))
+        server.shutdown()
+        server.server_close()
+        state, problems = finding_report.board_view(report)
+        self.assertEqual(problems, [])
+        self.assertIn("not checked, no answer", state)
+
 
 if __name__ == "__main__":
     unittest.main()

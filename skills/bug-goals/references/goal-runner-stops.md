@@ -12,13 +12,13 @@ negative as failure and pushing it to retest closed ground.
 
 When composing or proposing the `/goal` text, name both terminal states:
 
-> Find and independently verify a practical XSS on `<target>` that isn't a likely
+> Find and independently verify a new, practical XSS on `<target>` that isn't a likely
 > duplicate, **or** reach a bug-goals
 > bounded stop with every lane's residual and wake condition recorded through
 > `goal_router.py checkpoint`.
 
-The hook reads the literal text, so without "practical" and "isn't a likely
-duplicate" it can end the run on the first easy find. If you log one of those and
+The hook reads the literal text, so without "new", "practical" and "isn't a
+likely duplicate" it can end the run on an old finding or the first easy one. If you log one of those and
 keep going, say the goal is still open and why.
 
 The bounded-stop half still means a paused run, not success; it only gives the

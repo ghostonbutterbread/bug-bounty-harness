@@ -25,7 +25,7 @@ def test_a_likely_duplicate_or_impractical_find_does_not_end_the_goal():
     section = norm(raw.split("## Found a bug? Check whether it ends the goal", 1)[1].split("\n## ", 1)[0])
     for phrase in ("This goes for every bug type", "You judge it", "duplicate-intelligence.md",
                    "log it, write the report quickly, and get back to hunting for something more novel",
-                   "the goal is still open", "If it's practical and not a likely duplicate, it meets the goal",
+                   "the goal is still open", "If it's new to us, practical and not a likely duplicate, it meets the goal",
                    "unknown, not likely, so it still counts",
                    "what has to be true before it works", "whether the attacker can get the ID",
                    "For any other class, ask the same thing",
@@ -38,4 +38,19 @@ def test_a_likely_duplicate_or_impractical_find_does_not_end_the_goal():
     xss = norm((ROOT.parent / "xss" / "SKILL.md").read_text(encoding="utf-8"))
     assert "duplicate risk and keep going" not in xss
     ref = norm((ROOT / "references" / "goal-runner-stops.md").read_text(encoding="utf-8"))
-    assert "practical XSS on <target> that isn't a likely" in ref
+    assert "a new, practical XSS on <target> that isn't a likely" in ref
+
+
+def test_a_bug_we_already_had_does_not_complete_a_hunt_goal():
+    """2026-12-29: a hunt goal was called done with a finding from an earlier run."""
+    from scripts import goal_router
+
+    raw = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+    opening = norm(raw.split("# Bug Goals", 1)[1].split("\n## ", 1)[0])
+    assert "A goal to find a vulnerability means a new one, even when it doesn't say so" in opening
+    assert 'The exception is a goal about an old bug, like "escalate D20" or a retest' in opening
+    rule = [line for line in goal_router.HUNT_DONE_SURFACE if "means a new one" in line]
+    assert len(rule) == 1 and "unless the goal is about that bug" in rule[0]
+    assert rule[0] in goal_router.completion_contract("broad-program")
+    assert rule[0] in goal_router.completion_contract("focused-surface")
+    assert goal_router.completion_contract("revalidation") == []

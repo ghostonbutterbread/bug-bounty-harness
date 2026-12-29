@@ -5,6 +5,8 @@ description: "Use when an explicit /goal sets a bug bounty objective: picks hunt
 
 # Bug Goals
 
+**A goal to find a vulnerability means a new one, even when it doesn't say so.** A bug we already had when the goal started doesn't count, and neither does re-proving it or writing it up again; use it to reach something new. The exception is a goal about an old bug, like "escalate D20" or a retest.
+
 ## Trigger and boundary
 
 Use this skill **only** when the user explicitly starts a bug-bounty goal with
@@ -215,7 +217,7 @@ the hunt doesn't wait. Tell Ryushe in a line and keep working: the goal is still
 open. Go past the spot you just found instead of collecting more of the same, and
 keep an impractical one as a gadget with what would make it practical.
 
-**If it's practical and not a likely duplicate, it meets the goal,** and the run can
+**If it's new to us, practical and not a likely duplicate, it meets the goal,** and the run can
 finish once it's escalated and reported. The *Stop rule* above and the gate below
 are for stopping without one. No duplicate data means unknown, not likely, so it
 still counts; say it's unknown. If the goal says what counts, such as a severity or
@@ -224,9 +226,7 @@ say so.
 
 ## Before calling a hunt goal done
 
-Applies to a vulnerability-hunt `/goal`. Agents were closing the objective when
-the current path finished, without asking whether other surface would still
-serve it. This section is the closure gate for that failure.
+This is the closure gate for a vulnerability-hunt `/goal`. One finished path isn't the end: ask whether other surface would still serve the goal.
 
 Read pressure state before closing: warm or hot means continue the chain and skip this gate; cold or exhausted makes this gate required.
 

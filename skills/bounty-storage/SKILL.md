@@ -59,7 +59,8 @@ outputs, dependencies, virtualenvs, fixtures, and generated corpora should not.
   curated aggregate lists, sanitized request contracts, small reusable scripts.
 - `/mnt/bounty`: raw JS/source bundles (JavaScript saved in Shared gets moved there by the JS scripts),
   scraped pages, screenshots/videos, proxy flows/HARs, CDP traces, parser intermediates, long fuzz/recon runs,
-  redownloadable corpora with manifests, and desktop-app installers or unpacked binary bundles after checking for embedded secrets.
+  redownloadable corpora with manifests, desktop-app installers or unpacked binary bundles after checking for embedded secrets,
+  and Docker: images, containers, volumes, and a lab's clone, build folder and mounted data.
 - Active browser profiles: restricted node-local storage on the browser host,
   using the owner's lease-recorded path; never Shared or an SMB-mounted live profile.
   Apply the canonical secret-bearing artifact rule, including exact-location

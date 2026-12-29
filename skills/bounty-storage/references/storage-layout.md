@@ -115,6 +115,12 @@ binary category; do not create a competing root solely to match an example.
 Inspect extracted files for embedded credentials or private user data before
 promotion; raw sensitive material stays in restricted local evidence only.
 
+Docker counts as a large artifact. Put a lab's clone, build folder and mounted data under
+`/mnt/bounty/<program>/`. Images, containers and volumes go wherever the host's Docker stores them:
+`findmnt /var/lib/docker` names `/mnt/bounty` once that host's Docker has been moved. No output means it still
+fills the main drive, and moving it needs root, so tell Ryushe instead of starting a second Docker.
+The big drive is slow at small files, so a first build or start there takes longer; that isn't a hang.
+
 ## Existing Bulk-Artifact Symlinks
 
 An existing Shared artifact-map entry may point at a large artifact relocated to

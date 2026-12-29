@@ -3663,6 +3663,122 @@ def canonical_owner(row, *, active=True, lapsed=False):
         return False
 
 
+ROW_REPAIR = ROOT / "browser_manager_row_repair.py"
+DEAD_ROW_NEXT = ("the display pool is held by manager rows whose browser is already gone; no provisioner "
+                 "command can close them, because closing one needs the owner-terminal proof only the row "
+                 "repair gathers. Run the plan in dead_row_repair, then re-run it with --apply --plan-hash "
+                 "<plan_hash> --owner-terminal-confirmed --backup-dir <mode-700 dir>")
+
+
+def dead_row_cohorts(c, after_seconds=ABANDONED_AFTER):
+    """Read-only: the (program, account) cohorts of rows whose browser is proven gone.
+
+    A row still `running`/`starting` whose recorded unit holds no process keeps
+    its display and its profile out of the pool for good: maintain closes only
+    what it can prove is ours, and nothing else here may close the rest. The
+    query and the unit_dead() filter are exactly reap-idle's, so every command
+    that reports this names the same cohorts. Never writes and takes no lock.
+    """
+    rows = [row for row in c.execute(
+        "select * from browsers where state in ('running','starting') and last_activity<?",
+        (now() - after_seconds,)).fetchall() if unit_dead(row["unit"])]
+    return sorted({(row["program"], row["account"]) for row in rows}), len(rows)
+
+
+def dead_row_diagnosis(cohorts, count, existing=None):
+    """Additive JSON block: what is holding the pool and the exact command that frees it.
+
+    Additive by contract: other scripts parse these receipts, so it only adds
+    keys, and it keeps any `next` its caller already wrote.
+    """
+    if not cohorts:
+        return {}
+    import shlex
+    try:
+        script = ROW_REPAIR.relative_to(REPO_ROOT)
+    except ValueError:  # a checkout layout that does not nest the script
+        script = ROW_REPAIR
+    block = {
+        "dead_rows": [{"program": program, "account": account} for program, account in cohorts],
+        "dead_row_count": count,
+        "dead_row_repair": [
+            f"bbh {script} --probe-runtime --manager-db {shlex.quote(str(STATE))} "
+            f"--program {shlex.quote(program)} --account {shlex.quote(account)}"
+            for program, account in cohorts],
+    }
+    # Never drop a caller's own next step; only say this one in its place.
+    block["dead_row_next" if existing and existing.get("next") not in (None, DEAD_ROW_NEXT)
+          else "next"] = DEAD_ROW_NEXT
+    return block
+
+
+def _row_repair(arguments):
+    """Run the row-repair CLI and return its own receipt; never copy its stderr."""
+    result = subprocess.run([launcher_python(), str(ROW_REPAIR), "--manager-db", str(STATE), *arguments],
+                            capture_output=True, text=True)
+    try:
+        receipt = json.loads(result.stdout)
+        if not isinstance(receipt, dict):
+            raise ValueError("row repair returned non-object JSON")
+    except ValueError:
+        # A fixed category: the caller learns the step ran and could not be read.
+        return {"status": "unreadable", "reason": "row-repair-output-unreadable",
+                "returncode": result.returncode}
+    return receipt
+
+
+def _row_repair_backup_dir():
+    """A fresh private directory the repair snapshots both stores into."""
+    directory = STATE.parent / "manager-row-repair" / f"{int(now())}-{uuid.uuid4().hex[:12]}"
+    directory.mkdir(parents=True, exist_ok=False)
+    os.chmod(directory, 0o700)  # the repair refuses any backup dir a group can read
+    return directory
+
+
+def reclaim_dead_rows(cohorts):
+    """Opt-in: ask browser_manager_row_repair.py to close these cohorts' dead rows.
+
+    Every guard stays where it already is. This only drives that script's own
+    CLI, two-phase, so its lease-not-terminal, unit, receipt, lock and process
+    liveness refusals all still run: a cohort that still holds a live browser
+    is refused, not reclaimed, and the refusal is reported as its own category.
+    Reclaims nothing silently -- `applied` is what the caller may retry behind.
+    """
+    results = []
+    applied = 0
+    for program, account in cohorts:
+        scope = ["--probe-runtime", "--program", program, "--account", account]
+        plan = _row_repair(scope)
+        outcome = {"program": program, "account": account,
+                   "plan_status": plan.get("status", "unreadable"),
+                   "candidates": plan.get("candidate_count", 0)}
+        for key in ("reason", "blocked"):
+            if plan.get(key):
+                outcome[key] = plan[key]
+        if plan.get("status") != "planned" or not plan.get("plan_hash") or not plan.get("candidate_count"):
+            outcome["result"] = "nothing-reclaimable"
+            results.append(outcome)
+            continue
+        try:
+            backup = _row_repair_backup_dir()
+        except OSError:
+            outcome["result"] = "backup-directory-unavailable"
+            results.append(outcome)
+            continue
+        done = _row_repair([*scope, "--apply", "--plan-hash", plan["plan_hash"],
+                            "--owner-terminal-confirmed", "--backup-dir", str(backup)])
+        outcome["result"] = done.get("status", "unreadable")
+        for key in ("reason", "blocked"):
+            if done.get(key):
+                outcome[key] = done[key]
+        if done.get("status") == "applied":
+            outcome["applied_count"] = done.get("applied_count") or 0
+            applied += outcome["applied_count"]
+        results.append(outcome)
+    return {"status": "reclaimed" if applied else "nothing-reclaimed",
+            "applied": applied, "cohorts": results}
+
+
 @serialized
 def cleanup(args):
     """Opt-in capacity cleanup; never infer abandonment from browser age alone."""
@@ -3714,9 +3830,12 @@ def cleanup(args):
                 restored = restore_failed_stop(row)
                 reason = "stop-not-verified-control-restored" if restored else "stop-not-verified-control-frozen"
         entries.append({"browser_id": row["browser_id"], "result": reason})
+    # Only terminal idle browsers are eligible here, so "nothing eligible" must
+    # not read as "nothing is holding the pool": name the rows no command closes.
     emit({"status": "ok", "mode": "apply" if args.apply else "dry-run",
           "admission": admission(DEFAULT_RAM_MIB, DEFAULT_SWAP_MIB),
-          "browsers": entries, "stopped": [e["browser_id"] for e in entries if e["result"] == "stopped"]})
+          "browsers": entries, "stopped": [e["browser_id"] for e in entries if e["result"] == "stopped"],
+          **dead_row_diagnosis(*dead_row_cohorts(c))})
 
 
 RETAINED_PROXY_STATES = ("stopped", "stop-failed", "cleanup-failed", "finishing")
@@ -3783,6 +3902,8 @@ def audit(args):
     with contextlib.closing(_audit_read_only(STATE) or sqlite3.connect(":memory:")) as c:
         c.row_factory = sqlite3.Row
         tables = {r[0] for r in c.execute("select name from sqlite_master where type='table'")}
+        # The per-row flags state facts; this names the cohorts and the repair.
+        dead_cohorts = dead_row_cohorts(c) if "browsers" in tables else ([], 0)
         browser_rows = c.execute("select * from browsers order by created").fetchall() if "browsers" in tables else []
         proxy_rows = c.execute("select * from task_proxies order by port").fetchall() if "task_proxies" in tables else []
         for row in browser_rows:
@@ -3879,8 +4000,10 @@ def audit(args):
     standalone_ports = {lease["port"] for lease in standalone or ()
                         if lease["status"] == "active" and not lease["expired"]}
     if wanted:  # a caller asking about its own browsers does not need the node-wide sections
-        emit({"status": "ok", "mode": "read-only", "filters": sorted(wanted), "browsers": browsers, "task_proxies": proxies})
+        emit({"status": "ok", "mode": "read-only", "filters": sorted(wanted), "browsers": browsers,
+              "task_proxies": proxies, **dead_row_diagnosis(*dead_cohorts)})
     emit({"status": "ok", "mode": "read-only",
+          **dead_row_diagnosis(*dead_cohorts),
           "browsers": browsers, "task_proxies": proxies, "orphan_units": orphans,
           "standalone_leases": standalone,
           "task_port_pool": {"ports": f"{pool.start}-{pool.stop - 1}",
@@ -4621,8 +4744,19 @@ def start(args):
         try:
             select_display(c, args)
         except KasmVNCSessionError:
-            emit({"status": "queued", "reason": "display-unavailable", "retry_after_seconds": 30,
-                  "retryable": not retired}, 2)
+            # An exhausted pool is usually rows whose browser is gone, not load.
+            # start holds the node lock, and the repair takes the same lock in
+            # its own process, so it can only be named here, never run here.
+            unavailable = {"status": "queued", "reason": "display-unavailable", "retry_after_seconds": 30,
+                           "retryable": not retired}
+            cohorts, dead_count = dead_row_cohorts(c)
+            unavailable.update(dead_row_diagnosis(cohorts, dead_count, unavailable))
+            if cohorts and getattr(args, "reclaim_dead_rows", False):
+                unavailable["reclaim"] = {
+                    "status": "not-attempted", "reason": "node-lock-held-by-start",
+                    "next": "re-run this as `request --reclaim-dead-rows`, which repairs between attempts "
+                            "while no lock is held, or run the dead_row_repair plan by hand"}
+            emit(unavailable, 2)
     if reusable:
         manager = hashlib.sha256(str(STATE.resolve()).encode()).hexdigest()
         meta = metadata(c, row)
@@ -5380,9 +5514,7 @@ def reap(args):
                     reason = "activity-recent-or-attached"
             browser_blocked[reason] = browser_blocked.get(reason, 0) + 1
         # maintain has just closed every dead row it can prove is ours to close.
-        dead_rows = sorted({(browser["program"], browser["account"]) for browser in c.execute(
-            "select * from browsers where state in ('running','starting') and last_activity<?",
-            (now() - ABANDONED_AFTER,)).fetchall() if unit_dead(browser["unit"])})
+        dead_rows, _dead_row_count = dead_row_cohorts(c)
         c.execute("""delete from finished_proxies where finished<?
                   and not exists (select 1 from proxy_attempts a
                     where a.agent_id=finished_proxies.agent_id
@@ -5893,6 +6025,107 @@ def finish_proxy(args, recovery=False, orphan_proven=False):
           "indexed": indexed_capture, **({"foreign_listener": True} if foreign_listener else {})})
 
 
+class ProfileRemovalRefused(Exception):
+    """A directory was offered for removal that is not a browser profile."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+# Exact path segments that never belong to a browser profile. Matched
+# case-insensitively against whole segments, never as substrings, so a
+# program or domain merely containing one of these words still qualifies.
+PROFILE_DENY_SEGMENTS = frozenset({
+    "task-mitm", "proxy", "proxies", "mitm", "certs", "cert", "ca",
+    "browser-profile-leases", ".git", ".ssh", ".gnupg", "node_modules",
+})
+
+
+def profile_removal_refusal(path, expected_identity):
+    """Why this directory may not be removed, or None when it may be.
+
+    The only directory this module ever deletes is one manager-created browser
+    profile. Everything else - a proxy lane, the lease store, a checkout, a
+    home directory, a root - is refused here no matter what the caller
+    believes, so a wrong path upstream cannot become a recursive delete.
+    """
+    import browser_profile_lease as profiles
+    try:
+        p = Path(path)
+    except (TypeError, ValueError):
+        return "unresolvable-path"
+    if not p.is_absolute():
+        return "not-absolute"
+    try:
+        # strict: the directory must exist, and resolving must change nothing,
+        # which rules out a symlink or a '..' anywhere along the path.
+        if p.resolve(strict=True) != p:
+            return "not-fully-resolved"
+    except (OSError, RuntimeError):
+        return "unresolvable-path"
+    if p.is_symlink() or not p.is_dir():
+        return "not-a-directory"
+
+    # Deny fence first: a deny match always beats the allow rules below.
+    here = Path(__file__).resolve()
+    # Only treat an enclosing directory as the checkout when the layout really
+    # says so; a projected copy elsewhere must not deny $HOME by accident.
+    checkout = (here.parents[3] if len(here.parents) > 3
+                and here.parents[2].name == "skills" else None)
+    try:
+        home = Path.home().resolve()
+    except (OSError, RuntimeError):
+        home = None
+    guarded, subtrees = [], []
+    for candidate in (Path("/"), home, STATE.parent, checkout):
+        if candidate is None:
+            continue
+        try:
+            resolved = candidate.resolve()
+        except (OSError, RuntimeError):
+            continue
+        guarded.append(resolved)
+        # Living inside $HOME is allowed, because a legacy profile root does;
+        # living inside the lease store or the checkout never is.
+        if resolved != home and resolved != Path("/"):
+            subtrees.append(resolved)
+    for bad in guarded:
+        # The path itself, or any ancestor of something we must never lose.
+        if p == bad or p in bad.parents:
+            return "sensitive-path"
+    for bad in subtrees:
+        if bad in p.parents:
+            return "sensitive-path"
+    if any(part.lower() in PROFILE_DENY_SEGMENTS for part in p.parts):
+        return "denied-path-segment"
+
+    # Allow rules: shape, root and identity must all still hold. managed_profile
+    # pins the exact manager layout and depth, so a profile root, a program
+    # directory or any short path above a profile cannot match.
+    if not managed_profile(p):
+        return "not-managed-profile"
+    if not profiles.safe_profile_path(p):
+        return "unsafe-profile-path"
+    if expected_identity is None:
+        return "identity-unknown"
+    if profiles.physical_profile(p) != expected_identity:
+        return "profile-identity-changed"
+    return None
+
+
+def remove_browser_profile(path, expected_identity):
+    """Remove exactly one verified browser profile directory.
+
+    The single place this module removes a profile tree. Raises
+    ProfileRemovalRefused, deleting nothing, when the target fails any check.
+    """
+    reason = profile_removal_refusal(path, expected_identity)
+    if reason is not None:
+        raise ProfileRemovalRefused(reason)
+    shutil.rmtree(path)
+
+
 def managed_profile(path):
     import browser_profile_lease as profiles
     # A recovered mount or changed fallback must not orphan managed history.
@@ -5931,21 +6164,41 @@ def sweep_runtime_stopped(row):
     return True
 
 
-def may_name_profile(row, identity):
-    """Whether a manager row could be about this existing directory; unknown counts as yes."""
+def may_name_profile(row, identity, identities=None, absent=None):
+    """Whether a manager row could be about this existing directory; unknown counts as yes.
+
+    `identities` memoizes physical_profile by path and `absent` memoizes the
+    answer for a path with no identity, which does not depend on `identity`.
+    Both are the sweep loop's caches, dropped whenever it removes a directory.
+    """
     import browser_profile_lease as profiles
     # Old rows with shifted columns hold the unit here and the profile in launch_file.
     path = row["launch_file"] if str(row["state"]).endswith(".launch.json") else row["profile_dir"]
-    found = profiles.physical_profile(path)
+    found = (profiles.physical_profile(path) if identities is None
+             else cached_profile_identity(identities, path))
     if found is not None:
         return found == identity
+    if absent is not None and str(path) in absent:
+        return absent[str(path)]
     try:
         os.stat(path)
+        answer = True
     except (FileNotFoundError, NotADirectoryError):
-        return not os.path.isabs(path)  # gone, so it can't be the one that is there
+        answer = not os.path.isabs(path)  # gone, so it can't be the one that is there
     except (OSError, ValueError):
-        pass
-    return True
+        answer = True
+    if absent is not None:
+        absent[str(path)] = answer
+    return answer
+
+
+def cached_profile_identity(identities, path):
+    """physical_profile for a path, stat'd once per cache generation."""
+    import browser_profile_lease as profiles
+    key = str(path)
+    if key not in identities:
+        identities[key] = profiles.physical_profile(path)
+    return identities[key]
 
 
 def sweep_rows(c, older_than_days, confirm):
@@ -5958,7 +6211,70 @@ def sweep_rows(c, older_than_days, confirm):
     cutoff = now() - older_than_days * 86400
     removed = []
     skipped = []
+    # One stat per path per cache generation instead of one per path per
+    # candidate: every reader below goes through these, and removing a
+    # directory (the only filesystem change this loop makes) drops them both.
+    identities, absent = {}, {}
+    lease_db = STATE.parent / "browser_profile_leases.sqlite"
+    history = {}
+
+    def canonical_history():
+        """The canonical store's profile history, read once on first need.
+
+        One read answers every candidate, which is NOT safe by locking: this
+        sweep holds node_lock(STATE), but `browser_profile_lease.py acquire`
+        is its own CLI entry point and takes neither that lock nor any other
+        shared one, so a lease can be written while this loop runs. What makes
+        the single read safe is `leased_now` below, which re-reads the active
+        leases immediately before a directory is removed. Do not drop that
+        re-check on the strength of this cache.
+
+        It is deliberately lazy, not hoisted above the loop: reservation_blocks
+        creates the store, so it can first exist inside the loop rather than
+        before it.
+        """
+        if not history:
+            with contextlib.closing(sqlite3.connect(lease_db)) as leases:
+                columns = {item[1] for item in leases.execute('PRAGMA table_info(browser_profile_leases)')}
+                filters = []
+                # A disposable manager row must not override another account's
+                # persistent canonical history through the same physical inode.
+                if 'program' in columns:
+                    filters.append("COALESCE(program,'')!='task-owned'")
+                history["paths"] = ([h[0] for h in leases.execute(
+                    "SELECT profile_dir FROM browser_profile_leases " +
+                    ("WHERE " + " AND ".join(filters) if filters else '')
+                ).fetchall()] if columns else None)
+                history["marker"] = (
+                    [h[0] for h in leases.execute("SELECT profile_dir FROM browser_legacy_auto").fetchall()]
+                    if leases.execute("SELECT 1 FROM sqlite_master WHERE name='browser_legacy_auto'").fetchone()
+                    else None)
+                history["active"] = [h[0] for h in leases.execute(
+                    "select profile_dir from browser_profile_leases where status='active'").fetchall()]
+        return history
+
+    def leased_now(identity):
+        """Whether this profile is leased right now, read fresh, never cached.
+
+        A lease taken after canonical_history's one read would otherwise be
+        invisible, and the next thing the caller does is remove a directory.
+        This runs once per actual removal, not once per candidate, and makes
+        the check stricter than the unhoisted loop, which also never looked
+        again between its own check and the removal.
+        """
+        if not lease_db.exists():
+            return False
+        with contextlib.closing(sqlite3.connect(lease_db)) as leases:
+            active = [h[0] for h in leases.execute(
+                "select profile_dir from browser_profile_leases where status='active'").fetchall()]
+        return any(profiles.physical_profile(h) in (None, identity) for h in active)
+
     # The table is the explicit manager-created profile manifest: never discover arbitrary paths.
+    all_rows = c.execute("SELECT * FROM browsers").fetchall()
+    # Never remove a physical profile through a keyed or historical alias. Which
+    # rows these are does not depend on state, so this loop cannot change the set.
+    protected = [other for other in all_rows if manager_legacy_profile(other)]
+    deleted = set()
     for r in c.execute(
         "select * from browsers where state='stopped' and updated<?", (cutoff,)
     ).fetchall():
@@ -5966,38 +6282,28 @@ def sweep_rows(c, older_than_days, confirm):
             skipped.append({'browser_id': r['browser_id'], 'reason': 'stopped-profile-reserved'})
             continue
         p = Path(r["profile_dir"])
-        identity = profiles.physical_profile(p)
+        identity = cached_profile_identity(identities, p)
         if identity is None or not direct_path(p):
             skipped.append({"browser_id": r["browser_id"], "reason": "profile-identity-unverified"})
             continue
         if not managed_profile(p):
             skipped.append({"browser_id": r["browser_id"], "reason": "not-managed-profile"})
             continue
-        # Never remove a physical profile through a keyed or historical alias.
-        protected = [other for other in c.execute("SELECT * FROM browsers").fetchall()
-                     if manager_legacy_profile(other)]
-        if any(profiles.physical_profile(other['profile_dir']) == identity for other in protected):
+        if any(cached_profile_identity(identities, other['profile_dir']) == identity
+               for other in protected):
             skipped.append({"browser_id": r["browser_id"], "reason": "legacy-auth-retained"})
             continue
-        lease_db = STATE.parent / "browser_profile_leases.sqlite"
         if lease_db.exists():
-            with sqlite3.connect(lease_db) as leases:
-                columns = {item[1] for item in leases.execute('PRAGMA table_info(browser_profile_leases)')}
-                filters = []
-                # A disposable manager row must not override another account's
-                # persistent canonical history through the same physical inode.
-                if 'program' in columns:
-                    filters.append("COALESCE(program,'')!='task-owned'")
-                historical = (any(profiles.physical_profile(h[0]) == identity for h in leases.execute(
-                    "SELECT profile_dir FROM browser_profile_leases " +
-                    ("WHERE " + " AND ".join(filters) if filters else '')
-                ).fetchall()) if columns else None)
-                marker = (leases.execute("SELECT 1 FROM sqlite_master WHERE name='browser_legacy_auto'").fetchone()
-                          and any(profiles.physical_profile(h[0]) == identity for h in leases.execute(
-                              "SELECT profile_dir FROM browser_legacy_auto").fetchall()))
-                if historical or marker:
-                    skipped.append({"browser_id": r["browser_id"], "reason": "legacy-auth-retained"})
-                    continue
+            canonical = canonical_history()
+            historical = (canonical["paths"] is not None
+                          and any(cached_profile_identity(identities, h) == identity
+                                  for h in canonical["paths"]))
+            marker = (canonical["marker"] is not None
+                      and any(cached_profile_identity(identities, h) == identity
+                              for h in canonical["marker"]))
+            if historical or marker:
+                skipped.append({"browser_id": r["browser_id"], "reason": "legacy-auth-retained"})
+                continue
         if not profiles.safe_profile_path(p):
             skipped.append({"browser_id": r["browser_id"], "reason": "unsafe-profile-path"})
             continue
@@ -6011,19 +6317,20 @@ def sweep_rows(c, older_than_days, confirm):
                 {"browser_id": r["browser_id"], "reason": "browser-profile-lock"}
             )
             continue
-        lease_db = STATE.parent / "browser_profile_leases.sqlite"
         if lease_db.exists():
-            with sqlite3.connect(lease_db) as leases:
-                locked = any(profiles.physical_profile(h[0]) in (None, identity) for h in leases.execute(
-                    "select profile_dir from browser_profile_leases where status='active'").fetchall())
+            locked = any(cached_profile_identity(identities, h) in (None, identity)
+                         for h in canonical_history()["active"])
             if locked:
                 skipped.append(
                     {"browser_id": r["browser_id"], "reason": "profile-leased"}
                 )
                 continue
-        others = [other for other in c.execute(
-            "select * from browsers where lease_id!=? and state NOT IN ('deleted','handed-off')",
-            (r["lease_id"],)).fetchall() if may_name_profile(other, identity)]
+        # `deleted` replays this loop's own state changes onto the hoisted rows.
+        others = [other for other in all_rows
+                  if other["lease_id"] != r["lease_id"]
+                  and other["state"] not in ("deleted", "handed-off")
+                  and other["lease_id"] not in deleted
+                  and may_name_profile(other, identity, identities, absent)]
         if any(
             other["state"] != "stopped" or other["updated"] >= cutoff
             or not sweep_runtime_stopped(other)
@@ -6051,11 +6358,25 @@ def sweep_rows(c, older_than_days, confirm):
         if not sweep_runtime_stopped(r) or any(not sweep_runtime_stopped(other) for other in others):
             skipped.append({"browser_id": r["browser_id"], "reason": "profile-in-use"})
             continue
-        shutil.rmtree(p)
+        # Last look at the canonical store, because a lease can be written by a
+        # process that shares no lock with this sweep.
+        if leased_now(identity):
+            skipped.append({"browser_id": r["browser_id"], "reason": "profile-leased"})
+            continue
+        try:
+            remove_browser_profile(p, identity)
+        except ProfileRemovalRefused as refused:
+            skipped.append({"browser_id": r["browser_id"], "reason": refused.reason})
+            continue
+        # The directory is gone, so every cached stat may now be wrong: the
+        # next candidate re-derives identity exactly as an unhoisted loop did.
+        identities.clear()
+        absent.clear()
         c.execute(
             "update browsers set state='deleted',updated=? where lease_id=?",
             (now(), r["lease_id"]),
         )
+        deleted.add(r["lease_id"])
         removed.append(
             {"browser_id": r["browser_id"], "profile_dir": str(p), "dry_run": False}
         )
@@ -6074,6 +6395,28 @@ def request(args):
     deadline = now() + args.wait_seconds
     delay = 30
     attempts = 0
+    reclaim = None
+
+    def dead_row_step(result):
+        """Name what is holding the pool; return True when one reclaim retry is due.
+
+        The child start holds the node lock only while it runs, so this is the
+        one place a repair can run at all. It runs at most once per request: a
+        refusal or an empty reclaim is reported and never retried in a loop.
+        """
+        nonlocal reclaim
+        with contextlib.closing(db()) as store:
+            cohorts, dead_count = dead_row_cohorts(store)
+        if cohorts:
+            result.update(dead_row_diagnosis(cohorts, dead_count, result))
+        attempt = None
+        if cohorts and getattr(args, "reclaim_dead_rows", False) and reclaim is None:
+            reclaim = attempt = reclaim_dead_rows(cohorts)
+        if reclaim is not None:
+            result["reclaim"] = reclaim
+        # Only the pass that actually repaired something earns the one retry.
+        return attempt is not None and attempt["applied"] > 0
+
     while True:
         cmd = [
             sys.executable,
@@ -6169,6 +6512,8 @@ def request(args):
                 'action': 'Reconcile the task proxy and its capture before retrying.',
             }
         if invalid_json:
+            if reclaim is not None:
+                result.setdefault("reclaim", reclaim)
             emit(result, 2)
         attempts += 1
         # A full task-MITM pool is a wait, like a queued profile.
@@ -6181,6 +6526,12 @@ def request(args):
                     "waited_seconds": args.wait_seconds - max(0, deadline - now()),
                 }
             )
+            if result.get("reason") == "display-unavailable" and dead_row_step(result):
+                continue  # the pool was held by rows the repair has now closed
+            if reclaim is not None:
+                # Say so even on success: this browser is here because rows
+                # belonging to finished runs were closed to make room for it.
+                result.setdefault("reclaim", reclaim)
             emit(result, p.returncode)
         remaining = deadline - now()
         if remaining <= 0:
@@ -6192,6 +6543,8 @@ def request(args):
                     "next_retry_after_seconds": min(delay, 300),
                 }
             )
+            if dead_row_step(result):
+                continue  # the pool was held by rows the repair has now closed
             emit(result, 2)
         sleep_for = min(
             float(result.get("retry_after_seconds", delay)), delay, remaining
@@ -6352,6 +6705,12 @@ def main():
         if name != "task-proxy-status":
             parser.add_argument("--expected-lane", help="Lane from the original task-proxy receipt; reject other generations.")
     for parser in (s, r0):
+        parser.add_argument("--reclaim-dead-rows", action="store_true",
+                            help="Off by default. Only when the display pool is held by manager rows whose "
+                                 "browser is proven gone: run browser_manager_row_repair.py over those exact "
+                                 "cohorts (its own guards still refuse any live browser) and retry once. "
+                                 "request does the repair between attempts; start can only report it, because "
+                                 "start holds the node lock the repair needs.")
         parser.add_argument("--expected-replaces-browser-id", help=argparse.SUPPRESS)
         parser.add_argument("--resume-automatic-instance", action="store_true", help=argparse.SUPPRESS)
         parser.add_argument("--proxy", choices=("mitm", "external", "none"), default="mitm",

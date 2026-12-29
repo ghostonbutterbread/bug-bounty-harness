@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import threading
+import time
 
 import pytest
 
@@ -849,3 +850,33 @@ def test_task_owned_requires_no_supervisor_or_inventory(monkeypatch, tmp_path, c
     with pytest.raises(SystemExit):
         m.start(request)
     assert json.loads(capsys.readouterr().out)["status"] == "queued"
+
+
+def test_display_unavailable_names_the_rows_that_hold_the_pool(monkeypatch, tmp_path, capsys):
+    m = provisioner(monkeypatch, tmp_path)
+    from kasmvnc_session import KasmVNCSessionError
+    stamp = time.time() - 20 * 86400
+    gone = tmp_path / "artifacts/other/web/browser-profiles/ghost"
+    gone.mkdir(parents=True)
+    c = m.db()
+    c.execute("insert into browsers values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              ("dead", "dead-browser", "other", "ghost", "legacy-global", "gone-agent",
+               "gone-run", "fixture", "dead-unit", str(gone), str(tmp_path / "dead.json"),
+               "running", 0, stamp, stamp, stamp))
+    c.commit()
+    monkeypatch.setattr(m, "admission", lambda *_: {"status": "admitted"})
+    monkeypatch.setattr(m, "unit_active", lambda _: False)
+    monkeypatch.setattr(m, "unit_inactive", lambda _: True)
+    monkeypatch.setattr(m, "select_display", lambda *_: (_ for _ in ()).throw(KasmVNCSessionError("fixture")))
+    a = args()
+    a.reclaim_dead_rows = True
+    with pytest.raises(SystemExit):
+        m.start(a)
+    result = json.loads(capsys.readouterr().out)
+    assert result["reason"] == "display-unavailable"
+    assert result["dead_rows"] == [{"program": "other", "account": "ghost"}]
+    assert result["dead_row_count"] == 1
+    assert "--program other --account ghost" in result["dead_row_repair"][0]
+    # start holds the node lock the repair needs, so it may only name the cure.
+    assert result["reclaim"]["status"] == "not-attempted"
+    assert result["reclaim"]["reason"] == "node-lock-held-by-start"

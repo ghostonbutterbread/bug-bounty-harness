@@ -186,7 +186,7 @@ Canonical limits and examples are in `prompts/js-playbook.md`.
 
 ## Script map
 
-- `bbh agents/js_analyzer.py tidy <program>` — stores the JavaScript saved in this program's Shared folders in the library, each script once. **You rarely run it:** `inventory`, `observe` and `find` start it in the background, at most once an hour. After a day, files over 32 KB become read-only links; smaller ones, unpacked apps and packages stay real. Our own scripts and report folders are left alone. Stored doesn't mean reviewed. JavaScript somewhere else: `adopt <program> --from <folder> --apply`.
+- `bbh agents/js_analyzer.py tidy <program>` — stores the JavaScript saved in this program's Shared folders in the library, each script once. **You rarely run it:** `inventory`, `observe` and `find` start it in the background, at most once an hour. After a day, files over 32 KB become read-only links; smaller ones, findings, PoC folders, unpacked apps and packages stay real. Our own scripts and report folders are left alone. Stored doesn't mean reviewed. JavaScript somewhere else: `adopt <program> --from <folder> --apply`.
 - `~/Shared/tools/unify_corpus.py` — **run it after collection, before any sink pass.** It peels
   every container (`.js`/`.mjs`/`.cjs`, plus the `.md` review packets this skill writes) into one
   deduplicated corpus with provenance in `manifest.jsonl`. A `--ext .js` census can't read a packet

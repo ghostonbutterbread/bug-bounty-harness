@@ -213,6 +213,16 @@ def test_small_files_and_unpacked_apps_stay_real(place, capsys) -> None:
     assert rows(place, "select count(*) from js_artifacts where artifact_type='local_copy' and artifact_path like '%poc.js'") == [(2,)], "an edited one is new content"
 
 
+def test_poc_folders_and_desktop_apps_are_stored_but_never_linked(place) -> None:
+    poc = put(place / "web/working/pocs/main.js", CODE + "//poc")
+    proofs = [put(place / "web/attempts/_runs/r/browser-proof-v3/a.js"), put(place / "web/findings/x-1/lib.js")]
+    app = put(place.parents[1] / "binaries/acme/exe/input/extracted/app.js", CODE + "//desktop")
+    site = put(place / "web/working/chunks/pocket.js", CODE + "//site")
+    assert tidy() == 0
+    assert not any(path.is_symlink() for path in [poc, app, *proofs]) and site.is_symlink()
+    assert stored(place, CODE + "//poc") and stored(place, CODE + "//desktop")
+
+
 def test_find_by_old_path_address_and_hash(place, capsys) -> None:
     put(place / "web/working/_runs/bunny_x/47.js")
     adopt(place, "--apply")

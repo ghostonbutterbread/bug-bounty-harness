@@ -41,6 +41,8 @@ NOT_OURS_TO_MOVE = {".git", ".stversions", "node_modules", ".venv", "__pycache__
 # A lane's reports/ holds our PoCs and evidence: Bounty Board doesn't show links, so a moved PoC vanishes from its report.
 OUR_FOLDERS = re.compile(r"/_scratch/scripts/|/Shared/tools/|/(?:web_bounty|bounty_recon)/[^/]+/(?:[^/]+/)?(?:scripts|tools)/"
                          r"|/(?:web_bounty|binaries)/[^/]+/[^/]+/reports/")
+# Unpacked desktop apps, findings and PoC folders (also ones like browser-proof-v3): stored too, but a link would break them.
+KEEP_REAL = re.compile(r"/binaries/[^/]+/|/findings/|/(?:[^/]*[-_])?(?:pocs?|proofs?)(?:[-_][^/]*)?/", re.IGNORECASE)
 SLICE = re.compile(r"/chunks/([0-9a-f]{64})/size-\d+_overlap-\d+/[^/]+$")
 # What a probe or test tool of ours has near its top and a page's script doesn't.
 OUR_CODE = re.compile(rb"""\A\#!|(?:from|require\(|import\()\s*['"](?:playwright(?:-core)?|@playwright/test|puppeteer(?:-core)?"""
@@ -230,6 +232,7 @@ def adopt(analyzer, args, library: Path) -> int:
     if library.resolve().is_relative_to(root):
         raise SystemExit(f"{root} holds the library itself; point --from at the copies")
     quiet_before = time.time() - args.quiet_hours * 3600
+    shared = str(shared_root().resolve())
     run_id = args.run_id or f"adopt-{analyzer.utc_stamp()}"
     unread: list[str] = []
     stayed: collections.Counter = collections.Counter()
@@ -280,7 +283,9 @@ def adopt(analyzer, args, library: Path) -> int:
         pending = 0
 
     def stays_real(path: Path, before: os.stat_result) -> bool:
-        return before.st_size <= LINK_OVER or before.st_mtime > quiet_before or runs_in_place(path.parent, root, apps)
+        where = str(path).removeprefix(shared)      # a folder above Shared says nothing about the file
+        return (before.st_size <= LINK_OVER or before.st_mtime > quiet_before or KEEP_REAL.search(where) is not None
+                or runs_in_place(path.parent, root, apps))
 
     for path in candidates(root, unread):
         total["seen"] += 1
@@ -327,10 +332,10 @@ def report(args, library: Path, run_id: str, total: collections.Counter, unique:
     print(f"{args.program}: {'stored' if args.apply else 'would store'} {total['stored'] if args.apply else total['whole'] + total['slices']} of {total['seen']} files "
           f"({unique} different scripts, {total['slices']} slices of scripts) in {library}")
     if args.apply:
-        print(f"  {total['linked']} of them are links now, the other {total['stored'] - total['linked']} stay real files (small, changed in the last day, or part of an app or package)")
+        print(f"  {total['linked']} of them are links now, the other {total['stored'] - total['linked']} stay real files (small, changed in the last day, or part of an app, package or PoC)")
         print(f"  freed {total['freed'] / 2**20:.0f} MB there, wrote {total['written'] / 2**20:.0f} MB here, run {run_id}")
     else:
-        print(f"  {total['to link']} of them would become links, the other {total['real']} stay real files (small, changed in the last day, or part of an app or package)")
+        print(f"  {total['to link']} of them would become links, the other {total['real']} stay real files (small, changed in the last day, or part of an app, package or PoC)")
         print("  nothing changed; add --apply to do it")
     for why, count in stayed.most_common():
         print(f"  left in place: {count} {why}")

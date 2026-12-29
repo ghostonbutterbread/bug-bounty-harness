@@ -6,7 +6,7 @@ description: Use when collecting or hunting JavaScript for application behavior 
 # JavaScript Router
 
 Use `/js` to choose between acquiring JavaScript evidence and interpreting it. An unqualified request such as "hunt the JavaScript" or "dig into the JS" means **run `/js-hunt`**; the operator need not name a class.
-**See what we already have first:** `bbh agents/js_analyzer.py find <program> '<name, address, old path or hash>'` sends nothing. `rg` skips linked files, so search text in the library folder it prints.
+**A program's JavaScript is all in one folder**, its library's `downloads/`, which every pull and `find` print. Search there. Scripts you save in Shared get stored there on their own, so don't move them or look them up one by one. Only have a name, address, old path or hash? `bbh agents/js_analyzer.py find <program> '<text>'` sends nothing.
 Trace a strong lead or local artifact immediately; a missing inventory is not a gate.
 Use `/js-pull` for broader collection when permitted. `/js-hunt` defaults to online: review workers stay offline,
 then live-validate selected leads under the normal policy chain. Offline/static

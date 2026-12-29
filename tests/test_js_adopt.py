@@ -1,4 +1,5 @@
-"""``js_analyzer.py adopt`` and ``find``: JavaScript we already hold goes into the library, and can be found again."""
+"""``js_analyzer.py adopt``, ``tidy`` and ``find``: JavaScript we already hold goes into the library, and can be found again."""
+import fcntl
 import hashlib
 import json
 import os
@@ -22,6 +23,8 @@ OLD = time.time() - 5 * 86400
 def place(tmp_path, monkeypatch):
     monkeypatch.setenv("BOUNTY_ARTIFACT_ROOT", str(tmp_path / "big"))
     monkeypatch.setenv("JS_ANALYZER_CONFIG", "")
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "Shared/web_bounty"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(js_adopt, "KEEP_FREE", 0)
     monkeypatch.setattr(js_adopt, "LINK_OVER", 40)
     shared = tmp_path / "Shared/web_bounty/acme"
@@ -237,3 +240,146 @@ def test_it_stops_before_the_drive_fills(place, monkeypatch) -> None:
     with pytest.raises(SystemExit, match="GiB free"):
         adopt(place, "--apply")
     assert not script.is_symlink()
+
+
+def tidy(*words: str) -> int:
+    return js_analyzer.main(["tidy", "acme", *words])
+
+
+def stored(shared: Path, text: str) -> bool:
+    return (library(shared) / "downloads" / f"{sha(text)}.js").is_file()
+
+
+def test_todays_script_is_stored_at_once_and_linked_a_day_later(place, monkeypatch) -> None:
+    script = put(place / "web/working/_runs/r/new.js", when=time.time() - 3600)
+    assert tidy() == 0
+    assert stored(place, CODE) and not script.is_symlink(), "a run may still use it"
+    clock = time.time
+    monkeypatch.setattr(js_adopt.time, "time", lambda: clock() + 86400)
+    assert tidy() == 0
+    assert script.is_symlink() and script.read_text() == CODE
+
+
+def test_a_half_written_script_waits(place) -> None:
+    put(place / "web/working/now.js", when=time.time())
+    assert tidy() == 0
+    assert not stored(place, CODE)
+
+
+def test_the_next_tidy_only_reads_what_changed(place, monkeypatch) -> None:
+    old = put(place / "web/working/old.js", "1")
+    assert tidy() == 0
+    clock, read = time.time, []
+    monkeypatch.setattr(js_adopt.time, "time", lambda: clock() + 2 * 86400)
+    assert tidy() == 0
+    monkeypatch.setattr(js_adopt.time, "time", lambda: clock() + 4 * 86400)
+    digest_of = js_adopt.digest_of
+    monkeypatch.setattr(js_adopt, "digest_of", lambda path: read.append(path) or digest_of(path))
+    assert tidy() == 0
+    assert old not in read
+    assert tidy("--everything") == 0
+    assert old in read
+    read.clear()
+    monkeypatch.setattr(js_adopt.time, "time", lambda: clock() + 12 * 86400)
+    assert tidy() == 0
+    assert old in read, "once a week it looks at everything"
+
+
+def test_a_stopped_tidy_is_remembered_and_done_again(place, monkeypatch) -> None:
+    script = put(place / "web/x.js")
+    monkeypatch.setattr(js_adopt, "KEEP_FREE", 1 << 60)
+    with pytest.raises(SystemExit, match="GiB free"):
+        tidy()
+    assert js_adopt.last_tidy("acme")["exit"] == 1
+    monkeypatch.setattr(js_adopt, "KEEP_FREE", 0)
+    assert tidy() == 0
+    assert script.is_symlink() and js_adopt.last_tidy("acme")["exit"] == 0
+
+
+def test_only_one_tidy_at_a_time(place, capsys) -> None:
+    put(place / "web/x.js")
+    lock = js_adopt.notes("acme").with_suffix(".lock")
+    lock.parent.mkdir(parents=True)
+    with lock.open("a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        assert tidy() == 0
+    assert "already running" in capsys.readouterr().out and not library(place).exists()
+
+
+def test_a_pull_can_get_in_between_batches(place, monkeypatch) -> None:
+    for number in range(3):
+        put(place / f"web/{number}.js", f"{CODE}{number}")
+    library(place).mkdir(parents=True)
+    look, free = js_adopt.look, []
+
+    def while_reading(*args):
+        with (library(place) / ".js-writer.lock").open("a") as pull:
+            fcntl.flock(pull, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            free.append(True)
+        return look(*args)
+
+    monkeypatch.setattr(js_adopt, "BATCH", 1)
+    monkeypatch.setattr(js_adopt, "look", while_reading)
+    assert tidy() == 0
+    assert len(free) == 3
+
+
+def test_a_lookup_also_names_what_only_shared_has(place, capsys) -> None:
+    fresh = put(place / "web/working/fresh-login.js", when=time.time())
+    assert js_analyzer.main(["find", "acme", "LOGIN"]) == 0, "even before there is a library"
+    assert str(fresh) in capsys.readouterr().out
+    put(place / "web/working/old-login.js", CODE + "//2")
+    tidy()
+    capsys.readouterr()
+    assert js_analyzer.main(["find", "acme", "login"]) == 0
+    said = capsys.readouterr().out
+    assert f"{fresh}  (only in Shared" in said and said.count("old-login.js") == 1
+
+
+@pytest.fixture
+def started(place, monkeypatch):
+    """Background tidies that would have started, with the test's folder as the normal library."""
+    monkeypatch.delenv("BBH_JS_TIDY", raising=False)
+    monkeypatch.setattr(js_adopt, "LEGACY_ARTIFACT_ROOT", place.parents[2] / "big")
+    commands: list[list[str]] = []
+    monkeypatch.setattr(js_adopt.subprocess, "Popen", lambda command, **_: commands.append(command))
+    return commands
+
+
+def test_a_lookup_starts_the_tidy_by_itself(place, started, capsys) -> None:
+    put(place / "web/login.js")
+    js_analyzer.main(["find", "acme", "login"])
+    assert started[0][-3:] == ["agents/js_analyzer.py", "tidy", "acme"]
+    assert "in the background" in capsys.readouterr().err
+    tidy()
+    js_analyzer.main(["find", "acme", "login"])
+    assert len(started) == 1, "not again within the hour"
+
+
+def test_a_tidy_with_trouble_is_mentioned_next_time(place, started, capsys) -> None:
+    js_adopt.notes("acme").parent.mkdir(parents=True)
+    js_adopt.notes("acme").write_text(json.dumps({"tried": 0, "exit": 3}))
+    js_analyzer.main(["find", "acme", str(put(place / "web/login.js"))])
+    assert "didn't finish cleanly" in capsys.readouterr().err
+
+
+def test_only_the_normal_library_is_tidied_into(place, started, monkeypatch, tmp_path) -> None:
+    put(place / "web/login.js")
+    js_analyzer.main(["find", "acme", "login", "--library-root", str(tmp_path / "elsewhere")])
+    monkeypatch.setenv("BOUNTY_ARTIFACT_ROOT", str(tmp_path / "test-run"))
+    js_analyzer.main(["find", "acme", "login"])
+    monkeypatch.setenv("BOUNTY_ARTIFACT_ROOT", str(tmp_path / "big"))
+    monkeypatch.setenv("BBH_JS_TIDY", "off")
+    js_analyzer.main(["find", "acme", "login"])
+    assert started == []
+
+
+def test_trouble_starting_it_doesnt_change_the_answer(place, started, monkeypatch, capsys) -> None:
+    put(place / "web/login.js")
+
+    def fails(*_, **__):
+        raise OSError("no more processes")
+
+    monkeypatch.setattr(js_adopt.subprocess, "Popen", fails)
+    assert js_analyzer.main(["find", "acme", "login"]) == 0
+    assert "no more processes" in capsys.readouterr().err

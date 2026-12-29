@@ -100,8 +100,9 @@ Use program-first layout with stable category/corpus directories for lookup and
 
 For JavaScript, the existing analyzer owns `_library/downloads/<sha256>.js`
 and `_library/ledger.json`; URL aliases and provenance identify the source.
-`bbh agents/js_analyzer.py adopt <program> --from <folder> --apply` stores JavaScript
-saved anywhere else in it and checks each copy. Files over 32 KB leave a link at the old path.
+A pull or lookup with that script also stores the JavaScript saved in the program's Shared folders, in the
+background (`tidy`); for any other folder use `adopt <program> --from <folder> --apply`. Both check each copy,
+and a file over 32 KB leaves a link at the old path once it is a day old.
 Existing legacy `javascript/` stores are not automatically migrated; preserve
 their pointers until an explicit verified migration. For screenshots, stable
 folders are the browseable library and `runs/<run_id>/` preserves run history.

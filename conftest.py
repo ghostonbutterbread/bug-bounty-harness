@@ -39,6 +39,7 @@ def pytest_configure(config: pytest.Config) -> None:
     caller's directory rather than the code. pytest's and tempfile's own 0700
     directories cannot help: the writable ancestor above them is the problem.
     """
+    os.environ["BBH_JS_TIDY"] = "off"  # no test may start moving files in the real Shared
     memory_limit.join_pool("pytest")
     memory_limit.apply()  # one runaway test must not take the machine down
     requested = Path(tempfile.gettempdir())

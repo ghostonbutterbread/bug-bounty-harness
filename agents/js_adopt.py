@@ -1,15 +1,18 @@
 """Move JavaScript we already hold into a program's library, and find it again.
 
-``js_analyzer.py adopt`` and ``js_analyzer.py find`` run this. Nothing here touches the network.
+``js_analyzer.py adopt``, ``tidy`` and ``find`` run this. Nothing here touches the network. A pull or a lookup starts
+``tidy`` in the background, so scripts an agent saved in Shared end up in the library without anyone moving them.
 
 A script goes into ``_library/downloads/<sha256>.js`` once, however many copies we have. Every place it was found is
 written down, so a search by run, folder or file name still finds it. A big original then becomes a link to the library.
-A small one stays a real file: a link takes a disk block too, and most scripts we wrote ourselves are small. A script with no known address is recorded with none: nothing guesses one.
+A small one stays a real file: a link takes a disk block too, and most scripts we wrote ourselves are small. So does one
+from the last day, a run may still be using it; the library just gets its copy early. A script with no known address is recorded with none: nothing guesses one.
 """
 from __future__ import annotations
 
 import collections
 import ctypes
+import fcntl
 import hashlib
 import json
 import os
@@ -18,10 +21,19 @@ import secrets
 import shutil
 import sqlite3
 import stat
+import subprocess
+import sys
 import time
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
+
+if __package__:
+    from .artifact_root import LEGACY_ARTIFACT_ROOT
+    from .scope_seed_files import shared_root
+else:
+    from artifact_root import LEGACY_ARTIFACT_ROOT
+    from scope_seed_files import shared_root
 
 SUFFIXES = {".js": ".js", ".mjs": ".js", ".cjs": ".js", ".jsx": ".js", ".map": ".map"}
 NOT_OURS_TO_MOVE = {".git", ".stversions", "node_modules", ".venv", "__pycache__"}
@@ -36,7 +48,11 @@ OUR_CODE = re.compile(rb"""\A\#!|(?:from|require\(|import\()\s*['"](?:playwright
 HEAD = 200_000
 BLOCK = 1 << 20
 BATCH = 2000
+WAIT = 120               # seconds to wait for someone else's turn at a library's database
 KEEP_FREE = 5 << 30
+SETTLED = 600            # seconds without a change before a file counts as completely written
+TIDY_EVERY = 3600        # seconds between background tidies of one program
+LOOK_AGAIN = 7 * 86400   # a folder renamed into Shared keeps its files' old times, so look at everything this often
 LINK_OVER = 32 << 10    # on 2026-12-28, 114,000 of 135,000 moved files were smaller, and linking those saved 0.3 of 5.9 GB
 
 
@@ -66,12 +82,14 @@ def candidates(root: Path, unread: list[str]) -> Iterator[Path]:
                 yield path
 
 
-def look(path: Path, quiet_before: float) -> tuple[os.stat_result, str, bool]:
+def look(path: Path, since: float) -> tuple[os.stat_result, str, bool]:
     """Its stat, its sha256, and whether it is one slice of a bigger script. Raises Skipped when it should stay."""
     before = path.stat()
     if not stat.S_ISREG(before.st_mode):
         raise Skipped("not a plain file")
-    if before.st_mtime > quiet_before:
+    if max(before.st_mtime, before.st_ctime) < since:
+        raise Skipped("unchanged since the last tidy")
+    if before.st_mtime > time.time() - SETTLED:
         raise Skipped("changed too recently")
     if OUR_FOLDERS.search(str(path)):
         raise Skipped("ours, in a scripts, tools or reports folder")
@@ -176,7 +194,7 @@ def recorded(database: Path) -> Callable[[str, Path], bool]:
     """A check for whether an earlier run already stored this content from this path."""
     if not database.is_file():
         return lambda digest, path: False
-    db = sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
+    db = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=WAIT)
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'js_artifacts'").fetchone():
         return lambda digest, path: False
     return lambda digest, path: db.execute("SELECT 1 FROM js_artifacts WHERE sha256 = ? AND artifact_type = 'local_copy' "
@@ -201,7 +219,7 @@ def record(analyzer, library: Path, run_id: str, found: dict[str, dict]) -> None
             rows += [{**row, "url": url} for url in item["urls"] or [""]]
     analyzer.append_jsonl(library / "metadata.jsonl", rows)
     analyzer.write_metadata_db(library / "js_info.sqlite", rows, [])
-    with sqlite3.connect(library / "js_info.sqlite") as db:
+    with sqlite3.connect(library / "js_info.sqlite", timeout=WAIT) as db:
         db.executemany("INSERT OR IGNORE INTO js_artifacts (sha256, artifact_type, artifact_path, run_id) VALUES (?, ?, ?, ?)", copies)
 
 
@@ -228,9 +246,8 @@ def adopt(analyzer, args, library: Path) -> int:
     batch: dict[str, dict] = {}
     pending = 0
 
-    def flush() -> None:
-        nonlocal pending
-        if args.apply and batch:
+    def move(_) -> int:
+        if batch:
             ready = {}
             for key, item in batch.items():
                 try:
@@ -245,7 +262,7 @@ def adopt(analyzer, args, library: Path) -> int:
             for item in ready.values():
                 total["stored"] += len(item["copies"])
                 for (path, _), before in zip(item["copies"], item["stats"]):
-                    if before.st_size <= LINK_OVER or runs_in_place(path.parent, root, apps):
+                    if stays_real(path, before):
                         continue
                     try:
                         link(path, before, item["target"])
@@ -253,13 +270,22 @@ def adopt(analyzer, args, library: Path) -> int:
                         total["freed"] += before.st_blocks * 512
                     except (Skipped, OSError) as exc:
                         problems.append(f"{path}: {exc}")
+        return 0
+
+    def flush() -> None:
+        nonlocal pending
+        if args.apply and batch:        # one batch at a time, so a pull never waits for a whole move
+            analyzer._with_library_lock(library, move, args)
         batch.clear()
         pending = 0
+
+    def stays_real(path: Path, before: os.stat_result) -> bool:
+        return before.st_size <= LINK_OVER or before.st_mtime > quiet_before or runs_in_place(path.parent, root, apps)
 
     for path in candidates(root, unread):
         total["seen"] += 1
         try:
-            before, digest, part = look(path, quiet_before)
+            before, digest, part = look(path, getattr(args, "since", 0))
         except Skipped as why:
             stayed[str(why)] += 1
             if str(why).startswith("ours"):
@@ -268,7 +294,7 @@ def adopt(analyzer, args, library: Path) -> int:
         except OSError as exc:
             unread.append(f"{path}: {exc.strerror}")
             continue
-        keep_real = before.st_size <= LINK_OVER or runs_in_place(path.parent, root, apps)
+        keep_real = stays_real(path, before)
         if keep_real and known(digest, path):
             stayed["in the library already"] += 1
             continue
@@ -301,10 +327,10 @@ def report(args, library: Path, run_id: str, total: collections.Counter, unique:
     print(f"{args.program}: {'stored' if args.apply else 'would store'} {total['stored'] if args.apply else total['whole'] + total['slices']} of {total['seen']} files "
           f"({unique} different scripts, {total['slices']} slices of scripts) in {library}")
     if args.apply:
-        print(f"  {total['linked']} of them are links now, the other {total['stored'] - total['linked']} stay real files (small, or part of an app or package)")
+        print(f"  {total['linked']} of them are links now, the other {total['stored'] - total['linked']} stay real files (small, changed in the last day, or part of an app or package)")
         print(f"  freed {total['freed'] / 2**20:.0f} MB there, wrote {total['written'] / 2**20:.0f} MB here, run {run_id}")
     else:
-        print(f"  {total['to link']} of them would become links, the other {total['real']} stay real files (small, or part of an app or package)")
+        print(f"  {total['to link']} of them would become links, the other {total['real']} stay real files (small, changed in the last day, or part of an app or package)")
         print("  nothing changed; add --apply to do it")
     for why, count in stayed.most_common():
         print(f"  left in place: {count} {why}")
@@ -317,14 +343,96 @@ def report(args, library: Path, run_id: str, total: collections.Counter, unique:
     return 3 if unread or problems else 0
 
 
+def shared_folders(program: str) -> list[Path]:
+    """Where agents save this program's files in Shared."""
+    if Path(program).name != program:
+        return []
+    return [folder for kind in ("web_bounty", "binaries") if (folder := shared_root() / kind / program).is_dir()]
+
+
+def notes(program: str) -> Path:
+    """What the last tidy of this program did."""
+    state = Path(os.environ.get("XDG_STATE_HOME") or "~/.local/state").expanduser() / "bbh-js-tidy"
+    return state / f"{Path(program).name}.json"
+
+
+def last_tidy(program: str) -> dict:
+    try:
+        found = json.loads(notes(program).read_text(encoding="utf-8"))
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}       # never tidied, or a damaged note: both mean look at everything
+
+
+def tidy(analyzer, args, library: Path) -> int:
+    """Store the JavaScript this program has in Shared. After the first time it only looks at what changed since."""
+    folders = [folder for folder in shared_folders(args.program) if not library.resolve().is_relative_to(folder.resolve())]
+    if not folders:
+        print(f"{args.program}: no folder in {shared_root()} to tidy")
+        return 0
+    note = notes(args.program)
+    note.parent.mkdir(parents=True, exist_ok=True)
+    with note.with_suffix(".lock").open("a") as only_one:
+        try:
+            fcntl.flock(only_one, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"{args.program}: a tidy is already running")
+            return 0
+        before, started = last_tidy(args.program), time.time()
+
+        def write(**changes) -> None:
+            temporary = note.with_suffix(".tmp")
+            temporary.write_text(json.dumps({**before, "tried": started, **changes}), encoding="utf-8")
+            temporary.replace(note)
+
+        write(exit=1)       # stays there if this one is stopped or crashes, and the next one covers the same files
+        everything = args.everything or started - before.get("everything", 0) > LOOK_AGAIN
+        args.apply, args.run_id, args.show_ours = True, None, False
+        args.since = 0 if everything else before.get("done", 0) - args.quiet_hours * 3600 - SETTLED
+        worst = 0
+        for folder in folders:
+            args.source = str(folder)
+            worst = max(worst, adopt(analyzer, args, library))
+        write(exit=worst, done=started, **({"everything": started} if everything else {}))
+    return worst
+
+
+def start_tidy(program: str, library: Path) -> None:
+    """Run ``tidy`` in the background, at most once an hour. Says so, and says when the last one had trouble.
+
+    Only for the normal library: an original must never become a link into a test's or a one-off run's folder.
+    """
+    if (os.environ.get("BBH_JS_TIDY") == "off" or not shared_folders(program)
+            or library != LEGACY_ARTIFACT_ROOT / program / "web" / "recon" / "js" / "_library"):
+        return
+    before, log = last_tidy(program), notes(program).with_suffix(".log")
+    if time.time() - before.get("tried", 0) < TIDY_EVERY:
+        return
+    log.parent.mkdir(parents=True, exist_ok=True)
+    gently = ["ionice", "-c2", "-n7"] if shutil.which("ionice") else []
+    launcher = Path(__file__).resolve().parents[1] / "scripts" / "bbh.py"
+    with log.open("ab") as output:
+        subprocess.Popen([*gently, sys.executable, str(launcher), "agents/js_analyzer.py", "tidy", program],
+                         stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=True)
+    print(f"[js_analyzer] storing the JavaScript saved in Shared for {program} in {library / 'downloads'}, in the background"
+          + (f"; the last one didn't finish cleanly, see {log}" if before.get("exit") else ""), file=sys.stderr)
+
+
 def find(args, library: Path) -> int:
-    """Where a script is, by part of its address, old path or sha256."""
+    """Where a script is, by part of its address, old path or sha256. Also names the ones only Shared has so far."""
     database = library / "js_info.sqlite"
+    unread: list[str] = []
+    in_shared = [str(path) for folder in shared_folders(args.program) for path in candidates(folder, unread)
+                 if args.text.lower() in str(path).lower()]
     if not database.is_file():
-        raise SystemExit(f"{args.program} has no JavaScript library at {library}")
+        if not in_shared:
+            raise SystemExit(f"{args.program} has no JavaScript library at {library}")
+        print("".join(f"{path}  (only in Shared so far)\n" for path in in_shared), end="")
+        print(f"{len(in_shared)} files in Shared match {args.text!r}; {args.program} has no library yet")
+        return 0
     warm(database)
     like = "%" + args.text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-    with sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True) as db:
+    with sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=WAIT) as db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         if not {"js_files", "js_url_aliases", "js_artifacts"} <= tables:
             raise SystemExit(f"{database} is an older layout without the lookup tables; search {library}/downloads instead")
@@ -345,6 +453,12 @@ def find(args, library: Path) -> int:
             print(f"{path}  ({row[1] if row else '?'} bytes, {reviewed or 'no'} review rows)" + ("" if os.path.exists(path) else "  MISSING"))
             for place in places:
                 print(f"    {place}")
+    stored = {place for places in hits.values() for place in places}
+    in_shared = [path for path in in_shared if path not in stored]
+    for path in in_shared:
+        print(f"{path}  (only in Shared: brand new, or our own script)")
+    if unread:
+        print(f"couldn't read {len(unread)} folders in Shared, first: {unread[0]}")
     print(f"{len(hits)} scripts match {args.text!r} by address, old path or sha256. "
           f"To search inside them: rg -l '<text>' {library}/downloads")
-    return 0 if hits else 1
+    return 0 if hits or in_shared else 1

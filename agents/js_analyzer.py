@@ -2113,7 +2113,7 @@ def write_provenance_table(path: Path, rows: Iterable[dict]) -> None:
     preflight_artifact_paths(path, *(Path(str(path) + suffix) for suffix in ("-journal", "-wal", "-shm")))
     path.parent.mkdir(parents=True, exist_ok=True)
     preflight_artifact_paths(path, *(Path(str(path) + suffix) for suffix in ("-journal", "-wal", "-shm")))
-    with sqlite3.connect(path) as db:
+    with sqlite3.connect(path, timeout=js_adopt.WAIT) as db:
         db.execute("""
             CREATE TABLE IF NOT EXISTS js_provenance (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2196,7 +2196,7 @@ def write_metadata_db(path: Path, metadata_rows: Iterable[dict], packet_rows: li
     preflight_artifact_paths(path, *(Path(str(path) + suffix) for suffix in ("-journal", "-wal", "-shm")))
     path.parent.mkdir(parents=True, exist_ok=True)
     preflight_artifact_paths(path, *(Path(str(path) + suffix) for suffix in ("-journal", "-wal", "-shm")))
-    with sqlite3.connect(path) as db:
+    with sqlite3.connect(path, timeout=js_adopt.WAIT) as db:
         # SQLite DDL is otherwise autocommitted before the first DML statement.
         db.execute("BEGIN")
         db.create_function("latest_fetch_time", 2, _latest_fetch_time)
@@ -2409,7 +2409,7 @@ def write_observations_table(path: Path, rows: Iterable[dict]) -> None:
     preflight_artifact_paths(path, *(Path(str(path) + suffix) for suffix in ("-journal", "-wal", "-shm")))
     path.parent.mkdir(parents=True, exist_ok=True)
     preflight_artifact_paths(path, *(Path(str(path) + suffix) for suffix in ("-journal", "-wal", "-shm")))
-    with sqlite3.connect(path) as db:
+    with sqlite3.connect(path, timeout=js_adopt.WAIT) as db:
         db.execute("""
             CREATE TABLE IF NOT EXISTS js_observations (
                 observation_id TEXT PRIMARY KEY,
@@ -3920,9 +3920,27 @@ def command_observe(args: argparse.Namespace) -> int:
 def command_adopt(args: argparse.Namespace) -> int:
     library_root, _ = resolve_library_root(args)
     preflight_library_paths(library_root, inventory=True)
-    if not args.apply:      # a dry run must not even create the library
-        return js_adopt.adopt(sys.modules[__name__], args, library_root)
-    return _with_library_lock(library_root, lambda _: js_adopt.adopt(sys.modules[__name__], args, library_root), args)
+    return js_adopt.adopt(sys.modules[__name__], args, library_root)     # it takes the library lock batch by batch
+
+
+def command_tidy(args: argparse.Namespace) -> int:
+    library_root, _ = resolve_library_root(args)
+    preflight_library_paths(library_root, inventory=True)
+    return js_adopt.tidy(sys.modules[__name__], args, library_root)
+
+
+def command_find(args: argparse.Namespace) -> int:
+    args._library_paths = resolve_library_root(args)
+    return js_adopt.find(args, args._library_paths[0])
+
+
+def tidy_afterwards(args: argparse.Namespace) -> None:
+    """Whoever just worked with a program's JavaScript also gets its saved files stored. Trouble here never changes their result."""
+    library_root = args._inventory_paths[1] if args.command == "inventory" else args._library_paths[0]
+    try:
+        js_adopt.start_tidy(args.program, library_root)
+    except OSError as exc:
+        print(f"[js_analyzer] couldn't start storing the JavaScript saved in Shared: {exc}", file=sys.stderr)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -4011,19 +4029,25 @@ def build_parser() -> argparse.ArgumentParser:
     adopt.add_argument("program", help="Program name, e.g. canva")
     adopt.add_argument("--from", dest="source", required=True, metavar="FOLDER", help="Folder to take .js, .mjs, .cjs, .jsx and .map files from")
     adopt.add_argument("--apply", action="store_true", help="Do it; without this it only says what it would do")
-    adopt.add_argument("--quiet-hours", type=float, default=24, help="Leave files changed in the last N hours, a run may still use them (default: 24)")
+    adopt.add_argument("--quiet-hours", type=float, default=24, help="Files changed in the last N hours get stored but don't become links yet, a run may still use them (default: 24)")
     adopt.add_argument("--show-ours", action="store_true", help="List the files left behind because they are our own scripts")
     adopt.add_argument("--run-id", help="Name for this move in the library's records")
     adopt.add_argument("--library-root", help="Override shared JS library root")
     adopt.add_argument("--config", help="Optional JSON config for default roots")
     adopt.set_defaults(func=command_adopt, keep_free=js_adopt.KEEP_FREE)
 
+    tidy = sub.add_parser("tidy", help="Store the JavaScript this program has saved in Shared. inventory, observe and find start it in the background, so you rarely need it")
+    tidy.add_argument("program", help="Program name, e.g. canva")
+    tidy.add_argument("--everything", action="store_true", help="Look at every file again, not only what changed since the last tidy")
+    tidy.add_argument("--quiet-hours", type=float, default=24, help="Files changed in the last N hours get stored but stay where they are (default: 24)")
+    tidy.set_defaults(func=command_tidy, keep_free=js_adopt.KEEP_FREE, library_root=None, config=None)
+
     find = sub.add_parser("find", help="Find a stored script by part of its address, its old path (run, folder, file name) or its sha256")
     find.add_argument("program", help="Program name, e.g. canva")
     find.add_argument("text", help="Any part of the address, path or sha256")
     find.add_argument("--library-root", help="Override shared JS library root")
     find.add_argument("--config", help="Optional JSON config for default roots")
-    find.set_defaults(func=lambda args: js_adopt.find(args, resolve_library_root(args)[0]))
+    find.set_defaults(func=command_find)
     return parser
 
 
@@ -4034,7 +4058,10 @@ def main(argv: list[str] | None = None) -> int:
     token = OUTPUT_FLOOR.set(0)
     bundle_token = BUNDLE_MEMORY_LIMIT.set(64 * 1024 * 1024)
     try:
-        return args.func(args)
+        code = args.func(args)
+        if args.command in {"inventory", "observe", "find"}:
+            tidy_afterwards(args)
+        return code
     except DiskFloorPause as exc:
         print(f"JS publication paused: {exc}; free space above --disk-free-floor-gib and --resume", file=sys.stderr)
         return 2

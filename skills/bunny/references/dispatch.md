@@ -88,7 +88,9 @@ lines without a mode skill.
   newer than the counts. Unknown means go wide first, then deep. None of a class
   on a heavily hunted program usually means hard, not open. The line only sets
   the depth. The worker can still try the easy spot, and an easy find still gets
-  logged, with `Duplicate risk` and a reason in the finding note.
+  logged, with `Duplicate risk` and a reason in the finding note, next to how it
+  reaches the victim and what the attacker ends up with (`manual-hunter`, *Say how
+  it's used*).
 - **Lead switch:** a lead that takes the worker into another class: look that
   class up in `agents/class-skills.json` and load its set before testing it.
   Off-goal discoveries still route to MapStore, the Hypothesis Ledger, Leads, or
@@ -150,7 +152,7 @@ What we know: bbh agents/map_store.py query --program acme --family web_bounty -
   --url "https://app.example/search" --surface xss --intent dedupe; research: none recorded
 Duplicates: crowded, 3 known XSS / 60 duplicates on app.example (2026-12-03). Probably taken (guess): plain
   reflected XSS in URL params. Start at: the DOMPurify config, then the CSP. Depth only: an easy find still
-  gets logged, with its Duplicate risk and why.
+  gets logged, with its Duplicate risk and why, the attacker path, and what the attacker ends up holding.
 Lead switch: another class → look it up in agents/class-skills.json and load its set before testing it.
 Chains: a primitive that needs another class → `impact-escalation`, `xss-escalation`, and that class's set.
 Controls: a control that stops a test gets logged on the Attempt, whatever the class: "control", "verdict",

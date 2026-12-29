@@ -66,11 +66,34 @@ Write a markdown/text note with an explicit `File:`, `Description:`, and the thr
 ```text
 File: src/example.py
 Description: An owned test fixture returned a private marker from another owned record.
-Attacker gets: another account's private records.
+Attacker gets: DATA - another account's private records, read only.
+IDs: the public search lists them.
+End goal: data leak, proven on two owned accounts; no account takeover.
 Attacker needs: one free account; no victim action.
+Attacker path: DIRECT REQUEST
+Controls bypassed: the owner check, through a field the app never shows.
+Difficulty: MEDIUM - usual spot, but the field only shows up in the app's code.
 Proof: account A's session read account B's private marker.
 Duplicate risk: LOW - the direct swap is refused; this needs a hidden field.
 ```
+
+**Say how it's used, not just what it is.** Ryushe asks this about every finding, and
+`bunny-report-and-triage` puts these lines at the top of its triage table. Use the ones
+that fit, one short line each, and add one if the bug needs it:
+
+- Under `Attacker gets:`, start with the kind of thing they're holding: `SCRIPT IN THEIR
+  TAB` (gone when it closes, not a session), `SESSION`, `TOKEN`, `OWN ACCOUNT` (a new login
+  that's theirs), `DATA`, `SERVER`, or your own words. Then `IDs:` (where they get them),
+  `Next step:` (how that gets to the end goal), `Blocked by:` (a captcha, password or 2FA,
+  and the way round it) and `End goal:` (what's proven and what isn't).
+- Under `Attacker needs:`, add `Attacker path:` (`LINK`, `DM`, `STORED` or `DIRECT REQUEST`,
+  then the clicks, where opening the link is click 1), `Victim:` (whose account and what role; skip it
+  when there isn't one), `Controls bypassed:` (in order, or `none`; a missing check isn't a
+  bypass) and `Difficulty:` (`EASY`, `MEDIUM` or `HARD`, and why: the spot, the trick, what
+  you had to know first).
+
+Keep them directly under those two fields, above `Proof:`, with no blank line between. They're saved with
+the field above them, so there's nothing else to set.
 
 `Duplicate risk:` is one of LOW, MEDIUM, HIGH or UNKNOWN (no data), then why. Bounty Board shows it beside the severity. Leave it out and ingest still saves the finding, then prints the `--set-duplicate-risk` command that adds it. A bad value is not saved, and it says so.
 

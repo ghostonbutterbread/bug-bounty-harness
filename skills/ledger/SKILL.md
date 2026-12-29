@@ -130,8 +130,9 @@ the finding note or command:
 **Say how likely it is to be a duplicate** (`impact-fit-policy`, *Write the risk
 down*). Bounty Board shows it beside the severity, and that's how Ryushe picks what
 to spend time on. Put `Duplicate risk: LOW - <why>` in the finding note (LOW,
-MEDIUM, HIGH, or UNKNOWN for no data), or use the flags below. If it changes later,
-or you logged the finding without one:
+MEDIUM, HIGH, or UNKNOWN for no data), or use the flags below. The note also says how the
+bug reaches the victim and what the attacker ends up with (`manual-hunter`, *Say how it's
+used*). If the risk changes later, or you logged the finding without one:
 
 ```bash
 bbh agents/manual_hunter.py {program} --lane <web|api|apk|exe|mac> \

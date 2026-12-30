@@ -174,12 +174,12 @@ Lower concurrency and RPS when rules are unclear or the fetcher fans out server-
 
 ## Proof Standard
 
-Record each claim separately: server-side HTTP fetch, internal reachability,
-response visibility, privileged access, and concrete impact. Promote a finding
-only for a demonstrated security boundary or consequence, not for a public
-callback alone. Blindness concerns response visibility, not whether an internal
-destination was reached. Do not promote client-side navigation, DNS-only lookup
-as an HTTP request, generic errors, or unsupported timing speculation.
+Record each claim separately: server-side HTTP fetch, internal reachability, response
+visibility, privileged access, and concrete impact. Promote a finding only for a demonstrated
+security boundary or consequence, not a public callback alone. Reaching an internal host with
+nothing read or changed is a gadget, not a finding yet: push it with `ssrf-impact-escalation`.
+Blind means you can't see the response, not that nothing internal was reached. Do not promote
+client-side navigation, DNS-only lookup as an HTTP request, generic errors, or timing guesses.
 
 Once a demonstrated security boundary or consequence is captured in the findings ledger with an FID, load `impact-escalation` and its registered `ssrf-impact-escalation` overlay for app- and stack-specific consequences before final reporting. Do not delay initial capture for a hoped-for metadata, file-read, or internal-action chain. A public callback alone remains a fetch signal under this skill, not a finding to inflate.
 

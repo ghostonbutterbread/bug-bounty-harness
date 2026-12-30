@@ -1410,6 +1410,10 @@ class TestMapStore:
         assert "Upload API reads server files" in on_host and "Email change" not in on_host
         none = ask("--needs", "ssrf", "--gives", "payout")
         assert none.returncode == 0 and "doesn't mean there is none" in none.stdout
+        # Both answers end by saying where the leads are that nobody has made a gadget from.
+        assert "--class ato --intent app-facts" in known.stdout.splitlines()[-1]
+        assert "map_store.py show --program testprog" in known.stdout.splitlines()[-2]
+        assert "--class ssrf --intent app-facts" in none.stdout.splitlines()[-1]
         assert ask("--gives", "payout@not a host").returncode == 2
         assert ask("--needs", "payout").returncode == 2
 

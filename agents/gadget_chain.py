@@ -335,6 +335,16 @@ def gives_payout(entry: dict, host: str = "") -> bool:
                for have in entry.get("gives") or [])
 
 
+def impact_clue_class(word: str) -> str:
+    """The class whose plain notes hold the next impact ideas for someone holding ``word``.
+
+    Whatever acts in the victim's session is after their account, so its leads sit
+    in the account notes (settings, recovery, linking), not under its own class.
+    """
+    reach = {word, *IMPLIES.get(word, ())}
+    return "ato" if reach & {"xss", "victim-session", "csrf", "html-injection"} else word
+
+
 def supplier_proof(entry: dict) -> str:
     """How sure we are of a supplier, in words the output can print."""
     status = str(entry.get("status") or "active").strip().lower()

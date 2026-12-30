@@ -96,7 +96,7 @@ from agents.chain_suppliers import class_gives, finding_suppliers, findings_with
 from agents.cli_parser import AgentParser, run_cli  # noqa: E402
 from agents.gadget_chain import (  # noqa: E402
     ANY_PAYOUT, ANY_SUPPLIER, CHAIN_RESULTS, PRECONDITIONS, WORDS as CHAIN_WORDS, ChainResults, chain_states, class_filter_value,
-    entry_classes, entry_live, feeding, fold_guesses, format_gives, format_needs, gives_payout, parse_gives, parse_needs, parse_term,
+    entry_classes, entry_live, feeding, fold_guesses, format_gives, format_needs, gives_payout, impact_clue_class, parse_gives, parse_needs, parse_term,
     payoff_rank, satisfies,    suppliers_for, term_host, term_word, unclear_needs, unlocked_chains, write_chain_summary,
 )
 from agents.storage_resolver import resolve_storage  # noqa: E402
@@ -2632,6 +2632,7 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
             if any_payout:
                 print("No impact is saved for this yet, which doesn't mean there is none: look at what the program's"
                       " proven findings reached, then look for new impact. Save what you prove as a gadget.")
+                _print_impact_clues(args, needs_term)
             return 0
         if summary:
             print(f"Intent: {summary['intent']}")
@@ -2658,6 +2659,8 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
                 )
             if shown < total:
                 print(f"(showing {shown} of {total}: more matches; narrow filters or raise --limit)")
+            if any_payout:
+                _print_impact_clues(args, needs_term, found=True)
             return 0
         for entry in results[:limit]:
             ts = entry.get("timestamp", "")
@@ -2687,6 +2690,16 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
     if shown < total:
         print(f"showing {shown} of {total} observations; narrow filters or raise --limit", file=sys.stderr)
     return 0
+
+
+def _print_impact_clues(args: argparse.Namespace, needs_term: str | None, *, found: bool = False) -> None:
+    """Say how to open a hit, and where the leads are that nobody has turned into a gadget yet."""
+    where = f"--program {args.program} --family {args.family} --lane {args.lane}"
+    if found:
+        print(f"Open one: bbh agents/map_store.py show {where} --path <path above>")
+    if needs_term:
+        print("Leads for new impact are often in plain notes, which aren't listed here: bbh agents/map_store.py query"
+              f" {where} --class {impact_clue_class(term_word(needs_term))} --intent app-facts --limit 15")
 
 
 def _supplier_matches_text(supplier: dict) -> str:

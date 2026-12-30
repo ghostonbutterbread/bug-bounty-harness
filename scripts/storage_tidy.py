@@ -1,0 +1,580 @@
+#!/usr/bin/env python3
+"""Move finished browser captures and the bulk of finished run folders to the big drive.
+
+Everything stays under its own program: Shared/web_bounty/<program>/<path> becomes
+/mnt/bounty/<program>/<path>, and a link stays at the old path. Notes, small files and
+saved scripts in a run folder don't move, so searching Shared still finds them. The proxy
+database is told where each capture went, so request lookups keep working.
+
+  move          show what would move; with --apply, move it
+  old-captures  list captures old enough to delete; deletes nothing
+
+Exit codes: 0 all done, 1 could not run, 3 some items failed (each one is named).
+"""
+
+from __future__ import annotations
+
+import ctypes
+import fcntl
+import hashlib
+import os
+import re
+import shutil
+import signal
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+from collections import Counter
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(REPO), str(REPO / "skills/chromium-test/scripts")]
+from agents.cli_parser import AgentParser  # noqa: E402
+from agents.js_adopt import KEEP_REAL  # noqa: E402
+from browser_lifecycle import filesystem_id  # noqa: E402
+import proxy_store  # noqa: E402
+
+SMALL = 1 << 20  # anything up to this stays in Shared, where a search finds it
+SPARE = 20 << 30  # never fill the big drive past this
+CHUNK = 1 << 20
+TURN = 32 << 20  # write this much, then let the rest of the machine use the drive
+MOVING, MOVED = ".moving-", ".moved-"  # a copy not finished yet; an original not removed yet
+RUN_FOLDERS = ("*/*/_runs/*", "*/*/working/_runs/*")
+# Folders and labels that hold no single program, so nothing should be filed under them.
+NOT_PROGRAMS = {"default", "task-owned", "files", "tmp", "lab", "demo", "recon", "web", "tools"}
+CITING = ("reports", "findings", "ledgers", "notes", "evidence", "handoffs")
+CITING_FILES = {".md", ".json", ".jsonl", ".txt", ".py", ".sh", ".yaml", ".yml", ".sqlite", ".db"}
+
+
+class LeaveAlone(Exception):
+    """This item should not move now. Expected, so it is counted and not an error."""
+
+
+class Problem(Exception):
+    """Something is wrong and a person or a later run has to deal with it."""
+
+
+@dataclass
+class Places:
+    shared: Path = Path.home() / "Shared/web_bounty"
+    big: Path = Path(os.environ.get("BOUNTY_ARTIFACT_ROOT", "/mnt/bounty"))
+    leases: Path = Path.home() / ".local/state/ghost/browser-profile-leases"
+    database: Path = proxy_store.DEFAULT_STORE
+
+    @property
+    def captures(self) -> Path:
+        return self.leases / "task-proxies"
+
+
+@dataclass
+class Item:
+    source: Path
+    target: Path
+    size: int
+    kind: str  # "capture" or "run"
+
+
+def gb(size: float) -> str:
+    return f"{size / 1e9:.2f} GB"
+
+
+# --- looking ---------------------------------------------------------------------------------------
+
+def walk(top: Path) -> Iterator[tuple[Path, os.stat_result]]:
+    """top and everything below it, links not followed. An unreadable folder raises."""
+    def fail(error: OSError) -> None:
+        raise error
+
+    info = top.lstat()
+    yield top, info
+    if stat.S_ISDIR(info.st_mode):
+        for folder, folders, files in os.walk(top, onerror=fail):
+            for name in sorted(folders + files):
+                path = Path(folder, name)
+                yield path, path.lstat()
+
+
+def weigh(top: Path) -> tuple[int, float]:
+    """Bytes on disk, and when a file in it last changed (0 when it holds no files)."""
+    size, newest = 0, 0.0
+    for _, info in walk(top):
+        if stat.S_ISREG(info.st_mode):
+            size, newest = size + info.st_blocks * 512, max(newest, info.st_mtime)
+    return size, newest
+
+
+def paths_in_use() -> set[str]:
+    """What this account's processes hold open or stand in, and what running containers mount."""
+    used: set[str] = set()
+    for process in Path("/proc").glob("[0-9]*"):
+        try:
+            links = [process / "cwd", *(process / "fd").iterdir()]
+        except OSError:
+            continue  # it ended, or it belongs to another account, which can't open owner-only files
+        for link in links:
+            try:
+                used.add(os.readlink(link))
+            except OSError:
+                continue  # closed meanwhile
+    if shutil.which("docker"):
+        ids = subprocess.run(["docker", "ps", "-q"], capture_output=True, text=True, timeout=30)
+        if ids.returncode:
+            raise Problem(f"can't tell which folders containers use: docker ps: {ids.stderr.strip()[:200]}")
+        if ids.stdout.split():
+            mounts = subprocess.run(["docker", "inspect", "-f", '{{range .Mounts}}{{println .Source}}{{end}}',
+                                     *ids.stdout.split()], capture_output=True, text=True, timeout=30)
+            if mounts.returncode:
+                raise Problem(f"can't tell which folders containers use: docker inspect: {mounts.stderr.strip()[:200]}")
+            used.update(line for line in mounts.stdout.splitlines() if line)
+    return used
+
+
+def in_use(top: Path, used: set[str]) -> bool:
+    name = os.path.realpath(top)
+    return any(path == name or path.startswith(name + "/") for path in used)
+
+
+# --- moving ----------------------------------------------------------------------------------------
+
+def link_text(link: Path, top: Path) -> str:
+    """The link's target, made absolute when it points outside top, because a relative one would break."""
+    target = os.readlink(link)
+    if os.path.isabs(target):
+        return target
+    inside = os.path.realpath(top)
+    full = os.path.normpath(os.path.join(os.path.realpath(link.parent), target))
+    return target if full == inside or full.startswith(inside + "/") else full
+
+
+def digest(path: Path, *, from_disk: bool = False) -> str:
+    seen = hashlib.sha256()
+    with path.open("rb") as handle:
+        if from_disk:  # drop the cached copy, so this reads what the drive really holds
+            os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        while chunk := handle.read(CHUNK):
+            seen.update(chunk)
+    return seen.hexdigest()
+
+
+def contents(top: Path, *, original: bool) -> dict[str, tuple]:
+    """What top holds, comparable between an original and its copy."""
+    found: dict[str, tuple] = {}
+    for path, info in walk(top):
+        name = str(path.relative_to(top))
+        if stat.S_ISDIR(info.st_mode):
+            found[name] = ("folder",)
+        elif stat.S_ISLNK(info.st_mode):
+            found[name] = ("link", link_text(path, top) if original else os.readlink(path))
+        elif stat.S_ISREG(info.st_mode):
+            found[name] = ("file", info.st_size, digest(path, from_disk=not original and info.st_size > SMALL))
+        else:
+            raise LeaveAlone("holds a socket or device file")
+    return found
+
+
+def state(top: Path) -> dict[str, tuple]:
+    return {str(path): (info.st_ino, info.st_size, info.st_mtime_ns, info.st_mode) for path, info in walk(top)}
+
+
+def copy_in_turns(reader, writer) -> None:
+    """Rest as long as each write took, so a busy drive slows this down and not the hunts using it."""
+    while True:
+        started = time.monotonic()
+        written = 0
+        while written < TURN and (chunk := reader.read(CHUNK)):
+            writer.write(chunk)
+            written += len(chunk)
+        if written > SMALL:
+            writer.flush()
+            os.fdatasync(writer.fileno())
+            time.sleep(min(time.monotonic() - started, 30))
+        if written < TURN:
+            return
+
+
+def copy(source: Path, target: Path) -> None:
+    """Copy source to target, readable by the owner only, and push it to the drive."""
+    folders = []
+    for path, info in walk(source):
+        new = target / path.relative_to(source) if path != source else target
+        if stat.S_ISDIR(info.st_mode):
+            new.mkdir(mode=0o700)
+            os.chmod(new, 0o700)
+            folders.append((new, info))
+        elif stat.S_ISLNK(info.st_mode):
+            os.symlink(link_text(path, source), new)
+        elif stat.S_ISREG(info.st_mode):
+            with path.open("rb") as reader, open(new, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as writer:
+                copy_in_turns(reader, writer)
+            os.chmod(new, info.st_mode & 0o700)
+            os.utime(new, ns=(info.st_atime_ns, info.st_mtime_ns))
+        else:
+            raise LeaveAlone("holds a socket or device file")
+    for new, info in reversed(folders):
+        os.utime(new, ns=(info.st_atime_ns, info.st_mtime_ns))
+    handle = os.open(target, os.O_RDONLY)
+    try:
+        if ctypes.CDLL(None, use_errno=True).syncfs(handle):
+            raise OSError(ctypes.get_errno(), "the drive did not confirm the copy", str(target))
+    finally:
+        os.close(handle)
+
+
+def remove(path: Path) -> None:
+    if path.is_symlink() or not path.is_dir():
+        path.unlink(missing_ok=True)
+        return
+    for folder, _, _ in os.walk(path):
+        os.chmod(folder, 0o700)  # a read-only folder, such as Go's module cache, can't be emptied
+    shutil.rmtree(path)
+
+
+def finish_interrupted(folder: Path) -> list[str]:
+    """Settle what a stopped run left in folder: the copy is complete whenever its link exists."""
+    notes = []
+    for held in sorted(folder.glob(MOVED + "*")):
+        original = folder / held.name[len(MOVED):]
+        if original.is_symlink() and original.exists():
+            remove(held)
+            notes.append(f"finished an interrupted move: {original}")
+        elif not os.path.lexists(original):
+            held.rename(original)
+            notes.append(f"put back an interrupted move: {original}")
+        else:
+            raise Problem(f"both {original} and {held} exist; compare them and remove one")
+    return notes
+
+
+def move(item: Item, places: Places, used: set[str]) -> None:
+    """Copy, compare, switch, and only then remove the original."""
+    source, target = item.source, item.target
+    if in_use(source, used):
+        raise LeaveAlone("in use")
+    before = state(source)
+    if any(info.st_uid != os.getuid() for _, info in walk(source)):
+        raise LeaveAlone("holds files of another account")
+    free = shutil.disk_usage(places.big).free
+    if free - item.size < SPARE:
+        raise Problem(f"the big drive has only {gb(free)} free")
+    wanted = contents(source, original=True)
+    if os.path.lexists(target):  # an earlier run may have stopped between copying and switching
+        if target.is_symlink() or contents(target, original=False) != wanted:
+            raise Problem(f"something different is already at {target}")
+    else:
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        partial = target.with_name(MOVING + target.name)
+        if os.path.lexists(partial):
+            remove(partial)
+        try:
+            copy(source, partial)
+            if contents(partial, original=False) != wanted:
+                raise Problem("the copy differs from the original; the original is untouched")
+        except BaseException:
+            if os.path.lexists(partial):
+                remove(partial)
+            raise
+        partial.rename(target)
+    if state(source) != before or in_use(source, paths_in_use()):
+        remove(target)
+        raise LeaveAlone("changed while it was copied")
+    if item.kind == "capture":
+        repoint(places.database, source, target)
+    held = source.with_name(MOVED + source.name)
+    source.rename(held)
+    try:
+        source.symlink_to(target)
+    except OSError:
+        held.rename(source)
+        raise
+    remove(held)
+
+
+def repoint(database: Path, source: Path, target: Path) -> int:
+    """Tell the proxy database where a capture is now. A copy is a new file, so its identity changes too."""
+    old, new = source / "flows.mitm", target / "flows.mitm"
+    was, now = old.stat(), new.stat()
+    # A row naming another generation of the file keeps its identity, so it still reads as unavailable.
+    change = ("{path}=?, capture_dev=CASE WHEN capture_ino=? THEN ? ELSE capture_dev END, "
+              "capture_fs=CASE WHEN capture_ino=? THEN ? ELSE capture_fs END, "
+              "capture_ino=CASE WHEN capture_ino=? THEN ? ELSE capture_ino END")
+    values = (str(new), was.st_ino, now.st_dev, was.st_ino, filesystem_id(new), was.st_ino, now.st_ino)
+    done = 0
+    conn = proxy_store.connect(database)
+    try:
+        conn.execute("PRAGMA busy_timeout=60000")
+        lanes = {source.parent.name} | {row[0] for row in conn.execute("SELECT lane FROM lanes WHERE flow_file=?", (str(old),))}
+        for lane in sorted(lanes):
+            last = 0
+            while ids := [row[0] for row in conn.execute(
+                    "SELECT id FROM requests WHERE lane=? AND raw_flow_file=? AND id>? ORDER BY id LIMIT 2000",
+                    (lane, str(old), last))]:
+                with conn:  # short turns, because running browsers write here too
+                    conn.executemany(f"UPDATE requests SET {change.format(path='raw_flow_file')} WHERE id=?",
+                                     [(*values, one) for one in ids])
+                last, done = ids[-1], done + len(ids)
+        with conn:
+            conn.execute(f"UPDATE lanes SET {change.format(path='flow_file')} WHERE flow_file=?", (*values, str(old)))
+    finally:
+        conn.close()
+    return done
+
+
+# --- choosing --------------------------------------------------------------------------------------
+
+def program_names(places: Places) -> list[str]:
+    return sorted((path.name for path in places.shared.iterdir()
+                   if path.is_dir() and not path.is_symlink() and path.name[0] not in "_."
+                   and path.name not in NOT_PROGRAMS and (path / "web").is_dir()),
+                  key=len, reverse=True)
+
+
+def program_of(lane: str, conn: sqlite3.Connection, names: list[str]) -> str | None:
+    """The program a capture belongs to: recorded, else named in its run, else the one it visited most."""
+    row = conn.execute("SELECT program, run_id, agent_id, task FROM requests WHERE lane=? LIMIT 1", (lane,)).fetchone()
+    if not row:
+        return None
+    if row[0] in names:
+        return row[0]
+    short = {name: re.sub(r"-mbb(-og)?$", "", name) for name in names}
+    said = "-" + re.sub(r"[^a-z0-9]+", "-", " ".join(str(value or "") for value in row[1:]).lower()) + "-"
+    for name in names:
+        if len(short[name]) > 3 and f"-{re.sub(r'[^a-z0-9]+', '-', short[name].lower())}-" in said:
+            return name
+    visits: Counter[str] = Counter()
+    for (host,) in conn.execute("SELECT host FROM requests WHERE lane=? LIMIT 5000", (lane,)):
+        labels = (host or "").lower().split(".")
+        visits.update(name for name in names if len(short[name]) > 3 and short[name].lower() in labels[:-1])
+    if len(visits) > 1:
+        visits.pop("google", None)  # every browser talks to Google
+    best = visits.most_common(1)
+    return best[0][0] if best and best[0][1] > 5 else None
+
+
+def finished_captures(places: Places, idle_days: float, notes: list[str], apply: bool) -> Iterator[Item]:
+    if not places.captures.is_dir():
+        return
+    leases = places.leases / "browser_provisioner.sqlite"
+    with sqlite3.connect(f"file:{leases}?mode=ro", uri=True, timeout=10) as conn:
+        leased = {row[0] for row in conn.execute("SELECT lane FROM task_proxies")}
+    names, quiet = program_names(places), time.time() - idle_days * 86400
+    store = proxy_store.connect(places.database, read_only=True)
+    try:
+        for lane in sorted(places.captures.glob("task-*")):
+            source = lane / "capture"
+            try:
+                if apply:
+                    notes += finish_interrupted(lane)
+                if lane.name in leased or source.is_symlink() or not (source / "flows.mitm").is_file():
+                    continue
+                size, newest = weigh(source)
+            except (OSError, Problem) as error:
+                notes.append(f"FAILED {lane}: {error}")
+                continue
+            if newest > quiet:
+                continue
+            program = program_of(lane.name, store, names)
+            target = (places.big / program / "web/proxy/flows" / lane.name if program
+                      else places.big / "_ghost-state/task-proxies-unsorted" / lane.name)
+            yield Item(source, target, size, "capture")
+    finally:
+        store.close()
+
+
+def run_items(run: Path, places: Places, quiet: float, apply: bool) -> tuple[list[Item], list[str]]:
+    """The bulky parts of one run folder, or none while any file in it is recent."""
+    scratch, notes = run / "_scratch", []
+    split = scratch.is_dir() and not scratch.is_symlink()
+    if apply:
+        notes = finish_interrupted(run) + (finish_interrupted(scratch) if split else [])
+    parts = [path for path in run.iterdir() if path != scratch or not split]
+    if split:
+        parts += scratch.iterdir()
+    weights = {part: weigh(part) for part in parts}
+    if max((newest for _, newest in weights.values()), default=0) > quiet:
+        return [], notes
+    # Saved scripts stay, because the tool that reruns them refuses links. Proof stays readable where it is.
+    return [Item(part, places.big / part.relative_to(places.shared.resolve()), size, "run")
+            for part, (size, _) in sorted(weights.items())
+            if size > SMALL and part != scratch / "scripts" and not KEEP_REAL.search(f"/{part.relative_to(run)}/")], notes
+
+
+def finished_runs(places: Places, idle_days: float, notes: list[str], apply: bool) -> Iterator[Item]:
+    shared, quiet = places.shared.resolve(), time.time() - idle_days * 86400
+    runs = []
+    for run in sorted({run for pattern in RUN_FOLDERS for run in shared.glob(pattern)}):
+        parts = run.relative_to(shared).parts
+        # Attempts are records, not bulk. A linked program folder is reached under its real name.
+        if "attempts" not in parts and parts[0][0] not in "_." and run.resolve() == run and run.is_dir():
+            runs.append(run)
+
+    def one(run: Path) -> tuple[list[Item], list[str]]:
+        try:
+            return run_items(run, places, quiet, apply)
+        except FileNotFoundError:
+            return [], []  # something removed a file just now, so this run isn't finished
+        except (OSError, Problem) as error:
+            return [], [f"FAILED {run}: {error}"]
+
+    with ThreadPoolExecutor(4) as pool:
+        for items, settled in pool.map(one, runs):
+            notes += settled
+            yield from items
+
+
+# --- commands --------------------------------------------------------------------------------------
+
+def need_big_drive(places: Places) -> None:
+    if not places.big.is_dir() or places.big.stat().st_dev == places.shared.stat().st_dev:
+        raise Problem(f"{places.big} is not mounted, so moving there would fill the main drive")
+    if not os.access(places.big, os.W_OK):
+        raise Problem(f"{places.big} is not writable")
+
+
+def command_move(args, places: Places) -> int:
+    need_big_drive(places)
+    started, notes = time.monotonic(), []
+    done, left = {"capture": [0, 0], "run": [0, 0]}, Counter()
+    sources = []
+    if args.only != "runs":
+        sources.append(finished_captures(places, args.capture_days, notes, args.apply))
+    if args.only != "captures":
+        sources.append(finished_runs(places, args.run_days, notes, args.apply))
+    items = []
+    for source in sources:
+        items += [item for item in source if args.program in (None, item.target.relative_to(places.big).parts[0])]
+    for note in notes:
+        print(note)
+    unread = failed = sum(note.startswith("FAILED") for note in notes)
+    items.sort(key=lambda item: -item.size)
+    for number, item in enumerate(items):
+        if args.minutes and time.monotonic() - started > args.minutes * 60:
+            print(f"stopped after {args.minutes:g} minutes; {len(items) - number} items wait for the next run")
+            break
+        try:
+            if args.apply:
+                move(item, places, paths_in_use())
+            count = done[item.kind]
+            count[0], count[1] = count[0] + 1, count[1] + item.size
+            if args.verbose:
+                print(f"{'moved' if args.apply else 'would move'} {gb(item.size)} {item.source} -> {item.target}", flush=True)
+        except LeaveAlone as reason:
+            left[str(reason)] += 1
+        except (OSError, sqlite3.Error, Problem) as error:
+            failed += 1
+            print(f"FAILED {item.source}: {error}", flush=True)
+    word = "moved" if args.apply else "would move"
+    print(f"{word} {done['capture'][0]} browser captures ({gb(done['capture'][1])}) and "
+          f"{done['run'][0]} run items ({gb(done['run'][1])}) to {places.big}")
+    for reason, count in left.items():
+        print(f"left {count} in place: {reason}")
+    if failed:
+        print(f"{failed} of {len(items) + unread} items failed; the next run tries them again")
+    return 3 if failed else 0
+
+
+def cited_names(shared: Path, names: set[str]) -> tuple[set[str], int, int]:
+    """Which names our reports, findings, ledgers and notes mention; files read; files that failed."""
+    cited, read, failed = set(), 0, 0
+    for program in sorted(shared.iterdir()):
+        if not program.is_dir() or program.is_symlink():
+            continue
+        for folder, folders, files in os.walk(program):
+            folders[:] = [name for name in folders if name not in ("_runs", "node_modules", ".git", "js", "surface_index")]
+            if not set(Path(folder).relative_to(program).parts) & set(CITING):
+                continue
+            for name in files:
+                path = Path(folder, name)
+                if path.suffix.lower() not in CITING_FILES or path.is_symlink():
+                    continue
+                try:
+                    with path.open("rb") as handle:
+                        tail = b""
+                        while chunk := handle.read(CHUNK * 4):
+                            words = re.findall(rb"[A-Za-z0-9_.-]{8,}", tail + chunk)
+                            cited |= names & {word.decode().rstrip(".-") for word in words}
+                            tail = chunk[-300:]
+                    read += 1
+                except OSError as error:
+                    failed += 1
+                    print(f"could not read {path}: {error}", file=sys.stderr)
+    return cited, read, failed
+
+
+def command_old(args, places: Places) -> int:
+    folders = [path for pattern in ("*/web/proxy/flows/*", "_ghost-state/task-proxies-archive-*/*",
+                                    "_ghost-state/task-proxies-unsorted/*", "_ghost-state/mitm-lanes-archive/*")
+               for path in places.big.glob(pattern)
+               if path.name[0] != "." and path.is_dir() and not path.is_symlink()]
+    if not folders:
+        raise Problem(f"no captures found under {places.big}; is it mounted?")
+    limit, old, failed, total = time.time() - args.days * 86400, [], 0, 0
+    for path in folders:
+        try:
+            size, newest = weigh(path)
+        except OSError as error:
+            failed += 1
+            print(f"could not read {path}: {error}", file=sys.stderr)
+            continue
+        total += size
+        if newest < limit:
+            old.append((size, path))
+    cited, read, unread = cited_names(places.shared, {path.name for _, path in old})
+    if not read:
+        raise Problem(f"read no reports or notes under {places.shared}, so nothing can be called uncited")
+    by_program: dict[str, list[int]] = {}
+    for size, path in old:
+        if path.name not in cited:
+            row = by_program.setdefault(path.relative_to(places.big).parts[0], [0, 0])
+            row[0], row[1] = row[0] + 1, row[1] + size
+        if args.verbose:
+            print(f"{'cited, keep' if path.name in cited else 'old'}\t{gb(size)}\t{path}")
+    for name, (count, size) in sorted(by_program.items(), key=lambda row: -row[1][1]):
+        print(f"{name}: {count} captures, {gb(size)}")
+    print(f"{sum(row[0] for row in by_program.values())} of {len(folders)} captures ({gb(sum(row[1] for row in by_program.values()))} "
+          f"of {gb(total)}) are over {args.days:g} days old and not mentioned in {read} reports, findings and notes")
+    print(f"{len(cited)} more are that old but mentioned, so they should stay ({gb(sum(size for size, path in old if path.name in cited))})")
+    if failed or unread:
+        print(f"incomplete: {failed} capture folders and {unread} documents could not be read")
+    return 3 if failed or unread else 0
+
+
+def main(argv: list[str] | None = None, places: Places | None = None) -> int:
+    parser = AgentParser(description=__doc__.split("\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    mover = commands.add_parser("move", help="Move finished captures and run output; shows a plan unless --apply is given.")
+    mover.add_argument("--apply", action="store_true", help="Really move.")
+    mover.add_argument("--only", choices=("captures", "runs"), help="Do one kind.")
+    mover.add_argument("--program", help="Do one program.")
+    mover.add_argument("--capture-days", type=float, default=3, help="Captures untouched this long are finished (default 3).")
+    mover.add_argument("--run-days", type=float, default=7, help="Runs untouched this long are finished (default 7).")
+    mover.add_argument("--minutes", type=float, default=0, help="Start nothing new after this long (default: no limit).")
+    mover.add_argument("--verbose", action="store_true", help="Name each item.")
+    old = commands.add_parser("old-captures", help="List captures old enough to delete. Deletes nothing.")
+    old.add_argument("--days", type=float, default=30)
+    old.add_argument("--verbose", action="store_true", help="Name each capture.")
+    args = parser.parse_args(argv)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so a stopped run removes its half-made copy
+    places = places or Places()
+    lock_file = Path.home() / ".local/state/storage-maintenance/tidy.lock" if places.leases == Places.leases else places.leases / "tidy.lock"
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    with lock_file.open("a") as lock:
+        if args.command == "move":
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("another storage tidy is running; nothing done", file=sys.stderr)
+                return 1
+        try:
+            return command_move(args, places) if args.command == "move" else command_old(args, places)
+        except (OSError, sqlite3.Error, Problem, subprocess.TimeoutExpired) as error:
+            print(f"storage tidy stopped: {error}", file=sys.stderr)
+            return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

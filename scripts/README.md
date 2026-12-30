@@ -658,6 +658,30 @@ checkout-local interpreter.
 - **Owner/scope:** Bug Bounty Harness / Bunny; every lane and class. `bunny` says when to run it.
 - **Last verified:** 2026-12-28.
 
+## `storage_tidy.py`
+
+- **Purpose:** Moves finished browser captures and the bulky parts of finished run
+  folders to the big drive, under their own program, and leaves links behind.
+- **Inputs:** `move` shows the plan and changes nothing; `move --apply` moves.
+  `--only captures|runs`, `--program`, `--capture-days` (3), `--run-days` (7),
+  `--minutes`, `--verbose`. `old-captures --days 30` lists captures that are old
+  and not mentioned in any report, finding, ledger or note.
+- **Outputs:** A plan or a summary on stdout; the moved files under `/mnt/bounty/<program>/`.
+- **Mutates:** With `--apply` only: copies, compares each copy with its original,
+  updates `raw_flow_file` and the file identity in the proxy database, swaps in a
+  link, then removes the original. `old-captures` deletes nothing.
+- **Leaves alone:** Captures with a browser lease, anything a process or container
+  has open, attempts, saved scripts, proof folders, and files up to 1 MB.
+- **Exit codes:** 0 done, 1 could not run, 3 some items failed (each is named and
+  still in its old place). A stopped run is finished by the next one.
+- **Runs from:** `~/.local/bin/storage-maintenance.sh`, daily; its logs are
+  `~/.local/state/storage-maintenance/last-run.log` and `history.log`.
+- **Example:** `scripts/bbh scripts/storage_tidy.py move --program example --verbose`
+- **Verification:** `.venv/bin/python -m pytest tests/test_storage_tidy.py -q`
+  (temporary folders and database only).
+- **Owner/scope:** Bug Bounty Harness / `bounty-storage`.
+- **Last verified:** 2026-12-30.
+
 ## `memory_limit.py`
 
 - **Purpose:** Pace memory like a rate limit, so a script can finish any job

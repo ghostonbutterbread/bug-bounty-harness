@@ -173,7 +173,7 @@ account deletion: keep lifecycle `active` unless the account itself is deleted.
 ## CLI
 
 ```bash
-bbh skills/account-management/scripts/account_inventory.py show {program}
+bbh skills/account-management/scripts/account_inventory.py show {program}   # accounts, plus the platform and which email domain to sign up with
 bbh skills/account-management/scripts/account_inventory.py migrate-lifecycle {program} --dry-run
 bbh skills/account-management/scripts/account_inventory.py migrate-lifecycle {program}
 bbh skills/account-management/scripts/account_inventory.py add-account {program} --alias primary --email ryushe+ai@example.com --user-id USER_ID --tier admin --credential-ref "bitwarden:item-name" --auth-seed-ref "auth-seed:/secure/path/primary.json" --auth-check-url "https://target.example/account" --auth-host-filter "target.example" --pwnfox-color blue --lifecycle active --browser-lease-enabled yes --organization-access owned-team:admin:enterprise --capability billing:invoices --capability shared-org:owned-team --destructible no

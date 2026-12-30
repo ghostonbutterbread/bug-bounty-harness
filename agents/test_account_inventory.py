@@ -479,3 +479,57 @@ def test_show_says_when_there_is_no_inventory(tmp_path, monkeypatch, capsys, fla
 
     assert module.main(["init", "demo"]) == 0
     assert module.main(["show", "demo", *flags]) == 0
+
+
+def scoped_program(tmp_path, monkeypatch, platform):
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "web_bounty"))
+    if platform is not None:
+        base = tmp_path / "scopes" / "demo"
+        base.mkdir(parents=True)
+        (base / "rules-of-engagement.json").write_text(json.dumps({"platform": platform}))
+    return load_inventory_module()
+
+
+@pytest.mark.parametrize("platform,domain", [
+    ("bugcrowd", "bugcrowdninja.com"),
+    ("hackerone", "wearehackerone.com"),
+    ("intigriti", "intigriti.me"),
+    ("YesWeHack", "yeswehack.ninja"),
+])
+def test_signup_email_follows_the_recorded_platform(tmp_path, monkeypatch, capsys, platform, domain):
+    module = scoped_program(tmp_path, monkeypatch, platform)
+    for command in ("init", "show"):
+        assert module.main([command, "demo"]) == 0
+        assert f"Platform: {platform.lower()}; sign up accounts with an @{domain} email" in capsys.readouterr().out
+    assert module.main(["add-account", "demo", "--alias", "own", "--email", f"tester@{domain.upper()}"]) == 0
+    assert "warning" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("email", ["tester@bugcrowdninja.com", "tester@notyeswehack.ninja", "tester@yeswehack.ninja.example"])
+def test_add_account_warns_on_another_platforms_email_but_still_records_it(tmp_path, monkeypatch, capsys, email):
+    module = scoped_program(tmp_path, monkeypatch, "yeswehack")
+    assert module.main(["add-account", "demo", "--alias", "blue", "--email", email]) == 0
+    assert f"demo is on yeswehack, but {email} isn't an @yeswehack.ninja address" in capsys.readouterr().err
+    assert module.load_inventory("demo")["accounts"][0]["email"] == email
+    assert module.main(["add-account", "demo", "--alias", "blue", "--role", "admin"]) == 0
+    assert "warning" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("platform,said", [
+    (None, "Platform: not recorded in"),
+    ("local-lab", "Platform: local-lab; no signup email is set for it"),
+])
+def test_unknown_platform_is_said_and_never_guessed(tmp_path, monkeypatch, capsys, platform, said):
+    module = scoped_program(tmp_path, monkeypatch, platform)
+    assert module.main(["init", "demo"]) == 0
+    assert said in capsys.readouterr().out
+    assert module.main(["add-account", "demo", "--alias", "blue", "--email", "tester@bugcrowdninja.com"]) == 0
+    assert "warning" not in capsys.readouterr().err
+
+
+def test_show_json_stays_plain_json(tmp_path, monkeypatch, capsys):
+    module = scoped_program(tmp_path, monkeypatch, "yeswehack")
+    module.main(["init", "demo"])
+    capsys.readouterr()
+    assert module.main(["show", "demo", "--json"]) == 0
+    json.loads(capsys.readouterr().out)

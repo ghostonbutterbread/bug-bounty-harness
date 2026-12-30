@@ -1384,6 +1384,35 @@ class TestMapStore:
         assert chain.returncode == 0, chain.stderr
         assert "needs xss@app.com | victim-session@app.com -> gives ato" in chain.stdout
 
+    def test_cli_payout_query_shows_only_known_impact_best_first(self, store: MapStore):
+        """An agent holding an XSS asks what impact we already have, without the ways to get an XSS mixed in."""
+        store.init()
+        repo = Path(__file__).resolve().parents[1]
+        common = ["--program", "testprog", "--root", str(store._layout.base_root)]
+        for title, needs, gives in (
+            ("Profile page leaks invoices", "xss@app.com", "cross-account-read@app.com"),
+            ("Email change skips OTP", "victim-session@app.com", "ato@app.com"),
+            ("Loader turns markup into script", "html-injection@app.com", "xss@app.com"),
+            ("Upload API reads server files", "own-account", "file-read@api.app.com"),
+        ):
+            store.write(url="https://app.com/x", surface="xss", title=title, body="Capability", tags=["gadget"],
+                        agent="t", needs=needs, gives=gives)
+
+        def ask(*extra):
+            return subprocess.run([sys.executable, "agents/map_store.py", "query", *common, "--intent", "gadget", *extra],
+                                  cwd=repo, text=True, capture_output=True)
+
+        known = ask("--needs", "xss", "--gives", "payout")
+        assert known.returncode == 0, known.stderr
+        rows = [line.split(" | ")[2] for line in known.stdout.splitlines() if line.startswith("- ")]
+        assert rows == ["Email change skips OTP", "Profile page leaks invoices"]
+        on_host = ask("--gives", "payout@api.app.com").stdout
+        assert "Upload API reads server files" in on_host and "Email change" not in on_host
+        none = ask("--needs", "ssrf", "--gives", "payout")
+        assert none.returncode == 0 and "doesn't mean there is none" in none.stdout
+        assert ask("--gives", "payout@not a host").returncode == 2
+        assert ask("--needs", "payout").returncode == 2
+
     def test_cli_close_to_bug_write_requires_the_remaining_link(self, store: MapStore):
         """Without it the goal board lists the gadget with no statement of what is left to run."""
         store.init()

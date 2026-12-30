@@ -434,7 +434,7 @@ especially relevant if the named future primitive or app condition appears.
 
 Write every gadget with `--needs` and `--gives`; MapStore refuses a gadget
 without them. They index the Capability block in a fixed word list, so the board
-and `query --needs xss` (what XSS unlocks) or `--gives xss` (what gets us XSS)
+and `query --needs xss --gives payout` (known impact from XSS) or `--gives xss` (what gets us XSS)
 find it: `+` joins what is all needed, `|` separates alternatives, and `@host`
 names where a capability must exist. `xss + one-click` needs both; if a click
 alone is enough, write just `one-click`. Title the gadget by what is

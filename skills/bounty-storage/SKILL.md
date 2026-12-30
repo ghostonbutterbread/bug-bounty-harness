@@ -75,6 +75,15 @@ and safe handling of existing bulk-artifact symlinks.
 Open `references/run-manifests.md` for large-run manifests, artifact maps,
 archive pointers, and handoff requirements.
 
+## What moves by itself
+
+`bbh scripts/storage_tidy.py move --apply` runs daily. Old paths become links and still open:
+
+- **Browser captures** untouched for 3 days go to `/mnt/bounty/<program>/web/proxy/flows/<lane>/`, owner-only
+  (location approved by Ryushe, 2026-12-30). Don't move one by hand: the proxy database would lose it.
+- **Run folders** untouched for 7 days: parts over 1 MB go to the same path under `/mnt/bounty/<program>/`.
+  Notes, small files, saved scripts and proof stay. A recursive search skips links, so search the linked folder itself.
+
 ## Fallback Order
 
 For large artifacts:

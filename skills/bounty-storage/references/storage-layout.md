@@ -84,6 +84,7 @@ Use program-first layout with stable category/corpus directories for lookup and
       runs/<run_id>/
     videos/
     cdp-traces/
+    working/_runs/<run_id>/    # bulky parts of finished runs, linked from Shared
   apk/
     static/decompile/
     static/jadx/
@@ -139,7 +140,8 @@ For a relocation, copy to a task-owned destination first and verify complete
 content against the source before changing either path. Preserve the original
 until the owner approves the final pointer and cleanup; never automatically
 delete a Shared file, replace a symlink, or clear sync trash as part of a
-storage-layout instruction.
+storage-layout instruction. The one approved exception is `scripts/storage_tidy.py`:
+it compares every copy with its original before it leaves a link.
 
 ## Local Scratch
 

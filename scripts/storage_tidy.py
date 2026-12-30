@@ -47,7 +47,7 @@ MOVING, MOVED = ".moving-", ".moved-"  # a copy not finished yet; an original no
 RUN_FOLDERS = ("*/*/_runs/*", "*/*/working/_runs/*")
 # Folders and labels that hold no single program, so nothing should be filed under them.
 NOT_PROGRAMS = {"default", "task-owned", "files", "tmp", "lab", "demo", "recon", "web", "tools"}
-CITING = ("reports", "findings", "ledgers", "notes", "evidence", "handoffs")
+CITING = ("reports", "findings", "ledgers", "notes", "evidence", "handoffs", "attempts", "context", "maps")
 CITING_FILES = {".md", ".json", ".jsonl", ".txt", ".py", ".sh", ".yaml", ".yml", ".sqlite", ".db"}
 
 
@@ -484,8 +484,10 @@ def cited_names(shared: Path, names: set[str]) -> tuple[set[str], int, int]:
         if not program.is_dir() or program.is_symlink():
             continue
         for folder, folders, files in os.walk(program):
-            folders[:] = [name for name in folders if name not in ("_runs", "node_modules", ".git", "js", "surface_index")]
-            if not set(Path(folder).relative_to(program).parts) & set(CITING):
+            inside = Path(folder).relative_to(program).parts
+            skip = {"node_modules", ".git", "js", "surface_index"} | (set() if "attempts" in inside else {"_runs"})
+            folders[:] = [name for name in folders if name not in skip]
+            if not set(inside) & set(CITING):
                 continue
             for name in files:
                 path = Path(folder, name)
@@ -509,7 +511,7 @@ def command_old(args, places: Places) -> int:
     folders = [path for pattern in ("*/web/proxy/flows/*", "_ghost-state/task-proxies-archive-*/*",
                                     "_ghost-state/task-proxies-unsorted/*", "_ghost-state/mitm-lanes-archive/*")
                for path in places.big.glob(pattern)
-               if path.name[0] != "." and path.is_dir() and not path.is_symlink()]
+               if path.name[0] != "." and path.is_dir() and path.resolve() == places.big.resolve() / path.relative_to(places.big)]
     if not folders:
         raise Problem(f"no captures found under {places.big}; is it mounted?")
     limit, old, failed, total = time.time() - args.days * 86400, [], 0, 0
@@ -536,7 +538,7 @@ def command_old(args, places: Places) -> int:
     for name, (count, size) in sorted(by_program.items(), key=lambda row: -row[1][1]):
         print(f"{name}: {count} captures, {gb(size)}")
     print(f"{sum(row[0] for row in by_program.values())} of {len(folders)} captures ({gb(sum(row[1] for row in by_program.values()))} "
-          f"of {gb(total)}) are over {args.days:g} days old and not mentioned in {read} reports, findings and notes")
+          f"of {gb(total)}) are over {args.days:g} days old and not mentioned in {read} reports, findings, attempts and notes")
     print(f"{len(cited)} more are that old but mentioned, so they should stay ({gb(sum(size for size, path in old if path.name in cited))})")
     if failed or unread:
         print(f"incomplete: {failed} capture folders and {unread} documents could not be read")

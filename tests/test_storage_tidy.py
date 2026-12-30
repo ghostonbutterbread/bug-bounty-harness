@@ -191,13 +191,15 @@ def test_missing_big_drive_is_an_error(places, monkeypatch, capsys):
 
 def test_old_captures_lists_only_uncited_and_deletes_nothing(places, capsys):
     flows = places.big / "acme/web/proxy/flows"
-    for name, when in (("lane-old-one", OLD), ("lane-cited-one", OLD), ("lane-new-one", time.time())):
+    for name, when in (("lane-old-one", OLD), ("lane-cited-one", OLD), ("lane-tried-one", OLD), ("lane-new-one", time.time())):
         write(flows / name / "flows.mitm", b"z" * 5000, when)
     write(places.shared / "acme/web/reports/D1/EVIDENCE.md", b"See lane-cited-one.")
+    write(places.shared / "acme/web/attempts/_runs/r1/attempts.jsonl", b'{"flow": "proxy/flows/lane-tried-one"}')
+    (places.big / "acme-old-name").symlink_to("acme")
     assert tidy.main(["old-captures", "--verbose"], places) == 0
     out = capsys.readouterr().out
-    assert "acme: 1 captures" in out and "1 more are that old but mentioned" in out
-    assert len(list(flows.glob("*/flows.mitm"))) == 3
+    assert "acme: 1 captures" in out and "2 more are that old but mentioned" in out and "acme-old-name" not in out
+    assert len(list(flows.glob("*/flows.mitm"))) == 4
 
 
 def test_old_captures_without_reports_is_an_error(places, capsys):

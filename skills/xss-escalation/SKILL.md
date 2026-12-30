@@ -9,7 +9,7 @@ Load through `impact-escalation` after the initial finding is captured, when an 
 
 ## Start with the impact we already have
 
-Run `bbh agents/map_store.py query --program <program> --family web_bounty --lane web --needs xss --gives payout --intent gadget`. It lists what an XSS has already reached on this program, best first (`impact-escalation`, *Known impact first, then new*). Try the ones that fit from your origin: is the victim signed in there, does the cookie go along (same site, SameSite), does CSP or framing stop the request? Your own run is the proof. Then go past the list: take its `untried` lines and the ideas below, and look for what no entry covers. Save each impact you prove as its own gadget, `xss@host` -> what it gives, with the exact requests and no report names or finding IDs.
+Run `bbh agents/map_store.py query --program <program> --family web_bounty --lane web --needs xss --gives payout --intent gadget`. It lists what an XSS has already reached on this program, best first (`impact-escalation`, *Known impact first, then new*). Try the ones that fit from your origin: is the victim signed in there, does the cookie go along (same site, SameSite), does CSP or framing stop the request? Your own run is the proof. Then go past the list: take its `untried` lines and the ideas below, and look for what no entry covers. Save each impact you prove as its own gadget, `xss@host` -> what it gives, with the exact requests and no report names or finding IDs. Real impact short of takeover isn't the end, and an empty list means push harder (`impact-escalation`, *Push past partial impact*).
 
 ## Ideas: capability → application question
 

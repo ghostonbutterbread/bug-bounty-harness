@@ -1,13 +1,13 @@
 ---
 name: create-account
-description: "Ghost-only workflow for creating approved bug bounty test accounts and saving credential references."
+description: "Use when a test needs an owned account: reuse one that fits, else sign one up and record it."
 ---
 
 # Create Account
 
-Use only when Ryushe asks Ghost to make or prepare a reusable bug bounty test account.
+**Reuse first.** Look in `/account-management` for an account we already have that fits the test (role, tenant, plan) and use that one.
 
-This is Ghost-only account provisioning. Do not hand this skill to Codex/Claude workers. Workers that need disposable inboxes should use `/temporary-email`.
+**None fits? Any agent may sign one up**, no need to ask first, unless the program's own rules say otherwise. Make only the accounts this test needs, usually one, or two for a cross-account check. Never create them in bulk. For a disposable inbox, use `/temporary-email`.
 
 ## Workflow
 
@@ -17,14 +17,14 @@ This is Ghost-only account provisioning. Do not hand this skill to Codex/Claude 
 4. Do not invent forwarded aliases beyond what `email-access-policy` allows. If the right platform has no free address left, ask Ryushe for one instead of borrowing from another platform. Whenever you had to ask, log the answer in the program's `testing-policy.md`.
 5. Sign up in a run-scoped `browser_provisioner.py request --task-owned` (or anon) browser, because a named-account profile lease needs the account recorded first (step 10). If the signup's bot check blocks stock Chromium, release that browser and request again with `--browser-engine cloak` (`chromium-test`, *CloakBrowser engine*).
 6. CAPTCHA and Cloudflare prompt solving are allowed for approved setup/testing. Do not use solving for bulk account creation, spam, scraping, rate-limit evasion, denial of service, or disruptive traffic.
-7. Ghost/parent may use `/gmail` to read Ghost's mailbox for verification, login, registration, and reset mail. Do not require child agents to use `/gmail`; Ryushe manages forwarding rules.
-8. Wait 30-60 seconds for expected mail, refresh/search narrowly, then ask Ryushe if the code still is not available.
+7. Read verification, login, and reset mail through `mail`, inside `email-access-policy`'s limits.
+8. Give the mail up to five minutes, searching narrowly, then ask Ryushe if the code still is not available.
 9. Store credentials in Bitwarden. Record only account aliases and Bitwarden item references in local notes.
 10. Load `/account-management` and record the non-secret account identity: alias, approved email/username, user ID if known, Bitwarden item reference, PwnFox color if mapped, role/tenant, and destructible status. For a browser profile, add `--lifecycle active --browser-lease-enabled yes` (the lease refuses other lifecycles) and export its auth seed before requesting the named profile.
 
 ## Forwarded Login Codes
 
-Mail for the approved platform addresses (Bugcrowd, HackerOne, Intigriti, YesWeHack) is forwarded to Ghost's mailbox. When creating an account or logging in with those aliases, Ghost/parent retrieves the one-time code or verification email, then provides only the short-lived code to the active browser/login step or child agent if needed.
+Mail for the approved platform addresses (Bugcrowd, HackerOne, Intigriti, YesWeHack) is forwarded to the approved mailbox. When creating an account or logging in with those aliases, get the one-time code or verification email there and use only the short-lived code in the active login step.
 
 Only read mail needed for the active verification/login/reset flow. Never expose full message bodies, reset links, mailbox metadata beyond the needed code, or any unrelated email content. Do not pass Gmail access, mailbox sessions, credentials, cookies, or reusable secrets to child agents.
 

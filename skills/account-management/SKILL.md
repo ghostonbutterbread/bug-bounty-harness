@@ -12,11 +12,6 @@ or other object handles tied to Ryushe/Ghost-controlled accounts.
 **Policy:** load `account-testing-policy` now, before creating or changing an
 account; it owns account selection, owned mutation, and cleanup rules.
 
-**Signup email:** follow the program's own rules first; if they don't name one, it
-goes by the platform the program is on. `show` and `init`
-print the platform and its email domain, and `add-account` warns when the email
-belongs somewhere else. `email-access-policy` has the approved addresses.
-
 This skill stores identifiers only. Never store passwords, cookies, bearer
 tokens, reset links, API keys, recovery codes, private request bodies, or other
 secret material.
@@ -178,7 +173,7 @@ account deletion: keep lifecycle `active` unless the account itself is deleted.
 ## CLI
 
 ```bash
-bbh skills/account-management/scripts/account_inventory.py show {program}
+bbh skills/account-management/scripts/account_inventory.py show {program}   # accounts, plus the platform and which email domain to sign up with
 bbh skills/account-management/scripts/account_inventory.py migrate-lifecycle {program} --dry-run
 bbh skills/account-management/scripts/account_inventory.py migrate-lifecycle {program}
 bbh skills/account-management/scripts/account_inventory.py add-account {program} --alias primary --email ryushe+ai@example.com --user-id USER_ID --tier admin --credential-ref "bitwarden:item-name" --auth-seed-ref "auth-seed:/secure/path/primary.json" --auth-check-url "https://target.example/account" --auth-host-filter "target.example" --pwnfox-color blue --lifecycle active --browser-lease-enabled yes --organization-access owned-team:admin:enterprise --capability billing:invoices --capability shared-org:owned-team --destructible no

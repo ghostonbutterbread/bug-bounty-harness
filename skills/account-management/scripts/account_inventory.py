@@ -301,7 +301,7 @@ def signup_email_line(program: str) -> str:
     domain = PLATFORM_EMAIL_DOMAINS.get(platform)
     if domain is None:
         return f"Platform: {platform}; no signup email is set for it, see email-access-policy"
-    return f"Platform: {platform}; sign up accounts with an @{domain} email (email-access-policy)"
+    return f"Platform: {platform}; sign up accounts with an @{domain} email unless the program's rules name another (email-access-policy)"
 
 
 def wrong_platform_email_warning(program: str, email: str | None) -> str | None:

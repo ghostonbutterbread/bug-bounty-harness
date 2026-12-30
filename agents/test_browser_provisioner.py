@@ -1747,3 +1747,224 @@ def test_task_proxy_completion_indexes_private_default_and_releases(
     assert stat.S_IMODE(db_path.parent.stat().st_mode) == 0o700
     with sqlite3.connect(db_path) as index:
         assert index.execute("SELECT COUNT(*) FROM requests").fetchone()[0] == 1
+
+
+def dead_manager_row(module, root, lease_id, age_days=16):
+    """A manager row still 'running' whose recorded unit holds no process."""
+    add(module, root, lease_id, root / "demo/web/browser-profiles" / lease_id,
+        state="running", age_days=age_days)
+
+
+def test_dead_row_cohorts_only_counts_rows_whose_unit_is_gone(monkeypatch, tmp_path):
+    m = load(monkeypatch, tmp_path)
+    root = tmp_path / "artifacts"
+    dead_manager_row(m, root, "gone")
+    dead_manager_row(m, root, "alive")
+    dead_manager_row(m, root, "fresh", age_days=0)
+    monkeypatch.setattr(m, "unit_active", lambda unit: unit == "alive-unit")
+    monkeypatch.setattr(m, "unit_inactive", lambda unit: unit != "alive-unit")
+    with m.db() as c:
+        cohorts, count = m.dead_row_cohorts(c)
+    # A live unit and a row still being used are both none of this function's business.
+    assert count == 1 and cohorts == [("demo", "fixture")]
+
+
+def test_cleanup_names_dead_rows_when_nothing_is_eligible(monkeypatch, tmp_path, capsys):
+    m = load(monkeypatch, tmp_path)
+    dead_manager_row(m, tmp_path / "artifacts", "gone")
+    monkeypatch.setattr(m, "unit_active", lambda _: False)
+    monkeypatch.setattr(m, "unit_inactive", lambda _: True)
+    monkeypatch.setattr(m, "admission", lambda *_: {"status": "admitted"})
+    with pytest.raises(SystemExit):
+        m.cleanup(argparse.Namespace(apply=False))
+    result = json.loads(capsys.readouterr().out)
+    # Nothing is eligible here, which must not read as "nothing holds the pool".
+    assert result["stopped"] == []
+    assert result["dead_row_count"] == 1
+    assert result["dead_rows"] == [{"program": "demo", "account": "fixture"}]
+    assert "browser_manager_row_repair.py" in result["dead_row_repair"][0]
+    assert "--program demo --account fixture" in result["dead_row_repair"][0]
+
+
+def test_audit_names_dead_rows_beside_their_flags(monkeypatch, tmp_path, capsys):
+    m = load(monkeypatch, tmp_path)
+    dead_manager_row(m, tmp_path / "artifacts", "gone")
+    monkeypatch.setattr(m, "audit_units", lambda: {})
+    monkeypatch.setattr(m, "unit_active", lambda _: False)
+    monkeypatch.setattr(m, "unit_inactive", lambda _: True)
+    with pytest.raises(SystemExit):
+        m.audit(argparse.Namespace(agent_id=None, run_id=None, program=None))
+    result = json.loads(capsys.readouterr().out)
+    # No canonical store in this fixture, so the lease reads "missing", not a status.
+    assert result["browsers"][0]["flags"] == ["row-running-unit-dead"]
+    assert result["browsers"][0]["canonical_lease"] == "missing"
+    assert result["dead_row_count"] == 1
+    assert "browser_manager_row_repair.py" in result["dead_row_repair"][0]
+
+
+def test_clean_store_says_nothing_about_dead_rows(monkeypatch, tmp_path, capsys):
+    m = load(monkeypatch, tmp_path)
+    monkeypatch.setattr(m, "audit_units", lambda: {})
+    monkeypatch.setattr(m, "admission", lambda *_: {"status": "admitted"})
+    for command in (lambda: m.audit(argparse.Namespace(agent_id=None, run_id=None, program=None)),
+                    lambda: m.cleanup(argparse.Namespace(apply=False))):
+        with pytest.raises(SystemExit):
+            command()
+        result = json.loads(capsys.readouterr().out)
+        assert not {"dead_rows", "dead_row_count", "dead_row_repair", "next"} & set(result)
+
+
+def test_sweep_builds_the_protected_set_once_for_the_whole_run(monkeypatch, tmp_path):
+    """Rebuilding it per candidate read gigabytes and held the node lock for minutes."""
+    m = load(monkeypatch, tmp_path)
+    root = tmp_path / "artifacts"
+    for lease_id in ("one", "two", "three"):
+        add(m, root, lease_id, root / "demo/web/browser-profiles" / lease_id)
+        (root / (lease_id + ".json")).write_text(json.dumps({"instance_key": "explicit"}))
+    monkeypatch.setattr(m, "unit_active", lambda _: False)
+    seen = []
+    original = m.manager_legacy_profile
+    monkeypatch.setattr(m, "manager_legacy_profile",
+                        lambda row: seen.append(row["lease_id"]) or original(row))
+    removed, skipped = m.sweep_rows(m.db(), 14, False)
+    assert len(removed) == 3 and not skipped
+    assert len(seen) == 3  # one pass over the table, not one pass per candidate
+
+
+def lease_store(module):
+    """Create the canonical store empty, using the lease module's own schema."""
+    import browser_profile_lease as profiles
+    path = module.STATE.parent / "browser_profile_leases.sqlite"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = profiles.connect(path)
+    try:
+        profiles.init_db(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
+def hold_lease(store, profile, lease_id="racer"):
+    """Insert one active canonical lease, as a separate acquire would.
+
+    Schema-driven: every NOT NULL column without a default gets a value, so
+    this keeps working when the lease table gains a column.
+    """
+    now = time.time()
+    named = {"lease_id": lease_id, "program": "demo", "account_alias": "fixture",
+             "profile_dir": str(profile), "status": "active"}
+    with sqlite3.connect(store) as leases:
+        info = list(leases.execute("PRAGMA table_info(browser_profile_leases)"))
+        columns, values = [], []
+        for _cid, name, kind, notnull, default, _pk in info:
+            if name in named:
+                value = named[name]
+            elif notnull and default is None:
+                value = now if kind.upper() in ("REAL", "INTEGER", "NUMERIC") else lease_id
+            else:
+                continue
+            columns.append(name)
+            values.append(value)
+        leases.execute(
+            "insert into browser_profile_leases (%s) values (%s)"
+            % (",".join(columns), ",".join("?" for _ in columns)), tuple(values))
+
+
+def test_removal_refuses_proxy_and_certificate_paths(monkeypatch, tmp_path):
+    """A deny segment wins even on an otherwise manager-shaped path."""
+    m = load(monkeypatch, tmp_path)
+    root = tmp_path / "artifacts"
+    for segment in ("proxy", "task-mitm", "certs", "ca", "mitm"):
+        target = root / "demo/web/browser-profiles" / segment
+        target.mkdir(parents=True, exist_ok=True)
+        assert m.profile_removal_refusal(target, "any") == "denied-path-segment"
+        with pytest.raises(m.ProfileRemovalRefused) as exc:
+            m.remove_browser_profile(target, "any")
+        assert exc.value.reason == "denied-path-segment"
+        assert target.exists()
+
+
+def test_removal_refuses_state_store_and_its_children(monkeypatch, tmp_path):
+    m = load(monkeypatch, tmp_path)
+    child = m.STATE.parent / "browser-profile-leases" / "fixture"
+    child.mkdir(parents=True, exist_ok=True)
+    for target in (m.STATE.parent, child):
+        assert m.profile_removal_refusal(target, "any") in (
+            "sensitive-path", "denied-path-segment")
+        assert target.exists()
+
+
+def test_removal_refuses_root_and_home(monkeypatch, tmp_path):
+    m = load(monkeypatch, tmp_path)
+    for target in (Path("/"), Path.home()):
+        assert m.profile_removal_refusal(target, "any") == "sensitive-path"
+
+
+def test_removal_refuses_symlinked_path_and_parent(monkeypatch, tmp_path):
+    m = load(monkeypatch, tmp_path)
+    root = tmp_path / "artifacts"
+    real = root / "demo/web/browser-profiles/fixture"
+    real.mkdir(parents=True, exist_ok=True)
+    link = root / "demo/web/browser-profiles/alias"
+    link.symlink_to(real, target_is_directory=True)
+    assert m.profile_removal_refusal(link, "any") == "not-fully-resolved"
+    hop = tmp_path / "hop"
+    hop.symlink_to(root / "demo", target_is_directory=True)
+    through = hop / "web/browser-profiles/fixture"
+    assert m.profile_removal_refusal(through, "any") == "not-fully-resolved"
+    assert real.exists() and link.is_symlink()
+
+
+def test_removal_refuses_relative_and_missing_paths(monkeypatch, tmp_path):
+    m = load(monkeypatch, tmp_path)
+    assert m.profile_removal_refusal(Path("demo/web/browser-profiles/x"), "any") == "not-absolute"
+    assert m.profile_removal_refusal(tmp_path / "absent", "any") == "unresolvable-path"
+
+
+def test_removal_refuses_profile_root_and_identity_mismatch(monkeypatch, tmp_path):
+    m = load(monkeypatch, tmp_path)
+    import browser_profile_lease as profiles
+    root = tmp_path / "artifacts"
+    parent = root / "demo/web/browser-profiles"
+    profile = parent / "fixture"
+    profile.mkdir(parents=True, exist_ok=True)
+    # Too shallow to be a profile: the layout check rejects the root itself.
+    assert m.profile_removal_refusal(parent, "any") == "not-managed-profile"
+    monkeypatch.setattr(profiles, "physical_profile", lambda _p: "real-identity")
+    assert m.profile_removal_refusal(profile, "other-identity") == "profile-identity-changed"
+    assert m.profile_removal_refusal(profile, None) == "identity-unknown"
+    assert profile.exists() and parent.exists()
+
+
+def test_sweep_refuses_profile_leased_after_the_cached_read(monkeypatch, tmp_path):
+    """A lease taken mid-sweep must still stop the delete.
+
+    `browser_profile_lease.py acquire` is its own CLI entry point and takes no
+    lock this sweep holds, so the cached active-lease list can be stale by the
+    time the loop reaches the removal.
+    """
+    m = load(monkeypatch, tmp_path)
+    root = tmp_path / "artifacts"
+    profile = root / "demo/web/browser-profiles/fixture"
+    add(m, root, "raced", profile)
+    (root / "raced.json").write_text(json.dumps({"instance_key": "explicit"}))
+    store = lease_store(m)
+    monkeypatch.setattr(m, "unit_active", lambda _: False)
+
+    # Fires between the cached read and the removal, as a separate process would.
+    original = m.sweep_runtime_stopped
+    taken = []
+
+    def acquire_then_report(row):
+        if not taken:
+            taken.append(row)
+            hold_lease(store, profile)
+        return original(row)
+
+    monkeypatch.setattr(m, "sweep_runtime_stopped", acquire_then_report)
+    removed, skipped = m.sweep_rows(m.db(), 14, True)
+
+    assert not removed
+    assert skipped[0]["reason"] == "profile-leased"
+    assert profile.exists()

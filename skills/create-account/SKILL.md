@@ -13,8 +13,8 @@ This is Ghost-only account provisioning. Do not hand this skill to Codex/Claude 
 
 1. Confirm the program and signup target are in scope and account creation is allowed.
 2. Check for a site-specific auth flow note under `references/site-flows/` before opening the browser.
-3. Use the general/researcher email path Ryushe provides or has approved.
-4. Do not invent forwarded aliases. Current generic aliases are `ryushe+ai`, `ryushe+ai1`, `ryushe+ai2`, and `ryushe+ai3` at approved Bugcrowd/HackerOne domains unless Ryushe gives another alias.
+3. Pick the email by platform. `account_inventory.py show {program}` (or `init`, for a new program) prints which platform the program is on and its email domain; load `email-access-policy` for the approved addresses. Never use one platform's email on another platform's program, invitees and second accounts included.
+4. Do not invent forwarded aliases beyond what `email-access-policy` allows. If the right platform has no free address left, ask Ryushe for one instead of borrowing from another platform.
 5. Sign up in a run-scoped `browser_provisioner.py request --task-owned` (or anon) browser, because a named-account profile lease needs the account recorded first (step 10). If the signup's bot check blocks stock Chromium, release that browser and request again with `--browser-engine cloak` (`chromium-test`, *CloakBrowser engine*).
 6. CAPTCHA and Cloudflare prompt solving are allowed for approved setup/testing. Do not use solving for bulk account creation, spam, scraping, rate-limit evasion, denial of service, or disruptive traffic.
 7. Ghost/parent may use `/gmail` to read Ghost's mailbox for verification, login, registration, and reset mail. Do not require child agents to use `/gmail`; Ryushe manages forwarding rules.
@@ -24,7 +24,7 @@ This is Ghost-only account provisioning. Do not hand this skill to Codex/Claude 
 
 ## Forwarded Login Codes
 
-For approved program email domains, `ryushe+1@...` and `ryushe+2@...` are forwarded to Ghost's mailbox. When creating an account or logging in with those aliases, Ghost/parent retrieves the one-time code or verification email, then provides only the short-lived code to the active browser/login step or child agent if needed.
+On the Bugcrowd and HackerOne email domains, `ryushe+1@...` and `ryushe+2@...` are forwarded to Ghost's mailbox. Mail for other platforms' addresses may land elsewhere; if the code doesn't arrive, ask Ryushe for it. When creating an account or logging in with those aliases, Ghost/parent retrieves the one-time code or verification email, then provides only the short-lived code to the active browser/login step or child agent if needed.
 
 Only read mail needed for the active verification/login/reset flow. Never expose full message bodies, reset links, mailbox metadata beyond the needed code, or any unrelated email content. Do not pass Gmail access, mailbox sessions, credentials, cookies, or reusable secrets to child agents.
 

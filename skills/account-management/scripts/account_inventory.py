@@ -21,11 +21,12 @@ if str(REPO_ROOT) not in sys.path:
 
 try:
     from agents.auth_seed_health import auth_check_url_warning, classify_seed  # noqa: E402 - repository root is added above
+    from agents.scope_puller import recorded_origin, scopes_root  # noqa: E402
 except ModuleNotFoundError as exc:  # pragma: no cover - exercised only outside a checkout
     if not str(exc.name or "").startswith("agents"):
         raise
     raise SystemExit(
-        f"cannot import agents.auth_seed_health from {REPO_ROOT}; run this script via `bbh` "
+        f"cannot import {exc.name} from {REPO_ROOT}; run this script via `bbh` "
         "or from a skill directory linked into a BBH checkout"
     ) from exc
 
@@ -35,6 +36,13 @@ AUTH_SESSION_MODES = ("browser-bound", "proxy-replayable", "hybrid", "unknown")
 LINK_STATUSES = ("linked", "unlinked", "unknown")
 INTEGRATION_STATUSES = ("connected", "disconnected", "unknown")
 INTEGRATION_PROFILE_STATUSES = ("active", "inactive", "unknown")
+# The researcher email each platform issues. Which exact address to use is email-access-policy's call.
+PLATFORM_EMAIL_DOMAINS = {
+    "bugcrowd": "bugcrowdninja.com",
+    "hackerone": "wearehackerone.com",
+    "intigriti": "intigriti.me",
+    "yeswehack": "yeswehack.ninja",
+}
 LEGACY_LIFECYCLE_MIGRATIONS = {"live": "active"}
 # Applied only when add-account creates an alias; updates keep stored values.
 ADD_ACCOUNT_CREATE_DEFAULTS = {"lifecycle": "unknown", "destructible": "unknown", "source": "manual"}
@@ -277,10 +285,41 @@ def cmd_migrate_lifecycle(args: argparse.Namespace) -> int:
     return 0
 
 
+def program_platform(program: str) -> str | None:
+    """The platform the program's saved scope records, or None when it doesn't say."""
+    return recorded_origin(scopes_root() / program_key(program))[0]
+
+
+def signup_email_line(program: str) -> str:
+    """Which email domain a new account on this program should use."""
+    platform = program_platform(program)
+    if platform is None:
+        return (
+            f"Platform: not recorded in {scopes_root() / program_key(program)}; "
+            "find out which one it is before signing up an account (pullscope)"
+        )
+    domain = PLATFORM_EMAIL_DOMAINS.get(platform)
+    if domain is None:
+        return f"Platform: {platform}; no signup email is set for it, see email-access-policy"
+    return f"Platform: {platform}; sign up accounts with an @{domain} email (email-access-policy)"
+
+
+def wrong_platform_email_warning(program: str, email: str | None) -> str | None:
+    platform = program_platform(program) if email else None
+    domain = PLATFORM_EMAIL_DOMAINS.get(platform or "")
+    if domain is None or email.strip().lower().endswith(f"@{domain}"):
+        return None
+    return (
+        f"{program} is on {platform}, but {email} isn't an @{domain} address. Recorded anyway; "
+        "use the platform's own email for the next account unless the program's rules say otherwise (email-access-policy)"
+    )
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     data = load_inventory(args.program)
     path = save_inventory(args.program, data)
     print(path)
+    print(signup_email_line(args.program))
     return 0
 
 
@@ -294,6 +333,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         return 0
 
     print(f"Path: {path}")
+    print(signup_email_line(args.program))
     print(f"Accounts: {len(data.get('accounts', []))}")
     profile = data.get("integration_profile")
     if profile:
@@ -356,6 +396,9 @@ def cmd_add_account(args: argparse.Namespace) -> int:
     warning = auth_check_url_warning(args.auth_check_url)
     if warning:
         print(f"warning: {warning}", file=sys.stderr)
+    email_warning = wrong_platform_email_warning(args.program, args.email)
+    if email_warning:
+        print(f"warning: {email_warning}", file=sys.stderr)
     values = compact_record(
         {
             "alias": args.alias,

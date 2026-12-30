@@ -12,6 +12,10 @@ or other object handles tied to Ryushe/Ghost-controlled accounts.
 **Policy:** load `account-testing-policy` now, before creating or changing an
 account; it owns account selection, owned mutation, and cleanup rules.
 
+**Signup email:** it goes by the platform the program is on. `show` and `init`
+print the platform and its email domain, and `add-account` warns when the email
+belongs somewhere else. `email-access-policy` has the approved addresses.
+
 This skill stores identifiers only. Never store passwords, cookies, bearer
 tokens, reset links, API keys, recovery codes, private request bodies, or other
 secret material.

@@ -95,9 +95,9 @@ except ImportError:
 from agents.chain_suppliers import class_gives, finding_suppliers, findings_without_host  # noqa: E402
 from agents.cli_parser import AgentParser, run_cli  # noqa: E402
 from agents.gadget_chain import (  # noqa: E402
-    ANY_SUPPLIER, CHAIN_RESULTS, PRECONDITIONS, WORDS as CHAIN_WORDS, ChainResults, chain_states, class_filter_value,
-    entry_classes, entry_live, feeding, fold_guesses, format_gives, format_needs, parse_gives, parse_needs, parse_term, satisfies,
-    suppliers_for, term_host, term_word, unclear_needs, unlocked_chains, write_chain_summary,
+    ANY_PAYOUT, ANY_SUPPLIER, CHAIN_RESULTS, PRECONDITIONS, WORDS as CHAIN_WORDS, ChainResults, chain_states, class_filter_value,
+    entry_classes, entry_live, feeding, fold_guesses, format_gives, format_needs, gives_payout, parse_gives, parse_needs, parse_term,
+    payoff_rank, satisfies,    suppliers_for, term_host, term_word, unclear_needs, unlocked_chains, write_chain_summary,
 )
 from agents.storage_resolver import resolve_storage  # noqa: E402
 from agents.vuln_classes import class_labels  # noqa: E402
@@ -1782,6 +1782,8 @@ class MapStore:
         def matches_gives(entry: dict) -> bool:
             if not gives_term:
                 return True
+            if term_word(gives_term) == ANY_PAYOUT:
+                return gives_payout(entry, term_host(gives_term))
             return any(satisfies(have, gives_term) for have in entry.get("gives") or [])
 
         if url:
@@ -2258,7 +2260,7 @@ def _build_parser() -> argparse.ArgumentParser:
     query_p.add_argument("--cross-family", action="store_true", help="Include cross-family observations")
     query_p.add_argument("--intent", default=DEFAULT_QUERY_INTENT, choices=sorted(VALID_QUERY_INTENTS), help="Bound output for a specific agent question")
     query_p.add_argument("--needs", default=None, help="Gadgets that need this chain word, or something it provides (xss also finds victim-session needs); @host is host-aware")
-    query_p.add_argument("--gives", default=None, help="Gadgets that give this chain word; @host is host-aware")
+    query_p.add_argument("--gives", default=None, help="Gadgets that give this chain word; @host is host-aware; payout means any real impact (ato, token-theft, cross-account-read...)")
     query_p.add_argument("--class", dest="vuln_class", default=None, help="Only entries touching this vulnerability class or alias")
     query_p.add_argument("--json", action="store_true", help="Output as JSON")
 
@@ -2540,6 +2542,8 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
     for flag, raw in (("--needs", str(args.needs or "").strip().lower()),
                       ("--gives", str(args.gives or "").strip().lower())):
         word = raw.partition("@")[0]
+        if flag == "--gives" and word == ANY_PAYOUT:
+            continue
         if raw and word not in CHAIN_WORDS:
             print(f"ERROR: {flag}: unknown chain word {word!r}; use one of {', '.join(CHAIN_WORDS)}",
                   file=sys.stderr)
@@ -2552,7 +2556,12 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
             return 2
     if str(args.gives or "").strip():
         try:
-            gives_term = parse_term(args.gives, allow_preconditions=False)
+            word, at, host = args.gives.strip().lower().partition("@")
+            any_payout = word == ANY_PAYOUT
+            # Borrow a real word so the host is checked the same way.
+            gives_term = parse_term(f"{'ato' if any_payout else word}{at}{host}", allow_preconditions=False)
+            if any_payout:
+                gives_term = gives_term.replace("ato", ANY_PAYOUT, 1)
         except ValueError as exc:
             print(f"ERROR: --gives: {exc}", file=sys.stderr)
             return 2
@@ -2598,13 +2607,16 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
                   file=sys.stderr if args.json else sys.stdout)
     if add_closed:
         results = [entry for entry in results if not entry.get("superseded_by")]
+    if term_word(gives_term or "") == ANY_PAYOUT:
+        results = sorted(results, key=lambda entry: payoff_rank(entry.get("gives") or []))
     summary = build_query_intent_summary(results, intent=intent, limit=limit) if intent != DEFAULT_QUERY_INTENT else None
     total = summary["observation_count"] if summary else len(results)
     shown = total if limit is None else min(limit, total)
 
     # "What gives me X?" is about what we have today, so it also counts findings and bypassed controls.
-    supply = (store.suppliers_for(gives_term) if gives_term and intent == GADGET_INTENT and not args.status.strip()
-              else None)
+    any_payout = term_word(gives_term or "") == ANY_PAYOUT
+    supply = (store.suppliers_for(gives_term)
+              if gives_term and not any_payout and intent == GADGET_INTENT and not args.status.strip() else None)
     if args.json:
         payload: Any = summary or results[:limit]
         if intent == GADGET_INTENT:
@@ -2617,6 +2629,9 @@ def _run_query(store: MapStore, args: argparse.Namespace) -> int:
             _print_supply(supply, gives_term)
         if not total:
             print("(no observations found)")
+            if any_payout:
+                print("No impact is saved for this yet, which doesn't mean there is none: look at what the program's"
+                      " proven findings reached, then look for new impact. Save what you prove as a gadget.")
             return 0
         if summary:
             print(f"Intent: {summary['intent']}")

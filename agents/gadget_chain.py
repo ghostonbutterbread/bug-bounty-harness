@@ -88,6 +88,8 @@ LIVE_STATUSES = ("active", "candidate", "needs_recheck")
 PAYOUT_WORDS = ("rce", "ato", "token-theft", "2fa-control", "cross-account-write", "cross-account-read",
                 "privilege", "internal-read", "file-write", "file-read", "data-leak", "payment")
 PAYOUT_RANK = {word: index for index, word in enumerate(PAYOUT_WORDS)}
+# Query-only: any of the above. "What impact do we already have from an XSS here?"
+ANY_PAYOUT = "payout"
 
 # In a chain result, the supplier meaning "nothing we have today feeds this gadget".
 ANY_SUPPLIER = "any"
@@ -325,6 +327,12 @@ def payoff_rank(terms: list[str]) -> int:
     """Rank of the best payout in the terms, most valuable first; ``other`` sorts last."""
     ranks = [PAYOUT_RANK.get(term_word(term), len(PAYOUT_RANK) + (term_word(term) == "other")) for term in terms]
     return min(ranks, default=len(PAYOUT_RANK) + 2)
+
+
+def gives_payout(entry: dict, host: str = "") -> bool:
+    """Whether a gadget ends in real impact, on ``host`` when one is named."""
+    return any(term_word(have) in PAYOUT_WORDS and (not host or satisfies(have, f"{term_word(have)}@{host}"))
+               for have in entry.get("gives") or [])
 
 
 def supplier_proof(entry: dict) -> str:

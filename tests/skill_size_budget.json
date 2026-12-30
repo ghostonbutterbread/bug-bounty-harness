@@ -134,6 +134,6 @@
   "vulnerability-patch-research": 158,
   "waf": 97,
   "xss": 480,
-  "xss-escalation": 18,
+  "xss-escalation": 22,
   "xss-gtm": 49
 }

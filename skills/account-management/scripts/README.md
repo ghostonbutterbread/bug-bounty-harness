@@ -10,8 +10,8 @@
   read commands do not mutate it.
 - **Example:** `bbh skills/account-management/scripts/account_inventory.py show <program>`
 - **Verification:** `uv run --python .venv/bin/python --with pytest python -m pytest agents/test_account_inventory.py -q`
-- **Owner/scope:** Account Management skill.
-- **Last verified:** 2026-09-10.
+- **Owner/scope:** Account Management skill; which accounts a test may burn is worked out in `agents/account_burn.py`.
+- **Last verified:** 2026-12-30.
 
 ## `auth_resolver.py`
 

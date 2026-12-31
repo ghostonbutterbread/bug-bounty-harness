@@ -20,7 +20,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 try:
-    from agents.auth_seed_health import auth_check_url_warning, classify_seed  # noqa: E402 - repository root is added above
+    from agents.account_burn import burn_status, burn_summary, is_ryushes_own  # noqa: E402 - repository root is added above
+    from agents.auth_seed_health import auth_check_url_warning, classify_seed  # noqa: E402
     from agents.scope_puller import recorded_origin, scopes_root  # noqa: E402
 except ModuleNotFoundError as exc:  # pragma: no cover - exercised only outside a checkout
     if not str(exc.name or "").startswith("agents"):
@@ -207,7 +208,7 @@ def reject_secretish(values: dict[str, Any]) -> None:
         text = str(value).lower()
         # Prose and seed *references* may name auth concepts or .tokens.json
         # without containing credentials. Reject actual assignment/header forms.
-        if key in {"notes", "source", "auth_refresh_hint", "auth_seed_ref"}:
+        if key in {"notes", "source", "auth_refresh_hint", "auth_seed_ref", "destructible_reason"}:
             match = SECRET_VALUE_PATTERN.search(unquote(text))
             # Name the trigger without echoing any value: the word before the separator.
             word = TRIGGER_WORD_SPLIT.split(match.group(0), maxsplit=1)[0][:40] if match else ""
@@ -329,12 +330,16 @@ def cmd_show(args: argparse.Namespace) -> int:
         raise SystemExit(f"no account inventory at {path}; check the program name, or create it with `init {args.program}`")
     data = load_inventory(args.program)
     if args.json:
+        for account in data["accounts"]:
+            account["can_burn"], account["can_burn_why"] = burn_status(account)
         print(json.dumps(data, indent=2, sort_keys=True))
         return 0
 
     print(f"Path: {path}")
     print(signup_email_line(args.program))
     print(f"Accounts: {len(data.get('accounts', []))}")
+    for line in burn_summary(data["accounts"]):
+        print(line)
     profile = data.get("integration_profile")
     if profile:
         print(f"Integration profile: {profile.get('account')} ({profile.get('status')})")
@@ -348,7 +353,7 @@ def cmd_show(args: argparse.Namespace) -> int:
             f"role={account.get('role')}" if account.get("role") else "",
 
             f"pwnfox={account.get('pwnfox_color')}" if account.get("pwnfox_color") else "",
-            f"destructible={account.get('destructible')}" if account.get("destructible") else "",
+            burn_label(account),
             seed_state_label(account),
         ]
         print("  - " + " ".join(part for part in parts if part))
@@ -370,6 +375,11 @@ def cmd_show(args: argparse.Namespace) -> int:
     for lane in data.get("pwnfox_lanes", []):
         print(f"  - {lane.get('color')} -> {lane.get('account')}")
     return 0
+
+
+def burn_label(account: dict[str, Any]) -> str:
+    answer, why = burn_status(account)
+    return f"can_burn={answer}" + (f" ({why})" if why else "")
 
 
 def seed_state_label(account: dict[str, Any]) -> str:
@@ -399,6 +409,8 @@ def cmd_add_account(args: argparse.Namespace) -> int:
     email_warning = wrong_platform_email_warning(args.program, args.email)
     if email_warning:
         print(f"warning: {email_warning}", file=sys.stderr)
+    if args.destructible == "no" and not args.destructible_reason:
+        raise SystemExit("--destructible no needs --destructible-reason: nearly every account can be burned, so say what makes this one hard to replace")
     values = compact_record(
         {
             "alias": args.alias,
@@ -423,6 +435,7 @@ def cmd_add_account(args: argparse.Namespace) -> int:
             "auth_session_ttl_hours": args.auth_session_ttl_hours,
             "pwnfox_color": args.pwnfox_color,
             "destructible": args.destructible,
+            "destructible_reason": args.destructible_reason,
             "source": args.source,
             "notes": args.notes,
         }
@@ -436,6 +449,10 @@ def cmd_add_account(args: argparse.Namespace) -> int:
     ):
         raise SystemExit("account aliases must be unique without regard to case")
     existing = next((account for account in data["accounts"] if account.get("alias") == args.alias), None)
+    if args.destructible == "yes" and not args.destructible_reason and is_ryushes_own(args.email or (existing or {}).get("email")):
+        raise SystemExit("this is one of Ryushe's own addresses (plain, +1 or +2): pass --destructible-reason with who allowed it or which program limit leaves no other")
+    if existing is not None and args.destructible and not args.destructible_reason:
+        existing.pop("destructible_reason", None)  # it explained the old label
     # Update only what was passed: omitted flags keep stored values, and
     # auth_check merges per key so a method-only update keeps its URL and
     # required_header_names. Defaults apply when the alias is first created.
@@ -712,7 +729,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Non-secret host substring used to constrain Ryushe-proxy auth lookup, such as canva.com.",
     )
     account.add_argument("--pwnfox-color", help="Color this account owns from now on; it is taken from any other account. Pass '' to clear it.")
-    account.add_argument("--destructible", choices=("yes", "no", "unknown"), help="unknown when a new account omits it; an update keeps the stored value.")
+    account.add_argument("--destructible", choices=("yes", "no", "unknown"), help="Rarely needed: accounts can be burned unless the address is Ryushe's own. \"no\" needs a reason.")
+    account.add_argument("--destructible-reason", help="Why this account is kept, or who allowed burning one of Ryushe's own.")
     account.add_argument("--source", help="manual when a new account omits it; an update keeps the stored value.")
     account.add_argument("--notes")
     account.set_defaults(func=cmd_add_account)

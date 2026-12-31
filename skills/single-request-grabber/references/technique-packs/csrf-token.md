@@ -15,7 +15,7 @@ Use when a live request includes a per-action or per-request CSRF token, one-tim
 
 - Remove token for a missing-token check.
 - Replay same owned request once to test token freshness.
-- Swap approved test-account context only when both sides are owned and the action is non-destructive or destructible-approved.
+- Swap approved test-account context only when both sides are owned; a destructive action also needs an account that can be burned (`account-testing-policy`).
 - Preserve the fresh token while changing one approved resource/account identifier for authorization testing.
 - Change `Origin`/`Referer` only through `/headers` origin guidance.
 

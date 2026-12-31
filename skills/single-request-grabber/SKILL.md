@@ -81,7 +81,7 @@ This skill is designed to be used with other skills. Use it to capture or mutate
    origins trust the returned task CA.
 8. If replay fails for browser/client-fingerprint reasons, use a fresh browser
    action through the same task MITM; do not switch to an MCP URL or shared port.
-9. Confirm ownership and destructible status for every account/resource touched.
+9. Confirm ownership of every account/resource touched, and that a destructive action runs on an account that can be burned (`account-testing-policy`).
 10. Modify only the approved field, header, method, body, cookie/session context, or owned-resource identifier.
 11. Send at most the bounded replay/forward test needed to answer the question.
 12. Complete the browser/proxy flow if safe, then remove any temporary
@@ -96,7 +96,7 @@ Do not promote expected denials, generic errors, UI-only differences, public dat
 
 ## Stop Conditions
 
-Stop if the action is destructive and the target resource is not explicitly `destructible: yes`, if the request would touch non-owned data, if token/account ownership is unclear, if CAPTCHA/WAF/rate-limit enforcement appears, or if the test requires guessing secrets/tokens.
+Stop if the action is destructive and the target is an account we keep (use one that can be burned instead), if the request would touch non-owned data, if token/account ownership is unclear, if CAPTCHA/WAF/rate-limit enforcement appears, or if the test requires guessing secrets/tokens.
 
 ## Evidence
 

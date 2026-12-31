@@ -1,6 +1,6 @@
 # Access Control Account Setup
 
-Access-control testing needs owned accounts/resources with clear role, tenant, and destructible status.
+Access-control testing needs owned accounts/resources with clear role and tenant.
 
 ## Before Testing
 
@@ -10,8 +10,8 @@ Access-control testing needs owned accounts/resources with clear role, tenant, a
 - Prefer one low-privileged and one owned higher-privileged baseline for vertical checks.
 - Prefer two owned orgs/workspaces/projects for tenant isolation checks.
 - Create reversible, low-impact resources for testing: drafts, test files, private projects, test orders where allowed, private profile/media objects.
-- Treat all accounts as `destructible: no` unless the stored account note explicitly marks `destructible: yes`.
-- Use destructive flows only with accounts/resources marked `destructible: yes`.
+- Nearly every account we own can be burned: `account_inventory.py show {program}` lists them, and `account-testing-policy` has the rule.
+- No account fits a destructive flow? Sign one up with `/create-account` instead of skipping the test.
 
 ## Stored Context
 
@@ -31,9 +31,9 @@ Never print, persist to findings, or paste raw cookies, passwords, bearer tokens
 
 ## If Accounts Are Missing
 
-Use existing owned accounts when available. Load `/temporary-email` only when a disposable inbox is needed or the test needs an account that may be deleted, burned, or destructively mutated. Do not improvise signup, credential handling, CAPTCHA handling, or password-manager writes inside `/access-control`.
+Use existing owned accounts when available, else sign one up with `/create-account`. Load `/temporary-email` only when a disposable inbox is needed. Do not improvise signup, credential handling, CAPTCHA handling, or password-manager writes inside `/access-control`.
 
-If scope, ownership, policy, or destructible status is unclear, stop and ask Ryushe for account setup clarification.
+If scope, ownership or policy is unclear, ask Ryushe about that account and keep testing with the others.
 
 Capture what is needed:
 
@@ -43,7 +43,7 @@ Capture what is needed:
 - role mix needed
 - tenant/workspace/project count needed
 - resource types needed
-- whether any account/resource must be destructible
+- whether the test may delete or lock an account
 - whether email/phone/payment verification is required
 - exact safe test resources to create
 
@@ -51,8 +51,6 @@ Expected `/temporary-email` return data when a disposable account is created:
 
 - account aliases, not raw credentials
 - email reference
-- destructible status: `yes` or `no`
-- destructible reason, if `yes`
 - role, tenant, workspace, org, project, and resource relationships
 - inbox reference
 - Bitwarden or credential-store item reference

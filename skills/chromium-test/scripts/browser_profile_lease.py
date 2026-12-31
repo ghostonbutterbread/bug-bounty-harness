@@ -28,6 +28,11 @@ ACCOUNT_MANAGEMENT_SCRIPTS = Path(__file__).resolve().parents[2] / "account-mana
 if str(ACCOUNT_MANAGEMENT_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(ACCOUNT_MANAGEMENT_SCRIPTS))
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from agents.account_burn import burn_status
 from inventory_paths import inventory_path, program_key, shared_base as shared_base
 
 
@@ -609,7 +614,8 @@ def account_summary(account: dict[str, Any], inventory: dict[str, Any]) -> dict[
         "role": account.get("role"),
         "tenant_id": account.get("tenant_id"),
         "organization_access": account.get("organization_access", []),
-        "destructible": account.get("destructible", "unknown"),
+        "can_burn": burn_status(account)[0],
+        "can_burn_why": burn_status(account)[1],
         "lifecycle": account.get("lifecycle", "active"),
         "browser_lease_enabled": account.get("browser_lease_enabled") is True,
         "capabilities": [str(value) for value in capabilities],

@@ -7,7 +7,7 @@ Use when HTTP method handling may bypass routing or authorization checks.
 - Compare allowed and rejected methods on the same route.
 - Test override headers only after baseline method behavior is known.
 - Prefer read-only methods first: `GET`, `HEAD`, `OPTIONS`.
-- Treat unsafe methods as approval-gated unless the target resource is marked `destructible: yes`.
+- Send unsafe methods only at resources we own, on an account that can be burned (`account-testing-policy`; nearly all can).
 
 ## Mutations
 

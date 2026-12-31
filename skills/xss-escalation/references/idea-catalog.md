@@ -35,6 +35,12 @@ Read each entry as: **idea** — what to check — what proves it.
 - **Change the login username or handle** — is it a login identifier? — log in
   with the new identifier. `gives ato`
 
+- **Delete or deactivate the account** — does deletion ask for the password or a
+  code, and does the older API? Run it last, on an account that can be burned. —
+  the victim loses the account. `gives cross-account-write`
+- **Same change through an older API** — a `/v1`, mobile or legacy endpoint for any
+  of the above often skips the re-auth the new one has. — whatever that change gives.
+
 ## Mint lasting access
 
 - **API keys and personal tokens** — can script create one and read it back,

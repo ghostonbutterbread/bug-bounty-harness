@@ -363,7 +363,8 @@ def test_add_account_update_keeps_stored_values_for_omitted_flags(tmp_path, monk
     module = load_inventory_module()
     monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
     assert module.main([
-        "add-account", "demo", "--alias", "blue", "--destructible", "no", "--source", "operator",
+        "add-account", "demo", "--alias", "blue", "--destructible", "no", "--destructible-reason", "only paid plan",
+        "--source", "operator",
         "--lifecycle", "active", "--auth-check-url", "https://app.example.test/api/me",
         "--auth-check-method", "POST",
     ]) == 0
@@ -533,3 +534,59 @@ def test_show_json_stays_plain_json(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
     assert module.main(["show", "demo", "--json"]) == 0
     json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("record,answer", [
+    ({"email": "ryushe+ai1@bugcrowdninja.com"}, "yes"),
+    ({"email": "ryushe+ai1@bugcrowdninja.com", "destructible": "no"}, "yes"),
+    ({"email": "ryushe+10@wearehackerone.com", "destructible": "unknown"}, "yes"),
+    ({"email": "ryushe+ai1@bugcrowdninja.com", "destructible": "no", "destructible_reason": "only paid plan"}, "no"),
+    ({"email": "Ryushe@intigriti.me", "destructible": "yes"}, "no"),
+    ({"email": "ryushe+1@bugcrowdninja.com", "destructible": "yes"}, "no"),
+    ({"email": "ryushe+2@intigriti.me"}, "no"),
+    ({"email": "ryushepwn@gmail.com"}, "no"),
+    ({"email": "ryushe+1@bugcrowdninja.com", "destructible": "yes", "destructible_reason": "program allows two"}, "yes"),
+    ({"destructible": "yes (operator approval 2026-12-23: 'use it')"}, "yes"),
+    ({"destructible": "yes"}, "yes"),
+    ({"destructible": "no"}, "check"),
+    ({"email": "[in the vault]"}, "check"),
+    ({}, "check"),
+])
+def test_most_accounts_can_be_burned_and_ryushes_own_cannot(record, answer):
+    assert load_inventory_module().burn_status(record)[0] == answer
+
+
+def test_show_says_which_accounts_a_test_may_lose(tmp_path, monkeypatch, capsys):
+    module = load_inventory_module()
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    module.main(["init", "demo"])
+    capsys.readouterr()
+    module.main(["show", "demo"])
+    assert "none on record. Sign one up (create-account) instead of skipping the test" in capsys.readouterr().out
+    for alias, email in (("main", "ryushe@intigriti.me"), ("spare", "ryushe+tmp@intigriti.me"), ("old", "ryushe+tmp2@intigriti.me")):
+        assert module.main(["add-account", "demo", "--alias", alias, "--email", email,
+                            "--lifecycle", "inactive" if alias == "old" else "active"]) == 0
+    module.main(["add-account", "demo", "--alias", "unnamed"])
+    capsys.readouterr()
+    module.main(["show", "demo"])
+    said = capsys.readouterr().out
+    assert "Can be burned (delete, lock out, change for good): spare\n" in said
+    assert "Check first: unnamed" in said and "Keep: main\n" in said
+    module.main(["show", "demo", "--json"])
+    assert {a["alias"]: a["can_burn"] for a in json.loads(capsys.readouterr().out)["accounts"]}["main"] == "no"
+    assert "can_burn" not in module.inventory_path("demo").read_text(), "worked out on reading, never stored"
+
+
+def test_keeping_an_account_or_burning_ryushes_own_needs_a_reason(tmp_path, monkeypatch):
+    module = load_inventory_module()
+    monkeypatch.setenv("HARNESS_SHARED_BASE", str(tmp_path / "shared"))
+    add = ["add-account", "demo", "--alias", "blue", "--email", "ryushe+1@bugcrowdninja.com"]
+    with pytest.raises(SystemExit, match="needs --destructible-reason"):
+        module.main([*add, "--destructible", "no"])
+    with pytest.raises(SystemExit, match="Ryushe's own addresses"):
+        module.main([*add, "--destructible", "yes"])
+    assert module.main([*add, "--destructible", "yes", "--destructible-reason", "program allows two accounts"]) == 0
+    assert module.burn_status(module.load_inventory("demo")["accounts"][0]) == ("yes", "program allows two accounts")
+    # A later label without a reason can't lean on the old one.
+    assert module.main(["add-account", "demo", "--alias", "blue", "--destructible", "unknown"]) == 0
+    assert module.burn_status(module.load_inventory("demo")["accounts"][0])[0] == "no"

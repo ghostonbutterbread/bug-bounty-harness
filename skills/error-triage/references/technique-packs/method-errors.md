@@ -7,7 +7,7 @@ Use for `405`, method not allowed, method-specific `403`, and inconsistent behav
 - Compare `GET`, `HEAD`, and `OPTIONS` first.
 - Record the `Allow` header if present.
 - Check whether method override headers are supported through `/headers`.
-- Do not try unsafe methods against non-destructible resources.
+- Try unsafe methods only on resources we own, on an account that can be burned (`account-testing-policy`).
 
 ## Route
 

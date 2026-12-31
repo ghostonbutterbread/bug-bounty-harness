@@ -7,7 +7,7 @@ description: "Use when a test needs an owned account: reuse one that fits, else 
 
 **Reuse first.** Look in `/account-management` for an account we already have that fits the test (role, tenant, plan) and use that one.
 
-**None fits? Any agent may sign one up**, no need to ask first, unless the program's own rules say otherwise. Make only the accounts this test needs, usually one, or two for a cross-account check. Never create them in bulk. For a disposable inbox, use `/temporary-email`.
+**None fits, or the test needs one it can lose? Any agent may sign one up**, no need to ask first, unless the program's own rules say otherwise. Missing an account is never a reason to skip a test. Make only the accounts this test needs, usually one, or two for a cross-account check. Never create them in bulk. For a disposable inbox, use `/temporary-email`.
 
 ## Workflow
 
@@ -18,9 +18,9 @@ description: "Use when a test needs an owned account: reuse one that fits, else 
 5. Sign up in a run-scoped `browser_provisioner.py request --task-owned` (or anon) browser, because a named-account profile lease needs the account recorded first (step 10). If the signup's bot check blocks stock Chromium, release that browser and request again with `--browser-engine cloak` (`chromium-test`, *CloakBrowser engine*).
 6. CAPTCHA and Cloudflare prompt solving are allowed for approved setup/testing. Do not use solving for bulk account creation, spam, scraping, rate-limit evasion, denial of service, or disruptive traffic.
 7. Read verification, login, and reset mail through `mail`, inside `email-access-policy`'s limits.
-8. Give the mail up to five minutes, searching narrowly, then ask Ryushe if the code still is not available.
+8. Give the mail up to five minutes, searching narrowly, then ask Ryushe if the code still is not available. If the signup can't be finished, log it with `blockers`, naming the test that's waiting, tell Ryushe with `agent-outreach`, and keep testing the rest.
 9. Store credentials in Bitwarden. Record only account aliases and Bitwarden item references in local notes.
-10. Load `/account-management` and record the non-secret account identity: alias, approved email/username, user ID if known, Bitwarden item reference, PwnFox color if mapped, role/tenant, and destructible status. For a browser profile, add `--lifecycle active --browser-lease-enabled yes` (the lease refuses other lifecycles) and export its auth seed before requesting the named profile.
+10. Load `/account-management` and record the non-secret account identity: alias, approved email/username, user ID if known, Bitwarden item reference, PwnFox color if mapped, and role/tenant. For a browser profile, add `--lifecycle active --browser-lease-enabled yes` (the lease refuses other lifecycles) and export its auth seed before requesting the named profile.
 
 ## Forwarded Login Codes
 
@@ -32,14 +32,7 @@ Only read mail needed for the active verification/login/reset flow. Never expose
 
 When an existing account may be available, search Bitwarden by program/site name and approved alias. Use item names and usernames to identify the account, but never expose passwords, tokens, cookies, recovery codes, or private notes.
 
-Destructible status:
-
-- `ryushe+demo@...` accounts are destructible by naming convention.
-- `isyphinbots@gmail.com` is an approved destructible account.
-- `ryushe+ai`, `ryushe+ai1`, `ryushe+ai2`, and `ryushe+ai3` style accounts are reusable/general test accounts and are not destructible unless stored metadata explicitly says `destructible: yes`.
-- Any account without a clear alias or stored destructible metadata defaults to `destructible: no`.
-
-If the test may delete, burn, rate-limit, suspend, or permanently alter an account, use only an account marked destructible. Otherwise stop and ask Ryushe.
+**Which ones can be burned:** nearly all of them. `account_inventory.py show {program}` lists them, and `account-testing-policy` has the rule. Never sign up with `ryushe@`, `ryushe+1` or `ryushe+2`: those are Ryushe's own.
 
 ## Site Flow Notes
 
@@ -53,8 +46,5 @@ If no matching note exists, use the generic workflow and record any unusual auth
 
 - Keep personal Ryushe accounts separate from agent accounts.
 - General agent accounts are for normal reusable testing.
-- If a test will permanently delete or burn an account, create a disposable account instead with `/temporary-email`.
-- Treat `ryushe+demo@...` as the reusable destructible-account naming pattern for owned test flows.
-- Treat `isyphinbots@gmail.com` as destructible when selected from Bitwarden for owned test flows.
 - Never write passwords, cookies, bearer tokens, reset links, recovery codes, mailbox credentials, or private message bodies into chat, prompts, reports, or local notes.
 - Use `/account-management` for reusable non-secret user IDs, PwnFox colors, and owned resource IDs created during setup.

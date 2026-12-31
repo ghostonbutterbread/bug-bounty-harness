@@ -31,7 +31,7 @@ secret material.
 
 ## What To Record
 
-- account alias, global principal tier (`admin` = owner-equivalent, `user`; anonymous has no account record), email/username if approved to store, user ID, role, tenant/workspace, lifecycle, non-secret program-specific capability/resource labels and organization tier/plan access, browser-lease eligibility, credential reference, auth seed reference, destructible status
+- account alias, global principal tier (`admin` = owner-equivalent, `user`; anonymous has no account record), email/username if approved to store, user ID, role, tenant/workspace, lifecycle, non-secret program-specific capability/resource labels and organization tier/plan access, browser-lease eligibility, credential reference, auth seed reference. Any account can be burned unless it's Ryushe's own (`ryushe@`, `+1`, `+2`) or `--destructible no --destructible-reason "..."` says why it's hard to replace (`account-testing-policy`)
 - an ordered program-level `primary_idor_accounts` list of existing owned aliases. These are ordinary accounts, prioritized only when an IDOR/BOLA comparison needs a second identity.
 - linked login identities (Google SSO, social login, etc.): provider, approved non-secret handle/ID, link status, and evidence source; never OAuth codes/tokens, cookies, or provider credentials
 - connected integrations: provider, non-secret installation/workspace/connection ID, approved linked social/account handle or ID, connection status, visible non-secret capability labels, and evidence source
@@ -173,10 +173,10 @@ account deletion: keep lifecycle `active` unless the account itself is deleted.
 ## CLI
 
 ```bash
-bbh skills/account-management/scripts/account_inventory.py show {program}   # accounts, plus the platform and which email domain to sign up with
+bbh skills/account-management/scripts/account_inventory.py show {program}   # accounts, which ones a test may burn, the platform and its signup email domain
 bbh skills/account-management/scripts/account_inventory.py migrate-lifecycle {program} --dry-run
 bbh skills/account-management/scripts/account_inventory.py migrate-lifecycle {program}
-bbh skills/account-management/scripts/account_inventory.py add-account {program} --alias primary --email ryushe+ai@example.com --user-id USER_ID --tier admin --credential-ref "bitwarden:item-name" --auth-seed-ref "auth-seed:/secure/path/primary.json" --auth-check-url "https://target.example/account" --auth-host-filter "target.example" --pwnfox-color blue --lifecycle active --browser-lease-enabled yes --organization-access owned-team:admin:enterprise --capability billing:invoices --capability shared-org:owned-team --destructible no
+bbh skills/account-management/scripts/account_inventory.py add-account {program} --alias primary --email ryushe+ai@example.com --user-id USER_ID --tier admin --credential-ref "bitwarden:item-name" --auth-seed-ref "auth-seed:/secure/path/primary.json" --auth-check-url "https://target.example/account" --auth-host-filter "target.example" --pwnfox-color blue --lifecycle active --browser-lease-enabled yes --organization-access owned-team:admin:enterprise --capability billing:invoices --capability shared-org:owned-team
 bbh skills/account-management/scripts/account_inventory.py set-primary-idor-accounts {program} --account pink --account purple
 bbh skills/account-management/scripts/auth_resolver.py resolve --program {program} --account blue
 bbh skills/account-management/scripts/auth_resolver.py refresh-from-ryushe-proxy --program {program} --account blue --host-filter target.example

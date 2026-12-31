@@ -12,7 +12,7 @@ email identity a test account uses.
 
 This skill only manages temporary inboxes and verification mail. It does not manage Ghost's Gmail and it does not create durable researcher accounts.
 
-Temporary inboxes and target accounts must carry an explicit destructible status. Default is `destructible: no`.
+Accounts made with a temporary inbox can be burned, like nearly every account we own (`account-testing-policy`).
 
 ## Commands
 
@@ -39,10 +39,8 @@ message seen with a content type Mail.tm rejects.
 3. If the target blocks or rejects the temporary email domain, stop and tell Ryushe the domain was blocked. Wait for Ryushe to provide an email address; do not try alternate disposable providers or bypass the block.
 4. Read only owned temporary inboxes created for testing.
 5. Store resulting target-account credentials in Bitwarden when an account is created.
-6. Record only the account alias, email reference, target, purpose, destructible status, and Bitwarden item reference in notes.
-7. Mark `destructible: yes` only when the inbox/account is explicitly intended for mutation, deletion, burn, or destructive-flow testing.
-8. Program-domain emails default to `destructible: no` unless the stored email metadata clearly marks them destructible. A plus-addressed test identity such as `ryushe+ai3@program.com` may be marked destructible when that is its recorded purpose.
-9. Do not paste mailbox passwords, target passwords, tokens, cookies, reset links, verification links, codes, or private message bodies into chat, prompts, findings, or reports.
+6. Record only the account alias, email reference, target, purpose, and Bitwarden item reference in notes.
+7. Do not paste mailbox passwords, target passwords, tokens, cookies, reset links, verification links, codes, or private message bodies into chat, prompts, findings, or reports.
 
 ## Account Note Format
 
@@ -53,16 +51,12 @@ Account alias:
 Email reference:
 Target/program:
 Purpose:
-Destructible: yes|no
-Destructible reason:
 Credential store item:
 Cleanup notes:
 ```
 
-If destructible status is missing, treat the account as `destructible: no`.
-
 ## Stop Conditions
 
-Stop and ask Ryushe if the target blocks the generated temporary email domain, requires phone/KYC, payment, SSO, a pre-approved account, explicitly bans disposable email, or the requested test needs a destructible account but none is marked `destructible: yes`.
+Stop and ask Ryushe if the target blocks the generated temporary email domain, requires phone/KYC, payment, SSO, a pre-approved account, or explicitly bans disposable email. Log what's waiting and keep testing the rest. Needing an account you can lose is not a reason to stop: sign one up (`create-account`).
 
 Scripts: [`scripts/README.md`](scripts/README.md).

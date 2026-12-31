@@ -51,9 +51,8 @@ Read `general-security-testing-policy` first and follow its Cold-Start guidance 
      authority, record it with the current run ID. At run completion, a blocker
      brief reports only the blockers that run left open; it is a handoff aid,
      not a mandatory test gate.
-   - If not, ask for the
-     account path, or use `/temporary-email` when a separate test account is
-     needed for account-level destructive flows.
+   - If not, sign one up with `/create-account`, also when a destructive flow
+     needs an account it can lose. Ask only when that isn't possible.
    - Check the program's `/live-map` runtime map (`bbh agents/live_map.py init
      <program>` prints its root) for existing routes, objects, hypotheses, and
      handoff packets. Use map entries as exploration leads, not proof.

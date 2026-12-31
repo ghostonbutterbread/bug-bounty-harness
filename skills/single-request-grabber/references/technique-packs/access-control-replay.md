@@ -7,10 +7,10 @@ This pack is for authorization comparison, not broad exploitation. The source re
 ## Checks
 
 - Confirm both source and target accounts/resources are approved and record aliases.
-- Record role, tenant, workspace, ownership, and destructible status.
+- Record role, tenant, workspace and ownership.
 - Modify only the identifier, workspace, tenant, role, or resource field under test.
 - Compare expected denial/allow behavior against actual behavior.
-- If the action is dangerous, use an approved throwaway target resource and mark `destructible: yes` before forwarding.
+- If the action is dangerous, use a throwaway resource on an account that can be burned (`account-testing-policy`).
 - If the request appears inside a multi-request flow, forward setup requests and mutate only the target action request.
 
 ## Allowed Modifications
@@ -31,4 +31,4 @@ This pack is for authorization comparison, not broad exploitation. The source re
 
 ## Stop
 
-Stop immediately if a real user/org resource appears, if ownership is uncertain, or if the action would be destructive without `destructible: yes`.
+Stop immediately if a real user/org resource appears, if ownership is uncertain, or if a destructive action would hit an account we keep (`account-testing-policy`).

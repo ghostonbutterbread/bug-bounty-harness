@@ -22,14 +22,10 @@ Read the relevant notes for the concrete surface when they exist:
 
 Use `agents/bypass_harness.py` in `--type race` mode for first-pass concurrent replay. Set `--concurrency` above the module burst size so the harness does not artificially serialize the race.
 
-**Going through a task proxy? Turn on race mode first,** or the request queue
-spreads your burst out and "no race" means nothing:
-
 ```bash
+# Behind a task proxy, turn on race mode first. Otherwise the request queue spreads
+# the burst out, and "no race" means nothing.
 bbh skills/chromium-test/scripts/request_queue.py race --lane <your proxy lane> --seconds 15 --reason "double redeem"
-```
-
-```bash
 bbh agents/bypass_harness.py --target https://target.com/api/redeem \
   --type race --program target --concurrency 20 --rps 20
 ```

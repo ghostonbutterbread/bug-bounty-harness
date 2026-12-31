@@ -272,7 +272,9 @@ checkout-local interpreter.
   `record` with producer, run ID, category, optional severity (unknown by
   default; low/medium/high/critical for colored alerts), action, subject, impact,
   and containment; `--no-notify` disables delivery. Provider also supports manual
-  `notify <incident_id>` (may duplicate ambiguous delivery). For this command
+  `notify <incident_id>` (may duplicate ambiguous delivery). `retry` resends every
+  alert that never arrived, across all programs, and `retry --dry-run` lists them;
+  it needs no `--program`. `record` also retries its own alert, then older ones. For this command
   only, `DISCORD_SAFETY_WEBHOOK_URL` takes precedence; if unset, the CLI reads
   `$HOME/.config/bounty-core/safety-webhook-url` (regular, current-user-owned,
   owner-only permissions (mode 0600 recommended), no symlink, at most 4096

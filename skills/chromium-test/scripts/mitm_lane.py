@@ -1576,6 +1576,10 @@ def _start_lane_with_resources(args: argparse.Namespace, root: Path, resources: 
     index_lane = "capture-" + uuid.uuid4().hex
     log_file = directory / "mitmdump.log"
 
+    _import_siblings()
+    from request_queue import register_lane
+    queue_args, queue_note = register_lane(args.lane, program=args.program, kind="tools", agent_id=args.agent_id,
+                                           run_id=args.run_id, purpose=args.task)
     command = [
         args.mitmdump,
         "--listen-host",
@@ -1586,6 +1590,7 @@ def _start_lane_with_resources(args: argparse.Namespace, root: Path, resources: 
         f"confdir={confdir}",
         "--set",
         "flow_detail=0",
+        *queue_args,
         "-w",
         str(flow_file),
     ]
@@ -1620,6 +1625,7 @@ def _start_lane_with_resources(args: argparse.Namespace, root: Path, resources: 
         "flow_file": str(flow_file),
         "log_file": str(log_file),
         "command": command,
+        "queue": queue_note,
     }
     if current:
         # Retain the previous generation, including legacy state, before reuse.
@@ -1700,6 +1706,9 @@ def _stop_lane_locked(args: argparse.Namespace, root: Path) -> dict[str, Any]:
             time.sleep(0.1)
     state["status"] = "stop-failed" if state["alive"] else "stopped"
     write_state(root, args.lane, state)
+    if state.get("queue"):
+        from request_queue import lane_summary
+        state["queue_saw"] = lane_summary(args.lane)
     return state
 
 

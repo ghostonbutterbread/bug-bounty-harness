@@ -66,6 +66,8 @@ class ProgramConfig:
         safe = re.sub(r"[^a-zA-Z0-9_\-]", "", program.lower().replace(" ", "_"))
         program_dir = BASE_DIR / safe / "web"
         conf_path = program_dir / "rate_limit.conf"
+        if not conf_path.exists() and (program_dir.parent / "rate_limit.conf").exists():
+            conf_path = program_dir.parent / "rate_limit.conf"  # several programs keep it one level up
         scope_md_path = program_dir / "scope" / "scope.md"
 
         cfg = cls(program=safe)

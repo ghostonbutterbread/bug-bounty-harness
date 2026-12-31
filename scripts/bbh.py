@@ -386,6 +386,27 @@ def questions() -> str:
                       "How to use them well: the skill of the same name (map-store, ledger, ...)."])
 
 
+def show_queue_notices(args: list[str]) -> None:
+    """Pass on what the request queue wants this agent to know (off scope, a 429 hold)."""
+    try:
+        folder = Path(os.environ.get("BBH_QUEUE_DIR") or f"/run/user/{os.getuid()}/bbh-queue") / "notices"
+        if not folder.is_dir():
+            folder = Path.home() / ".local/state/ghost/request-queue/notices"
+        if not any(entry.stat().st_size for entry in os.scandir(folder)):
+            return
+        spec = importlib.util.spec_from_file_location(
+            "bbh_request_queue", REPO_ROOT / "skills/chromium-test/scripts/request_queue.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        for text in module.pending_notices(args):
+            print(f"bbh notice: {text}", file=sys.stderr)
+    except FileNotFoundError:
+        return  # no proxy has had anything to say
+    except Exception as exc:  # a notice must never stop the command it rides on
+        print(f"bbh: queue notices could not be read: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in {"-h", "--help"}:
@@ -422,6 +443,7 @@ def main(argv: list[str] | None = None) -> int:
         if not Path(args[0]).suffix and not sibling_candidates(args[0]):
             print(questions(), file=sys.stderr)  # `bbh agents/` or `bbh search`: they're looking for a tool
         return 2
+    show_queue_notices(args)
     environment = os.environ.copy()
     # Package-style BBH imports must resolve from the same physical checkout as
     # the selected launcher; inherited PYTHONPATH must not select another tree.

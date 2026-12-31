@@ -29,6 +29,33 @@ curl/httpx/scripts: http://127.0.0.1:<leased-port>
 browser: --proxy-server=http://127.0.0.1:<leased-port>
 ```
 
+## Just send: the queue handles the rate
+
+Every task proxy the BBH launchers start puts its requests in one queue that all
+agents share, so nobody has to split the program's limit by hand. Send as you
+normally would and requests wait their turn.
+
+```bash
+bbh skills/chromium-test/scripts/request_queue.py limit --program P            # what applies right now
+bbh skills/chromium-test/scripts/request_queue.py limit --program P --rps 5    # set it (also --per host, --browser 5, --race no)
+bbh skills/chromium-test/scripts/request_queue.py race --lane L --seconds 15 --reason "double redeem"
+bbh skills/chromium-test/scripts/request_queue.py status                       # running proxies and what the queue saw
+```
+
+- **No limit written down?** It's 15 a second per host. If the program publishes
+  one, write it down with `limit`.
+- **Race tests:** turn on race mode right before the burst, or it goes out one
+  request at a time and proves nothing (`race-live-policy`).
+- **429:** the queue holds that part of the site for every agent, then lets one
+  request go first. Don't work around it.
+- **Waiting is normal.** Give tools a longer timeout or send fewer at once. If a
+  tool gives up before its turn, that request is never sent; run it again.
+- **Read the `bbh notice:` lines.** They come with your next `bbh` command and
+  tell you about a 429 hold, dropped requests, or that you're off scope. Off
+  scope doesn't block you: carry on if it's a step toward an in-scope bug.
+- Images, styles and scripts a browser loads with a page don't wait. Anything you
+  send without a task proxy isn't queued, so pace that yourself.
+
 Trust the task MITM CA in the isolated browser profile. Search agent history with chromium-test's `scripts/raw_history_search.py` (match metadata and byte offsets; `--capture <flow-file>` for a task flow not yet indexed); never `grep`/`strings` a flow file, which prints session material. Then stop the task-owned listener and securely retain/reject its capture at completion.
 
 ## Source vs Replay

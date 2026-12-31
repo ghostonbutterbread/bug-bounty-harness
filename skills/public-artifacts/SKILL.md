@@ -39,6 +39,21 @@ specialist boundaries.
    verify the final state. Do not leave an active test payload or a growing set
    of posts behind.
 
+## Before you finish a run
+
+Ask yourself: **what did I make that people outside our account can see?** Run
+`bbh agents/public_artifacts.py current --program {program}`, then add anything
+you made and didn't record.
+
+- **Private, or only inside our own account:** fine, leave it.
+- **Public and done with:** delete it or make it harmless now, check that it
+  worked, and record it (step 5).
+- **Public and we'll use it again:** keep it. Record what it's for and when it
+  can go, so the next agent knows.
+- **A harmless marker we're waiting on,** like our name in a blind-XSS payload:
+  keep it and record where you left it.
+- **Couldn't remove it?** Say so in your summary with the link.
+
 ## Prerequisites
 
 - Load `general-security-testing-policy` and `live-testing-policy` before any
@@ -80,9 +95,11 @@ specialist boundaries.
    drive real users to the post.
 5. **Clean up after the final run/use.** Restore benign content, privatize, or
    delete the artifact as supported. Verify the final state from the relevant
-   listing and direct URL. The current CLI's terminal cleanup events only
-   support private/deleted artifacts; record `updated` and note verified benign
-   restoration in the run summary if the post remains public. For a post made
+   listing and direct URL. **Deleted a public post outright?** Record `deleted`
+   with `--cleanup-method "<how>"` and its real visibility, check it's gone, then
+   record `cleanup_verified`. Don't record it as `updated`: it would stay on the
+   list as if it were still live. If the post stays public with harmless content,
+   record `updated` and say so in the run summary. For a post made
    private before deletion, first record that change; the CLI requires
    `visibility_changed` → `cleanup_pending` → `deleted` → `cleanup_verified`:
    ```bash
@@ -99,9 +116,7 @@ specialist boundaries.
      --artifact-id {artifact-id} --account-ref "<owned alias>" \
      --artifact-kind "<kind>" --url "<artifact URL>" --visibility private --cleanup-verified
    ```
-   For a hard delete with no private step, record `deleted` directly with
-   `--cleanup-method "<how>"` at the recorded visibility, verify, then record
-   `cleanup_verified`; never falsify visibility. If a rename moves the artifact,
+   Never falsify visibility. If a rename moves the artifact,
    record `updated` with the new `--url` plus `--previous-url "<recorded URL>"`.
    A deleted, verified artifact is terminal; a benign restored public post
    remains `current` and may be reused. A pending test in the same run may keep

@@ -33,7 +33,10 @@ fingerprint-patched CloakBrowser instead (see [CloakBrowser engine](#cloakbrowse
 filesystem check) → [request, attach, work, release](#workflow) through
 `browser_provisioner.py`, headed by default → [hold with `touch`](#task-owned-browsers-and-lifecycle-recovery)
 while input is pending → [exit verification](#required-exit-verification) and
-`task-proxy-finish`. Bot block or CAPTCHA: [headed GPU escalation](#hoster-gpu-backed-headed-escalation);
+`task-proxy-finish`. **Page acting up in headless** (429s, a blank or half-loaded
+page, a login that won't stick)? Switch to headed before you blame the site or
+back off for longer. Requests wait in a shared queue that keeps to the program's
+rate (`agent-proxy`). Bot block or CAPTCHA: [headed GPU escalation](#hoster-gpu-backed-headed-escalation);
 interactive login: [KasmVNC handoff](#kasmvnc-manual-display-handoff).
 
 ## Required browser admission

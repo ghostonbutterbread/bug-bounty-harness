@@ -2198,9 +2198,12 @@ def start_proxy(c, args):
         c.execute("update task_proxies set runtime=? where lane=?",
                   (json.dumps([executable, interpreter]), lane))
         c.commit()
+        from request_queue import register_lane
+        queue_args, _ = register_lane(lane, program=capture_program, kind="browser", agent_id=args.agent_id,
+                                      run_id=args.run_id, purpose=row["purpose"])
         cmd = [sys.executable, str(Path(__file__).resolve()), '--verified-capture-launch',
                str(flow), row['capture_identity'], executable, "--listen-host", "127.0.0.1",
-               "--listen-port", str(port), "--set", f"confdir={conf}", "--set", "flow_detail=0"]
+               "--listen-port", str(port), "--set", f"confdir={conf}", "--set", "flow_detail=0", *queue_args]
         unit = ["systemd-run", "--user", "--unit=" + row["unit"],
                 "--property=UMask=0077", "--property=MemoryMax=512M"]
         if executable == "/usr/bin/mitmdump":

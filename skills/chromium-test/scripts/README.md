@@ -52,6 +52,12 @@
   next). Console and page-error events do not fire under Patchright; for a
   proof that needs them, use `driver='playwright'` on a separate browser.
 - `chromium_test.py` — isolated Chromium launcher used by the provisioner.
+- `request_queue.py` — the queue every task proxy sends through: `limit` shows or
+  sets a program's rate, `race` lets one proxy skip it for a few seconds, `status`
+  lists running proxies with their holds, off-scope hosts and dropped requests.
+  The launchers load it into mitmdump through `request_queue_addon.py`, which keeps
+  the proxy running if the queue can't start. State is in `/run/user/<uid>/bbh-queue`
+  (`BBH_QUEUE_DIR` moves it); `BBH_REQUEST_QUEUE=off` starts a proxy without it.
 - `egress_timezone.py` — resolves the IANA timezone of this host's live egress
   (geo-IP lookup) so each launch starts Chrome with a matching `TZ`; run it
   directly to print what the next launch would use.

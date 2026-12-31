@@ -83,6 +83,8 @@ archive pointers, and handoff requirements.
   (location approved by Ryushe, 2026-12-30). Don't move one by hand: the proxy database would lose it.
 - **Run folders** untouched for 7 days: parts over 1 MB go to the same path under `/mnt/bounty/<program>/`.
   Notes, small files, saved scripts and proof stay. A recursive search skips links, so search the linked folder itself.
+- **Nothing is deleted by itself.** When Ryushe asks for a cleanup, `old-captures --check` shows which captures over 30
+  days old can go, and `old-captures --delete` deletes them. To keep a capture, name its lane in a note or report.
 
 ## Fallback Order
 

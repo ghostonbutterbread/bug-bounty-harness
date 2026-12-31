@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 
 import pytest
+from mitmproxy.io import FlowWriter
+from mitmproxy.test import tflow
 
 from scripts import storage_tidy as tidy
 
@@ -189,17 +191,106 @@ def test_missing_big_drive_is_an_error(places, monkeypatch, capsys):
     assert "not mounted" in capsys.readouterr().err
 
 
-def test_old_captures_lists_only_uncited_and_deletes_nothing(places, capsys):
-    flows = places.big / "acme/web/proxy/flows"
-    for name, when in (("lane-old-one", OLD), ("lane-cited-one", OLD), ("lane-tried-one", OLD), ("lane-new-one", time.time())):
-        write(flows / name / "flows.mitm", b"z" * 5000, when)
-    write(places.shared / "acme/web/reports/D1/EVIDENCE.md", b"See lane-cited-one.")
-    write(places.shared / "acme/web/attempts/_runs/r1/attempts.jsonl", b'{"flow": "proxy/flows/lane-tried-one"}')
+def flow(number=1, sent=b""):
+    made = tflow.tflow(resp=True)
+    made.id = f"flow-{number}"
+    made.request.content = sent
+    return made
+
+
+def recorded(places, name, flows, saved=None, when=OLD, tail=b""):
+    """A capture on the big drive, with the given requests (all of them by default) in the database."""
+    path = places.big / "acme/web/proxy/flows" / name / "flows.mitm"
+    path.parent.mkdir(parents=True)
+    with path.open("wb") as handle:
+        for one in flows:
+            FlowWriter(handle).add(one)
+        handle.write(tail)
+    os.utime(path, (when, when))
+    conn = tidy.proxy_store.connect(places.database)
+    with conn:
+        for one in flows if saved is None else saved:
+            record = tidy.proxy_store.flow_record(one, name, "acme", None, path)
+            record.update(capture_dev=None, capture_ino=None, capture_fs=None)
+            row = tidy.proxy_store.upsert_request(conn, record)
+            tidy.proxy_store.upsert_request_packet(conn, row, tidy.proxy_store.request_packet_record(one, record["flow_uid"]))
+    conn.close()
+    return path
+
+
+def test_old_captures_lists_only_unmentioned_and_deletes_nothing(places, capsys):
+    mentions = {
+        "lane-in-a-report": places.shared / "acme/web/reports/D1/EVIDENCE.md",
+        "lane-in-attempts": places.shared / "acme/web/attempts/_runs/r1/attempts.jsonl",
+        "lane-in-a-run-note": places.shared / "acme/web/working/_runs/r1/notes-of-mine.md",
+        "lane-in-a-campaign": places.shared / "_campaigns/c1/campaign.md",
+        "lane-in-recon-store": places.shared.parent / "bounty_recon/acme/ghost/ledger.json",
+        "lane-in-heavy-report": places.big / "acme/web/reports-heavy/D2/index.md",
+    }
+    for name, path in mentions.items():
+        recorded(places, name, [flow()])
+        write(path, f"See flows/{name}/flows.mitm.".encode())
+    recorded(places, LANE, [flow()])
+    write(places.shared / "acme/web/findings/D3.md", f"Seen in {LANE[:13]}...".encode())
+    recorded(places, "lane-old-one", [flow()])
+    recorded(places, "lane-new-one", [flow()], when=time.time())
     (places.big / "acme-old-name").symlink_to("acme")
-    assert tidy.main(["old-captures", "--verbose"], places) == 0
+    for options in ([], ["--check"]):
+        assert tidy.main(["old-captures", "--verbose", *options], places) == 0
+        out = capsys.readouterr().out
+        assert "acme: 1 captures" in out and "7 more are that old but mentioned" in out and "acme-old-name" not in out
+        assert len(list(places.big.glob("acme/web/proxy/flows/*/flows.mitm"))) == 9
+    assert "would delete 1 captures" in out
+
+
+def test_delete_takes_only_captures_whose_requests_are_saved(places, capsys):
+    write(places.shared / "acme/web/reports/D1/EVIDENCE.md")
+    gone = [recorded(places, "lane-saved-one", [flow(1), flow(2, b"id=7")]), recorded(places, "lane-empty-one", [])]
+    write(gone[0].parent / "mitmproxy/mitmproxy-ca-cert.pem")
+    write(gone[1].parent / "mitmdump.log")
+    changed = flow(2, b"id=8")
+    talk = tflow.twebsocketflow()
+    kept = {
+        "aren't in the database": recorded(places, "lane-partly-saved", [flow(1), flow(2)], saved=[flow(1)]),
+        "have another body": recorded(places, "lane-other-body", [flow(2, b"id=7")], saved=[changed]),
+        "can't be read to the end": recorded(places, "lane-cut-short", [flow(1)], tail=b"900:cut"),
+        "holds other files too": recorded(places, "lane-with-notes", [flow(1)]),
+        "WebSocket messages": recorded(places, "lane-websocket", [talk]),
+        "can't store": recorded(places, "lane-raw-traffic", [tflow.ttcpflow()], saved=[]),
+        "in use": recorded(places, "lane-leased-one", [flow(1)]),
+    }
+    write(kept["holds other files too"].parent / "raw.bin")
+    with sqlite3.connect(places.leases / "browser_provisioner.sqlite") as conn:
+        conn.execute("INSERT INTO task_proxies VALUES ('lane-leased-one')")
+    assert tidy.main(["old-captures", "--delete"], places) == 0
     out = capsys.readouterr().out
-    assert "acme: 1 captures" in out and "2 more are that old but mentioned" in out and "acme-old-name" not in out
-    assert len(list(flows.glob("*/flows.mitm"))) == 4
+    assert "deleted 2 captures" in out and not any(path.parent.exists() for path in gone)
+    assert all(path.is_file() for path in kept.values())
+    assert "kept 2" in out and all(why in out for why in kept if why != "have another body")
+    assert sorted(line.split("\t")[2] for line in places.log.read_text().splitlines()) == sorted(str(path.parent) for path in gone)
+
+
+def test_delete_stops_when_a_record_cannot_be_read(places, monkeypatch, capsys):
+    path = recorded(places, "lane-saved-one", [flow()])
+    write(places.shared / "acme/web/reports/D1/EVIDENCE.md").chmod(0)
+    assert tidy.main(["old-captures", "--delete"], places) == 1
+    assert "nothing deleted" in capsys.readouterr().err and path.is_file()
+
+
+def test_delete_goes_on_after_one_failure(places, monkeypatch, capsys):
+    write(places.shared / "acme/web/reports/D1/EVIDENCE.md")
+    stuck, fine = recorded(places, "lane-stuck-one", [flow()]), recorded(places, "lane-saved-one", [flow()])
+    real = tidy.remove
+
+    def remove(path):
+        if path == stuck.parent:
+            raise PermissionError("denied")
+        real(path)
+
+    monkeypatch.setattr(tidy, "remove", remove)
+    assert tidy.main(["old-captures", "--delete"], places) == 3
+    out = capsys.readouterr().out
+    assert "FAILED" in out and "deleted 1 captures" in out and stuck.is_file() and not fine.exists()
 
 
 def test_old_captures_without_reports_is_an_error(places, capsys):

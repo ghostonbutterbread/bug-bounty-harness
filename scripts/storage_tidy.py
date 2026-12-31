@@ -7,7 +7,8 @@ saved scripts in a run folder don't move, so searching Shared still finds them. 
 database is told where each capture went, so request lookups keep working.
 
   move          show what would move; with --apply, move it
-  old-captures  list captures old enough to delete; deletes nothing
+  old-captures  list old captures nothing mentions; with --delete, delete the ones whose
+                requests are all in the proxy database. Only by hand, never on a timer.
 
 Exit codes: 0 all done, 1 could not run, 3 some items failed (each one is named).
 """
@@ -25,6 +26,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter
 from collections.abc import Iterator
@@ -47,8 +49,11 @@ MOVING, MOVED = ".moving-", ".moved-"  # a copy not finished yet; an original no
 RUN_FOLDERS = ("*/*/_runs/*", "*/*/working/_runs/*")
 # Folders and labels that hold no single program, so nothing should be filed under them.
 NOT_PROGRAMS = {"default", "task-owned", "files", "tmp", "lab", "demo", "recon", "web", "tools"}
-CITING = ("reports", "findings", "ledgers", "notes", "evidence", "handoffs", "attempts", "context", "maps")
-CITING_FILES = {".md", ".json", ".jsonl", ".txt", ".py", ".sh", ".yaml", ".yml", ".sqlite", ".db"}
+CITING = {"reports", "reports-heavy", "findings", "ledgers", "notes", "evidence", "handoffs", "attempts", "context",
+          "maps", "campaigns"}
+CITING_FILES = {".md", ".json", ".jsonl", ".txt", ".tsv", ".py", ".sh", ".yaml", ".yml", ".sqlite", ".db"}
+# What our proxies leave next to a recording: their own certificates, state and log.
+PROXY_FILES = re.compile(r"(mitmproxy/mitmproxy-[a-z-]+\.(pem|p12|cer)|state\.json|mitm(dump)?\.log|\.start\.lock)")
 
 
 class LeaveAlone(Exception):
@@ -69,6 +74,14 @@ class Places:
     @property
     def captures(self) -> Path:
         return self.leases / "task-proxies"
+
+    @property
+    def logs(self) -> Path:
+        return Path.home() / ".local/state/storage-maintenance" if self.leases == Places.leases else self.leases
+
+    @property
+    def log(self) -> Path:
+        return self.logs / "deleted-captures.log"
 
 
 @dataclass
@@ -477,37 +490,93 @@ def command_move(args, places: Places) -> int:
     return 3 if failed else 0
 
 
-def cited_names(shared: Path, names: set[str]) -> tuple[set[str], int, int]:
-    """Which names our reports, findings, ledgers and notes mention; files read; files that failed."""
-    cited, read, failed = set(), 0, 0
-    for program in sorted(shared.iterdir()):
-        if not program.is_dir() or program.is_symlink():
-            continue
-        for folder, folders, files in os.walk(program):
-            inside = Path(folder).relative_to(program).parts
-            skip = {"node_modules", ".git", "js", "surface_index"} | (set() if "attempts" in inside else {"_runs"})
-            folders[:] = [name for name in folders if name not in skip]
-            if not set(inside) & set(CITING):
+def documents(top: Path, everywhere: bool) -> Iterator[str]:
+    """Files under top that may mention a capture: records of any size, and small files anywhere else."""
+    def fail(error: OSError) -> None:
+        if not isinstance(error, FileNotFoundError):  # removed meanwhile, so it mentions nothing
+            raise Problem(f"can't look for mentions in {error.filename}: {error.strerror}")
+
+    for folder, folders, files in os.walk(top, onerror=fail):
+        record = any(part.lstrip("_") in CITING for part in Path(folder).relative_to(top.parent).parts)
+        folders[:] = [name for name in folders if name not in {"node_modules", ".git", "js", "surface_index"}]
+        for name in files if record or everywhere else ():
+            path = os.path.join(folder, name)
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:
                 continue
-            for name in files:
-                path = Path(folder, name)
-                if path.suffix.lower() not in CITING_FILES or path.is_symlink():
-                    continue
-                try:
-                    with path.open("rb") as handle:
-                        tail = b""
-                        while chunk := handle.read(CHUNK * 4):
-                            words = re.findall(rb"[A-Za-z0-9_.-]{8,}", tail + chunk)
-                            cited |= names & {word.decode().rstrip(".-") for word in words}
-                            tail = chunk[-300:]
-                    read += 1
-                except OSError as error:
-                    failed += 1
-                    print(f"could not read {path}: {error}", file=sys.stderr)
-    return cited, read, failed
+            if os.path.splitext(name)[1].lower() in CITING_FILES and stat.S_ISREG(info.st_mode) and (record or info.st_size <= SMALL):
+                yield path
 
 
-def command_old(args, places: Places) -> int:
+def cited_names(places: Places, names: set[str]) -> tuple[set[str], int, list[str]]:
+    """Which names our records and run folders mention; how many files were read; which could not be."""
+    spelled = {name: name for name in names}
+    spelled |= {name[:13]: name for name in names if re.fullmatch(r"task-[0-9a-f]{32}", name)}  # notes shorten these
+    tops = [(top, True) for root in (places.shared, places.shared.parent / "bounty_recon") if root.is_dir()
+            for top in sorted(root.iterdir()) if top.is_dir() and not top.is_symlink()]
+    tops += [(top, False) for top in sorted(places.big.glob("*/web/*")) if top.name in CITING and top.is_dir()]
+
+    def search(files: list[str]) -> tuple[set[str], list[str]]:
+        found = subprocess.run(["grep", "-Fhoa", "-f", listing.name, "--", *files], capture_output=True, text=True,
+                               errors="replace", env={**os.environ, "LC_ALL": "C"})
+        if found.returncode > 1 and not found.stderr.strip():
+            raise Problem(f"the search for mentions stopped with exit code {found.returncode}")
+        return {spelled[hit] for hit in found.stdout.split("\n") if hit in spelled}, [line for line in found.stderr.splitlines() if "No such file" not in line]
+
+    cited, read, unread = set(), 0, []
+    if not names:
+        return cited, read, unread
+    with tempfile.NamedTemporaryFile("w", suffix=".names") as listing, ThreadPoolExecutor(4) as pool:
+        listing.write("\n".join(sorted(spelled)) + "\n")
+        listing.flush()
+        files = [path for found in pool.map(lambda top: list(documents(*top)), tops) for path in found]
+        for hits, errors in pool.map(search, (files[at:at + 300] for at in range(0, len(files), 300))):
+            cited |= hits
+            unread += errors
+        read = len(files)
+    return cited, read, unread
+
+
+def why_keep(folder: Path, store: sqlite3.Connection) -> str | None:
+    """Why deleting this capture would lose more than old responses, or None when it wouldn't."""
+    recordings = []
+    for path, info in walk(folder):
+        if path.name == "flows.mitm" and stat.S_ISREG(info.st_mode):
+            recordings.append(path)
+        elif not stat.S_ISDIR(info.st_mode) and not PROXY_FILES.fullmatch(str(path.relative_to(folder))):
+            return "holds other files too"
+    from mitmproxy.exceptions import FlowReadException
+    from mitmproxy.io import FlowReader
+
+    lanes = [folder.name] + [row[0] for row in store.execute(
+        "SELECT generation_lane FROM capture_lane_aliases WHERE logical_lane=? UNION SELECT lane FROM lanes WHERE instr(flow_file, ?)",
+        (folder.name, f"/{folder.name}/"))]
+    for recording in recordings:
+        with recording.open("rb") as handle:
+            try:
+                for flow in FlowReader(handle).stream():
+                    if getattr(flow, "request", None) is None:
+                        return "holds traffic the database can't store"
+                    if any(message.from_client for message in getattr(getattr(flow, "websocket", None), "messages", ())):
+                        return "holds WebSocket messages we sent, which the database can't store"
+                    if not any(saved(flow, lane, store) for lane in lanes):
+                        return "has requests that aren't in the database"
+            except FlowReadException:
+                return "can't be read to the end"
+    return None
+
+
+def saved(flow, lane: str, store: sqlite3.Connection) -> bool:
+    """Whether the database holds this exact request in full."""
+    uid = proxy_store.flow_record(flow, lane, None, None, Path())["flow_uid"]
+    sent = proxy_store.request_packet_record(flow, uid)
+    row = store.execute("SELECT full_url, headers_json, body FROM request_packets WHERE flow_uid=?", (uid,)).fetchone()
+    return row is not None and (row[0], row[1], bytes(row[2] or b"")) == (sent["full_url"], sent["headers_json"], sent["body"])
+
+
+def old_captures(args, places: Places) -> tuple[list[tuple[int, Path]], int]:
+    """Old captures nothing mentions, and how many folders or documents could not be read. Prints a summary."""
     folders = [path for pattern in ("*/web/proxy/flows/*", "_ghost-state/task-proxies-archive-*/*",
                                     "_ghost-state/task-proxies-unsorted/*", "_ghost-state/mitm-lanes-archive/*")
                for path in places.big.glob(pattern)
@@ -518,6 +587,7 @@ def command_old(args, places: Places) -> int:
     for path in folders:
         try:
             size, newest = weigh(path)
+            newest = newest or path.stat().st_mtime
         except OSError as error:
             failed += 1
             print(f"could not read {path}: {error}", file=sys.stderr)
@@ -525,23 +595,72 @@ def command_old(args, places: Places) -> int:
         total += size
         if newest < limit:
             old.append((size, path))
-    cited, read, unread = cited_names(places.shared, {path.name for _, path in old})
-    if not read:
+    cited, read, unread = cited_names(places, {path.name for _, path in old})
+    if old and not read:
         raise Problem(f"read no reports or notes under {places.shared}, so nothing can be called uncited")
+    for line in unread:
+        print(f"could not read a document: {line}", file=sys.stderr)
+    free = [(size, path) for size, path in old if path.name not in cited]
     by_program: dict[str, list[int]] = {}
-    for size, path in old:
-        if path.name not in cited:
-            row = by_program.setdefault(path.relative_to(places.big).parts[0], [0, 0])
-            row[0], row[1] = row[0] + 1, row[1] + size
-        if args.verbose:
+    for size, path in free:
+        row = by_program.setdefault(path.relative_to(places.big).parts[0], [0, 0])
+        row[0], row[1] = row[0] + 1, row[1] + size
+    if args.verbose:
+        for size, path in old:
             print(f"{'cited, keep' if path.name in cited else 'old'}\t{gb(size)}\t{path}")
     for name, (count, size) in sorted(by_program.items(), key=lambda row: -row[1][1]):
         print(f"{name}: {count} captures, {gb(size)}")
-    print(f"{sum(row[0] for row in by_program.values())} of {len(folders)} captures ({gb(sum(row[1] for row in by_program.values()))} "
-          f"of {gb(total)}) are over {args.days:g} days old and not mentioned in {read} reports, findings, attempts and notes")
-    print(f"{len(cited)} more are that old but mentioned, so they should stay ({gb(sum(size for size, path in old if path.name in cited))})")
+    print(f"{len(free)} of {len(folders)} captures ({gb(sum(size for size, _ in free))} of {gb(total)}) are over "
+          f"{args.days:g} days old and not mentioned in {read} records, notes and run files")
+    print(f"{len(old) - len(free)} more are that old but mentioned, so they stay "
+          f"({gb(sum(size for size, path in old if path.name in cited))})")
     if failed or unread:
-        print(f"incomplete: {failed} capture folders and {unread} documents could not be read")
+        print(f"incomplete: {failed} capture folders and {len(unread)} documents could not be read")
+    return free, failed + len(unread)
+
+
+def command_old(args, places: Places) -> int:
+    free, unread = old_captures(args, places)
+    if not (args.check or args.delete):
+        print("deleted nothing; --check tests each one against the proxy database, --delete also deletes those that pass")
+        return 3 if unread else 0
+    if unread and args.delete:
+        raise Problem("some folders or documents could not be read, so a mention may be missed; nothing deleted")
+    with sqlite3.connect(f"file:{places.leases / 'browser_provisioner.sqlite'}?mode=ro", uri=True, timeout=10) as conn:
+        leased = {row[0] for row in conn.execute("SELECT lane FROM task_proxies")}
+    proxy_store.scrub_user_site_for_mitmproxy()
+    kept, done, failed = {}, [0, 0], 0
+    log = places.log.open("a") if args.delete else None
+    store = proxy_store.connect(places.database, read_only=True)
+    try:
+        for size, path in free:
+            try:
+                before = state(path)
+                why = "in use" if path.name in leased or in_use(path, paths_in_use()) else why_keep(path, store)
+                if not why and args.delete:
+                    if state(path) != before:
+                        why = "changed while it was checked"
+                    else:
+                        print(f"{time.strftime('%F %T')}\t{size}\t{path}", file=log, flush=True)
+                        remove(path)
+            except (OSError, sqlite3.Error, Problem) as error:
+                failed += 1
+                print(f"FAILED {path}: {error}", flush=True)
+                continue
+            count = kept.setdefault(why, [0, 0]) if why else done
+            count[0], count[1] = count[0] + 1, count[1] + size
+            if args.verbose:
+                print(f"{'keep: ' + why if why else 'deleted' if args.delete else 'would delete'}\t{gb(size)}\t{path}", flush=True)
+    finally:
+        store.close()
+        if log:
+            log.close()
+    print(f"{'deleted' if args.delete else 'would delete'} {done[0]} captures ({gb(done[1])}); all their requests are in the proxy database"
+          + (f"; each one is named in {places.log}" if args.delete else ""))
+    for why, (count, size) in sorted(kept.items(), key=lambda row: -row[1][1]):
+        print(f"kept {count} ({gb(size)}): {why}")
+    if failed:
+        print(f"{failed} of {len(free)} captures failed and may still be there")
     return 3 if failed or unread else 0
 
 
@@ -556,16 +675,18 @@ def main(argv: list[str] | None = None, places: Places | None = None) -> int:
     mover.add_argument("--run-days", type=float, default=7, help="Runs untouched this long are finished (default 7).")
     mover.add_argument("--minutes", type=float, default=0, help="Start nothing new after this long (default: no limit).")
     mover.add_argument("--verbose", action="store_true", help="Name each item.")
-    old = commands.add_parser("old-captures", help="List captures old enough to delete. Deletes nothing.")
+    old = commands.add_parser("old-captures", help="List old captures nothing mentions; deletes only with --delete.")
     old.add_argument("--days", type=float, default=30)
+    old.add_argument("--check", action="store_true", help="Also read each one and say whether the proxy database has all its requests.")
+    old.add_argument("--delete", action="store_true", help="Delete those that pass the check. Their responses are gone for good.")
     old.add_argument("--verbose", action="store_true", help="Name each capture.")
     args = parser.parse_args(argv)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so a stopped run removes its half-made copy
     places = places or Places()
-    lock_file = Path.home() / ".local/state/storage-maintenance/tidy.lock" if places.leases == Places.leases else places.leases / "tidy.lock"
+    lock_file = places.logs / "tidy.lock"
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     with lock_file.open("a") as lock:
-        if args.command == "move":
+        if args.command == "move" or args.delete:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:

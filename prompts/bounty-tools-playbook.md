@@ -140,17 +140,18 @@ Authorization: Bearer <credential-ref:canva-owned-user-a-token>
 Use explicit rate and concurrency. Never rely on tool defaults when the tool can
 send many requests.
 
-Program policy wins. If the program publishes a lower rate, use it. If the
-program is silent and the target is stable, `15 rps` is the maximum live HTTP
-budget per host or app area.
+Program policy wins. If the program publishes a rate, use it, whether it's lower
+or higher than `15 rps`. If the program is silent and the target is stable,
+`15 rps` is the maximum live HTTP budget per host or app area.
 
-- effective cap: `min(program_rate_limit, 15 rps)`
+- effective cap: the published program rate, else `15 rps`
 - one noisy live tool at a time per host or app area by default
 - parallel runs are allowed across clearly separate root domains or independent
   app areas when each run has its own rate budget and output root
 - passive/offline tools may run in parallel because they do not touch the target
 - authenticated, fragile, checkout, account, or admin-like flows should start at
-  `1-3 rps` even if the global cap is higher
+  `1-3 rps` and speed up toward the cap while responses stay stable; it's a
+  starting point, not a second cap
 - concurrency `1-2` by default unless the tool needs a higher value to maintain
   the selected rps cleanly
 - crawler depth `1-2` until the app map proves the route cluster is safe

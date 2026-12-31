@@ -671,6 +671,12 @@ def guess_program(text: str, programs: list[str]) -> str | None:
     return longest if longest and all(p in longest for p in found) else None
 
 
+def _find_repo_modules() -> None:
+    """Only ``bbh`` puts the repository on the path; run any other way, this file has to."""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.append(str(REPO_ROOT))
+
+
 def _tidy(root: Path) -> None:
     for path in root.glob("*/*"):
         try:
@@ -686,8 +692,7 @@ def register_lane(lane: str, *, program: str | None, kind: str, agent_id: str | 
     if os.environ.get(SWITCH_ENV, "").lower() in {"0", "off", "no"}:
         return [], f"off: {SWITCH_ENV} is set to off"
     try:
-        if str(REPO_ROOT) not in sys.path:
-            sys.path.append(str(REPO_ROOT))
+        _find_repo_modules()
         from agents.scope_seed_files import scopes_base, shared_root
 
         base, scopes, root = shared_root(), scopes_base(), state_dir()
@@ -818,6 +823,7 @@ def _describe(limit: Limit, path: Path | None) -> str:
 
 
 def _command_limit(args) -> int:
+    _find_repo_modules()
     from agents.scope_seed_files import shared_root
 
     if not re.fullmatch(r"[A-Za-z0-9][\w.-]*", args.program):

@@ -161,6 +161,9 @@ def _record_with_retries(command: list[str], shared: Path) -> int:
 
 
 def _shared_root() -> Path:
+    repo = str(Path(__file__).resolve().parents[1])
+    if repo not in sys.path:
+        sys.path.append(repo)
     from agents.scope_seed_files import shared_root
 
     return shared_root()

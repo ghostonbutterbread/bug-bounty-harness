@@ -261,6 +261,18 @@ def test_limit_command_sets_and_keeps_the_rest_of_the_file(shared, capsys):
     assert "5 a second in total" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("command", [
+    [str(SCRIPT), "limit", "--program", "shop", "--rps", "4"],
+    [str(ROOT / "scripts/bbh.py"), str(SCRIPT.relative_to(ROOT)), "limit", "--program", "shop", "--rps", "4"],
+    [str(ROOT / "scripts/safety_incident.py"), "retry", "--dry-run"],
+])
+def test_commands_run_from_any_folder(command, shared, tmp_path):
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    done = subprocess.run([sys.executable, *command], capture_output=True, text=True, cwd=tmp_path, env=env, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert "4 a second in total" in done.stdout or "0 alerts never arrived" in done.stdout
+
+
 def test_limit_command_refuses_a_misspelled_program(shared, capsys):
     assert rq.main(["limit", "--program", "shpo", "--rps", "5"]) == 2
     assert "check the name" in capsys.readouterr().err

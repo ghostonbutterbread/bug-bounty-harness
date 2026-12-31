@@ -221,9 +221,10 @@ def test_notices_reach_the_owner_twice_and_nobody_else(tmp_path, monkeypatch):
     store = rq.Store(tmp_path)
     mine = sorted(rq._my_ancestors())[0]
     store.append(tmp_path / "notices" / f"{mine}.jsonl", {"text": "for me", "agent_id": "a"})
-    store.append(tmp_path / "notices" / "999999-1.jsonl", {"text": "not for me"})
+    store.append(tmp_path / "notices" / "999999999-1.jsonl", {"text": "not for me"})
     store.append(tmp_path / "notices" / "lane-x.jsonl", {"text": "by run", "run_id": "run-7"})
     assert rq.pending_notices(["agents/x.py"]) == ["[a] for me"]
+    assert not (tmp_path / "notices/999999999-1.jsonl").exists()  # its agent is gone
     assert set(rq.pending_notices(["--run-id", "run-7"])) == {"[a] for me", "[None] by run"}
     assert rq.pending_notices(["agents/x.py"]) == []
 
@@ -276,6 +277,18 @@ def test_register_failure_leaves_the_proxy_usable_and_says_so(monkeypatch, share
     monkeypatch.setenv(rq.DIR_ENV, str(blocked))
     args, note = rq.register_lane("L", program="shop", kind="tools")
     assert args == [] and "not paced" in note
+
+
+def test_starting_a_proxy_clears_files_from_old_runs_only(shared, tmp_path):
+    lanes = tmp_path / "queue/lanes"
+    lanes.mkdir(parents=True)
+    old, recent = lanes / "old.json", lanes / "recent.json"
+    for path, days in ((old, rq.KEEP_DAYS + 1), (recent, 1)):
+        path.write_text("{}")
+        os.utime(path, (time.time() - days * 86400,) * 2)
+    args, note = rq.register_lane("L", program="shop", kind="tools")
+    assert args and note == "on for shop"
+    assert not old.exists() and recent.exists()
 
 
 # -- a real mitmdump

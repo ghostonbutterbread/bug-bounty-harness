@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import tempfile
 from pathlib import Path
@@ -46,6 +47,12 @@ def pytest_configure(config: pytest.Config) -> None:
     if _replaceable_by_others(requested):
         os.environ["TMPDIR"] = tempfile.tempdir = "/tmp"
         config.stash[_RELOCATED_FROM] = requested
+    # Test proxies must not queue with, or leave notices for, the real ones.
+    os.environ["BBH_QUEUE_DIR"] = tempfile.mkdtemp(prefix="bbh-queue-test-")
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    shutil.rmtree(os.environ.pop("BBH_QUEUE_DIR", ""), ignore_errors=True)
 
 
 def pytest_report_header(config: pytest.Config) -> str | None:

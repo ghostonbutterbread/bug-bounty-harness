@@ -53,9 +53,10 @@ UNREADABLE_RPS = 2.0  # a limit is written down but can't be read: go slow, neve
 PACE_MARGIN = 1.03  # evenly spaced requests can bunch up a little on the way out
 HOLD_SECONDS = 30.0
 HOLD_MAX = 240.0
-RETRY_AFTER_MAX = 300.0
+RETRY_AFTER_MAX = 900.0
 PROBE_SECONDS = 15.0
 REMIND_AGAIN = 1800.0
+KEEP_DAYS = 14  # queue files older than this belong to runs that are long over
 SAME_REQUEST_WAITING = 5  # this many copies in line looks like a race test without race mode
 NOTICE_SHOWS = 2  # agents cut and redirect output, so one printing is easy to miss
 RACE_SECONDS = 15
@@ -647,7 +648,8 @@ class RequestQueue:
         if flow.response.status_code == 429 or bot_page:
             wait = retry_after_seconds(headers.get("retry-after"), self.clock())
             hold = self.store.hold(host, area, wait, whole_host=bot_page)
-            if hold:
+            # A tracker on the page answering 429 is held too, but it's nothing the agent has to act on.
+            if hold and (self.scope.check(flow.request.pretty_url)[0] != "out" or agent_chose_this(flow.request.headers)):
                 what = "sent us to its bot check" if bot_page else "answered 429"
                 self.notice("hold", f"{hold['where']} {what}. The queue is holding it for {hold['seconds']:.0f}s for "
                             "every agent, then one request goes first. Don't get around it with a new worker, "
@@ -667,6 +669,15 @@ def guess_program(text: str, programs: list[str]) -> str | None:
     found = whole or [p for p in programs if len(first := re.split(r"[-_]", p.lower())[0]) >= 4 and first in words]
     longest = max(found, key=len, default=None)
     return longest if longest and all(p in longest for p in found) else None
+
+
+def _tidy(root: Path) -> None:
+    for path in root.glob("*/*"):
+        try:
+            if time.time() - path.stat().st_mtime > KEEP_DAYS * 86400:
+                path.unlink()
+        except FileNotFoundError:
+            continue  # another launcher got to it first
 
 
 def register_lane(lane: str, *, program: str | None, kind: str, agent_id: str | None = None,
@@ -697,6 +708,7 @@ def register_lane(lane: str, *, program: str | None, kind: str, agent_id: str | 
         }
         path = lane_file(root, lane)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _tidy(root)
         for suffix in ("live", "history"):
             lane_file(root, lane, suffix).unlink(missing_ok=True)
         path.write_text(json.dumps(record, indent=1), encoding="utf-8")
@@ -749,6 +761,8 @@ def pending_notices(argv: list[str]) -> list[str]:
     for path in sorted(folder.glob("*.jsonl")):
         owned = path.name.removesuffix(".jsonl") in mine
         if not owned and not path.name.startswith("lane-"):
+            if not Path("/proc", path.name.partition("-")[0]).exists():
+                path.unlink(missing_ok=True)  # that agent is gone, and its lane history keeps the text
             continue
         with open(path, "r+", encoding="utf-8") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)

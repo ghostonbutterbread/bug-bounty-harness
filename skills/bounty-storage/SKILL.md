@@ -85,6 +85,8 @@ archive pointers, and handoff requirements.
   Notes, small files, saved scripts and proof stay. A recursive search skips links, so search the linked folder itself.
 - **Nothing is deleted by itself.** When Ryushe asks for a cleanup, `old-captures --check` shows which captures over 30
   days old can go, and `old-captures --delete` deletes them. To keep a capture, name its lane in a note or report.
+- **Links are checked daily.** If you rename a folder on `/mnt/bounty`, run `bbh scripts/storage_tidy.py links --repair`
+  so its links work right away. A link it can't repair is left alone, and Ryushe gets an alert.
 
 ## Fallback Order
 

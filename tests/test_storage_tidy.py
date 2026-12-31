@@ -262,12 +262,15 @@ def test_delete_takes_only_captures_whose_requests_are_saved(places, capsys):
         "in use": recorded(places, "lane-leased-one", [flow(1)]),
     }
     write(kept["holds other files too"].parent / "raw.bin")
+    link = places.captures / "lane-saved-one/capture"
+    link.parent.mkdir()
+    link.symlink_to(gone[0].parent)
     with sqlite3.connect(places.leases / "browser_provisioner.sqlite") as conn:
         conn.execute("INSERT INTO task_proxies VALUES ('lane-leased-one')")
     assert tidy.main(["old-captures", "--delete"], places) == 0
     out = capsys.readouterr().out
     assert "deleted 2 captures" in out and not any(path.parent.exists() for path in gone)
-    assert all(path.is_file() for path in kept.values())
+    assert all(path.is_file() for path in kept.values()) and not link.is_symlink()
     assert "kept 2" in out and all(why in out for why in kept if why != "have another body")
     assert sorted(line.split("\t")[2] for line in places.log.read_text().splitlines()) == sorted(str(path.parent) for path in gone)
 
@@ -333,3 +336,79 @@ def test_one_unreadable_run_does_not_stop_the_others(places, monkeypatch, capsys
     assert tidy.main(["move", "--apply"], places) == code
     assert good.parent.is_symlink() and bad.resolve() == bad
     assert ("FAILED" in capsys.readouterr().out) == (code == 3)
+
+
+@pytest.fixture
+def alerts(tmp_path, monkeypatch):
+    """A stand-in for the real sender: it writes down what it was asked to send."""
+    sent = tmp_path / "sent.txt"
+    sender = write(tmp_path / "send.py", f"import sys; open({str(sent)!r}, 'a').write(' '.join(sys.argv[1:]) + chr(10))".encode())
+    monkeypatch.setattr(tidy, "SEND", sender)
+    return lambda: sent.read_text().splitlines() if sent.exists() else []
+
+
+DAILY = ["links", "--repair", "--alert"]
+
+
+def test_renamed_folder_is_relinked_and_the_database_follows(places, alerts, capsys):
+    capture(places)
+    small, scan = run_file(places, "notes.md", 10), run_file(places, "Scan/hits.json")
+    wanted = scan.read_bytes()
+    assert tidy.main(["move", "--apply"], places) == 0
+    assert tidy.main(DAILY, places) == 0
+    (places.big / "acme").rename(places.big / "acme-og")
+    write(places.big / "other/web/working/_runs/run-1/Scan/hits.json", b"another program's file")
+    assert tidy.main(["links"], places) == 0
+    assert "2 can be repaired" in capsys.readouterr().out and not scan.exists()
+    assert tidy.main(DAILY, places) == 0
+    out = capsys.readouterr().out
+    assert "2 repaired, 0 broken" in out and out.count("re-linked: ") == 1
+    assert scan.read_bytes() == wanted and small.is_file()
+    flows = places.big / "acme-og/web/proxy/flows" / LANE / "flows.mitm"
+    assert (places.captures / LANE / "capture/flows.mitm").samefile(flows)
+    conn = sqlite3.connect(places.database)
+    assert {row[0] for row in conn.execute("SELECT raw_flow_file FROM requests UNION SELECT flow_file FROM lanes")} == {str(flows)}
+    assert tidy.main(DAILY, places) == 0 and not alerts()
+
+
+@pytest.mark.parametrize("why", ["gone", "look-alike", "two of them", "never seen working"])
+def test_link_that_cannot_be_proven_is_left_and_alerted_once(places, alerts, capsys, why):
+    target = write(places.big / "acme/web/scan/hits.json", b"data")
+    link = places.shared / "acme/web/hits.json"
+    link.symlink_to(target)
+    if why != "never seen working":
+        assert tidy.main(DAILY, places) == 0
+    if why == "look-alike":
+        write(places.big / "other/web/scan/hits.json", b"data", OLD + 5)
+    if why == "two of them":
+        for name in ("one", "two"):
+            write(places.big / name / "web/scan/hits.json", b"data")
+    target.unlink()
+    for _ in range(2):
+        assert tidy.main(DAILY, places) == 3
+        assert "1 broken" in capsys.readouterr().out
+    assert os.readlink(link) == str(target)
+    assert len(alerts()) == 1 and "could not be repaired: 1." in alerts()[0]
+    write(target, b"data")
+    assert tidy.main(DAILY, places) == 0
+    target.unlink()
+    assert tidy.main(DAILY, places) == 3 and len(alerts()) == 2  # it worked in between, so this is news
+
+
+def test_failed_alert_is_an_error_and_is_tried_again(places, alerts, monkeypatch, capsys):
+    (places.shared / "acme/web/hits.json").symlink_to(places.big / "gone")
+    working = tidy.SEND
+    monkeypatch.setattr(tidy, "SEND", places.shared / "no-such-sender.py")
+    assert tidy.main(DAILY, places) == 1
+    assert "alert could not be sent" in capsys.readouterr().err
+    monkeypatch.setattr(tidy, "SEND", working)
+    assert tidy.main(DAILY, places) == 3 and len(alerts()) == 1
+
+
+def test_missing_drive_is_alerted_once_and_repairs_nothing(places, alerts, monkeypatch):
+    def missing(_):
+        raise tidy.Problem("the drive is not mounted")
+
+    monkeypatch.setattr(tidy, "need_big_drive", missing)
+    assert [tidy.main(DAILY, places) for _ in range(2)] == [1, 1]
+    assert len(alerts()) == 1 and "not mounted" in alerts()[0]

@@ -662,19 +662,23 @@ checkout-local interpreter.
 
 - **Purpose:** Moves finished browser captures and the bulky parts of finished run
   folders to the big drive, under their own program, and leaves links behind.
-  Also cleans up old captures, by hand only.
+  Also keeps those links working, and cleans up old captures, by hand only.
 - **Inputs:** `move` shows the plan and changes nothing; `move --apply` moves.
   `--only captures|runs`, `--program`, `--capture-days` (3), `--run-days` (7),
   `--minutes`, `--verbose`. `old-captures --days 30` lists captures that are old
   and not mentioned in any record, campaign or run folder, in `web_bounty` or
   `bounty_recon`. `--check` also reads each one and compares every request with
-  the proxy database; `--delete` deletes the ones that pass.
+  the proxy database; `--delete` deletes the ones that pass. `links` checks that
+  every link into the big drive opens; `--repair` re-links what was renamed there,
+  `--alert` sends an `agent-outreach` notice about links that stay broken.
 - **Outputs:** A plan or a summary on stdout; the moved files under `/mnt/bounty/<program>/`.
 - **Mutates:** With `--apply` only: copies, compares each copy with its original,
   updates `raw_flow_file` and the file identity in the proxy database, swaps in a
   link, then removes the original. `old-captures` deletes only with `--delete`,
   which is Ryushe's call each time: the responses are gone for good. Each deleted
   capture is named in `~/.local/state/storage-maintenance/deleted-captures.log`.
+  `links --repair` changes a link only when exactly one renamed file or folder has the
+  size and timestamp it had at the last check, and updates the proxy database for captures.
 - **Leaves alone:** Captures with a browser lease, anything a process or container
   has open, attempts, saved scripts, proof folders, and files up to 1 MB.
   `--delete` also keeps any capture with a request missing from the database, a

@@ -9,6 +9,8 @@ database is told where each capture went, so request lookups keep working.
   move          show what would move; with --apply, move it
   old-captures  list old captures nothing mentions; with --delete, delete the ones whose
                 requests are all in the proxy database. Only by hand, never on a timer.
+  links         check that every link into the big drive opens; with --repair, re-link what
+                was moved there; with --alert, tell Ryushe about links that stay broken
 
 Exit codes: 0 all done, 1 could not run, 3 some items failed (each one is named).
 """
@@ -18,6 +20,7 @@ from __future__ import annotations
 import ctypes
 import fcntl
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -41,6 +44,7 @@ from agents.js_adopt import KEEP_REAL  # noqa: E402
 from browser_lifecycle import filesystem_id  # noqa: E402
 import proxy_store  # noqa: E402
 
+SEND = Path.home() / ".claude/skills/agent-outreach/scripts/send.py"
 SMALL = 1 << 20  # anything up to this stays in Shared, where a search finds it
 SPARE = 20 << 30  # never fill the big drive past this
 CHUNK = 1 << 20
@@ -310,7 +314,8 @@ def move(item: Item, places: Places, used: set[str]) -> None:
 def repoint(database: Path, source: Path, target: Path) -> int:
     """Tell the proxy database where a capture is now. A copy is a new file, so its identity changes too."""
     old, new = source / "flows.mitm", target / "flows.mitm"
-    was, now = old.stat(), new.stat()
+    now = new.stat()
+    was = old.stat() if old.exists() else now  # already renamed on the drive, so only the path changed
     # A row naming another generation of the file keeps its identity, so it still reads as unavailable.
     change = ("{path}=?, capture_dev=CASE WHEN capture_ino=? THEN ? ELSE capture_dev END, "
               "capture_fs=CASE WHEN capture_ino=? THEN ? ELSE capture_fs END, "
@@ -320,7 +325,7 @@ def repoint(database: Path, source: Path, target: Path) -> int:
     conn = proxy_store.connect(database)
     try:
         conn.execute("PRAGMA busy_timeout=60000")
-        lanes = {source.parent.name} | {row[0] for row in conn.execute("SELECT lane FROM lanes WHERE flow_file=?", (str(old),))}
+        lanes = {source.parent.name, source.name} | {row[0] for row in conn.execute("SELECT lane FROM lanes WHERE flow_file=?", (str(old),))}
         for lane in sorted(lanes):
             last = 0
             while ids := [row[0] for row in conn.execute(
@@ -646,6 +651,9 @@ def command_old(args, places: Places) -> int:
                     else:
                         print(f"{time.strftime('%F %T')}\t{size}\t{path}", file=log, flush=True)
                         remove(path)
+                        link = places.captures / path.name / "capture"
+                        if link.is_symlink() and os.readlink(link) == str(path):
+                            link.unlink()
             except (OSError, sqlite3.Error, Problem) as error:
                 failed += 1
                 print(f"FAILED {path}: {error}", flush=True)
@@ -667,6 +675,152 @@ def command_old(args, places: Places) -> int:
     return 3 if failed or unread else 0
 
 
+def links_into(places: Places) -> tuple[dict[str, str], list[str]]:
+    """Every link in our folders that points into the big drive, and what could not be searched."""
+    tops = [str(top) for root in (places.shared, places.shared.parent / "bounty_recon", places.captures) if root.is_dir()
+            for top in sorted(root.iterdir()) if not top.is_symlink()]
+
+    def search(some: list[str]) -> tuple[list[str], list[str]]:
+        found = subprocess.run(["find", *some, "(", "-name", "node_modules", "-o", "-name", ".git", ")", "-prune", "-o",
+                                "-type", "l", "-lname", f"{places.big}/*", "-printf", "%p\\0%l\\0"], capture_output=True)
+        missed = [line for line in os.fsdecode(found.stderr).splitlines() if "No such file" not in line]
+        if found.returncode and not found.stderr:
+            missed.append(f"find stopped with exit code {found.returncode} in {some[0]} and {len(some) - 1} more")
+        return os.fsdecode(found.stdout).split("\0")[:-1], missed
+
+    links, unread = {}, []
+    with ThreadPoolExecutor(4) as pool:
+        for found, missed in pool.map(search, (tops[at:at + 4] for at in range(0, len(tops), 4))):
+            links.update(zip(found[::2], found[1::2]))
+            unread += missed
+    return links, unread
+
+
+def fingerprint(path: str | Path) -> list | None:
+    """What tells a file or folder from another one of the same name. A rename or a full copy keeps it."""
+    try:
+        info = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return ["folder", 0, info.st_mtime_ns] if stat.S_ISDIR(info.st_mode) else ["file", info.st_size, info.st_mtime_ns]
+
+
+def find_again(target: str, was: list, places: Places, renamed: dict[str, str], seen: dict[Path, dict]) -> str | None:
+    """Where the thing that was at target is now, if one folder or file on the way there was renamed."""
+    for old, new in renamed.items():
+        if (target + "/").startswith(old + "/") and fingerprint(new + target[len(old):]) == was:
+            return new + target[len(old):]
+    folder, parts, matches = places.big, Path(target).relative_to(places.big).parts, {}
+    for at, part in enumerate(parts):
+        if folder not in seen:
+            seen[folder] = {name: None for name in os.listdir(folder) if not name.startswith((MOVING, MOVED))}
+        for name in seen[folder]:
+            if at == len(parts) - 1:  # read each file here only once, however many links lost theirs
+                now = seen[folder][name] = seen[folder][name] or fingerprint(folder / name)
+            else:
+                now = fingerprint(folder.joinpath(name, *parts[at + 1:]))
+            if name != part and now == was:
+                found = os.path.realpath(folder.joinpath(name, *parts[at + 1:]))
+                matches[found] = (str(folder / part), str(folder / name))
+        folder = folder / part
+        if not folder.is_dir():
+            break
+    if len(matches) != 1:
+        return None  # nothing, or several that look the same: don't guess
+    old, new = next(iter(matches.values()))
+    renamed[old] = new
+    return new + target[len(old):]
+
+
+def relink(link: str, target: str, new: str, places: Places) -> None:
+    if os.readlink(link) != target:
+        raise LeaveAlone("changed meanwhile")
+    if Path(link).is_relative_to(places.captures):
+        repoint(places.database, Path(target), Path(new))
+    fresh = Path(link).with_name(MOVING + Path(link).name)
+    fresh.unlink(missing_ok=True)
+    fresh.symlink_to(new)
+    os.replace(fresh, link)
+
+
+def alert(summary: str, action: str) -> None:
+    sent = subprocess.run([sys.executable, str(SEND), "--kind", "notice", "--agent", "storage maintenance",
+                           "--run", time.strftime("%F"), "--summary", summary, "--action", action,
+                           "--status", "Nothing was deleted. The next daily run checks and tries again."],
+                          capture_output=True, text=True, timeout=60)
+    if sent.returncode:
+        raise Problem(f"the alert could not be sent: {(sent.stderr or sent.stdout).strip()[:200]}")
+    print("alert sent")
+
+
+def save(path: Path, text: str) -> None:
+    new = path.with_name(path.name + ".new")
+    new.write_text(text, errors="surrogateescape")
+    new.replace(path)
+
+
+def command_links(args, places: Places) -> int:
+    known, told = places.logs / "links.json", places.logs / "broken-links.txt"
+    before = told.read_text(errors="surrogateescape").splitlines() if told.exists() else []
+    try:
+        need_big_drive(places)
+    except Problem as error:
+        if args.alert and str(error) not in before:
+            alert(f"The big drive can't be used: {error}.", f"Mount {places.big} again. Links into it open again once it is back.")
+            save(told, str(error) + "\n")
+        raise
+    try:
+        remembered = json.loads(known.read_text()) if known.exists() else {}
+    except ValueError as error:
+        print(f"{known} can't be read, so nothing can be repaired this time: {error}")
+        remembered = {}
+    links, unread = links_into(places)
+    if not links and remembered:
+        raise Problem(f"found no links into {places.big}, but {len(remembered)} last time")
+    with ThreadPoolExecutor(8) as pool:
+        now = dict(zip(links, pool.map(fingerprint, links)))
+    renamed, seen, repaired, broken = {}, {}, 0, []
+    for link, target in sorted(links.items()):
+        if now[link] or not os.path.islink(link):
+            continue
+        try:
+            was = remembered.get(link)
+            new = find_again(target, was[1:], places, renamed, seen) if was and was[0] == target else None
+            if not new:
+                broken.append(f"{link} -> {target}")
+                continue
+            if args.repair:
+                relink(link, target, new, places)
+                links[link], now[link] = new, was[1:]
+            repaired += 1
+        except LeaveAlone:
+            continue
+        except (OSError, sqlite3.Error, Problem) as error:
+            broken.append(f"{link} -> {target}")
+            print(f"FAILED to repair {link}: {error}")
+    for old, new in renamed.items():
+        print(f"{'re-linked' if args.repair else 'would re-link'}: {old} is now {new}")
+    shown = 20 if args.alert else len(broken)  # the daily log stays readable; the file names them all
+    for line in broken[:shown]:
+        print(f"BROKEN {line}")
+    if broken[shown:]:
+        print(f"BROKEN and {len(broken) - shown} more, all named in {told}")
+    for line in unread:
+        print(f"could not search: {line}")
+    print(f"links into {places.big}: {len(links)} checked, {repaired} {'repaired' if args.repair else 'can be repaired'}, "
+          f"{len(broken)} broken" + (f"; {len(unread)} places could not be searched" if unread else ""))
+    if args.repair:
+        # A broken link keeps what it was known by, so a later run can still find its file.
+        save(known, json.dumps({link: [links[link], *now[link]] if now[link] else remembered[link]
+                                for link in links if now[link] or link in remembered}))
+    if args.alert:
+        if set(broken) - set(before):
+            alert(f"Broken links into {places.big} that could not be repaired: {len(broken)}.",
+                  f"Ask an agent to look at {told}, which names each one.")
+        save(told, "".join(line + "\n" for line in broken))
+    return 3 if broken or unread else 0
+
+
 def main(argv: list[str] | None = None, places: Places | None = None) -> int:
     parser = AgentParser(description=__doc__.split("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -683,20 +837,23 @@ def main(argv: list[str] | None = None, places: Places | None = None) -> int:
     old.add_argument("--check", action="store_true", help="Also read each one and say whether the proxy database has all its requests.")
     old.add_argument("--delete", action="store_true", help="Delete those that pass the check. Their responses are gone for good.")
     old.add_argument("--verbose", action="store_true", help="Name each capture.")
+    links = commands.add_parser("links", help="Check that every link into the big drive opens.")
+    links.add_argument("--repair", action="store_true", help="Re-link what was renamed on the drive, when it is certainly the same file.")
+    links.add_argument("--alert", action="store_true", help="Tell Ryushe once about each link that stays broken.")
     args = parser.parse_args(argv)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so a stopped run removes its half-made copy
     places = places or Places()
     lock_file = places.logs / "tidy.lock"
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     with lock_file.open("a") as lock:
-        if args.command == "move" or args.delete:
+        if args.command == "move" or getattr(args, "delete", False) or getattr(args, "repair", False):
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 print("another storage tidy is running; nothing done", file=sys.stderr)
                 return 1
         try:
-            return command_move(args, places) if args.command == "move" else command_old(args, places)
+            return {"move": command_move, "old-captures": command_old, "links": command_links}[args.command](args, places)
         except (OSError, sqlite3.Error, Problem, subprocess.TimeoutExpired) as error:
             print(f"storage tidy stopped: {error}", file=sys.stderr)
             return 1

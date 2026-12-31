@@ -1038,6 +1038,33 @@ Do not use this command to bypass a refusal with a different account/slot.
 - **Owner/scope:** Chromium Test skill.
 - **Last verified:** 2026-11-07.
 
+## `request_queue.py`
+
+- **Purpose:** Every task proxy sends through this queue, so all agents on a program share one rate limit. Also
+  holds an area after a 429, reminds an agent that it's off scope, and gives race tests a few seconds without the limit.
+- **Inputs:** `limit --program P [--rps N] [--per total|host] [--browser N] [--race yes|no]`,
+  `race [--lane L] [--seconds N] [--reason TEXT] [--off]`, `status [--program P]`. The limit is the program's
+  `rate_limit.conf`; without one it's 15 a second per host.
+- **Outputs:** Text for the agent. Notices come up as `bbh notice:` lines on its next `bbh` command; nothing is
+  added to responses, because captures are evidence. A limit file it can't read means 2 a second, and it says so.
+- **Mutates:** `limit` with a value writes the program's `rate_limit.conf`. Queue state is in
+  `/run/user/<uid>/bbh-queue` (`BBH_QUEUE_DIR` moves it); lane files older than 14 days are removed.
+- **Not covered:** the shared 8080 lane, `--proxy none`, a `mitmdump` started by hand, and proxies that were already
+  running before the queue was installed.
+- **Verification:** `.venv/bin/python -m pytest tests/test_request_queue.py -q`
+- **Owner/scope:** Chromium Test skill.
+- **Last verified:** 2026-12-31.
+
+## `request_queue_addon.py`
+
+- **Purpose:** The small file mitmdump loads with `-s`. If the queue can't start, the proxy still does, and says so.
+- **Inputs:** The mitmproxy option `bbh_queue_lane`, set by `mitm_lane.py` and `browser_provisioner.py`. Not run by hand.
+- **Outputs:** Queue errors in the proxy's own log and as a notice to the agent.
+- **Mutates:** Only what `request_queue.py` writes.
+- **Verification:** `.venv/bin/python -m pytest tests/test_request_queue.py -q`
+- **Owner/scope:** Chromium Test skill.
+- **Last verified:** 2026-12-31.
+
 ## `hoster_mitm_lane.py`
 
 - **Purpose:** Lease and manage one Hoster-backed mitmproxy lane through bounded

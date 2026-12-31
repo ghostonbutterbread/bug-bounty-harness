@@ -24,9 +24,14 @@ def test_service_dispatch_uses_recorded_identity_not_mutable_write_path(monkeypa
     assert cmd[cmd.index('--verified-capture-launch') + 1] == row['flow_path']
     assert '-w' not in cmd
     assert '--property=UMask=0077' in cmd and '--property=MemoryMax=512M' in cmd
-    assert cmd[-9:] == ['/fake/mitmdump', '--listen-host', '127.0.0.1', '--listen-port',
-                        str(row['port']), '--set', f"confdir={row['run_dir']}/mitmproxy",
-                        '--set', 'flow_detail=0']
+    launch, queue = cmd[cmd.index('/fake/mitmdump'):-4], cmd[-4:]
+    assert launch == ['/fake/mitmdump', '--listen-host', '127.0.0.1', '--listen-port',
+                      str(row['port']), '--set', f"confdir={row['run_dir']}/mitmproxy",
+                      '--set', 'flow_detail=0']
+    # Then the request queue, for this lane and nothing else.
+    assert queue[0] == '-s' and Path(queue[1]).name == 'request_queue_addon.py' and Path(queue[1]).is_file()
+    assert queue[2] == '--set' and queue[3].startswith('bbh_queue_lane=')
+    assert json.loads(Path(queue[3].partition('=')[2]).read_text())['lane'] == row['lane']
 
 
 def allocated(monkeypatch, tmp_path):

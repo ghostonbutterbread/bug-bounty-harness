@@ -577,6 +577,7 @@
     "skills/chromium-test/scripts/kasmvnc_session.py",
     "skills/chromium-test/scripts/mitm_chromium_profile.py",
     "skills/chromium-test/scripts/mitm_lane.py",
+    "skills/chromium-test/scripts/request_queue.py",
     "skills/chromium-test/scripts/task_proxy_incident.py"
    ]
   },
@@ -638,6 +639,7 @@
     "scripts/preview_mcp.py",
     "scripts/research_map.py",
     "scripts/safety_incident.py",
+    "scripts/storage_tidy.py",
     "scripts/verify_skill_test_conversion.py",
     "skills/agent-audit/scripts/run_summary.py",
     "skills/agent-audit/scripts/run_timeline.py",

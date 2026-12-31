@@ -557,6 +557,9 @@ def why_keep(folder: Path, store: sqlite3.Connection) -> str | None:
             try:
                 for flow in FlowReader(handle).stream():
                     if getattr(flow, "request", None) is None:
+                        server = flow.server_conn
+                        if server and "mtalk.google.com" in (server.sni, (server.address or ("",))[0]):
+                            continue  # Chrome's own push channel, not something we sent
                         return "holds traffic the database can't store"
                     if any(message.from_client for message in getattr(getattr(flow, "websocket", None), "messages", ())):
                         return "holds WebSocket messages we sent, which the database can't store"

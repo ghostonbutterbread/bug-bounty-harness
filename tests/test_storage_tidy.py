@@ -245,7 +245,9 @@ def test_old_captures_lists_only_unmentioned_and_deletes_nothing(places, capsys)
 
 def test_delete_takes_only_captures_whose_requests_are_saved(places, capsys):
     write(places.shared / "acme/web/reports/D1/EVIDENCE.md")
-    gone = [recorded(places, "lane-saved-one", [flow(1), flow(2, b"id=7")]), recorded(places, "lane-empty-one", [])]
+    push = tflow.ttcpflow()
+    push.server_conn.address = ("mtalk.google.com", 5228)
+    gone = [recorded(places, "lane-saved-one", [flow(1), push, flow(2, b"id=7")], saved=[flow(1), flow(2, b"id=7")]), recorded(places, "lane-empty-one", [])]
     write(gone[0].parent / "mitmproxy/mitmproxy-ca-cert.pem")
     write(gone[1].parent / "mitmdump.log")
     changed = flow(2, b"id=8")

@@ -340,7 +340,10 @@ def impact_clue_class(word: str) -> str:
 
     Whatever acts in the victim's session is after their account, so its leads sit
     in the account notes (settings, recovery, linking), not under its own class.
+    Role and cross-account facts are filed under access-control.
     """
+    if word in ("privilege", "role", "cross-account-read", "cross-account-write"):
+        return "access-control"
     reach = {word, *IMPLIES.get(word, ())}
     return "ato" if reach & {"xss", "victim-session", "csrf", "html-injection"} else word
 

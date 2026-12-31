@@ -19,6 +19,19 @@ def is_ryushes_own(email: object) -> bool:
     return bool(RYUSHES_OWN.fullmatch(str(email or "").strip()))
 
 
+def login_addresses(account: dict[str, Any]) -> list[str]:
+    """The recorded email, else any address the account logs in with (older records keep it there)."""
+    email = str(account.get("email") or "").strip()
+    if _EMAIL.fullmatch(email):
+        return [email]
+    linked = [link.get("identity") for link in account.get("linked_logins") or [] if isinstance(link, dict)]
+    return [text for value in (account.get("username"), *linked) if _EMAIL.fullmatch(text := str(value or "").strip())]
+
+
+def uses_ryushes_own(account: dict[str, Any]) -> bool:
+    return any(is_ryushes_own(address) for address in login_addresses(account))
+
+
 def burn_status(account: dict[str, Any]) -> tuple[str, str]:
     """``("yes" | "no" | "check", why)``; ``check`` means the record can't settle it yet."""
     match = _LABEL.fullmatch(str(account.get("destructible") or ""))
@@ -27,9 +40,9 @@ def burn_status(account: dict[str, Any]) -> tuple[str, str]:
     reason = str(account.get("destructible_reason") or (match[2] if match else "")).strip()
     if marked and reason:
         return marked, reason
-    if is_ryushes_own(account.get("email")):
+    if uses_ryushes_own(account):
         return "no", "one of Ryushe's own addresses"
-    if marked != "yes" and not _EMAIL.fullmatch(str(account.get("email") or "").strip()):
+    if marked != "yes" and not login_addresses(account):
         return "check", "no email on record, so make sure it isn't one of Ryushe's own"
     return "yes", ""
 

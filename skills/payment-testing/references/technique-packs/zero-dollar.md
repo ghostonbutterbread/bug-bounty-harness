@@ -20,4 +20,4 @@ Use when a legitimate path can bring total to `$0` through free plans, coupons, 
 
 ## Stop
 
-Stop if checkout requires paid authorization, triggers fulfillment, creates a paid invoice, changes a non-disposable account globally, or creates an unclear renewal/cancellation obligation.
+Stop if checkout requires paid authorization, triggers fulfillment, creates a paid invoice, changes an account we keep (`account-testing-policy`) globally, or creates an unclear renewal/cancellation obligation.

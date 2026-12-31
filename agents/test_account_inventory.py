@@ -550,6 +550,11 @@ def test_show_json_stays_plain_json(tmp_path, monkeypatch, capsys):
     ({"destructible": "yes"}, "yes"),
     ({"destructible": "no"}, "check"),
     ({"email": "[in the vault]"}, "check"),
+    # Older records keep the address under the linked login. That one was missed once.
+    ({"linked_logins": [{"provider": "email", "identity": "ryushe+1@wearehackerone.com"}]}, "no"),
+    ({"email": "[in the vault]", "linked_logins": [{"provider": "email", "identity": "ryushe@intigriti.me"}]}, "no"),
+    ({"destructible": "no", "linked_logins": [{"provider": "email", "identity": "ryushe+ai1@intigriti.me"}]}, "yes"),
+    ({"email": "ryushe+ai1@intigriti.me", "linked_logins": [{"provider": "google", "identity": "ryushepwn@gmail.com"}]}, "yes"),
     ({}, "check"),
 ])
 def test_most_accounts_can_be_burned_and_ryushes_own_cannot(record, answer):

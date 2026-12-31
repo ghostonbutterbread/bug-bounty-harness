@@ -30,4 +30,6 @@ Low-privileged user reads privileged data or performs privileged functionality.
 
 ## Stop
 
-Action would affect real users, billing, admin settings, messages, or production state.
+Action would affect other customers, real money, or the service itself. Changing
+billing details, admin settings or members of a tenant we own is the test, not a
+reason to stop: use an account that can be burned (`account-testing-policy`).

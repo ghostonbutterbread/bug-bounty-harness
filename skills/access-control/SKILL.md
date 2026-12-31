@@ -119,5 +119,6 @@ Do not promote public data, response-size differences, soft redirects, generic e
 Stop on non-owned private data after minimum proof. Normal create/update/delete
 actions on owned objects are allowed when they are ordinary application behavior
 for that object, such as deleting an owned note to test whether arbitrary note
-deletion is possible. Stop and ask before account deletion, permanent important
-data loss, real money, a real support/sales lead, or unclear ownership.
+deletion is possible. Deleting a whole account runs on one that can be burned
+(`account-testing-policy`). Stop and ask before permanent important data loss,
+real money, a real support/sales lead, or unclear ownership.

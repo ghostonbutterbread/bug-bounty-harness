@@ -20,7 +20,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 try:
-    from agents.account_burn import burn_status, burn_summary, is_ryushes_own  # noqa: E402 - repository root is added above
+    from agents.account_burn import burn_status, burn_summary, uses_ryushes_own  # noqa: E402 - repository root is added above
     from agents.auth_seed_health import auth_check_url_warning, classify_seed  # noqa: E402
     from agents.scope_puller import recorded_origin, scopes_root  # noqa: E402
 except ModuleNotFoundError as exc:  # pragma: no cover - exercised only outside a checkout
@@ -449,7 +449,7 @@ def cmd_add_account(args: argparse.Namespace) -> int:
     ):
         raise SystemExit("account aliases must be unique without regard to case")
     existing = next((account for account in data["accounts"] if account.get("alias") == args.alias), None)
-    if args.destructible == "yes" and not args.destructible_reason and is_ryushes_own(args.email or (existing or {}).get("email")):
+    if args.destructible == "yes" and not args.destructible_reason and uses_ryushes_own({**(existing or {}), **values}):
         raise SystemExit("this is one of Ryushe's own addresses (plain, +1 or +2): pass --destructible-reason with who allowed it or which program limit leaves no other")
     if existing is not None and args.destructible and not args.destructible_reason:
         existing.pop("destructible_reason", None)  # it explained the old label

@@ -1414,6 +1414,9 @@ class TestMapStore:
         assert "--class ato --intent app-facts" in known.stdout.splitlines()[-1]
         assert "map_store.py show --program testprog" in known.stdout.splitlines()[-2]
         assert "--class ssrf --intent app-facts" in none.stdout.splitlines()[-1]
+        # Role bugs are filed under access-control; no note has the class "privilege".
+        role = ask("--needs", "privilege", "--gives", "payout")
+        assert "--class access-control --intent app-facts" in role.stdout.splitlines()[-1]
         assert ask("--gives", "payout@not a host").returncode == 2
         assert ask("--needs", "payout").returncode == 2
 

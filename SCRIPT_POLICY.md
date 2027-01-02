@@ -216,8 +216,8 @@ of 300 JS files reports success in the same words as one that scanned all 300.
   host or app area -- per host means per host: a limiter's per-host bucket
   carries the whole configured rate, and its global bucket bounds the total
   across hosts. `DEFAULT_PAYLOAD_RPS` is also 15: a stable payload loop may use
-  the ceiling. Authenticated, state-changing and fragile flows pass a lower
-  rate, starting at 1-3 rps, and ramp up while responses stay stable. A
+  the ceiling, signed in or not. State-changing and fragile flows pass a lower
+  rate, starting at 1-3 rps, and can raise it from there as they see fit. A
   published program limit always wins over both. Pacing a loop is not optional
   once its cap is removed, and a third-party API is paced by its own published
   quota (`create_api_limiter`), not by the target pace.

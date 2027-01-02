@@ -125,7 +125,7 @@ class WebhookXSS(PayloadTester):
         # Every hinted path is probed and every payload is injected; pace is
         # what keeps the volume polite. Read probes, payload POSTs and delivery
         # reads share the host ceiling by default; pass a lower payload_rate for
-        # authenticated or fragile flows.
+        # state-changing or fragile flows.
         self.rate_limit = rate_limit
         self.payload_rate = (
             float(payload_rate) if payload_rate is not None

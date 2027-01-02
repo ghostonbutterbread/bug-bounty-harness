@@ -69,7 +69,7 @@ def test_rate_limiter_default_pace_is_the_published_ceiling() -> None:
     assert limiter._rps == rate_limiter.DEFAULT_TARGET_RPS
 
 
-def test_rate_policy_shares_the_ceiling_and_ramps_fragile_flows() -> None:
+def test_rate_policy_shares_the_ceiling_and_starts_fragile_flows_slow() -> None:
     skill = " ".join(
         (Path(__file__).resolve().parents[1] / "skills/bounty-tools/SKILL.md").read_text(encoding="utf-8").split()
     )
@@ -78,8 +78,9 @@ def test_rate_policy_shares_the_ceiling_and_ramps_fragile_flows() -> None:
     assert "default ceiling: published `program_rate_limit` if any, else `15 rps`" in skill
     assert "shared by every live agent/process on it; three concurrent agents split it (~5 rps each)" in skill
     assert "never 15 each" in skill
-    assert "stable read-only or payload-probe loops may use the ceiling" in skill
-    assert "authenticated, state-changing, or fragile flows start at `1-3 rps` and ramp toward it" in skill
+    assert "stable read-only or payload-probe loops may use the ceiling, signed in or not" in skill
+    assert "state-changing or fragile flows start at `1-3 rps`, and from there you can raise the rate as you see fit, up to the ceiling" in skill
+    assert "authenticated, state-changing" not in skill
     assert "slow below it on app pressure" in skill
 
 
@@ -148,7 +149,7 @@ def test_payload_phases_default_to_the_host_ceiling() -> None:
     """Stable payload loops use the host ceiling; fragile flows pass a lower rate.
 
     Reading the app and stable payload-probe phases default to 15 rps. Pass a
-    lower payload_rate for authenticated, state-changing, or fragile flows.
+    lower payload_rate for state-changing or fragile flows, not for being signed in.
     """
     assert rate_limiter.DEFAULT_PAYLOAD_RPS == rate_limiter.DEFAULT_TARGET_RPS
     framework = xss_framework.XSSFramework(

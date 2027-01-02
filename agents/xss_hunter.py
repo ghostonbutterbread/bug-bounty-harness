@@ -107,7 +107,7 @@ class XSSHunter:
         # The limiter carries 429/Retry-After backoff; the sleep is the fallback
         # when rate_limiter cannot be imported from a standalone script path.
         # The default is the same 15 rps ceiling as reads; pass a lower
-        # --rate-limit for a program limit or authenticated/fragile flow.
+        # --rate-limit for a program limit or state-changing/fragile flow.
         self.rate_limit = rate_limit
         self._request_delay = 1.0 / max(rate_limit, 0.1)
         self._limiter = (
@@ -695,7 +695,7 @@ def build_parser():
     parser.add_argument("--program", default="test", help="Bug bounty program name")
     parser.add_argument("--rate-limit", type=float, default=DEFAULT_PAYLOAD_RPS,
                         help=f"Requests per second (default: {DEFAULT_PAYLOAD_RPS}). The same host "
-                             f"ceiling as reads; lower it for a program limit or authenticated/fragile flow.")
+                             f"ceiling as reads; lower it for a program limit or state-changing/fragile flow.")
     parser.add_argument("--depth", choices=["shallow", "deep"], default="shallow", help="Scan depth")
     parser.add_argument("--output", help="Output file for findings (JSON)")
     parser.add_argument("--verbose", action="store_true", help="Verbose output")

@@ -1901,7 +1901,7 @@ Examples:
         help=(
             "Requests per second for payload-bearing and stored phases "
             f"(default: min(--rate-limit, {DEFAULT_PAYLOAD_RPS}); pass a lower rate for "
-            "authenticated, state-changing, or fragile flows)"
+            "state-changing or fragile flows)"
         ),
     )
     parser.add_argument("--browser-verify", action="store_true", help="Browser-verify findings with Playwright")

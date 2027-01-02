@@ -121,7 +121,7 @@ host or app area—a bound to adapt below, not a target.
 - default scheduler: one noisy live tool at a time per host or app area; a sweep left running (tmux, or past a tool timeout) still holds it, so send no other target traffic until it ends
 - separate root domains or clearly independent app areas may run in parallel when each has its own rate budget and run root
 - passive/offline parsers can run in parallel because they do not touch the target
-- stable read-only or payload-probe loops may use the ceiling; authenticated, state-changing, or fragile flows start at `1-3 rps` and ramp toward it as responses stay stable—don't park a healthy loop at 1-3 rps; slow below it on app pressure
+- stable read-only or payload-probe loops may use the ceiling, signed in or not; state-changing or fragile flows start at `1-3 rps` and ramp toward it as responses stay stable—don't park a healthy loop at 1-3 rps; slow below it on app pressure
 - fuzzing tools: set explicit flags such as `ffuf -rate <rps>`
 - crawlers: depth `1-2`, concurrency `1-3` until the map proves safe
 - `nmap`: avoid aggressive timing; use scoped hosts and non-disruptive scripts

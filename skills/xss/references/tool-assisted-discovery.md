@@ -160,7 +160,7 @@ harness caps how many parameters, scripts, or payloads it covers; pace is the
 bound, and both default to the host ceiling: `xss_framework` reads and sends
 payloads at 15 rps (`--rate-limit` / `--payload-rate`), and `xss_hunter`, which
 injects on every request, defaults to 15. Lower a rate for a program that
-publishes a smaller limit or an authenticated/fragile flow; raising one above a
+publishes a smaller limit or a state-changing/fragile flow; raising one above a
 published limit is out of scope.
 
 ```bash

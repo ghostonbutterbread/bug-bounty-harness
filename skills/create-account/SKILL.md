@@ -7,14 +7,16 @@ description: "Use when a test needs an owned account: reuse one that fits, else 
 
 **Reuse first.** Look in `/account-management` for an account we already have that fits the test (role, tenant, plan) and use that one.
 
-**None fits, or the test needs one it can lose? Any agent may sign one up**, no need to ask first, unless the program's own rules say otherwise. Missing an account is never a reason to skip a test. Make only the accounts this test needs, usually one, or two for a cross-account check. Never create them in bulk. For a disposable inbox, use `/temporary-email`.
+**None fits, or the test needs one it can lose? Any agent may sign one up**, no need to ask first, unless the program's own rules say otherwise. Missing an account is never a reason to skip a test. Make only the accounts this test needs, usually one, or two for a cross-account check. Never create them in bulk.
+
+**Our approved addresses come first** (`email-access-policy` has the list). Nothing on it free or right for the test? Use a `/temporary-email` inbox if the program allows disposable email, else ask Ryushe.
 
 ## Workflow
 
 1. Confirm the program and signup target are in scope and account creation is allowed.
 2. Check for a site-specific auth flow note under `references/site-flows/` before opening the browser.
 3. Sign up the way the program tells you: its `testing-policy.md` and `program-policy.md` usually say which email to use and how to register. If they don't name an email, go by platform. `account_inventory.py show {program}` (or `init`, for a new program) prints which platform the program is on and its email domain; load `email-access-policy` for the approved addresses. Never use one platform's email on another platform's program unless that program asks for it, invitees and second accounts included.
-4. Do not invent forwarded aliases beyond what `email-access-policy` allows. If the right platform has no free address left, ask Ryushe for one instead of borrowing from another platform. Whenever you had to ask, log the answer in the program's `testing-policy.md`.
+4. Do not invent forwarded aliases beyond what `email-access-policy` allows. If the right platform has no free address left, don't borrow from another platform: use a temporary inbox if the program allows it, else ask Ryushe. Whenever you had to ask, log the answer in the program's `testing-policy.md`.
 5. Sign up in a run-scoped `browser_provisioner.py request --task-owned` (or anon) browser, because a named-account profile lease needs the account recorded first (step 10). If the signup's bot check blocks stock Chromium, release that browser and request again with `--browser-engine cloak` (`chromium-test`, *CloakBrowser engine*).
 6. CAPTCHA and Cloudflare prompt solving are allowed for approved setup/testing. Do not use solving for bulk account creation, spam, scraping, rate-limit evasion, denial of service, or disruptive traffic.
 7. Read verification, login, and reset mail through `mail`, inside `email-access-policy`'s limits.
@@ -32,7 +34,7 @@ Only read mail needed for the active verification/login/reset flow. Never expose
 
 When an existing account may be available, search Bitwarden by program/site name and approved alias. Use item names and usernames to identify the account, but never expose passwords, tokens, cookies, recovery codes, or private notes.
 
-**Which ones can be burned:** nearly all of them. `account_inventory.py show {program}` lists them, and `account-testing-policy` has the rule. Never sign up with `ryushe@`, `ryushe+1` or `ryushe+2`: those are Ryushe's own.
+**Which ones can be burned:** nearly all of them. `account_inventory.py show {program}` lists them, and `account-testing-policy` has the rule. `ryushe+1` and `ryushe+2` are fine to sign up and test with, just not to lose. Ask before signing up with plain `ryushe@`.
 
 ## Site Flow Notes
 

@@ -31,7 +31,7 @@ secret material.
 
 ## What To Record
 
-- account alias, global principal tier (`admin` = owner-equivalent, `user`; anonymous has no account record), email/username if approved to store, user ID, role, tenant/workspace, lifecycle, non-secret program-specific capability/resource labels and organization tier/plan access, browser-lease eligibility, credential reference, auth seed reference. Any account can be burned unless it's Ryushe's own (`ryushe@`, `+1`, `+2`) or `--destructible no --destructible-reason "..."` says why it's hard to replace (`account-testing-policy`)
+- account alias, global principal tier (`admin` = owner-equivalent, `user`; anonymous has no account record), email/username if approved to store, user ID, role, tenant/workspace, lifecycle, non-secret program-specific capability/resource labels and organization tier/plan access, browser-lease eligibility, credential reference, auth seed reference. Any account can be burned unless it's `ryushe@`, `+1` or `+2` (fine to use, not to lose) or `--destructible no --destructible-reason "..."` says why it's hard to replace (`account-testing-policy`)
 - an ordered program-level `primary_idor_accounts` list of existing owned aliases. These are ordinary accounts, prioritized only when an IDOR/BOLA comparison needs a second identity.
 - linked login identities (Google SSO, social login, etc.): provider, approved non-secret handle/ID, link status, and evidence source; never OAuth codes/tokens, cookies, or provider credentials
 - connected integrations: provider, non-secret installation/workspace/connection ID, approved linked social/account handle or ID, connection status, visible non-secret capability labels, and evidence source

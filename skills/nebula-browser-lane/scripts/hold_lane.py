@@ -17,6 +17,11 @@ import sys
 import time
 
 
+# Shown wherever a dropped lane first surfaces; SKILL.md has the full rule.
+OFFLINE_HINT = ('if Nebula is offline (`ssh -o BatchMode=yes -o ConnectTimeout=5 nebula true` fails twice), '
+                'carry on from your usual machine')
+
+
 class Stopped(Exception):
     pass
 
@@ -156,7 +161,7 @@ def control(action, receipt_path, directory):
             print('the lane holder gave no answer; outcome unknown; pause lane work and renew '
                   'before continuing or re-acquiring', file=sys.stderr)
             return 1
-        print('lease unavailable or expired; stop lane work and re-acquire', file=sys.stderr)
+        print(f'lease unavailable or expired; stop lane work and re-acquire; {OFFLINE_HINT}', file=sys.stderr)
         return 1
 
 
@@ -445,7 +450,7 @@ def serve(child, listener, receipt, directory, timeout):
                 if key.data == 'ssh':
                     data = os.read(child.stdout.fileno(), 4096)
                     if not data:
-                        print('nebula lane SSH ended; stop lane work and re-acquire', file=sys.stderr)
+                        print(f'nebula lane SSH ended; stop lane work and re-acquire; {OFFLINE_HINT}', file=sys.stderr)
                         return 1
                     continue
                 conn, _ = listener.accept()
@@ -560,7 +565,7 @@ def hold(slot, args):
                         print(f'an earlier browser still uses remote CDP port {port}; its owner must run browser-stop '
                               'with the old receipt; defer', file=sys.stderr)
                     else:
-                        print(f'nebula lane SSH failed before readiness (exit {code}); connection or local forwarding port {port} may have failed; defer', file=sys.stderr)
+                        print(f'nebula lane SSH failed before readiness (exit {code}); connection or local forwarding port {port} may have failed; defer; {OFFLINE_HINT}', file=sys.stderr)
                     return 1, False
                 buffer += data
                 if len(buffer) > 65536:
@@ -573,7 +578,7 @@ def hold(slot, args):
                     print(f'nebula lane lock held (slot {slot}, cdp {receipt["cdp_url"]}, ssh pid {child.pid}); '
                           f'receipt {receipt_path}', flush=True)
                     return serve(child, listener, receipt, directory, args.timeout), True
-        print('nebula lane readiness timed out; defer', file=sys.stderr)
+        print(f'nebula lane readiness timed out; defer; {OFFLINE_HINT}', file=sys.stderr)
         return 1, False
     finally:
         if child is not None:

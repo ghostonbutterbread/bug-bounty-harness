@@ -545,6 +545,10 @@ def test_show_json_stays_plain_json(tmp_path, monkeypatch, capsys):
     ({"email": "ryushe+1@bugcrowdninja.com", "destructible": "yes"}, "no"),
     ({"email": "ryushe+2@intigriti.me"}, "no"),
     ({"email": "ryushepwn@gmail.com"}, "no"),
+    ({"email": "ryushe+victim1@bugcrowdninja.com"}, "yes"),
+    # Two of the four issued addresses are kept, so the record has to say which one this is.
+    ({"email": "tester@yeswehack.ninja", "destructible": "yes"}, "check"),
+    ({"email": "tester@yeswehack.ninja", "destructible": "yes", "destructible_reason": "one of the two to burn"}, "yes"),
     ({"email": "ryushe+1@bugcrowdninja.com", "destructible": "yes", "destructible_reason": "program allows two"}, "yes"),
     ({"destructible": "yes (operator approval 2026-12-23: 'use it')"}, "yes"),
     ({"destructible": "yes"}, "yes"),
@@ -567,7 +571,7 @@ def test_show_says_which_accounts_a_test_may_lose(tmp_path, monkeypatch, capsys)
     module.main(["init", "demo"])
     capsys.readouterr()
     module.main(["show", "demo"])
-    assert "none on record. Sign one up (create-account) instead of skipping the test" in capsys.readouterr().out
+    assert "none on record. Sign one up with an approved address (create-account) instead of skipping the test" in capsys.readouterr().out
     for alias, email in (("main", "ryushe@intigriti.me"), ("spare", "ryushe+tmp@intigriti.me"), ("old", "ryushe+tmp2@intigriti.me")):
         assert module.main(["add-account", "demo", "--alias", alias, "--email", email,
                             "--lifecycle", "inactive" if alias == "old" else "active"]) == 0
@@ -576,7 +580,7 @@ def test_show_says_which_accounts_a_test_may_lose(tmp_path, monkeypatch, capsys)
     module.main(["show", "demo"])
     said = capsys.readouterr().out
     assert "Can be burned (delete, lock out, change for good): spare\n" in said
-    assert "Check first: unnamed" in said and "Keep: main\n" in said
+    assert "Check first: unnamed" in said and "login changes): main\n" in said
     module.main(["show", "demo", "--json"])
     assert {a["alias"]: a["can_burn"] for a in json.loads(capsys.readouterr().out)["accounts"]}["main"] == "no"
     assert "can_burn" not in module.inventory_path("demo").read_text(), "worked out on reading, never stored"
@@ -588,7 +592,7 @@ def test_keeping_an_account_or_burning_ryushes_own_needs_a_reason(tmp_path, monk
     add = ["add-account", "demo", "--alias", "blue", "--email", "ryushe+1@bugcrowdninja.com"]
     with pytest.raises(SystemExit, match="needs --destructible-reason"):
         module.main([*add, "--destructible", "no"])
-    with pytest.raises(SystemExit, match="Ryushe's own addresses"):
+    with pytest.raises(SystemExit, match="for using, not losing"):
         module.main([*add, "--destructible", "yes"])
     assert module.main([*add, "--destructible", "yes", "--destructible-reason", "program allows two accounts"]) == 0
     assert module.burn_status(module.load_inventory("demo")["accounts"][0]) == ("yes", "program allows two accounts")

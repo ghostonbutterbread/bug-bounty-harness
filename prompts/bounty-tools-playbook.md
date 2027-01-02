@@ -151,8 +151,8 @@ or higher than `15 rps`. If the program is silent and the target is stable,
 - passive/offline tools may run in parallel because they do not touch the target
 - read-only and payload testing can start at the cap, signed in or not
 - flows that change something or look fragile, like checkout, account changes, or
-  admin actions, should start at `1-3 rps` and speed up toward the cap while
-  responses stay stable; it's a starting point, not a second cap
+  admin actions, should start at `1-3 rps`; from there, you can raise the rate as
+  you see fit, up to the cap
 - concurrency `1-2` by default unless the tool needs a higher value to maintain
   the selected rps cleanly
 - crawler depth `1-2` until the app map proves the route cluster is safe

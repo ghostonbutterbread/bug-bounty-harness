@@ -230,6 +230,24 @@ def start() -> None:
 
     explain.explains_memory_limit = True
     sys.excepthook = explain
+    _pace_requests()
+
+
+def _pace_requests() -> None:
+    """The other thing every Python here does by itself: its requests take turns (pace_requests.py)."""
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "pace_requests.py")
+    try:
+        import types
+
+        module = types.ModuleType("bbh_pace_requests")
+        module.__file__ = path
+        with open(path, encoding="utf-8") as handle:
+            code = compile(handle.read(), path, "exec")
+        sys.modules[module.__name__] = module
+        exec(code, module.__dict__)
+        module.install()
+    except Exception as exc:  # a script that can't be paced still runs, and says so
+        print(f"bbh pacing: off, requests are not paced: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 def _peaks_file() -> str:

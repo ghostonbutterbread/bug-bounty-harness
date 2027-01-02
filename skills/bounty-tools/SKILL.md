@@ -116,8 +116,8 @@ Program policy wins: use the published program rate limit, lower or higher than
 host or app area—a bound to adapt below, not a target.
 
 - default ceiling: published `program_rate_limit` if any, else `15 rps`, per host or app area,
-  shared by every live agent/process on it; three concurrent agents split it (~5 rps each),
-  or share one aggregate pace with `bbh agents/rate_limiter.py pace --key <program>/<host> --rps <cap>`; never 15 each
+  shared by every live agent/process on it. Task proxies, `bbh` scripts and `bbh curl` share it by themselves
+  (`agent-proxy`); scanners can't, so three at once get ~5 rps each, never 15 each
 - default scheduler: one noisy live tool at a time per host or app area; a sweep left running (tmux, or past a tool timeout) still holds it, so send no other target traffic until it ends
 - separate root domains or clearly independent app areas may run in parallel when each has its own rate budget and run root
 - passive/offline parsers can run in parallel because they do not touch the target

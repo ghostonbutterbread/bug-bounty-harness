@@ -107,6 +107,7 @@ Token bucket rate limiter for all HTTP requests and API calls.
 | `host_from_url(url)` | Extract hostname from a URL string |
 | `RateLimiter(rps, burst, shared_key=...)` | Also pace every process passing the same key (for example `<program>/<host>`) at `rps` in aggregate |
 | `SharedPacer(key).wait(interval)` | Cross-process minimum gap per key: flock'd stamp under `$BBH_PACER_DIR` or `~/.cache/bbh/pacer`, atomic writes, garbled or future stamps mean a full wait |
+| `bbh curl <curl arguments>` | curl after its turn in the queue every agent shares; the program's limit is looked up for you |
 | `bbh agents/rate_limiter.py pace --key <program>/<host> --rps N` | CLI for shell loops and multi-worker campaigns: blocks until the caller's shared slot (use instead of ad-hoc gap files) |
 
 **Pre-configured APIs:**

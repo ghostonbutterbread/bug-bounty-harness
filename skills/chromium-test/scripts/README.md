@@ -1040,9 +1040,9 @@ Do not use this command to bypass a refusal with a different account/slot.
 
 ## `request_queue.py`
 
-- **Purpose:** Every task proxy sends through this queue, so all agents on a program share one rate limit. Also
+- **Purpose:** Every task proxy and script sends through this queue (scripts by `pace_requests.py`), so all agents on a program share one rate limit. Also
   holds an area after a 429, reminds an agent that it's off scope, and gives race tests a few seconds without the limit.
-- **Inputs:** `limit --program P [--rps N] [--per total|host] [--browser N] [--race yes|no]`,
+- **Inputs:** `limit --program P [--rps N] [--day N] [--per total|host] [--browser N] [--race yes|no]`,
   `race [--lane L] [--seconds N] [--reason TEXT] [--off]`, `status [--program P]`. The limit is the program's
   `rate_limit.conf`. If there's none and `program-policy.md` states a rate, starting a proxy (or a scope pull) saves it
   there. Otherwise it's 15 a second per host. A proxy that doesn't know its program uses the limit of whichever program

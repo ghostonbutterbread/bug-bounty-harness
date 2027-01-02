@@ -625,6 +625,10 @@ def main(argv: list[str] | None = None) -> int:
     if interval < 0:
         parser.error("--interval must not be negative")
     SharedPacer(args.key, state_dir=Path(args.state_dir) if args.state_dir else None).wait(interval)
+    # The key's own pace can only be slower than the program's limit, which every agent shares.
+    queue, host = sys.modules.get("bbh_pace_requests"), args.key.rsplit("/", 1)[-1]
+    if queue and "." in host:
+        queue.take_turn("pace", host)
     return 0
 
 

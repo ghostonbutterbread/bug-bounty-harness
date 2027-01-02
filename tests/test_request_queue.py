@@ -659,3 +659,68 @@ def test_real_proxy_still_starts_when_the_queue_is_broken(mitmdump, tmp_path):
 def test_a_missing_mitmdump_is_not_a_silent_pass():
     if shutil.which("mitmdump") and not MITMDUMPS:
         pytest.fail("mitmdump is installed somewhere these tests don't look")
+
+
+# -- a cap per day
+
+
+@pytest.mark.parametrize("text, cap", [
+    ("Limit of 10,000 total requests per day.", 10000),
+    ("Rate limit: max 500 requests/day", 500),
+    ("Our API serves 2,000,000 requests per day.", None),
+    ("You may submit 5 reports per day at most.", None),
+])
+def test_published_daily_cap_is_read_and_written_down(shared, text, cap):
+    from program_config import published_day_cap, save_published_limit
+
+    (shared / "scopes/queuelab").mkdir(parents=True, exist_ok=True)
+    (shared / "scopes/queuelab/program-policy.md").write_text(text + "\n")
+    found = published_day_cap("queuelab", shared / "scopes")
+    assert (found and found[0]) == cap
+    path = save_published_limit("queuelab", shared, shared / "scopes")
+    assert (path is None) == (cap is None)
+    if path:
+        assert rq.parse_limit(path.read_text()).per_day == cap and [p.name for p in path.parent.iterdir()] == ["rate_limit.conf"]
+
+
+def test_pulling_scope_mentions_a_daily_cap_our_file_lacks(shared, capsys):
+    from agents.scope_puller import report_published_limit
+
+    (shared / "scopes/shop/program-policy.md").write_text("Limit of 900 total requests per day.\n")
+    conf = shared / "web_bounty/shop/web/rate_limit.conf"
+    conf.write_text("default=5\n")
+    report_published_limit("shop", shared / "scopes")
+    assert "allow 900 requests a day" in capsys.readouterr().out
+    conf.write_text("day=900\n")
+    (shared / "scopes/shop/program-policy.md").write_text("Limit of 900 total requests per day.\nmax. 2 requests /sec\n")
+    report_published_limit("shop", shared / "scopes")
+    out = capsys.readouterr().out
+    assert "state 2 requests a second" in out and "a day" not in out
+
+
+def test_the_day_starts_over_at_midnight_utc(store, clock):
+    assert [store.spend_day("p") for _ in range(3)] == [1, 2, 3]
+    assert store.spend_day("p", -1) == 2
+    clock.now += 86400
+    assert store.spend_day("p") == 1
+
+
+def test_a_proxy_stops_at_the_daily_cap_even_without_a_readable_scope(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(rq, "proxy_stream", lambda flow: None)  # no real proxy here
+
+    conf = tmp_path / "rate_limit.conf"
+    conf.write_text("day=2\n")
+    lane = tmp_path / "lane.json"
+    lane.write_text(json.dumps({"lane": "l", "program": "p", "owner": "me", "state_dir": str(tmp_path / "q"), "repo": str(ROOT), "limit_files": [str(conf)]}))
+    queue, killed = rq.RequestQueue(), []
+    queue.start(lane)
+    for i in range(4):
+        request = SimpleNamespace(pretty_host="www.p.example", pretty_url=f"https://www.p.example/{i}", path=f"/{i}", method="GET", headers={},
+                                  raw_content=b"", timestamp_start=0, timestamp_end=0)
+        flow = SimpleNamespace(request=request, response=None, client_conn=SimpleNamespace(connected=True), metadata={}, killable=True,
+                               kill=lambda i=i: killed.append(i))
+        asyncio.run(queue.request(flow))
+    assert queue.failed is None and killed == [2, 3]
+    assert "used up" in (tmp_path / "q/notices/me.jsonl").read_text()

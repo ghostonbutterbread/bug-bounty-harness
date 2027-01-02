@@ -16,6 +16,7 @@ Usage:
 
 import os
 import re
+import time
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Optional
@@ -127,6 +128,7 @@ _PUBLISHED_RATES = [re.compile(pattern, re.IGNORECASE) for pattern in (
     rf"\brequests?\s+(?:to|at|of|under|below)\s+{_COUNT}{_EVERY}",     # keep requests to 10 per second
     rf"\b{_COUNT}\s*rp(s)\b",
 )]
+_A_DAY = re.compile(r"\b(\d[\d,]*)\s*(?:total\s*)?(?:http\s*)?requests?\s*(?:/|per|an?|each|every)\s*day\b", re.IGNORECASE)
 _SETS_A_LIMIT = re.compile(r"\b(?:max|maximum|at most|no more than|exceed|keep|limit(?:ed)? (?:to|your|all|any|automated|testing)|"
                            r"rate limit of|throttled? to|below|under)\b", re.IGNORECASE)
 _COUNT_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "ten": 10}
@@ -158,6 +160,17 @@ def published_limit(program: str, scopes_base: Path) -> Optional[tuple[float, bo
     return found
 
 
+def published_day_cap(program: str, scopes_base: Path) -> Optional[tuple[int, str]]:
+    """The lowest number of requests a day the program sets, and where it says so."""
+    path = Path(scopes_base) / program / "program-policy.md"
+    if not path.is_file():
+        return None
+    caps = [(int(match.group(1).replace(",", "")), f'{path.name} line {number}: "{match.group(0)}"')
+            for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1)
+            if _SETS_A_LIMIT.search(line) or "limit" in line.lower() for match in _A_DAY.finditer(line)]
+    return min((cap for cap in caps if cap[0] > 0), default=None)
+
+
 def save_published_limit(program: str, shared_base: Path, scopes_base: Path) -> Optional[Path]:
     """Write a rate the program publishes into its rate_limit.conf, if it has none yet.
 
@@ -168,18 +181,24 @@ def save_published_limit(program: str, shared_base: Path, scopes_base: Path) -> 
     path = folder / "web" / "rate_limit.conf"
     if path.exists() or (folder / "rate_limit.conf").exists():
         return None
-    published = published_limit(program, scopes_base)
-    if published is None:
+    published, day = published_limit(program, scopes_base), published_day_cap(program, scopes_base)
+    if published is None and day is None:
         return None
-    rate, per_host, source = published
+    lines = ["# Shared by every agent, proxy and script. Taken from the program's rules:"]
+    if published:
+        lines += [f"# {published[2]}", f"default={published[0]:.4g}", *(["per=host"] if published[1] else [])]
+    if day:
+        lines += [f"# {day[1]}", f"day={day[0]}"]
+    lines += [f"# Read wrong? Fix it: bbh skills/chromium-test/scripts/request_queue.py limit --program {program} --rps N"]
     path.parent.mkdir(parents=True, exist_ok=True)
+    draft = path.with_name(f".{path.name}.{os.getpid()}.{time.monotonic_ns()}")
     try:
-        with open(path, "x", encoding="utf-8") as handle:
-            handle.write(f"# Requests a second, shared by every agent and tool. Taken from the program's rules,\n# {source}\n"
-                         f"# Read wrong? Fix it: bbh skills/chromium-test/scripts/request_queue.py limit --program {program} --rps N\n"
-                         f"default={rate:.4g}\n" + ("per=host\n" if per_host else ""))
+        draft.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.link(draft, path)  # appears complete or not at all, and never over an existing one
     except FileExistsError:
-        return None  # another launcher wrote it first
+        return None  # another script or launcher wrote it first
+    finally:
+        draft.unlink(missing_ok=True)
     return path
 
 

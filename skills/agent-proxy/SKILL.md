@@ -31,34 +31,34 @@ browser: --proxy-server=http://127.0.0.1:<leased-port>
 
 ## Just send: the queue handles the rate
 
-Every task proxy the BBH launchers start puts its requests in one queue that all
-agents share, so nobody has to split the program's limit by hand. Send as you
-normally would and requests wait their turn.
+Task proxies, scripts you run with `bbh`, and `bbh curl` (curl, after its turn) put
+their requests in one queue that all agents share, so nobody has to split the
+program's limit by hand. Send as you normally would and requests wait their turn.
 
 ```bash
 bbh skills/chromium-test/scripts/request_queue.py limit --program P            # what applies right now
-bbh skills/chromium-test/scripts/request_queue.py limit --program P --rps 5    # set it (also --per host, --browser 5, --race no)
+bbh skills/chromium-test/scripts/request_queue.py limit --program P --rps 5    # set it (also --day 10000, --per host, --browser 5, --race no)
 bbh skills/chromium-test/scripts/request_queue.py race --lane L --seconds 15 --reason "double redeem"
 bbh skills/chromium-test/scripts/request_queue.py status                       # running proxies and what the queue saw
 ```
 
-- **Where the limit comes from:** the program's `rate_limit.conf`. If its policy
-  page states a rate, a scope pull or the first proxy saves it there for you. If
-  not, it's 15 a second per host. `limit` shows which; set it if the program says
-  it some other way, like a cap per day.
+- **Where the limit comes from:** the program's `rate_limit.conf`. A rate or daily
+  cap on its policy page is saved there for you; if there's none, it's 15 a second
+  per host. Set it if `limit` shows we missed one. Past a daily cap nothing is sent.
 - **Browser result says `request_queue: off`?** That proxy was started by hand, so
   nothing paces it. Start one with `mitm_lane.py start --program P`.
 - **Race tests:** turn on race mode right before the burst, or it goes out one
-  request at a time and proves nothing (`race-live-policy`).
+  request at a time and proves nothing (`race-live-policy`). A script without a
+  proxy: `BBH_RACE="double redeem" bbh ...`.
 - **429:** the queue holds that part of the site for every agent, then lets one
   request go first. Don't work around it.
 - **Waiting is normal.** Give tools a longer timeout or send fewer at once. If a
   tool gives up before its turn, that request is never sent; run it again.
-- **Read the `bbh notice:` lines.** They come with your next `bbh` command and
-  tell you about a 429 hold, dropped requests, or that you're off scope. Off
-  scope doesn't block you: carry on if it's a step toward an in-scope bug.
-- Images, styles and scripts a browser loads with a page don't wait. Anything you
-  send without a task proxy isn't queued, so pace that yourself.
+- **Read the `bbh notice:` and `bbh pacing:` lines.** They tell you about a 429
+  hold, dropped requests, or that you're off scope. Off scope doesn't block you:
+  carry on if it's a step toward an in-scope bug.
+- **Not queued:** plain `curl`, system `python3`, scanners like `ffuf` (set their
+  rate yourself, `bounty-tools`), and images, styles and scripts a page loads.
 
 Trust the task MITM CA in the isolated browser profile. Search agent history with chromium-test's `scripts/raw_history_search.py` (match metadata and byte offsets; `--capture <flow-file>` for a task flow not yet indexed); never `grep`/`strings` a flow file, which prints session material. Then stop the task-owned listener and securely retain/reject its capture at completion.
 

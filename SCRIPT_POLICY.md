@@ -219,7 +219,9 @@ of 300 JS files reports success in the same words as one that scanned all 300.
   the ceiling, signed in or not. State-changing and fragile flows pass a lower
   rate, starting at 1-3 rps, and can raise it from there as they see fit. A
   published program limit always wins over both. Pacing a loop is not optional
-  once its cap is removed, and a third-party API is paced by its own published
+  once its cap is removed. The program's own limit is kept for every script by
+  `scripts/pace_requests.py`, in the queue all agents share, so a script never has
+  to look it up; the limiter is for backoff and lower rates. A third-party API is paced by its own published
   quota (`create_api_limiter`), not by the target pace.
 - These are not item caps and remain correct: a byte or character cap on one
   response body or stored field, a concurrency cap, a timeout, a loud refusal

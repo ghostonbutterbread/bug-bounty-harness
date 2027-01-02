@@ -1285,7 +1285,7 @@ def save_scope(program: str, scope_data: dict, *, legacy: bool = True, release_c
 def report_published_limit(slug: str, scopes: Path) -> None:
     """Put the rate the program publishes where everything that paces itself reads it."""
     try:
-        from program_config import _parse_rate_limit_conf, ProgramConfig, published_limit, save_published_limit
+        from program_config import _parse_rate_limit_conf, ProgramConfig, published_day_cap, published_limit, save_published_limit
 
         written = save_published_limit(slug, shared_root(), scopes)
         if written:
@@ -1294,7 +1294,11 @@ def report_published_limit(slug: str, scopes: Path) -> None:
         published = published_limit(slug, scopes)
         folder = shared_root() / "web_bounty" / slug
         conf = next((p for p in (folder / "web" / "rate_limit.conf", folder / "rate_limit.conf") if p.is_file()), None)
-        if published and conf and published[0] < _parse_rate_limit_conf(conf, ProgramConfig(slug)).rate_limit_rps:
+        day = published_day_cap(slug, scopes)
+        if day and conf and not re.search(r"^\s*day\s*=", conf.read_text(encoding="utf-8"), re.MULTILINE):
+            print(f"[!] The rules allow {day[0]:,} requests a day ({day[1]}), and {conf} doesn't say so. If that's right, add day={day[0]}.")
+        ours = _parse_rate_limit_conf(conf, ProgramConfig(slug)).rate_limit_rps if conf else None
+        if published and conf and (ours is None or published[0] < ours):
             print(f"[!] The rules state {published[0]:.4g} requests a second ({published[2]}), lower than {conf}. Check which is right.")
     except (ImportError, OSError, ValueError) as exc:
         print(f"[!] Scope saved, but the program's rate limit wasn't checked: {exc}")

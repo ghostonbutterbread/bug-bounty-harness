@@ -46,6 +46,8 @@ bbh agents/scope_puller.py --rebuild-inventory <program>|--all   # offline, inve
 **In scope?** `bbh agents/scope_validator.py check --program <program> <host-or-url> ...` answers IN or OUT with the
 deciding rule, exclusions first, and lists what it can't decide: inventory `enforced: false` items (apps, exes, prose).
 Scope readers prefer `~/Shared/scopes/{program}/` and fall back to legacy `~/Shared/bounty_recon/{program}/scope/`.
+**Rate limit:** a pull saves the rate or daily cap the policy page states, and all we send follows it. If it missed one, set it:
+`bbh skills/chromium-test/scripts/request_queue.py limit --program P --rps N` (or `--day N`).
 A pull also makes one public release request per in-scope app/exe (iTunes lookup, Play page,
 download HEAD); `--no-release-check` skips them. Contract and kinds: `references/scope-inventory.md`.
 

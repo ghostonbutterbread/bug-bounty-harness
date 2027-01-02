@@ -695,6 +695,25 @@ checkout-local interpreter.
 - **Owner/scope:** Bug Bounty Harness / `bounty-storage`.
 - **Last verified:** 2026-12-30.
 
+## `pace_requests.py`
+
+- **Purpose:** Every script's requests take turns in the same queue as the task proxies, so a program's rate limit and
+  daily cap hold without anyone thinking about them. There's nothing to call: `memory_limit.py`'s startup file turns it
+  on in every Python of this environment, and it catches requests, urllib, urllib3 and httpx where they send.
+- **Inputs:** `bbh curl <curl arguments>` is curl after its turn. `bbh scripts/pace_requests.py URL` shows which limit
+  applies to a URL. `BBH_RACE="<what you're racing>"` sends without waiting for up to two minutes, unless the program
+  bars races. `BBH_REQUEST_QUEUE=off` turns pacing off.
+- **Outputs:** `bbh pacing:` lines on stderr, each said once: a long wait, a 429 hold, a race that wasn't one, a used-up
+  day, or that requests aren't being paced and why. A used-up day raises an `OSError`, so the request fails; `bbh curl`
+  exits 75.
+- **Mutates:** The queue's state, and the program's `rate_limit.conf` when it has none and its policy page states a limit.
+- **Not covered:** aiohttp, raw sockets, system `python3`, plain `curl`, and scanners. `bbh curl` can't see a 429.
+  Requests to local addresses and through a task proxy aren't counted here.
+- **Example:** `bbh scripts/pace_requests.py https://app.example.com/`
+- **Verification:** `.venv/bin/python -m pytest tests/test_pace_requests.py -q`
+- **Owner/scope:** Bug Bounty Harness / `agent-proxy`; `request_queue.py` owns the limits and the queue.
+- **Last verified:** 2027-01-01.
+
 ## `memory_limit.py`
 
 - **Purpose:** Pace memory like a rate limit, so a script can finish any job

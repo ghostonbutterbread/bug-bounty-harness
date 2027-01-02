@@ -636,6 +636,7 @@
     "agents/skill_test_needles.py",
     "scripts/closure_audit.py",
     "scripts/memory_limit.py",
+    "scripts/pace_requests.py",
     "scripts/preview_mcp.py",
     "scripts/research_map.py",
     "scripts/safety_incident.py",

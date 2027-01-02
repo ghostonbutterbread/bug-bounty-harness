@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""One queue for every request the task proxies send.
+"""One queue for every request the task proxies and our own Python scripts send.
 
 The proxy launchers load this into mitmdump (through ``request_queue_addon.py``), so agents don't call it to send
-anything: they send through their task proxy as usual and the request waits its turn.
+anything: they send through their task proxy as usual and the request waits its turn. Python
+scripts take turns in the same queue without a proxy (``scripts/pace_requests.py``).
 
 - **Rate limit.** A program's limit is shared by every proxy on this machine. With no
   limit written down it's 15 requests a second per host.
@@ -19,7 +20,8 @@ anything: they send through their task proxy as usual and the request waits its 
 
 The limit lives in the program's ``rate_limit.conf``: ``default=5`` (requests a second),
 ``per=host`` (each host gets that much, not all of them together), ``browser=5`` (browser
-traffic gets its own budget), ``race=no`` (the program doesn't allow race bursts). If there's
+traffic gets its own budget), ``day=10000`` (requests a day, UTC; after that nothing is sent),
+``race=no`` (the program doesn't allow race bursts). If there's
 no such file but the program's saved rules state a rate, the launcher writes it down first. The
 images, styles and scripts a browser loads with a page never wait: one page load can be 50
 of them, and every visitor's browser does the same.
@@ -58,6 +60,7 @@ RETRY_AFTER_MAX = 900.0
 PROBE_SECONDS = 15.0
 REMIND_AGAIN = 1800.0
 KEEP_DAYS = 14  # queue files older than this belong to runs that are long over
+DAY_WARNING = 0.8  # say so when this much of a daily cap is used
 SAME_REQUEST_WAITING = 5  # this many copies in line looks like a race test without race mode
 NOTICE_SHOWS = 2  # agents cut and redirect output, so one printing is easy to miss
 RACE_SECONDS = 15
@@ -91,6 +94,7 @@ class Limit:
     per_host: bool = True
     browser_rps: float | None = None
     race: bool = True
+    per_day: int | None = None
     problem: str | None = None
 
     @property
@@ -120,6 +124,7 @@ def parse_limit(text: str) -> Limit:
         written=rate is not None,
         per_host=values.get("per") == "host" if rate else True,
         browser_rps=number("browser"),
+        per_day=int(number("day") or 0) or None,
         race=values.get("race", "yes") not in {"no", "off", "false", "0"},
     )
 
@@ -147,8 +152,8 @@ def read_limit(paths: list) -> tuple[Limit, Path | None]:
 
 
 def strictest(limits: list[tuple[str, Limit]]) -> tuple[str, Limit] | None:
-    """Of the programs that could own a host, the one with the lowest written limit."""
-    written = [pair for pair in limits if pair[1].written]
+    """Of the programs that could own a host, the one with the lowest limit."""
+    written = [pair for pair in limits if pair[1].written or pair[1].per_day]
     return min(written, key=lambda pair: pair[1].rps, default=None)
 
 
@@ -225,6 +230,14 @@ class Store:
             state["next"] = max(upcoming, now) + limit.interval
         self._claim_probe(host, area)
         return index, 0.0
+
+    def spend_day(self, program: str, requests: int = 1) -> int:
+        """Count requests against today's cap. Returns how many that makes."""
+        today = time.strftime("%Y-%m-%d", time.gmtime(self.clock()))
+        with self.edit(f"day:{program}") as state:
+            state["used"] = max(0, (state.get("used", 0) if state.get("day") == today else 0) + requests)
+            state["day"] = today
+            return state["used"]
 
     # -- 429 holds ------------------------------------------------------------
 
@@ -372,23 +385,31 @@ class Owners:
     """Which programs a host belongs to, for a proxy that doesn't know its program.
 
     A run name often doesn't say it (``bunny-d30esc-…`` was Sumsub), and the site's limit
-    applies all the same. Reading every saved scope takes about half a second, once.
+    applies all the same. Only scopes that mention the site's name are read in full.
     """
 
     def __init__(self, scopes_base: str | None, repo: Path = REPO_ROOT):
         self.base, self.repo = scopes_base, repo
-        self.scopes: dict[str, Scope] | None = None
+        self.texts: dict[str, str] | None = None
+        self.scopes: dict[str, Scope] = {}
         self.cache: dict[str, list[str]] = {}
 
     def of(self, host: str) -> list[str]:
         if not self.base:
             return []
-        if self.scopes is None:
-            found = {p.parent.name: Scope(p.parent.name, self.base, self.repo) for p in Path(self.base).glob("*/in-scope.txt")}
-            self.scopes = {name: scope for name, scope in found.items() if scope.checker}
+        if self.texts is None:
+            self.texts = {p.parent.name: p.read_text(encoding="utf-8", errors="replace").lower()
+                          for p in Path(self.base).glob("*/in-scope.txt")}
         if host not in self.cache:
-            self.cache[host] = [n for n, scope in self.scopes.items() if scope.check(f"https://{host}/")[0] == "in"]
+            labels = host.split(".")
+            site = "" if len(labels) < 2 or labels[-1].isdigit() else labels[-2]
+            self.cache[host] = [name for name, text in self.texts.items() if site in text and self._has(name, host)]
         return self.cache[host]
+
+    def _has(self, name: str, host: str) -> bool:
+        if name not in self.scopes:
+            self.scopes[name] = Scope(name, self.base, self.repo)
+        return self.scopes[name].check(f"https://{host}/")[0] == "in"
 
 
 def main_checkout(repo: Path) -> Path:
@@ -638,13 +659,30 @@ class RequestQueue:
 
     def _program_and_limit(self, host: str, in_scope: bool) -> tuple[str | None, Limit]:
         """Whose limit this host falls under. (None, default) when it's nobody's."""
-        if self.scope.checker is not None or self.limit.written:
+        if self.scope.checker is not None or self.limit.written or self.limit.per_day:
             return (self.lane.get("program"), self.limit) if in_scope else (None, Limit())
         if host not in self.owner_limits:
             root = self.lane.get("shared_root")
-            limits = [(name, read_limit(limit_paths(name, Path(root)))[0]) for name in self.owners.of(host)] if root else []
+            names = self.owners.of(host) if root else []
+            for name in names:
+                _save_published(name, Path(root), Path(self.owners.base))
+            limits = [(name, read_limit(limit_paths(name, Path(root)))[0]) for name in names]
             self.owner_limits[host] = strictest(limits) or (None, Limit())
         return self.owner_limits[host]
+
+    def _day_is_used_up(self, host: str, in_scope: bool) -> bool:
+        program, limit = self._program_and_limit(host, in_scope)
+        if not (program and limit.per_day):
+            return False
+        used = self.store.spend_day(program)
+        if used > limit.per_day:
+            self._once("day", "day", f"{program} allows {limit.per_day:,} requests a day and they're used up, so nothing more is sent "
+                       "to it until 00:00 UTC. Requests that failed since then never reached the site and prove nothing.")
+            return True
+        if used > limit.per_day * DAY_WARNING:
+            self._once("day-soon", "day", f"{program} has used {used:,} of its {limit.per_day:,} requests for today. "
+                       "Spend the rest on what matters most.", again=86400)
+        return False
 
     def _line_for(self, host: str, in_scope: bool, browser: bool) -> tuple[str, Limit]:
         program, limit = self._program_and_limit(host, in_scope)
@@ -671,13 +709,17 @@ class RequestQueue:
         scope, reason = self.scope.check(flow.request.pretty_url)
         if scope == "out" and agent_chose_this(headers):
             self._remind(host, reason)
+        self._refresh_limit()
+        if self._day_is_used_up(host, scope != "out"):
+            if flow.killable:
+                flow.kill()
+            return
         if headers.get("sec-fetch-dest") in ASSETS:
             return
         area = area_of(flow.request.path)
         if self.store.race_until(self.lane["lane"]) and not self.store.held(host, area):
             flow.metadata["bbh_race"] = True
             return
-        self._refresh_limit()
         key, limit = self._line_for(host, scope != "out", from_a_browser(headers, self.lane.get("kind")))
         chosen, stream = agent_chose_this(headers), proxy_stream(flow)
         asked = time.monotonic()
@@ -701,6 +743,9 @@ class RequestQueue:
             if self.same[copy] <= 0:
                 del self.same[copy]
         if not alive():
+            program, whole = self._program_and_limit(host, scope != "out")
+            if program and whole.per_day:
+                self.store.spend_day(program, -1)  # it never went out
             if chosen:  # a page dropping its own requests (map tiles, autocomplete) is normal
                 self._sender_left(host)
             if flow.killable:
@@ -751,6 +796,29 @@ def guess_program(text: str, programs: list[str]) -> str | None:
     found = whole or [p for p in programs if len(first := re.split(r"[-_]", p.lower())[0]) >= 4 and first in words]
     longest = max(found, key=len, default=None)
     return longest if longest and all(p in longest for p in found) else None
+
+
+def _save_published(program: str, shared: Path, scopes: Path) -> None:
+    """Write down a limit the program publishes, the first time anyone sends to it."""
+    _find_repo_modules()
+    from program_config import save_published_limit
+
+    try:
+        save_published_limit(program, shared, scopes)
+    except OSError as exc:
+        print(f"bbh request queue: couldn't save the limit {program} publishes: {exc}", file=sys.stderr, flush=True)
+
+
+def rules_for_scripts() -> RequestQueue:
+    """The same limits and shared state for a plain script, which has no proxy and no lane."""
+    _find_repo_modules()
+    from agents.scope_seed_files import scopes_base, shared_root
+
+    rules = RequestQueue()
+    rules.store = Store(state_dir())
+    rules.lane = {"program": None, "kind": "tools", "shared_root": str(shared_root())}
+    rules.owners = Owners(str(scopes_base()))
+    return rules
 
 
 def _find_repo_modules() -> None:
@@ -921,9 +989,11 @@ def _describe(limit: Limit, path: Path | None) -> str:
     if not limit.written:
         text = f"no limit written down, so {DEFAULT_RPS:g} a second per host"
     else:
-        text = f"{limit.rps:g} a second " + ("per host" if limit.per_host else "in total") + f" ({path})"
+        text = f"{limit.rps:g} a second " + ("per host" if limit.per_host else "in total") + (f" ({path})" if path else "")
     if limit.browser_rps:
         text += f"; browser traffic gets its own {limit.browser_rps:g} a second"
+    if limit.per_day:
+        text += f"; at most {limit.per_day:,} a day"
     return text + ("" if limit.race else "; race mode not allowed")
 
 
@@ -935,8 +1005,8 @@ def _command_limit(args) -> int:
         print(f"{args.program!r} isn't a program name", file=sys.stderr)
         return 2
     paths = limit_paths(args.program, shared_root())
-    changes = {"default": args.rps, "per": args.per, "browser": args.browser, "race": args.race}
-    changes = {k: f"{v:g}" if isinstance(v, float) else v for k, v in changes.items() if v is not None}
+    changes = {"default": args.rps, "per": args.per, "browser": args.browser, "day": args.day, "race": args.race}
+    changes = {k: f"{v:g}" if isinstance(v, float) else str(v) for k, v in changes.items() if v is not None}
     if changes:
         if not paths[1].parent.is_dir():
             print(f"no program folder at {paths[1].parent}; check the name", file=sys.stderr)
@@ -1030,6 +1100,7 @@ def main(argv: list[str] | None = None) -> int:
     limit.add_argument("--rps", type=float, help="Requests a second.")
     limit.add_argument("--per", choices=("total", "host"), help="All hosts together (default), or each host.")
     limit.add_argument("--browser", type=float, help="Give browser traffic its own requests a second.")
+    limit.add_argument("--day", type=int, help="Most requests a day (UTC).")
     limit.add_argument("--race", choices=("yes", "no"), help="Whether the program allows race bursts.")
     race = commands.add_parser("race", help="Let one proxy skip the queue for a few seconds.")
     race.add_argument("--lane", help="Your proxy lane. Found by itself when you only run one.")

@@ -65,6 +65,13 @@ last under their own heading: read the code before relying on one. An empty
 result means no script's description uses those words, not that no such script
 exists, so try another word before writing a new one.
 
+`bbh curl <curl arguments>` runs curl after its turn in the queue that task proxies
+and scripts share, so the program's rate limit is kept without thinking about it. With
+several URLs or a `[1-9]` range it adds curl's own `--rate`. It can't see the answer, so
+a 429 it gets doesn't hold the site for others. Exit 75 means nothing was sent because
+the program's requests for today are used up. Scripts need nothing: see
+[`pace_requests.py`](../scripts/README.md).
+
 `bbh --root` prints the selected checkout. `bbh --print-command <path>` prints
 the resolved path of an existing repository-owned file without running it; this
 diagnostic may resolve non-executable files such as a playbook. It does not

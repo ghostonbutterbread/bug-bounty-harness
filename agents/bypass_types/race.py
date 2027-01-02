@@ -25,6 +25,7 @@ How it works:
 
 import asyncio
 import hashlib
+import os
 from collections import Counter
 from typing import Optional
 
@@ -96,7 +97,11 @@ class RaceBypass:
             self._single(target, method, body, headers, client, sem, limiter)
             for _ in range(RACE_COUNT)
         ]
-        responses = await asyncio.gather(*coros, return_exceptions=True)
+        os.environ["BBH_RACE"] = f"concurrent burst at {target}"  # the request queue lets these go together
+        try:
+            responses = await asyncio.gather(*coros, return_exceptions=True)
+        finally:
+            del os.environ["BBH_RACE"]
 
         return self._analyse(target, baseline, responses, method)
 

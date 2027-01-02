@@ -435,7 +435,8 @@ class Site(http.server.BaseHTTPRequestHandler):
     seen: list = []
 
     def do_GET(self):
-        Site.seen.append((time.time(), self.headers["Host"], self.path))
+        if (self.headers["Host"] or "").endswith(".com"):  # some desktop tools look at every new local port
+            Site.seen.append((time.time(), self.headers["Host"], self.path))
         status = 429 if self.path.startswith("/limited") else 200
         self.send_response(status)
         self.send_header("Content-Length", "2")

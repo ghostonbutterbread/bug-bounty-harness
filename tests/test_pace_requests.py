@@ -110,7 +110,7 @@ def test_a_limit_nobody_wrote_down_counts_from_a_scripts_first_request(lab, pace
 
 
 def test_our_own_proxy_already_waits_but_someone_elses_does_not(lab, pace, monkeypatch):
-    conf(lab, "default=1\n")
+    conf(lab, "default=0.1\n")
     turn(pace)
     monkeypatch.setattr(pace._pacer.rq, "proxy_note", lambda port: "on" if port == 9001 else "off: started by hand")
     assert turn(pace, proxy=("127.0.0.1", 9001)) == 0
@@ -133,19 +133,19 @@ def test_a_used_up_day_sends_nothing_and_is_loud(lab, pace, capsys):
 
 
 def test_race_mode_skips_the_line_unless_the_program_bars_it(lab, pace, monkeypatch, capsys):
-    conf(lab, "default=1\n")
+    conf(lab, "default=0.1\n")
     monkeypatch.setenv("BBH_RACE", "double redeem")
     assert all(turn(pace) == 0 for _ in range(20))
     monkeypatch.setattr(pace._pacer.rq, "RACE_MAX", -1)
     assert turn(pace) == 0 and turn(pace) > 0.5 and "race mode ended" in capsys.readouterr().err
-    conf(lab, "default=1\nrace=no\n")
+    conf(lab, "default=0.1\nrace=no\n")
     pace._pacer.rules.limit_read = 0
     monkeypatch.setenv("BBH_RACE", "another one")
     assert turn(pace) > 0.5 and "doesn't allow race" in capsys.readouterr().err
 
 
 def test_copies_of_one_request_in_line_say_it_was_no_race(lab, pace, capsys):
-    conf(lab, "default=1\n")
+    conf(lab, "default=0.1\n")
     waiting = [pace._ask("GET", HOST, "/redeem") for _ in range(6)]
     [next(w, None) for w in waiting]
     assert "it proved nothing" in capsys.readouterr().err
@@ -159,7 +159,7 @@ def test_a_429_holds_that_part_of_the_site(lab, pace, capsys):
 
 
 def test_a_script_that_stops_waiting_is_told_and_gets_its_day_back(lab, pace, capsys):
-    conf(lab, "default=1\nday=50\n")
+    conf(lab, "default=0.1\nday=50\n")
     turn(pace, "/a")
     waiting = pace._ask("GET", HOST, "/b")
     next(waiting)

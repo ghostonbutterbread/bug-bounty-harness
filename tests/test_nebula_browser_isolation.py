@@ -47,7 +47,11 @@ def test_release_waits_for_the_browser_this_receipt_started(tmp_path):
         refused = invoke(env, 'release', '--receipt', str(receipt))
         assert refused.returncode != 0 and 'browser-stop' in refused.stderr, refused.stderr
         assert owner.poll() is None and invoke(env, 'renew', '--receipt', str(receipt)).returncode == 0
+        browser_id = json.loads(receipt.read_text())['browser_id']
+        login = Path(env['XDG_STATE_HOME']) / f'nebula-lane/login-{browser_id}.json'
+        login.write_text('{}')
         assert invoke(env, 'browser-stop', '--receipt', str(receipt)).returncode == 0
+        assert not login.exists(), 'a stopped browser leaves no login copy behind'
         assert invoke(env, 'release', '--receipt', str(receipt)).returncode == 0
         owner.wait(timeout=10)
     finally:

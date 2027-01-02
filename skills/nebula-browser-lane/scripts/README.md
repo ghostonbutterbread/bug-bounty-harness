@@ -10,7 +10,8 @@
   foreground command in a task-owned Hoster user-systemd service. Read its
   printed receipt path. Run `bbh skills/nebula-browser-lane/scripts/hold_lane.py
   renew --receipt <path>` across tool calls; use `begin-handoff`,
-  `complete-handoff`, `browser-start`, `browser-stop`, and `release` as documented
+  `complete-handoff`, `browser-start`, `browser-stop`, `save-login`, `load-login`
+  (home browser's `control-url` output on stdin), and `release` as documented
   in the [lane skill](../SKILL.md).
   Use `--help` for all options.
 - **Inputs:** SSH configuration/key; optional `--timeout SECONDS`,
@@ -25,11 +26,12 @@
 - **Mutates:** Opens the existing remote flock and loopback port forward; writes
   a private local receipt, coordination and operation locks, durable handoff and
   uncertain-start/stop markers, and remote generation tombstones and stop-operation
-  receipts under `~/AI/nebula-lane`; starts or stops only the receipt's remote
+  receipts under `~/AI/nebula-lane`; `save-login` keeps an owner-only copy of the
+  browser's cookies and page storage beside the receipt until `browser-stop`; starts or stops only the receipt's remote
   user-systemd browser unit. Stopping permanently fences that browser ID; a new
   start requires a new lease.
   Never removes the remote lock inode, browser profile, or VPN state.
-- **Verification:** `pytest tests/test_nebula_browser_isolation.py tests/test_nebula_abandoned_lock_regression.py tests/test_nebula_disconnect_lock.py tests/test_nebula_browser_lane_skill.py tests/test_nebula_two_slots.py -q` (local disposable SSH/lock and systemd fixtures, no live hosts).
+- **Verification:** `pytest tests/test_nebula_browser_isolation.py tests/test_nebula_abandoned_lock_regression.py tests/test_nebula_disconnect_lock.py tests/test_nebula_browser_lane_skill.py tests/test_nebula_two_slots.py tests/test_nebula_carry_login.py -q` (local disposable SSH/lock and systemd fixtures, no live hosts).
 - **Owner/scope:** Nebula Browser Lane; one named SSH session and slot lock per holder.
 - **Limits:** Explicit renewal only; no in-flight detection, global SSH/CDP
   fencing, or retroactive timeout. SSH/network disconnect may be delayed. Handoff
@@ -37,4 +39,4 @@
   `release` is refused until the receipt's own browser is stopped, but lease
   expiry still leaves it running; an occupied CDP port blocks startup in that slot
   until exact-receipt cleanup or legacy-owner reconciliation. Profiles remain.
-- **Last verified:** 2027-01-01 (offline fixture; two slots, unreachable host).
+- **Last verified:** 2027-01-01 (offline fixture; two slots, unreachable host; login move on local Chrome).

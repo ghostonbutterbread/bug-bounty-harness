@@ -1,7 +1,7 @@
 {
   "403": 80,
   "access-control": 124,
-  "account-management": 224,
+  "account-management": 225,
   "account-registry": 194,
   "adaptive-rate-control": 28,
   "agent-audit": 80,
@@ -84,7 +84,7 @@
   "map-store": 629,
   "model-redteam-taxonomy": 37,
   "mullvad": 156,
-  "nebula-browser-lane": 361,
+  "nebula-browser-lane": 387,
   "parameter-mining": 154,
   "password-reset": 62,
   "patch-analysis": 46,

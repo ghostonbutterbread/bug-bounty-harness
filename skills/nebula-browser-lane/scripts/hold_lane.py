@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import time
+from urllib.parse import urlsplit
 
 
 # Shown wherever a dropped lane first surfaces; SKILL.md has the full rule.
@@ -327,11 +328,114 @@ def browser_unstopped(directory, receipt):
         return False
 
 
-def browser(action, receipt_path, directory):
-    receipt = read_receipt(receipt_path)
+def receipt_browser_id(receipt):
     browser_id = receipt.get('browser_id')
     if not isinstance(browser_id, str) or not re.fullmatch(r'[0-9a-f]{32}', browser_id):
         raise ValueError('receipt lacks valid browser_id; legacy browser requires owner reconciliation')
+    return browser_id
+
+
+# Edge clearance belongs to the IP and browser that earned it; carried to
+# another machine it only gets that browser blocked.
+CLEARANCE_COOKIES = ('cf_clearance', '__cf_bm', 'aws-waf-token', 'datadome', '_abck', 'bm_sz', 'ak_bmsc', '_px')
+
+
+def login_copy(directory, receipt):
+    """Private copy of this browser's login, for carrying on elsewhere if Nebula drops."""
+    return directory / f'login-{receipt_browser_id(receipt)}.json'
+
+
+def attach(cdp_url):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'chromium-test/scripts'))
+    from browser_provisioner import attach as attach_browser
+    return attach_browser(cdp_url)
+
+
+def read_login(context):
+    """Cookies plus the page storage of every site open in a tab."""
+    # storage_state() covers only sites loaded since we attached, and the lane's
+    # tabs were open before that. Load each site's address in a spare tab that
+    # answers every request itself, so the site is neither reloaded nor contacted.
+    urls = [urlsplit(frame.url) for page in context.pages for frame in page.frames]
+    tab = context.new_page()
+    try:
+        tab.route('**/*', lambda route: route.fulfill(content_type='text/html', body='<html></html>'))
+        for site in sorted({f'{url.scheme}://{url.netloc}/' for url in urls if url.scheme in ('http', 'https')}):
+            tab.goto(site)
+        return context.storage_state(indexed_db=True)
+    finally:
+        tab.close()
+
+
+def login_size(state):
+    return f"{len(state['cookies'])} cookies, page storage for {len(state['origins'])} sites"
+
+
+def save_login(receipt_path, directory):
+    receipt = read_receipt(receipt_path)
+    path = login_copy(directory, receipt)
+    # Renewing proves this lease still owns the port, so the copy can never be
+    # the login of whoever holds the slot next.
+    if control('renew', receipt_path, directory):
+        return 1
+    try:
+        with attach(receipt['cdp_url']) as browser:
+            state = read_login(browser.contexts[0])
+    except Stopped:
+        raise
+    except Exception as exc:  # the browser library's own errors; their text can quote page data
+        kept = 'the earlier copy is kept' if path.exists() else 'there is no earlier copy'
+        print(f'login not saved ({type(exc).__name__} while reading the Nebula browser); {kept}', file=sys.stderr)
+        return 1
+    state['cookies'] = [c for c in state['cookies'] if not c['name'].startswith(CLEARANCE_COOKIES)]
+    if not state['cookies'] and not state['origins']:
+        print('login not saved: this browser has no cookies or page storage; sign in first', file=sys.stderr)
+        return 1
+    fresh = path.with_suffix('.tmp')
+    fresh.unlink(missing_ok=True)
+    write_private(fresh, state)
+    os.replace(fresh, path)
+    sync_dir(directory)
+    print(f'login saved ({login_size(state)})')
+    return 0
+
+
+def load_login(receipt_path, directory):
+    """Put the saved login into the home browser; its `control-url` output is on stdin."""
+    path = login_copy(directory, read_receipt(receipt_path))
+    try:
+        cdp_url = json.loads(sys.stdin.read())['cdp_url']
+    except (ValueError, KeyError, TypeError):
+        print("login not loaded: pipe in the home browser's `control-url` output, with status ok", file=sys.stderr)
+        return 1
+    try:
+        state = json.loads(path.read_text())
+    except FileNotFoundError:
+        print('no login was saved for this lease; sign in at home', file=sys.stderr)
+        return 1
+    try:
+        with attach(cdp_url) as browser:
+            context = browser.contexts[0]
+            # Loading replaces everything the browser holds.
+            if context.cookies():
+                print('login not loaded: this browser already has cookies, and loading would wipe them; '
+                      'use a fresh chromium-test browser', file=sys.stderr)
+                return 1
+            context.set_storage_state(state)
+    except Stopped:
+        raise
+    except Exception as exc:
+        print(f'login not loaded ({type(exc).__name__}); retry in a fresh chromium-test browser, '
+              'or sign in at home', file=sys.stderr)
+        return 1
+    print(f'login loaded ({login_size(state)}); open the app and check which account is signed in '
+          'before doing anything else')
+    return 0
+
+
+def browser(action, receipt_path, directory):
+    receipt = read_receipt(receipt_path)
+    browser_id = receipt_browser_id(receipt)
     try:
         operation_gate = lock_operation(directory)
     except BlockingIOError:
@@ -416,6 +520,7 @@ def browser(action, receipt_path, directory):
             return 1
         if action == 'browser-stop':
             running_marker(directory, receipt).unlink(missing_ok=True)
+            login_copy(directory, receipt).unlink(missing_ok=True)
             if start_marker.exists():
                 start_marker.unlink()
                 sync_dir(directory)
@@ -603,7 +708,7 @@ def hold(slot, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', nargs='?', choices=['hold', 'renew', 'begin-handoff', 'complete-handoff', 'release', 'browser-start', 'browser-stop'], default='hold')
+    parser.add_argument('action', nargs='?', choices=['hold', 'renew', 'begin-handoff', 'complete-handoff', 'release', 'browser-start', 'browser-stop', 'save-login', 'load-login'], default='hold')
     parser.add_argument('--receipt', type=Path, help='private run-specific receipt; required for control commands')
     parser.add_argument('--timeout', type=float, default=900, help='seconds since explicit renewal (default: 900)')
     parser.add_argument('--slot', type=int, choices=SLOTS,
@@ -620,6 +725,10 @@ def main():
             directory = state_dir(receipt_slot(read_receipt(args.receipt)))
             if args.action in ('browser-start', 'browser-stop'):
                 return browser(args.action, args.receipt, directory)
+            if args.action == 'save-login':
+                return save_login(args.receipt, directory)
+            if args.action == 'load-login':
+                return load_login(args.receipt, directory)
             return control(args.action, args.receipt, directory)
         slots = [args.slot] if args.slot else list(SLOTS)
         for index, slot in enumerate(slots):

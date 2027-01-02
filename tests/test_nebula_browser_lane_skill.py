@@ -65,9 +65,12 @@ def test_offline_nebula_sends_agents_back_to_their_usual_machine() -> None:
     section = " ".join(section.split("\n### ", 1)[0].split())
     assert "don't wait for Nebula and don't end the run" in section
     assert "`chromium-test` browser" in section
-    assert "don't copy cookies over" in section
+    assert "load-login --receipt" in section and "control-url" in section
+    assert "Sign in again only if there's no copy" in section
     assert "other stop on the target still holds" in section
     assert "Don't run it while Nebula is offline" in section
+    saving = text.split("### Save the login while Nebula is up", 1)[1].split("\n### ", 1)[0]
+    assert "save-login --receipt" in saving and "`browser-bound`" in saving
 
 
 def test_description_is_quoted_and_index_sized() -> None:

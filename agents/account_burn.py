@@ -1,6 +1,6 @@
 """May a test delete, lock or lose this account? The rule is account-testing-policy's; this answers it for a record.
 
-Nearly every account we own can be burned. Kept: ryushe@, ryushe+1 and ryushe+2, and accounts
+Nearly every account we own can be burned, ryushe+2 first. Kept: ryushe@ and ryushe+1, and accounts
 whose record says why. A bare "no" or "yes" from an older record isn't a reason. Kept accounts
 can still be used for testing; they just can't be lost.
 """
@@ -12,7 +12,7 @@ from typing import Any
 
 # Only four of these were issued to us, and email-access-policy says which two can be burned.
 ISSUED = "@yeswehack.ninja"
-RYUSHES_OWN = re.compile(r"ryushe(?:pwn)?(?:\+0*[12])?@[^@\s]+", re.IGNORECASE)
+RYUSHES_OWN = re.compile(r"ryushe(?:pwn)?(?:\+0*1)?@[^@\s]+", re.IGNORECASE)
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _LABEL = re.compile(r"\s*(yes|no|true|false)\b[\s:(-]*(.*?)\)?\s*", re.IGNORECASE | re.DOTALL)
 GONE = ("inactive", "suspended", "deleted", "disabled")
@@ -44,11 +44,11 @@ def burn_status(account: dict[str, Any]) -> tuple[str, str]:
     if marked and reason:
         return marked, reason
     if uses_ryushes_own(account):
-        return "no", "ryushe@, +1 and +2 are for using, not losing"
+        return "no", "ryushe@ and +1 are for using, not losing"
     if any(address.lower().endswith(ISSUED) for address in login_addresses(account)):
         return "check", "two of our YesWeHack addresses are kept: see email-access-policy, then record which this is"
     if marked != "yes" and not login_addresses(account):
-        return "check", "no email on record, so make sure it isn't ryushe@, +1 or +2"
+        return "check", "no email on record, so make sure it isn't ryushe@ or +1"
     return "yes", ""
 
 

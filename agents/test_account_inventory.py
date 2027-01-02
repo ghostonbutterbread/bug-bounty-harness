@@ -543,7 +543,9 @@ def test_show_json_stays_plain_json(tmp_path, monkeypatch, capsys):
     ({"email": "ryushe+ai1@bugcrowdninja.com", "destructible": "no", "destructible_reason": "only paid plan"}, "no"),
     ({"email": "Ryushe@intigriti.me", "destructible": "yes"}, "no"),
     ({"email": "ryushe+1@bugcrowdninja.com", "destructible": "yes"}, "no"),
-    ({"email": "ryushe+2@intigriti.me"}, "no"),
+    ({"email": "ryushe+2@intigriti.me"}, "yes"),
+    ({"email": "ryushe+2@bugcrowdninja.com", "destructible": "no"}, "yes"),
+    ({"email": "ryushe+2@intigriti.me", "destructible": "no", "destructible_reason": "signup is closed"}, "no"),
     ({"email": "ryushepwn@gmail.com"}, "no"),
     ({"email": "ryushe+victim1@bugcrowdninja.com"}, "yes"),
     # Two of the four issued addresses are kept, so the record has to say which one this is.

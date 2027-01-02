@@ -184,10 +184,21 @@ a `chromium-test` browser.
   `ssh -o BatchMode=yes -o ConnectTimeout=5 nebula true`, and if it fails, once
   more 30 seconds later. Two failures mean offline. If it answers, only the
   lease was lost, so re-acquire. A "locked" slot isn't offline either.
-- **Pick up where you were.** The Nebula session stays on Nebula, so sign in
-  again at home with the same test account; don't copy cookies over. If your
-  last action changed something, check whether it went through before repeating
-  it. Home rules apply again, including the task proxy.
+- **Bring the login with you.** Don't sign in again if you can avoid it. Start a
+  fresh `chromium-test` browser and, before opening the app in it, load the copy
+  you [saved](#save-the-login-while-nebula-is-up):
+
+  ```bash
+  bbh skills/chromium-test/scripts/browser_provisioner.py control-url \
+    --lease-id <id> --agent-id <agent> --run-id <run> |
+    bbh skills/nebula-browser-lane/scripts/hold_lane.py load-login --receipt "$receipt"
+  ```
+
+  Then open the app and check it's the right account. Sign in again only if
+  there's no copy or the app doesn't accept it.
+- **Pick up where you were.** If your last action changed something, check
+  whether it went through before repeating it. Home rules apply again, including
+  the task proxy.
 - **Stops come home with you.** A 429 cooldown, `operator_review` or other stop
   on the target still holds.
 - **If a step fails at home with the same block,** park that step, follow
@@ -199,6 +210,21 @@ a `chromium-test` browser.
   can't finish, and the unfinished stop locks everyone out of that slot.
 
 Stay home after Nebula returns unless a step needs it.
+
+### Save the login while Nebula is up
+
+You can't fetch a login from Nebula once it's offline, so save it to Hoster as
+soon as you're signed in (after `complete-handoff` if Ryushe did it). From then
+on use this instead of `renew`; it renews the lease too and keeps the copy fresh:
+
+```bash
+bbh skills/nebula-browser-lane/scripts/hold_lane.py save-login --receipt "$receipt"
+```
+
+Keep the app's tab open, because page storage is only saved for open tabs. The
+copy is private, sits next to the receipt, and `browser-stop` deletes it. It
+leaves out Cloudflare-style clearance cookies, which only work from Nebula. If
+the account's record says `browser-bound`, don't copy it; sign in again at home.
 
 ### Explicit lease activity and human handoff
 

@@ -6,7 +6,7 @@ Access-control testing needs owned accounts/resources with clear role and tenant
 
 - Confirm the program allows authenticated testing.
 - Use owned accounts only.
-- Prefer at least two same-role accounts for horizontal IDOR/BOLA.
+- Prefer at least two same-role accounts for horizontal IDOR/BOLA. `ryushe@` and `ryushe+1` are the usual pair, with `ryushe+2` for anything that could lose the account.
 - Prefer one low-privileged and one owned higher-privileged baseline for vertical checks.
 - Prefer two owned orgs/workspaces/projects for tenant isolation checks.
 - Create reversible, low-impact resources for testing: drafts, test files, private projects, test orders where allowed, private profile/media objects.

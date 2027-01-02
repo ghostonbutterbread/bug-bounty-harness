@@ -13,6 +13,9 @@ authenticity/IP blocks. Not a WAF-payload bypass.
 **Policy:** load `captcha-policy` now; it owns the CAPTCHA decision and sends
 you here only after `chromium-test` has failed.
 
+**If Nebula goes offline,** come back to the machine you normally run on and
+keep working there: [what to do](#if-nebula-goes-offline-come-back-to-your-usual-machine).
+
 When a prompt is on Nebula's screen, reserve the human handoff as described
 below **before** asking Ryushe to interact. Once reservation succeeds, tell
 Ryushe immediately (site, the `Nebula lane N` window, what to click) and wait. Do not loop image
@@ -168,7 +171,34 @@ SSH PID is **not atomic proof** of continuing remote ownership. Loss can race a
 separate remote command or its cleanup. If the unit exits, connection state is
 uncertain, or ownership cannot be established, stop lane work and preserve the
 ambiguous state; do not kill other SSH processes or touch another owner's
-resources.
+resources. Then check whether Nebula still answers, as the next section says.
+
+### If Nebula goes offline, come back to your usual machine
+
+This is Ryushe's rule: don't wait for Nebula and don't end the run. Go back to
+the machine you normally run on (Hoster for most agents) and carry on there in
+a `chromium-test` browser.
+
+- **Check that it's really offline.** The signs are `nebula lane SSH ended` in
+  the journal, a failed `renew`, or CDP going quiet. Run
+  `ssh -o BatchMode=yes -o ConnectTimeout=5 nebula true`, and if it fails, once
+  more 30 seconds later. Two failures mean offline. If it answers, only the
+  lease was lost, so re-acquire. A "locked" slot isn't offline either.
+- **Pick up where you were.** The Nebula session stays on Nebula, so sign in
+  again at home with the same test account; don't copy cookies over. If your
+  last action changed something, check whether it went through before repeating
+  it. Home rules apply again, including the task proxy.
+- **Stops come home with you.** A 429 cooldown, `operator_review` or other stop
+  on the target still holds.
+- **If a step fails at home with the same block,** park that step, follow
+  `captcha-policy`'s *Still blocked after recovery*, and keep going on the rest.
+- **If Ryushe was in the middle of a handoff,** tell them Nebula dropped and
+  leave the reservation in place.
+- **Clean up once Nebula answers.** Put the receipt path in the run notes, then
+  run `browser-stop` with it later. Don't run it while Nebula is offline: it
+  can't finish, and the unfinished stop locks everyone out of that slot.
+
+Stay home after Nebula returns unless a step needs it.
 
 ### Explicit lease activity and human handoff
 
@@ -308,10 +338,6 @@ remote lock state, and leftovers in run notes.
 - Bulk request volume — this lane is for interactive, human-adjacent flows
 - JavaScript evidence. This is a physical-screen host, not a page or endpoint
   analysis skill. Do not mine scripts to choose or skip it.
-
-`captcha-policy` owns the CAPTCHA decision and routes this physical-screen
-exception here. Load it when a CAPTCHA appears. Do not treat a rate-control
-stop as permission to continue on Nebula.
 
 ## Related skills
 

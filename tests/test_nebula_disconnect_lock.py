@@ -136,6 +136,21 @@ def test_ssh_disconnect_releases_lock_while_caller_stays_alive(tmp_path):
         holder.wait(timeout=5)
         wait_until(lambda: available(env))
         assert holder.returncode != 0
+        assert "carry on from your usual machine" in holder.stderr.read()
+    finally:
+        stop(holder)
+
+
+def test_unreachable_nebula_sends_the_agent_home(tmp_path):
+    env = fixture_env(tmp_path)
+    (tmp_path / "bin/ssh").write_text(
+        "#!/bin/sh\necho 'ssh: connect to host nebula port 22: Connection timed out' >&2\nexit 255\n")
+    holder = start(env)
+    try:
+        stdout, stderr = holder.communicate(timeout=READY_TIMEOUT)
+        assert holder.returncode != 0 and not stdout
+        assert "SSH failed before readiness (exit 255)" in stderr
+        assert "carry on from your usual machine" in stderr
     finally:
         stop(holder)
 
@@ -151,6 +166,7 @@ def test_conflict_does_not_disturb_existing_owner(tmp_path):
         assert contender.returncode != 0
         assert not stdout
         assert "nebula lane locked; defer" in stderr
+        assert "usual machine" not in stderr  # a busy slot is not an offline Nebula
         assert owner.poll() is None
         assert not available(env)
     finally:

@@ -58,6 +58,18 @@ def test_nebula_lane_replaces_portafort_facts() -> None:
     assert "skills/nebula-browser-lane/SKILL.md" in REGISTRY.read_text(encoding="utf-8")
 
 
+def test_offline_nebula_sends_agents_back_to_their_usual_machine() -> None:
+    text = SKILL.read_text(encoding="utf-8")
+    assert "**If Nebula goes offline,**" in "\n".join(text.splitlines()[:25])
+    section = text.split("### If Nebula goes offline, come back to your usual machine", 1)[1]
+    section = " ".join(section.split("\n### ", 1)[0].split())
+    assert "don't wait for Nebula and don't end the run" in section
+    assert "`chromium-test` browser" in section
+    assert "don't copy cookies over" in section
+    assert "other stop on the target still holds" in section
+    assert "Don't run it while Nebula is offline" in section
+
+
 def test_description_is_quoted_and_index_sized() -> None:
     lines = SKILL.read_text(encoding="utf-8").splitlines()
     description = next(line for line in lines if line.startswith("description:"))

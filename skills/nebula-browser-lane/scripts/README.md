@@ -18,6 +18,8 @@
   has no browser left on its port). Control operations
   require the private generation receipt, which records its slot.
 - **Outputs:** Reports readiness (slot, local CDP URL), receipt path, and state/errors.
+  When SSH drops or never connects, the error also says to carry on from your
+  usual machine if Nebula is offline.
   Slot 1 is the original lane (`/tmp/nebula-lane.lock`, port 9333, the base state
   directory); slot 2 uses `/tmp/nebula-lane.lock.2`, port 9334 and `slot-2/`.
 - **Mutates:** Opens the existing remote flock and loopback port forward; writes
@@ -35,4 +37,4 @@
   `release` is refused until the receipt's own browser is stopped, but lease
   expiry still leaves it running; an occupied CDP port blocks startup in that slot
   until exact-receipt cleanup or legacy-owner reconciliation. Profiles remain.
-- **Last verified:** 2026-12-22 (offline fixture; two slots).
+- **Last verified:** 2027-01-01 (offline fixture; two slots, unreachable host).

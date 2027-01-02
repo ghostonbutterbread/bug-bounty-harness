@@ -1,7 +1,8 @@
 """May a test delete, lock or lose this account? The rule is account-testing-policy's; this answers it for a record.
 
-Nearly every account we own can be burned. Kept: Ryushe's own addresses (plain, +1 and +2) and
-accounts whose record says why. A bare "no" or "yes" from an older record isn't a reason.
+Nearly every account we own can be burned. Kept: ryushe@, ryushe+1 and ryushe+2, and accounts
+whose record says why. A bare "no" or "yes" from an older record isn't a reason. Kept accounts
+can still be used for testing; they just can't be lost.
 """
 
 from __future__ import annotations
@@ -9,6 +10,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+# Only four of these were issued to us, and email-access-policy says which two can be burned.
+ISSUED = "@yeswehack.ninja"
 RYUSHES_OWN = re.compile(r"ryushe(?:pwn)?(?:\+0*[12])?@[^@\s]+", re.IGNORECASE)
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _LABEL = re.compile(r"\s*(yes|no|true|false)\b[\s:(-]*(.*?)\)?\s*", re.IGNORECASE | re.DOTALL)
@@ -41,9 +44,11 @@ def burn_status(account: dict[str, Any]) -> tuple[str, str]:
     if marked and reason:
         return marked, reason
     if uses_ryushes_own(account):
-        return "no", "one of Ryushe's own addresses"
+        return "no", "ryushe@, +1 and +2 are for using, not losing"
+    if any(address.lower().endswith(ISSUED) for address in login_addresses(account)):
+        return "check", "two of our YesWeHack addresses are kept: see email-access-policy, then record which this is"
     if marked != "yes" and not login_addresses(account):
-        return "check", "no email on record, so make sure it isn't one of Ryushe's own"
+        return "check", "no email on record, so make sure it isn't ryushe@, +1 or +2"
     return "yes", ""
 
 
@@ -57,9 +62,9 @@ def burn_summary(accounts: list[dict[str, Any]]) -> list[str]:
     if names["yes"]:
         lines.append("Can be burned (delete, lock out, change for good): " + ", ".join(names["yes"]))
     else:
-        lines.append("Can be burned: none on record. Sign one up (create-account) instead of skipping the test")
+        lines.append("Can be burned: none on record. Sign one up with an approved address (create-account) instead of skipping the test")
     if names["check"]:
-        lines.append("Check first: " + ", ".join(names["check"]) + " (no email on record)")
+        lines.append("Check first: " + ", ".join(names["check"]) + " (each line below says why)")
     if names["no"]:
-        lines.append("Keep: " + ", ".join(names["no"]))
+        lines.append("Keep (no deleting, lockouts or login changes): " + ", ".join(names["no"]))
     return lines

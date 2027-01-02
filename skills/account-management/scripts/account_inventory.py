@@ -450,7 +450,7 @@ def cmd_add_account(args: argparse.Namespace) -> int:
         raise SystemExit("account aliases must be unique without regard to case")
     existing = next((account for account in data["accounts"] if account.get("alias") == args.alias), None)
     if args.destructible == "yes" and not args.destructible_reason and uses_ryushes_own({**(existing or {}), **values}):
-        raise SystemExit("this is one of Ryushe's own addresses (plain, +1 or +2): pass --destructible-reason with who allowed it or which program limit leaves no other")
+        raise SystemExit("ryushe@, +1 and +2 are for using, not losing: pass --destructible-reason with who allowed it or which program limit leaves no other")
     if existing is not None and args.destructible and not args.destructible_reason:
         existing.pop("destructible_reason", None)  # it explained the old label
     # Update only what was passed: omitted flags keep stored values, and
@@ -729,8 +729,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Non-secret host substring used to constrain Ryushe-proxy auth lookup, such as canva.com.",
     )
     account.add_argument("--pwnfox-color", help="Color this account owns from now on; it is taken from any other account. Pass '' to clear it.")
-    account.add_argument("--destructible", choices=("yes", "no", "unknown"), help="Rarely needed: accounts can be burned unless the address is Ryushe's own. \"no\" needs a reason.")
-    account.add_argument("--destructible-reason", help="Why this account is kept, or who allowed burning one of Ryushe's own.")
+    account.add_argument("--destructible", choices=("yes", "no", "unknown"), help="Rarely needed: accounts can be burned unless the address is ryushe@, +1 or +2. \"no\" needs a reason.")
+    account.add_argument("--destructible-reason", help="Why this account is kept, or who allowed burning ryushe@, +1 or +2.")
     account.add_argument("--source", help="manual when a new account omits it; an update keeps the stored value.")
     account.add_argument("--notes")
     account.set_defaults(func=cmd_add_account)

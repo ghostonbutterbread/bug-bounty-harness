@@ -120,6 +120,69 @@ def _load_in_scope_domains(program: str) -> Optional[list[str]]:
     return None
 
 
+_COUNT = r"(\d[\d,]*(?:\.\d+)?|one|two|three|four|five|ten)"
+_EVERY = r"\s*(?:/|per|an?|each|every)\s*(second|sec|s|minute|min|hour|hr|h)\b"
+_PUBLISHED_RATES = [re.compile(pattern, re.IGNORECASE) for pattern in (
+    rf"\b{_COUNT}\s*(?:http\s*)?(?:requests?|reqs?){_EVERY}",         # max. 5 requests /sec
+    rf"\brequests?\s+(?:to|at|of|under|below)\s+{_COUNT}{_EVERY}",     # keep requests to 10 per second
+    rf"\b{_COUNT}\s*rp(s)\b",
+)]
+_SETS_A_LIMIT = re.compile(r"\b(?:max|maximum|at most|no more than|exceed|keep|limit(?:ed)? (?:to|your|all|any|automated|testing)|"
+                           r"rate limit of|throttled? to|below|under)\b", re.IGNORECASE)
+_COUNT_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "ten": 10}
+_SECONDS = {"s": 1, "m": 60, "h": 3600}
+HOUSE_RPS = 15.0  # agents/rate_limiter.py DEFAULT_TARGET_RPS: a program that allows more doesn't make us faster
+
+
+def published_limit(program: str, scopes_base: Path) -> Optional[tuple[float, bool, str]]:
+    """The lowest request rate the program sets: (a second, per host?, where it says so).
+
+    Only ``program-policy.md``, the program's own words. Our ``testing-policy.md`` also holds
+    starting paces and per-worker splits, which aren't the program's limit.
+    """
+    path = Path(scopes_base) / program / "program-policy.md"
+    if not path.is_file():
+        return None
+    found = None
+    for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        plain = re.sub(r"[*`_]", "", line)
+        if not _SETS_A_LIMIT.search(plain):
+            continue
+        for match in (m for pattern in _PUBLISHED_RATES for m in pattern.finditer(plain)):
+            count = match.group(1).lower().replace(",", "")
+            rate = float(_COUNT_WORDS.get(count, 0) or count) / _SECONDS[match.group(2)[0].lower()]
+            if 0 < rate < HOUSE_RPS and (found is None or rate < found[0]):
+                quote = plain[max(0, match.start() - 50):match.end() + 40].strip()
+                per_host = re.search(r"\b(?:per|each)(?: target)? (?:host|domain)\b", plain, re.IGNORECASE) is not None
+                found = (rate, per_host, f'{path.name} line {number}: "{quote}"')
+    return found
+
+
+def save_published_limit(program: str, shared_base: Path, scopes_base: Path) -> Optional[Path]:
+    """Write a rate the program publishes into its rate_limit.conf, if it has none yet.
+
+    Everything that paces itself reads that file. Before this, a published limit counted
+    only once someone had copied it over by hand, and most never were.
+    """
+    folder = Path(shared_base) / "web_bounty" / program
+    path = folder / "web" / "rate_limit.conf"
+    if path.exists() or (folder / "rate_limit.conf").exists():
+        return None
+    published = published_limit(program, scopes_base)
+    if published is None:
+        return None
+    rate, per_host, source = published
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with open(path, "x", encoding="utf-8") as handle:
+            handle.write(f"# Requests a second, shared by every agent and tool. Taken from the program's rules,\n# {source}\n"
+                         f"# Read wrong? Fix it: bbh skills/chromium-test/scripts/request_queue.py limit --program {program} --rps N\n"
+                         f"default={rate:.4g}\n" + ("per=host\n" if per_host else ""))
+    except FileExistsError:
+        return None  # another launcher wrote it first
+    return path
+
+
 def _parse_rate_limit_conf(path: Path, cfg: "ProgramConfig") -> "ProgramConfig":
     """Parse rate_limit.conf format: key=value, blank lines and # comments ignored."""
     rate_limit_rps = None

@@ -1044,16 +1044,20 @@ Do not use this command to bypass a refusal with a different account/slot.
   holds an area after a 429, reminds an agent that it's off scope, and gives race tests a few seconds without the limit.
 - **Inputs:** `limit --program P [--rps N] [--per total|host] [--browser N] [--race yes|no]`,
   `race [--lane L] [--seconds N] [--reason TEXT] [--off]`, `status [--program P]`. The limit is the program's
-  `rate_limit.conf`; without one it's 15 a second per host.
+  `rate_limit.conf`. If there's none and `program-policy.md` states a rate, starting a proxy (or a scope pull) saves it
+  there. Otherwise it's 15 a second per host. A proxy that doesn't know its program uses the limit of whichever program
+  owns the host. `--browser N` is for browser traffic on any proxy, told apart by the headers only browsers send.
 - **Outputs:** Text for the agent. Notices come up as `bbh notice:` lines on its next `bbh` command; nothing is
   added to responses, because captures are evidence. A limit file it can't read means 2 a second, and it says so.
+- **Order:** what the agent asked for (tool requests, pages it opens) goes before what pages send by themselves. A
+  request the browser cancels gives up its place.
 - **Mutates:** `limit` with a value writes the program's `rate_limit.conf`. Queue state is in
   `/run/user/<uid>/bbh-queue` (`BBH_QUEUE_DIR` moves it); lane files older than 14 days are removed.
 - **Not covered:** the shared 8080 lane, `--proxy none`, a `mitmdump` started by hand, and proxies that were already
   running before the queue was installed.
 - **Verification:** `.venv/bin/python -m pytest tests/test_request_queue.py -q`
 - **Owner/scope:** Chromium Test skill.
-- **Last verified:** 2026-12-31.
+- **Last verified:** 2027-01-01.
 
 ## `request_queue_addon.py`
 

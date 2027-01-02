@@ -17,11 +17,11 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 try:
-    from scope_seed_files import is_scope_rule_token, legacy_recon_base, recon_seed_lines, scopes_base
+    from scope_seed_files import is_scope_rule_token, legacy_recon_base, recon_seed_lines, scopes_base, shared_root
     from scope_validator import _ScopeEntry
     import scope_inventory
 except ModuleNotFoundError:
-    from agents.scope_seed_files import is_scope_rule_token, legacy_recon_base, recon_seed_lines, scopes_base
+    from agents.scope_seed_files import is_scope_rule_token, legacy_recon_base, recon_seed_lines, scopes_base, shared_root
     from agents.scope_validator import _ScopeEntry
     from agents import scope_inventory
 
@@ -1265,6 +1265,7 @@ def save_scope(program: str, scope_data: dict, *, legacy: bool = True, release_c
               f"by hand, or give each an entry (or skip) in {base / 'scope-review.json'} and pull again:")
         for value in unparsed_exclusions:
             print(f"    - {value}")
+    report_published_limit(slug, base.parent)
     if legacy:
         print(f"    Recon seeds: {seed_counts['urls']} urls, {seed_counts['wildcards']} wildcards")
     try:
@@ -1279,6 +1280,24 @@ def save_scope(program: str, scope_data: dict, *, legacy: bool = True, release_c
     else:
         note = f", history: {summary['history']}" if summary["history"] else ""
         print(f"    Inventory: {summary['items']} items{note}, release changes: {summary['release_changed']}")
+
+
+def report_published_limit(slug: str, scopes: Path) -> None:
+    """Put the rate the program publishes where everything that paces itself reads it."""
+    try:
+        from program_config import _parse_rate_limit_conf, ProgramConfig, published_limit, save_published_limit
+
+        written = save_published_limit(slug, shared_root(), scopes)
+        if written:
+            print(f"    Rate limit: saved from the program's rules in {written}")
+            return
+        published = published_limit(slug, scopes)
+        folder = shared_root() / "web_bounty" / slug
+        conf = next((p for p in (folder / "web" / "rate_limit.conf", folder / "rate_limit.conf") if p.is_file()), None)
+        if published and conf and published[0] < _parse_rate_limit_conf(conf, ProgramConfig(slug)).rate_limit_rps:
+            print(f"[!] The rules state {published[0]:.4g} requests a second ({published[2]}), lower than {conf}. Check which is right.")
+    except (ImportError, OSError, ValueError) as exc:
+        print(f"[!] Scope saved, but the program's rate limit wasn't checked: {exc}")
 
 
 def detect_platform(program: str, platform: str | None = None) -> str:

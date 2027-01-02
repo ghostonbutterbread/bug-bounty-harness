@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -191,6 +192,130 @@ def test_a_request_whose_sender_left_costs_no_turn(store):
     assert sent["b"] - sent["a"] == pytest.approx(FIVE.interval, abs=0.02)
 
 
+def test_what_the_agent_asked_for_goes_ahead_of_a_pages_own_requests(tmp_path):
+    fast = rq.parse_limit("default=200\n")
+    sent = []
+
+    async def go():
+        line = rq.Line("k", rq.Store(tmp_path))
+
+        async def one(name, chosen):
+            await line.wait(fast, "h", "/", lambda: True, chosen)
+            sent.append(name)
+
+        tiles = [asyncio.ensure_future(one("tile", False)) for _ in range(20)]
+        await asyncio.sleep(0)
+        await asyncio.gather(one("page", True), *tiles)
+
+    asyncio.run(go())
+    assert "page" in sent[:3] and len(sent) == 21
+
+
+# -- whose limit applies
+
+
+def queue_for(shared, conf=None, **lane):
+    if conf:
+        (shared / "web_bounty/shop/web/rate_limit.conf").write_text(conf)
+    args, _ = rq.register_lane("L", **{"program": "shop", "kind": "tools", **lane})
+    queue = rq.RequestQueue()
+    queue.start(Path(args[-1].partition("=")[2]))
+    assert queue.failed is None, queue.failed
+    return queue
+
+
+def test_proxy_without_a_program_uses_the_limit_of_the_program_that_owns_the_host(shared):
+    (shared / "scopes/other").mkdir()
+    (shared / "scopes/other/in-scope.txt").write_text("www.shop.example.com\n")
+    (shared / "web_bounty/other").mkdir()
+    (shared / "web_bounty/other/rate_limit.conf").write_text("default=2\n")
+    queue = queue_for(shared, "default=5\n", program=None, run_id="d30-says-nothing")
+    assert queue.lane["program"] is None
+    assert queue._line_for("app.shop.example.com", True, False)[0] == "program:shop"
+    key, limit = queue._line_for("www.shop.example.com", True, False)
+    assert (key, limit.rps) == ("program:other", 2)  # two programs list it: the lower limit counts
+    assert queue._line_for("nobody.example.net", True, False) == ("host:nobody.example.net", rq.Limit())
+
+
+@pytest.mark.parametrize("typed", ["shop", "Shop", "SHOP"])
+def test_program_name_is_matched_to_its_folder(shared, typed):
+    queue = queue_for(shared, "default=5\n", program=typed)
+    assert queue.lane["program"] == "shop" and queue.limit.rps == 5
+
+
+def test_browser_budget_follows_the_request_not_the_proxy(shared):
+    queue = queue_for(shared, "default=1\nbrowser=10\n")
+    chrome = {"sec-fetch-mode": "cors", "user-agent": "Mozilla/5.0"}
+    for kind in ("tools", "browser"):
+        assert queue._line_for("a.shop.example.com", True, rq.from_a_browser(chrome, kind))[1].rps == 10
+        assert queue._line_for("a.shop.example.com", True, rq.from_a_browser({"user-agent": "curl/8"}, kind))[1].rps == 1
+
+
+def write_policy(shared, text, program="shop"):
+    (shared / f"scopes/{program}/program-policy.md").write_text(text)
+
+
+@pytest.mark.parametrize("text, rate, per_host", [
+    ("max. 5 requests /sec ", 5, False),
+    ("Limit automated testing to a combined maximum of **two requests per second** across all assets.", 2, False),
+    ("Please keep requests limited to one request per second. ", 1, False),
+    ("- keep requests to 10 per second or lower to prevent impact.", 10, False),
+    ("do not exceed our rate limits of 10,000 requests per hour.", 10000 / 3600, False),
+    ("Keep scanners at or below 3 req/s per host", 3, True),
+    ("max 5 requests/second\nFor the API keep to a maximum of 2 requests/second", 2, False),
+    ("a maximum of 100 requests per second, per unique endpoint", None, None),  # allows more than we ever send
+    ("The fact that you can make 50 Requests per minute does not mean we won't block you", None, None),
+    ("Out of scope: temporarily exceeding the API requests-per-minute limit", None, None),
+    ("Report a second issue per request", None, None),
+])
+def test_published_limit_is_read_from_the_programs_own_words(shared, text, rate, per_host):
+    from program_config import published_limit
+
+    write_policy(shared, "# Policy\n\n" + text)
+    found = published_limit("shop", shared / "scopes")
+    assert (found is None) if rate is None else (found[0] == pytest.approx(rate) and found[1] is per_host)
+
+
+def test_published_limit_is_written_down_when_a_proxy_starts(shared, capsys):
+    write_policy(shared, "intro\nmax. 2 requests /sec\n")
+    (shared / "scopes/shop/testing-policy.md").write_text("Start signed-in work at 1 rps.\n")  # our pace, not their limit
+    conf = shared / "web_bounty/shop/web/rate_limit.conf"
+    queue = queue_for(shared)
+    assert queue.limit.rps == 2 and 'program-policy.md line 2: "max. 2 requests /sec"' in conf.read_text()
+    assert rq.main(["limit", "--program", "shop"]) == 0 and "2 a second in total" in capsys.readouterr().out
+
+
+def test_a_limit_someone_set_is_never_replaced(shared):
+    write_policy(shared, "max. 2 requests /sec\n")
+    one_up = shared / "web_bounty/shop/rate_limit.conf"
+    one_up.write_text("default=4\n")
+    assert queue_for(shared).limit.rps == 4
+    assert one_up.read_text() == "default=4\n" and not (shared / "web_bounty/shop/web/rate_limit.conf").exists()
+
+
+def test_recon_sees_a_limit_saved_one_folder_up(shared, monkeypatch):
+    from agents.recon import bus
+
+    monkeypatch.setattr(bus, "SHARED_BASE", shared / "web_bounty")
+    (shared / "web_bounty/shop/rate_limit.conf").write_text("default=2\n")
+    assert bus.published_rps("shop") == 2
+
+
+def test_pulling_scope_saves_the_limit_and_warns_when_ours_is_higher(shared, capsys):
+    from agents import scope_puller
+
+    write_policy(shared, "max. 2 requests /sec\n")
+    scope_puller.report_published_limit("shop", shared / "scopes")
+    assert "saved from the program's rules" in capsys.readouterr().out
+    (shared / "web_bounty/shop/web/rate_limit.conf").write_text("default=9\n")
+    scope_puller.report_published_limit("shop", shared / "scopes")
+    assert "lower than" in capsys.readouterr().out
+
+
+def test_a_browser_on_a_proxy_outside_the_queue_is_told(shared):
+    assert rq.proxy_note(1).startswith("off: this proxy isn't on the request queue")
+
+
 # -- scope and notices
 
 
@@ -299,7 +424,7 @@ def test_starting_a_proxy_clears_files_from_old_runs_only(shared, tmp_path):
         path.write_text("{}")
         os.utime(path, (time.time() - days * 86400,) * 2)
     args, note = rq.register_lane("L", program="shop", kind="tools")
-    assert args and note == "on for shop"
+    assert args and note == "on for shop: no limit written down, so 15 a second per host"
     assert not old.exists() and recent.exists()
 
 
@@ -432,6 +557,79 @@ def test_real_proxy_reminds_holds_and_drops_the_abandoned(proxy, shared):
     process.terminate()
     process.wait(10)
     assert b"x-bbh" not in flows.read_bytes()  # the capture is evidence: nothing of ours in it
+
+
+ANSWER = """
+import time
+from mitmproxy import http
+class Site:
+    def request(self, flow):
+        open({log!r}, "a").write(flow.request.path + "\\n")
+        flow.response = http.Response.make(200, b"ok")
+addons = [Site()]
+"""
+
+
+@pytest.mark.parametrize("mitmdump", MITMDUMPS)
+def test_requests_a_browser_cancels_use_no_turns(mitmdump, shared, tmp_path):
+    """HTTP/2 cancels one request and keeps the connection, so a closed connection isn't the only sign."""
+    h2_config, h2_connection, h2_events = (pytest.importorskip(f"h2.{name}") for name in ("config", "connection", "events"))
+    (shared / "web_bounty/shop/web/rate_limit.conf").write_text("default=5\n")
+    seen, site_port, port = tmp_path / "seen", free_port(), free_port()
+    (tmp_path / "answer.py").write_text(ANSWER.format(log=str(seen)))
+    (tmp_path / "to_site.py").write_text(f"def server_connect(data):\n    data.server.address = ('127.0.0.1', {site_port})\n")
+    queue_args, _ = rq.register_lane("h2", program="shop", kind="browser")
+    common = [mitmdump, "--listen-host", "127.0.0.1", "--set", f"confdir={tmp_path}/conf", "--set", "ssl_insecure=true"]
+    running = [subprocess.Popen([*common, *extra], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                env={**os.environ, "PYTHONNOUSERSITE": "1"}) for extra in (
+        ["--listen-port", str(site_port), "--mode", "reverse:https://127.0.0.1:1", "--set", "connection_strategy=lazy",
+         "-s", str(tmp_path / "answer.py")],
+        ["--listen-port", str(port), *queue_args, "-s", str(tmp_path / "to_site.py")])]
+    try:
+        deadline = time.time() + 40
+        for wanted in (site_port, port):
+            while socket.socket().connect_ex(("127.0.0.1", wanted)) and time.time() < deadline:
+                time.sleep(0.1)
+        raw = socket.create_connection(("127.0.0.1", port), 20)
+        raw.sendall(b"CONNECT www.shop.example.com:443 HTTP/1.1\r\nHost: www.shop.example.com:443\r\n\r\n")
+        assert b" 200 " in raw.recv(4096)
+        context = ssl.create_default_context()
+        context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+        context.set_alpn_protocols(["h2"])
+        wire = context.wrap_socket(raw, server_hostname="www.shop.example.com")
+        assert wire.selected_alpn_protocol() == "h2"
+        client = h2_connection.H2Connection(h2_config.H2Configuration(client_side=True))
+        client.initiate_connection()
+
+        def ask(path):
+            stream = client.get_next_available_stream_id()
+            client.send_headers(stream, [(":method", "GET"), (":path", path), (":scheme", "https"),
+                                         (":authority", "www.shop.example.com")], end_stream=True)
+            wire.sendall(client.data_to_send())
+            return stream
+
+        def wait_for(stream):
+            while True:
+                done = [e for e in client.receive_data(wire.recv(65536)) if isinstance(e, h2_events.StreamEnded)]
+                wire.sendall(client.data_to_send())
+                if any(e.stream_id == stream for e in done):
+                    return
+
+        wait_for(ask("/first"))
+        dropped = [ask(f"/dropped{i}") for i in range(20)]  # four seconds of turns
+        time.sleep(0.5)  # a cancel that lands in the same read as its request is lost inside mitmproxy
+        for stream in dropped:
+            client.reset_stream(stream, 8)
+        wire.sendall(client.data_to_send())
+        started = time.time()
+        wait_for(ask("/after"))
+        assert time.time() - started < 1.5
+        assert sum(path.startswith("/dropped") for path in seen.read_text().split()) <= 4
+        wire.close()
+    finally:
+        for process in running:
+            process.terminate()
+            process.wait(10)
 
 
 @pytest.mark.parametrize("mitmdump", MITMDUMPS)

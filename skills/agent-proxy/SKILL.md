@@ -42,8 +42,12 @@ bbh skills/chromium-test/scripts/request_queue.py race --lane L --seconds 15 --r
 bbh skills/chromium-test/scripts/request_queue.py status                       # running proxies and what the queue saw
 ```
 
-- **No limit written down?** It's 15 a second per host. If the program publishes
-  one, write it down with `limit`.
+- **Where the limit comes from:** the program's `rate_limit.conf`. If its policy
+  page states a rate, a scope pull or the first proxy saves it there for you. If
+  not, it's 15 a second per host. `limit` shows which; set it if the program says
+  it some other way, like a cap per day.
+- **Browser result says `request_queue: off`?** That proxy was started by hand, so
+  nothing paces it. Start one with `mitm_lane.py start --program P`.
 - **Race tests:** turn on race mode right before the burst, or it goes out one
   request at a time and proves nothing (`race-live-policy`).
 - **429:** the queue holds that part of the site for every agent, then lets one

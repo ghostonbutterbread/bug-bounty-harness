@@ -2008,6 +2008,20 @@ def proxy_metadata(row):
                           else row['flow_path'] or str(root / "flows.mitm")), "unit": row["unit"], "state": row["state"]}
 
 
+def queue_note(task, args):
+    """Whether the browser's proxy goes through the shared request queue, for the agent that asked for it."""
+    server = proxy_metadata(task)["proxy_server"] if task else args.proxy_server if args.proxy == "external" else None
+    try:
+        address = urlsplit(server or "")
+        if address.hostname not in ("127.0.0.1", "localhost") or not address.port:
+            return {}
+        from request_queue import proxy_note
+
+        return {"request_queue": proxy_note(address.port)}
+    except Exception as exc:  # the browser is up; a note about its proxy can't be what fails it
+        return {"request_queue": f"unknown: {type(exc).__name__}: {exc}"}
+
+
 class ProxyStartupError(RuntimeError):
     """A fixed, operator-safe proxy startup diagnostic."""
 
@@ -4671,7 +4685,7 @@ def start(args):
                 meta["owner"] = owner
                 meta.pop("owner_source", None)
                 save_metadata(c, row["lease_id"], meta)
-            emit({"status": "already-running", **safe(row), "task_proxy": proxy_metadata(proxy_row(c, args)), "owner_state": state,
+            emit({"status": "already-running", **safe(row), "task_proxy": proxy_metadata(proxy_row(c, args)), **queue_note(proxy_row(c, args), args), "owner_state": state,
                   "watcher_healthy": unit_active(monitor_unit(row["browser_id"]))})
         if not same and state not in ("terminal", "expired-awaiting-input", "idle"):
             emit({"status": "queued" if automatic else "locked", "reason": "owner-" + state, **safe(row)}, 2)
@@ -5314,6 +5328,7 @@ def start(args):
         {
             "status": "started",
             "task_proxy": proxy_metadata(task),
+            **queue_note(task, args),
             **launch_receipt(info, out["profile_dir"]),
             **safe(out),
             "profile_lifetime": "persistent",

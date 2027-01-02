@@ -312,10 +312,12 @@ def run_uro(input_path: Path, output_path: Path, *, uro_bin: str | None = None) 
 
 
 def published_rps(program: str) -> float | None:
-    """The program's own limit in ``web/rate_limit.conf``; None when none is saved."""
+    """The program's own limit in ``rate_limit.conf``; None when none is saved."""
     from program_config import ProgramConfig, _parse_rate_limit_conf
 
     conf = SHARED_BASE / program / "web" / "rate_limit.conf"
+    if not conf.is_file():
+        conf = SHARED_BASE / program / "rate_limit.conf"  # several programs keep it one level up
     return _parse_rate_limit_conf(conf, ProgramConfig(program)).rate_limit_rps if conf.is_file() else None
 
 

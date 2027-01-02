@@ -19,7 +19,8 @@ anything: they send through their task proxy as usual and the request waits its 
 
 The limit lives in the program's ``rate_limit.conf``: ``default=5`` (requests a second),
 ``per=host`` (each host gets that much, not all of them together), ``browser=5`` (browser
-proxies get their own budget), ``race=no`` (the program doesn't allow race bursts). The
+traffic gets its own budget), ``race=no`` (the program doesn't allow race bursts). If there's
+no such file but the program's saved rules state a rate, the launcher writes it down first. The
 images, styles and scripts a browser loads with a page never wait: one page load can be 50
 of them, and every visitor's browser does the same.
 
@@ -50,7 +51,7 @@ SWITCH_ENV = "BBH_REQUEST_QUEUE"
 DEFAULT_RPS = 15.0  # same number as agents/rate_limiter.py DEFAULT_TARGET_RPS; a test keeps them equal
 DEFAULT_BURST = 15
 UNREADABLE_RPS = 2.0  # a limit is written down but can't be read: go slow, never fast
-PACE_MARGIN = 1.03  # evenly spaced requests can bunch up a little on the way out
+PACE_MARGIN = 1.1  # evenly spaced requests bunch up on the way out, more so when a connection is new
 HOLD_SECONDS = 30.0
 HOLD_MAX = 240.0
 RETRY_AFTER_MAX = 900.0
@@ -143,6 +144,12 @@ def read_limit(paths: list) -> tuple[Limit, Path | None]:
             return limit, path
         found = found or (limit, path)
     return found or (Limit(), None)
+
+
+def strictest(limits: list[tuple[str, Limit]]) -> tuple[str, Limit] | None:
+    """Of the programs that could own a host, the one with the lowest written limit."""
+    written = [pair for pair in limits if pair[1].written]
+    return min(written, key=lambda pair: pair[1].rps, default=None)
 
 
 # --------------------------------------------------------------------------- shared state
@@ -361,6 +368,29 @@ class Scope:
         return self.cache[key]
 
 
+class Owners:
+    """Which programs a host belongs to, for a proxy that doesn't know its program.
+
+    A run name often doesn't say it (``bunny-d30esc-…`` was Sumsub), and the site's limit
+    applies all the same. Reading every saved scope takes about half a second, once.
+    """
+
+    def __init__(self, scopes_base: str | None, repo: Path = REPO_ROOT):
+        self.base, self.repo = scopes_base, repo
+        self.scopes: dict[str, Scope] | None = None
+        self.cache: dict[str, list[str]] = {}
+
+    def of(self, host: str) -> list[str]:
+        if not self.base:
+            return []
+        if self.scopes is None:
+            found = {p.parent.name: Scope(p.parent.name, self.base, self.repo) for p in Path(self.base).glob("*/in-scope.txt")}
+            self.scopes = {name: scope for name, scope in found.items() if scope.checker}
+        if host not in self.cache:
+            self.cache[host] = [n for n, scope in self.scopes.items() if scope.check(f"https://{host}/")[0] == "in"]
+        return self.cache[host]
+
+
 def main_checkout(repo: Path) -> Path:
     """A linked worktree has no environment of its own; its main checkout does."""
     try:
@@ -374,7 +404,7 @@ def main_checkout(repo: Path) -> Path:
 
 
 class Line:
-    """Requests in this proxy waiting on one limit, first come first served."""
+    """Requests in this proxy waiting on one limit: what the agent asked for first, then what pages do by themselves."""
 
     def __init__(self, key: str, store: Store):
         self.key, self.store = key, store
@@ -382,12 +412,12 @@ class Line:
         self.waiting: deque = deque()
         self.worker = None
 
-    async def wait(self, limit: Limit, host: str, area: str, alive) -> None:
+    async def wait(self, limit: Limit, host: str, area: str, alive, chosen: bool = True) -> None:
         import asyncio
 
         self.limit = limit
         turn = asyncio.get_running_loop().create_future()
-        self.waiting.append((turn, host, area, alive))
+        self.waiting.append((turn, host, area, alive, chosen))
         if self.worker is None or self.worker.done():
             self.worker = asyncio.ensure_future(self._serve())
         await turn
@@ -402,7 +432,7 @@ class Line:
 
         while True:
             first: dict[tuple[str, str], tuple] = {}  # the first in line for each place, so a held one doesn't block the rest
-            for entry in list(self.waiting):
+            for entry in sorted(self.waiting, key=lambda e: not e[4]):
                 if entry[0].cancelled() or not entry[3]():
                     self._finish(entry)  # whoever asked is gone, so this costs no turn
                 else:
@@ -448,6 +478,41 @@ def agent_chose_this(headers) -> bool:
     return True
 
 
+def from_a_browser(headers, kind: str | None) -> bool:
+    """Judged per request: browsers get plugged into tool proxies, and scripts send through a browser's."""
+    if any(headers.get(name) for name in ("sec-fetch-mode", "sec-fetch-dest", "sec-fetch-site")):
+        return True
+    return kind == "browser" and "mozilla/" in (headers.get("user-agent") or "").lower()  # plain http, websockets
+
+
+def proxy_stream(flow):
+    """mitmproxy's own object for this request, or None if this version keeps it somewhere else.
+
+    An HTTP/2 browser cancels one request and keeps the connection, and mitmproxy doesn't
+    tell addons until we let the request go. Only this object knows earlier.
+    """
+    from mitmproxy import ctx
+
+    server = ctx.master.addons.get("proxyserver")
+    handlers = getattr(server, "connections", None) or getattr(server, "_connections", None) or {}
+    todo = [handler.layer for handler in list(handlers.values()) if getattr(handler, "client", None) is flow.client_conn]
+    seen: set[int] = set()
+    while todo:
+        layer = todo.pop()
+        if layer is None or id(layer) in seen:
+            continue
+        seen.add(id(layer))
+        if getattr(layer, "flow", None) is flow:
+            return layer
+        todo += [*(getattr(layer, "streams", None) or {}).values(), getattr(layer, "layer", None),
+                 getattr(layer, "child_layer", None), *getattr(getattr(layer, "context", None), "layers", ())]
+    return None
+
+
+def was_cancelled(stream) -> bool:
+    return any(type(event).__name__ == "RequestProtocolError" for event in getattr(stream, "_paused_event_queue", ()))
+
+
 def retry_after_seconds(value: str | None, now: float) -> float | None:
     if not value:
         return None
@@ -476,6 +541,7 @@ class RequestQueue:
         self.gave_up = 0
         self.limit, self.limit_from, self.limit_read = Limit(), None, 0.0
         self.scope = Scope(None, None)
+        self.owners, self.owner_limits = Owners(None), {}
         self.failed: str | None = None
 
     # -- set up ---------------------------------------------------------------
@@ -496,6 +562,7 @@ class RequestQueue:
             self.lane = json.loads(path.read_text(encoding="utf-8"))
             self.store = Store(self.lane["state_dir"], self.clock)
             self.scope = Scope(self.lane.get("program"), self.lane.get("scopes_base"), Path(self.lane["repo"]))
+            self.owners = Owners(self.lane.get("scopes_base"), Path(self.lane["repo"]))
             self._refresh_limit()
         except Exception as exc:  # the proxy still has to work; `status` shows this
             self._broke(exc)
@@ -509,6 +576,7 @@ class RequestQueue:
         if limit.problem and limit.problem != self.limit.problem:
             self.notice("limit", limit.problem)
         self.limit = limit
+        self.owner_limits = {}
 
     def _report(self) -> None:
         if not self.store or not self.lane:
@@ -568,10 +636,20 @@ class RequestQueue:
 
     # -- requests -------------------------------------------------------------
 
-    def _line_for(self, host: str, in_scope: bool) -> tuple[str, Limit]:
-        limit, program = self.limit, self.lane.get("program")
-        browser = self.lane.get("kind") == "browser" and limit.browser_rps
-        if not (in_scope and program and (limit.written or browser)):
+    def _program_and_limit(self, host: str, in_scope: bool) -> tuple[str | None, Limit]:
+        """Whose limit this host falls under. (None, default) when it's nobody's."""
+        if self.scope.checker is not None or self.limit.written:
+            return (self.lane.get("program"), self.limit) if in_scope else (None, Limit())
+        if host not in self.owner_limits:
+            root = self.lane.get("shared_root")
+            limits = [(name, read_limit(limit_paths(name, Path(root)))[0]) for name in self.owners.of(host)] if root else []
+            self.owner_limits[host] = strictest(limits) or (None, Limit())
+        return self.owner_limits[host]
+
+    def _line_for(self, host: str, in_scope: bool, browser: bool) -> tuple[str, Limit]:
+        program, limit = self._program_and_limit(host, in_scope)
+        browser = bool(browser and limit.browser_rps)
+        if not (program and (limit.written or browser)):
             return f"host:{host}", Limit()
         if browser:
             limit = Limit(limit.browser_rps, 1, True, limit.per_host)
@@ -600,27 +678,31 @@ class RequestQueue:
             flow.metadata["bbh_race"] = True
             return
         self._refresh_limit()
-        key, limit = self._line_for(host, scope != "out")
+        key, limit = self._line_for(host, scope != "out", from_a_browser(headers, self.lane.get("kind")))
+        chosen, stream = agent_chose_this(headers), proxy_stream(flow)
         asked = time.monotonic()
         copy = (flow.request.method, flow.request.pretty_url, hash(flow.request.raw_content))
 
         def alive() -> bool:
-            return bool(getattr(flow.client_conn, "connected", True))
+            return bool(getattr(flow.client_conn, "connected", True)) and not was_cancelled(stream)
 
+        # A page's own checks and beacons repeat by themselves; those are never a race test.
+        by_itself = flow.request.method == "OPTIONS" or headers.get("sec-fetch-mode") == "no-cors"
         self.same[copy] += 1
-        if self.same[copy] >= SAME_REQUEST_WAITING:
+        if self.same[copy] >= SAME_REQUEST_WAITING and not by_itself:
             self._once("race", "spread", f"{self.same[copy]} copies of the same request to {host} are in line, so they're "
                        "going out one at a time. If that's a race test, it proved nothing: turn on race mode "
                        f"(`request_queue.py race --lane {self.lane['lane']} --reason ...`) and send the burst again.")
         try:
             line = self.lines.setdefault(key, Line(key, self.store))
-            await line.wait(limit, host, area, alive)
+            await line.wait(limit, host, area, alive, chosen)
         finally:
             self.same[copy] -= 1
             if self.same[copy] <= 0:
                 del self.same[copy]
         if not alive():
-            self._sender_left(host)
+            if chosen:  # a page dropping its own requests (map tiles, autocomplete) is normal
+                self._sender_left(host)
             if flow.killable:
                 flow.kill()  # the script or tab that asked is gone: don't send it for nobody
             return
@@ -696,9 +778,16 @@ def register_lane(lane: str, *, program: str | None, kind: str, agent_id: str | 
         from agents.scope_seed_files import scopes_base, shared_root
 
         base, scopes, root = shared_root(), scopes_base(), state_dir()
+        names = [p.name for p in scopes.iterdir() if p.is_dir()] if scopes.is_dir() else []
         if not program or program == "task-owned":
-            names = [p.name for p in scopes.iterdir() if p.is_dir()] if scopes.is_dir() else []
             program = guess_program(f"{run_id or ''} {purpose or ''} {agent_id or ''}", names)
+        elif program not in names:  # "SoundCloud", "epic-games": the limit is saved under the folder's spelling
+            plain = {re.sub(r"[^a-z0-9]", "", name.lower()): name for name in names}
+            program = plain.get(re.sub(r"[^a-z0-9]", "", program.lower()), program)
+        if program:
+            from program_config import save_published_limit
+
+            save_published_limit(program, base, scopes)
         scripts = str(Path(__file__).resolve().parent)
         if scripts not in sys.path:
             sys.path.insert(0, scripts)
@@ -708,7 +797,7 @@ def register_lane(lane: str, *, program: str | None, kind: str, agent_id: str | 
         record = {
             "lane": lane, "program": program, "kind": kind, "agent_id": agent_id, "run_id": run_id,
             "owner": f"{owner['pid']}-{owner['start']}" if owner else None, "repo": str(REPO_ROOT),
-            "state_dir": str(root), "scopes_base": str(scopes), "started": time.time(),
+            "state_dir": str(root), "scopes_base": str(scopes), "shared_root": str(base), "started": time.time(),
             "limit_files": [str(p) for p in limit_paths(program, base)] if program else [],
         }
         path = lane_file(root, lane)
@@ -723,7 +812,23 @@ def register_lane(lane: str, *, program: str | None, kind: str, agent_id: str | 
         print(f"request queue {note}", file=sys.stderr)
         return [], note
     args = ["-s", str(Path(__file__).resolve().with_name("request_queue_addon.py")), "--set", f"bbh_queue_lane={path}"]
-    return args, f"on for {program}" if program else "on, 15 a second per host (no program known, so no off-scope reminders)"
+    if not program:
+        return args, ("on. No program known, so each site goes by its own program's limit, or 15 a second per host, "
+                      "and there are no off-scope reminders")
+    return args, f"on for {program}: {_describe(*read_limit(record['limit_files']))}"
+
+
+def proxy_note(port: int) -> str:
+    """For an agent that got a browser: whether the proxy it's on is paced, and how fast."""
+    for lane, live in _live_lanes(state_dir()):
+        words = Path(f"/proc/{live['pid']}/cmdline").read_bytes().split(b"\0")
+        if b"--listen-port" in words and words[words.index(b"--listen-port") + 1] == str(port).encode():
+            if live["queue"] != "on":
+                return live["queue"]
+            limit = _describe(*read_limit(lane.get("limit_files") or []))
+            return f"on for {lane['program']}: {limit}" if lane.get("program") else "on, no program known"
+    return ("off: this proxy isn't on the request queue, so nothing paces it and there are no off-scope reminders. "
+            "Start one with `mitm_lane.py start --program P`, or pace your own requests")
 
 
 def lane_summary(lane: str) -> dict:
@@ -818,7 +923,7 @@ def _describe(limit: Limit, path: Path | None) -> str:
     else:
         text = f"{limit.rps:g} a second " + ("per host" if limit.per_host else "in total") + f" ({path})"
     if limit.browser_rps:
-        text += f"; browsers get their own {limit.browser_rps:g} a second"
+        text += f"; browser traffic gets its own {limit.browser_rps:g} a second"
     return text + ("" if limit.race else "; race mode not allowed")
 
 
@@ -842,6 +947,11 @@ def _command_limit(args) -> int:
         except (OSError, ValueError) as exc:
             print(f"limit not changed: {exc}", file=sys.stderr)
             return 1
+    else:
+        from agents.scope_seed_files import scopes_base
+        from program_config import save_published_limit
+
+        save_published_limit(args.program, shared_root(), scopes_base())
     limit, path = read_limit(paths)
     print(f"{args.program}: {_describe(limit, path)}")
     return 1 if limit.problem else 0
@@ -919,7 +1029,7 @@ def main(argv: list[str] | None = None) -> int:
     limit.add_argument("--program", required=True)
     limit.add_argument("--rps", type=float, help="Requests a second.")
     limit.add_argument("--per", choices=("total", "host"), help="All hosts together (default), or each host.")
-    limit.add_argument("--browser", type=float, help="Give browser proxies their own requests a second.")
+    limit.add_argument("--browser", type=float, help="Give browser traffic its own requests a second.")
     limit.add_argument("--race", choices=("yes", "no"), help="Whether the program allows race bursts.")
     race = commands.add_parser("race", help="Let one proxy skip the queue for a few seconds.")
     race.add_argument("--lane", help="Your proxy lane. Found by itself when you only run one.")

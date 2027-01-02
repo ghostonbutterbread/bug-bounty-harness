@@ -9,7 +9,7 @@ description: "Use when a test needs an owned account: reuse one that fits, else 
 
 **None fits, or the test needs one it can lose? Any agent may sign one up**, no need to ask first, unless the program's own rules say otherwise. Missing an account is never a reason to skip a test. Make only the accounts this test needs, usually one, or two for a cross-account check. Never create them in bulk.
 
-**Our approved addresses come first** (`email-access-policy` has the list). Nothing on it free or right for the test? Use a `/temporary-email` inbox if the program allows disposable email, else ask Ryushe.
+**Our approved addresses come first** (`email-access-policy` has the list). The usual three: `ryushe@` and `ryushe+1` are the pair we keep, for IDOR and other two-account tests, and `ryushe+2` is the one to burn. Nothing on it free or right for the test? Use a `/temporary-email` inbox if the program allows disposable email, else ask Ryushe.
 
 ## Workflow
 
@@ -34,7 +34,7 @@ Only read mail needed for the active verification/login/reset flow. Never expose
 
 When an existing account may be available, search Bitwarden by program/site name and approved alias. Use item names and usernames to identify the account, but never expose passwords, tokens, cookies, recovery codes, or private notes.
 
-**Which ones can be burned:** nearly all of them. `account_inventory.py show {program}` lists them, and `account-testing-policy` has the rule. `ryushe+1` and `ryushe+2` are fine to sign up and test with, just not to lose. Ask before signing up with plain `ryushe@`.
+**Which ones can be burned:** nearly all of them. `account_inventory.py show {program}` lists them, and `account-testing-policy` has the rule. `ryushe@` and `ryushe+1` are for testing with, not losing.
 
 ## Site Flow Notes
 

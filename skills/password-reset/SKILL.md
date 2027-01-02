@@ -13,7 +13,7 @@ Treat the reference examples as idea patterns, not a fixed checklist. Adapt them
 
 1. Read scope, owned-account context, and `/live-testing-policy`.
 2. Confirm every email address, inbox, reset token, target account, and resource is owned or explicitly approved.
-3. Use an account on one of our aliases that can be burned (`account-testing-policy`; nearly all can, but not `ryushe@`, `+1` or `+2`), or sign one up with `/create-account`. No alias free? A `/temporary-email` inbox works if the program allows it. Save each new password in Bitwarden in the same step, then log back in and go on. If Ghost's mailbox is needed, load `email-access-policy` and `mail`.
+3. Use an account that can be burned: `ryushe+2` is the usual one, and nearly any other alias works, but not `ryushe@` or `+1` (`account-testing-policy`). None there? Sign one up with `/create-account`. No alias free? A `/temporary-email` inbox works if the program allows it. Save each new password in Bitwarden in the same step, then log back in and go on. If Ghost's mailbox is needed, load `email-access-policy` and `mail`.
 4. Observe a baseline request, delivered link/code behavior, and final redemption/account result when available, without storing raw links, tokens, cookies, passwords, or private email bodies. If a baseline cannot yet be observed, consult the hidden-endpoint ideas in `references/ato-patterns.md` first; do not treat a missing fixture as a negative.
 5. Read `references/ato-patterns.md` for technique examples and controls.
 6. Route focused lanes:

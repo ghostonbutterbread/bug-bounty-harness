@@ -71,7 +71,8 @@ For named accounts or colors, resolve auth in this order:
    `browser-bound` means do not copy a seed, cookie, bearer, or proxy-derived
    session. Lease the exact persistent browser profile and start the private
    Tailscale/SSH manual-login handoff. `unknown` also fails closed into that
-   handoff; only `proxy-replayable` permits the explicitly recorded approved
+   handoff, except that if Nebula goes offline its saved login moves to the home
+   browser (`nebula-browser-lane`); only `proxy-replayable` permits the explicitly recorded approved
    refresh source, while `hybrid` retains the existing safe fallback.
 3. Try the stored seed or secret-store reference in the agent lane when the session
    mode permits; check `auth_seed_usability` first (`references/auth-seed-health.md`).

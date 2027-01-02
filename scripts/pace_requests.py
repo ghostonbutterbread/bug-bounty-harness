@@ -29,7 +29,7 @@ import time
 RACE_ENV = "BBH_RACE"
 TELL_AFTER = 5.0  # seconds of waiting before the script says what it's waiting for
 SAME_AT_ONCE = 5
-HOOKED = ("http.client", "httpcore._sync.connection_pool", "httpcore._async.connection_pool")
+HOOKED = ("http.client", "urllib3.connectionpool", "httpcore._sync.connection_pool", "httpcore._async.connection_pool")
 
 
 class DayCapReached(OSError):
@@ -51,6 +51,7 @@ class Pacer:
         self.rules = self.rq.rules_for_scripts()
         self.lock, self.waiting, self.told = threading.Lock(), Counter(), set()
         self.proxies: dict[int, tuple[float, bool]] = {}
+        self.tidied = 0.0
 
     def say(self, topic: str, text: str) -> None:
         with self.lock:
@@ -90,6 +91,9 @@ class Pacer:
         if not host or rq.is_local(host):
             return
         with self.lock:  # threads share these
+            if time.monotonic() - self.tidied > rq.IDLE_HOST:
+                self.tidied = time.monotonic()
+                store.forget_idle_hosts()
             self.rules._refresh_limit()
             program, whole = self.rules._program_and_limit(host, True)
             key, limit = self.rules._line_for(host, True, False)
@@ -122,6 +126,12 @@ class Pacer:
                     self.say(f"wait:{host}", f"waiting on {host}: " + (f"it answered 429, so it's on hold for {held:.0f}s more"
                              if held else f"{program or 'this site'} gets {limit.rps:g} requests a second, shared by all agents"))
                 yield min(max(wait, 0.002), 1.0)
+        except GeneratorExit:
+            if whole.per_day:
+                store.spend_day(program, -1)
+            self.say("gave-up", f"a request to {host} was dropped: the script stopped waiting before its turn, so it never reached the "
+                                "site and proves nothing. Send fewer at once or raise the timeout, then run it again")
+            raise
         finally:
             with self.lock:
                 self.waiting[copy] -= 1
@@ -210,7 +220,10 @@ def _hook_http_client(module) -> None:
 
     def putrequest(self, method, url, *args, **kwargs):
         self._bbh_place = place(self, str(url))
-        take_turn(method, *self._bbh_place)
+        if getattr(_urllib3, "took_turn", False):
+            _urllib3.took_turn = False
+        else:
+            take_turn(method, *self._bbh_place)
         return send(self, method, url, *args, **kwargs)
 
     def getresponse(self, *args, **kwargs):
@@ -220,6 +233,30 @@ def _hook_http_client(module) -> None:
         return response
 
     connection.putrequest, connection.getresponse = putrequest, getresponse
+
+
+_urllib3 = threading.local()
+
+
+def _hook_urllib3(module) -> None:
+    """urllib3 (so requests too) waits before it picks a connection: one it already holds can close meanwhile."""
+    pool = module.HTTPConnectionPool
+    send = pool.urlopen
+
+    def urlopen(self, method, url, *args, **kwargs):
+        proxy = (self.proxy.host, self.proxy.port) if self.proxy else (None, None)
+        host, path = self.host, str(url)
+        if path.startswith(("http://", "https://")):
+            host, _, path = path.split("://", 1)[1].partition("/")
+            host, path = host.rsplit("@", 1)[-1].rsplit(":", 1)[0], "/" + path
+        take_turn(method, host or "", path, proxy)
+        _urllib3.took_turn = True
+        try:
+            return send(self, method, url, *args, **kwargs)
+        finally:
+            _urllib3.took_turn = False
+
+    pool.urlopen = urlopen
 
 
 def _httpcore_place(pool, request) -> tuple[str, str, tuple]:
@@ -263,7 +300,7 @@ def _hook_async_httpcore(module) -> None:
     pool.handle_async_request = handle_async_request
 
 
-_HOOKS = dict(zip(HOOKED, (_hook_http_client, _hook_httpcore, _hook_async_httpcore)))
+_HOOKS = dict(zip(HOOKED, (_hook_http_client, _hook_urllib3, _hook_httpcore, _hook_async_httpcore)))
 
 
 class _WhenImported:
@@ -288,7 +325,10 @@ class _WhenImported:
 
         def exec_module(module):
             run(module)
-            _HOOKS[name](module)
+            try:
+                _HOOKS[name](module)
+            except AttributeError as exc:  # a library version that sends some other way
+                _gave_up(RuntimeError(f"{name} can't be paced: {exc}"))
 
         spec.loader.exec_module = exec_module
         return spec

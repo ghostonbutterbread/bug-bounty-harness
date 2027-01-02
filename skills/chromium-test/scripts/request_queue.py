@@ -60,6 +60,7 @@ RETRY_AFTER_MAX = 900.0
 PROBE_SECONDS = 15.0
 REMIND_AGAIN = 1800.0
 KEEP_DAYS = 14  # queue files older than this belong to runs that are long over
+IDLE_HOST = 600  # a host nobody sent to for this long needs no state; a sweep would leave one file each
 DAY_WARNING = 0.8  # say so when this much of a daily cap is used
 SAME_REQUEST_WAITING = 5  # this many copies in line looks like a race test without race mode
 NOTICE_SHOWS = 2  # agents cut and redirect output, so one printing is easy to miss
@@ -238,6 +239,15 @@ class Store:
             state["used"] = max(0, (state.get("used", 0) if state.get("day") == today else 0) + requests)
             state["day"] = today
             return state["used"]
+
+    def forget_idle_hosts(self) -> None:
+        folder = self.path("any").parent
+        for entry in os.scandir(folder) if folder.is_dir() else ():
+            try:
+                if entry.name.startswith("host_") and time.time() - entry.stat().st_mtime > IDLE_HOST:
+                    os.unlink(entry.path)
+            except FileNotFoundError:
+                continue  # another script got to it first
 
     # -- 429 holds ------------------------------------------------------------
 

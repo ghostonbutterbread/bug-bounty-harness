@@ -703,8 +703,8 @@ checkout-local interpreter.
 - **Inputs:** `bbh curl <curl arguments>` is curl after its turn. `bbh scripts/pace_requests.py URL` shows which limit
   applies to a URL. `BBH_RACE="<what you're racing>"` sends without waiting for up to two minutes, unless the program
   bars races. `BBH_REQUEST_QUEUE=off` turns pacing off.
-- **Outputs:** `bbh pacing:` lines on stderr, each said once: a long wait, a 429 hold, a race that wasn't one, a used-up
-  day, or that requests aren't being paced and why. A used-up day raises an `OSError`, so the request fails; `bbh curl`
+- **Outputs:** `bbh pacing:` lines on stderr, each said once: a long wait, a request dropped before its turn, a 429 hold,
+  a race that wasn't one, a used-up day, or why requests aren't paced. A used-up day fails the request (`OSError`); `bbh curl`
   exits 75.
 - **Mutates:** The queue's state, and the program's `rate_limit.conf` when it has none and its policy page states a limit.
 - **Not covered:** aiohttp, raw sockets, system `python3`, plain `curl`, and scanners. `bbh curl` can't see a 429.

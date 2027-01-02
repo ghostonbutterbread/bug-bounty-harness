@@ -57,7 +57,8 @@ def site():
 
     class Site(BaseHTTPRequestHandler):
         def do_GET(self):
-            arrived.append((time.monotonic(), self.path))
+            if self.path != "/":  # some desktop tools look at every new local port
+                arrived.append((time.monotonic(), self.path))
             self.send_response(429 if "limited" in self.path else 200)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -155,6 +156,59 @@ def test_a_429_holds_that_part_of_the_site(lab, pace, capsys):
     pace._note(HOST, "/api/a", 429, "9")
     assert turn(pace, "/api/b") > 0.5 and turn(pace, "/other") == 0
     assert "answered 429" in capsys.readouterr().err
+
+
+def test_a_script_that_stops_waiting_is_told_and_gets_its_day_back(lab, pace, capsys):
+    conf(lab, "default=1\nday=50\n")
+    turn(pace, "/a")
+    waiting = pace._ask("GET", HOST, "/b")
+    next(waiting)
+    waiting.close()
+    assert "never reached the site" in capsys.readouterr().err
+    assert pace._pacer.rules.store.spend_day("pacelab") == 2
+
+
+def test_idle_hosts_leave_no_files_behind(lab, pace):
+    for host in ("one.elsewhere.example", "two.elsewhere.example"):
+        turn(pace, host=host)
+    first = next((lab / "queue/state").glob("host_one*"))
+    os.utime(first, (time.time() - 900,) * 2)
+    pace._pacer.tidied = -1e9
+    turn(pace)
+    assert [p.name.split(".")[0] for p in (lab / "queue/state").glob("host_*.elsewhere*")] == ["host_two"]
+
+
+def test_requests_waits_before_it_picks_a_connection(lab, pace, site, monkeypatch):
+    """A site closes idle connections, so one must not be held through a long wait."""
+    import urllib3.connectionpool as real
+
+    port, arrived = site
+    order = []
+
+    class Pool(real.HTTPConnectionPool):
+        def _get_conn(self, timeout=None):
+            order.append("connection")
+            return super()._get_conn(timeout)
+
+    monkeypatch.setattr(pace, "take_turn", lambda method, host, path, proxy: order.append((method, host, path, proxy)))
+    monkeypatch.setattr(Pool, "urlopen", real.HTTPConnectionPool.__dict__["urlopen"], raising=False)
+    pace._hook_urllib3(type("module", (), {"HTTPConnectionPool": Pool}))
+    with Pool("127.0.0.1", port) as pool:
+        assert pool.request("GET", "/x").status == 200
+    assert order[0] == ("GET", "127.0.0.1", "/x", (None, None)) and order[1] == "connection" and len(arrived) == 1
+
+
+def test_a_library_that_sends_another_way_still_imports(lab):
+    code = f"""
+import importlib.util, os, sys
+del os.environ["BBH_REQUEST_QUEUE"]
+spec = importlib.util.spec_from_file_location("p", {str(SCRIPT)!r}); p = importlib.util.module_from_spec(spec); spec.loader.exec_module(p)
+p._HOOKS["urllib3.connectionpool"] = lambda module: module.NoSuchPool
+p.install()
+import urllib3.connectionpool; print("imported")
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={**os.environ, "BBH_REQUEST_QUEUE": "off"})
+    assert done.stdout == "imported\n" and "can't be paced" in done.stderr
 
 
 def test_trouble_with_the_queue_never_stops_a_request_and_says_so(lab, pace, monkeypatch, capsys):
